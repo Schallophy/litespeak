@@ -326,18 +326,6 @@ private fun MemberRow(
         if (whispering) {
             WhisperMark()
         }
-        // Titles sit after the name and before the unread badge, in the order
-        // the desktop client uses: channel group, then server groups. Each is
-        // drawn only when it exists, so a member with neither gets no gap.
-        //
-        // "Guest" is what a stock server puts every client in; a row that says
-        // it says nothing. Filtering here rather than in `titlesFor` keeps the
-        // model a record of the groups a member actually holds.
-        for (title in titles) {
-            if (title.name.equals("Guest", ignoreCase = true)) continue
-            Spacer(6.dp)
-            GroupTag(title)
-        }
         // The badges this client announced, as the artwork myTeamSpeak serves.
         // A UUID with no converted image is skipped rather than replaced by a
         // placeholder: the badge is still real, we just have no picture for it.
@@ -350,6 +338,18 @@ private fun MemberRow(
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
             )
+        }
+        // Groups follow the badges, in the order the desktop client uses:
+        // channel group, then server groups. Each is drawn only when it exists,
+        // so a member with neither gets no gap.
+        //
+        // "Guest" is what a stock server puts every client in; a row that says
+        // it says nothing. Filtering here rather than in `titlesFor` keeps the
+        // model a record of the groups a member actually holds.
+        for (title in titles) {
+            if (title.name.equals("Guest", ignoreCase = true)) continue
+            Spacer(6.dp)
+            GroupTag(title)
         }
         if (unread > 0) {
             Spacer(6.dp)
