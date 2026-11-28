@@ -39,8 +39,6 @@ data class ServerState(
     val awayMessage: String = "",
     /** Computed by the core from the capture path; covers this client only. */
     val ownTalking: Boolean = false,
-    /** The myTeamSpeak badges this client announced on this connection. */
-    val ownSignedBadges: List<String> = emptyList(),
     val users: List<User> = emptyList(),
     /**
      * The whisper targets this client currently has, as ids. Empty means

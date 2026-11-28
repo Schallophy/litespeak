@@ -120,9 +120,9 @@ from `https://badges-content.teamspeak.com/list` by `tools/fetch-badges.py`.
 The art belongs to TeamSpeak; `badges/README.md` records the source. A badge
 whose SVG the converter cannot express exactly is skipped, not approximated.
 
-Only the client's own badges are known: `client_signed_badges` for other
-clients arrives in `cliententerview`, which the bookkeeping layer drops before
-this project sees it.
+`client_signed_badges` arrives in `cliententerview`; the bookkeeping layer
+keeps it now (a marked vendoring change), so every member's badges are drawn —
+self included.
 
 The fills are baked into the paths (`#a9aaac` grey, `#7289da` blue, `#c90709`
 red), so `Icon(tint = ...)`-style recolouring does nothing useful — the
