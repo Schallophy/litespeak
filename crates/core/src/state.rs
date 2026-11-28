@@ -122,6 +122,28 @@ pub struct UserEntry {
     pub position: Option<UserPosition>,
 }
 
+/// Pulls the myTeamSpeak badges out of a `client_badges` value.
+///
+/// `clientlist -badges` writes them as `badges=<uuid>,<uuid>,…`; integration
+/// badges in the same string look like `Overwolf=0` and are not ours to draw.
+pub(crate) fn badges_from_property(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_badges = false;
+    for part in raw.split(',') {
+        match part.split_once('=') {
+            Some((key, value)) => {
+                in_badges = key == "badges";
+                if in_badges && !value.is_empty() {
+                    out.push(value.to_string());
+                }
+            }
+            None if in_badges && !part.is_empty() => out.push(part.to_string()),
+            None => {}
+        }
+    }
+    out
+}
+
 /// Splits the server's comma-separated badge list.
 fn split_badges(raw: &str) -> Vec<String> {
     raw.split(',')
@@ -464,7 +486,12 @@ impl Default for Snapshot {
 impl Snapshot {
     /// Rebuilds the snapshot from the book and returns the events implied by the
     /// difference. Call it once per book event batch.
-    pub fn sync_from(&mut self, book: &data::Connection, talking: &[i32]) -> Vec<QueuedEvent> {
+    pub fn sync_from(
+        &mut self,
+        book: &data::Connection,
+        talking: &[i32],
+        client_badges: &HashMap<i32, Vec<String>>,
+    ) -> Vec<QueuedEvent> {
         let mut events = Vec::new();
 
         let prev_users: BTreeMap<i32, UserEntry> =
@@ -573,6 +600,16 @@ impl Snapshot {
         let mut next_users: BTreeMap<i32, UserEntry> = BTreeMap::new();
         for (id, client) in &book.clients {
             let away_message = client.away_message.clone().unwrap_or_default();
+            if let Some(badges) = &client.signed_badges {
+                let parsed = split_badges(badges);
+                let prev = prev_users
+                    .get(&(id.0 as i32))
+                    .map(|u| u.signed_badges.clone())
+                    .unwrap_or_default();
+                if parsed != prev {
+                    log::debug!("client {} signed_badges: {}", id.0, badges);
+                }
+            }
             next_users.insert(
                 id.0 as i32,
                 UserEntry {
@@ -616,6 +653,8 @@ impl Snapshot {
                         .signed_badges
                         .as_deref()
                         .map(split_badges)
+                        .filter(|badges| !badges.is_empty())
+                        .or_else(|| client_badges.get(&(id.0 as i32)).cloned())
                         .or_else(|| {
                             prev_users
                                 .get(&(id.0 as i32))
@@ -1407,6 +1446,23 @@ fn changed_user_fields(old: &UserEntry, new: &UserEntry) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `clientlist -badges` reports the signed list inside `client_badges`:
+    /// `badges=<uuid>,<uuid>,…`, while integration badges are `Overwolf=0`.
+    #[test]
+    fn badges_property_keeps_only_the_signed_list() {
+        let raw = "badges=ceee2445-4fbf-4f06-9421-286f0f4e875a,0005232e-538e-4cb2-93b6-d7d83e873829,Overwolf=0";
+        assert_eq!(
+            badges_from_property(raw),
+            vec![
+                "ceee2445-4fbf-4f06-9421-286f0f4e875a",
+                "0005232e-538e-4cb2-93b6-d7d83e873829",
+            ]
+        );
+        assert!(badges_from_property("Overwolf=0").is_empty());
+        assert!(badges_from_property("").is_empty());
+    }
+
     use crate::events::Value;
 
     /// Every field a channel can change is named by the diff.

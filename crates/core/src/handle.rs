@@ -631,6 +631,8 @@ pub enum Command {
         info: bool,
         country: bool,
         ip: bool,
+        /// `-badges`: report each client's badges (myTeamSpeak and integrations).
+        badges: bool,
     },
     /// List every virtual server on this instance.
     ///
@@ -971,6 +973,12 @@ fn is_recoverable_from_snapshot(kind: &str) -> bool {
 
 pub struct Inner {
     connected: AtomicBool,
+    /// myTeamSpeak badges per client, as `clientlist -badges` reports them.
+    ///
+    /// `client_signed_badges` only arrives for the client itself, in its own
+    /// `cliententerview`; the list request is the one place the server names
+    /// every client's badges, and the bookkeeping layer never sees it.
+    client_badges: Mutex<HashMap<i32, Vec<String>>>,
     /// The command name behind each outstanding return code.
     ///
     /// The server answers a list with `error 1281` instead of an empty answer;
@@ -1031,6 +1039,7 @@ impl Inner {
             connected: AtomicBool::new(false),
             goodbye_sent: AtomicBool::new(false),
             command_names: Mutex::new(HashMap::new()),
+            client_badges: Mutex::new(HashMap::new()),
             events: Mutex::new(VecDeque::new()),
             state: Mutex::new(Snapshot::default()),
             cached_json: Mutex::new((u64::MAX, String::new())),
@@ -1067,6 +1076,24 @@ impl Inner {
 
     pub fn is_connected(&self) -> bool {
         self.connected.load(Ordering::Acquire)
+    }
+
+    pub fn set_client_badges(&self, client_id: i32, badges: Vec<String>) {
+        match self.client_badges.lock() {
+            Ok(mut map) => {
+                map.insert(client_id, badges);
+            }
+            Err(poisoned) => {
+                poisoned.into_inner().insert(client_id, badges);
+            }
+        }
+    }
+
+    pub fn client_badges(&self) -> HashMap<i32, Vec<String>> {
+        match self.client_badges.lock() {
+            Ok(map) => map.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
     }
 
     pub fn record_command_name(&self, command_id: u16, name: &str) {
