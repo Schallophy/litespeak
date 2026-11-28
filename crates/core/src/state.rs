@@ -500,6 +500,23 @@ impl Snapshot {
             self.channels.iter().map(|c| (c.id, c.clone())).collect();
 
         let own_id = book.own_client.0 as i32;
+        // Badges belong to the identity, not to the connection: a client that
+        // shares this identity but did not announce a list (the official client
+        // shows its own badges from its account, not from the server) still
+        // holds the same ones.
+        let own_badges: Vec<String> = client_badges
+            .get(&own_id)
+            .cloned()
+            .or_else(|| {
+                book.clients
+                    .get(&book.own_client)
+                    .and_then(|c| c.signed_badges.as_deref().map(split_badges))
+            })
+            .unwrap_or_default();
+        let own_uid = book
+            .clients
+            .get(&book.own_client)
+            .and_then(|c| c.uid.clone());
         let was_connected = self.connected;
         self.own_client_id = Some(own_id);
 
@@ -655,6 +672,12 @@ impl Snapshot {
                         .map(split_badges)
                         .filter(|badges| !badges.is_empty())
                         .or_else(|| client_badges.get(&(id.0 as i32)).cloned())
+                        .or_else(|| {
+                            let same_identity = !own_badges.is_empty()
+                                && client.uid.is_some()
+                                && client.uid == own_uid;
+                            same_identity.then(|| own_badges.clone())
+                        })
                         .or_else(|| {
                             prev_users
                                 .get(&(id.0 as i32))

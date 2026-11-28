@@ -588,6 +588,7 @@ msg = [
 		"client_country?", # -country
 		"connection_client_ip?", # -ip
 		"client_badges?", # - badges
+		"client_signed_badges?", # - badges
 	] },
 	# clientdbinfo
 	# `clid`, `cid`, `client_type` and `client_icon_id` were removed from
