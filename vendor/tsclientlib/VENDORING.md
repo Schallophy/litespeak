@@ -38,6 +38,7 @@ Every edit is marked `Local change (litespeak)` in the source.
 | `tsproto/src/algorithms.rs` | `compute_iv_mac` takes `beta: &[u8]` and returns `Vec<u8>`; `create_key_nonce`, `encrypt` and `decrypt` take `&[u8]` |
 | `tsproto/src/client.rs` | the `beta` parse accepts 10 or 54 instead of only 54 |
 | `utils/tsproto-structs/declarations/Messages.toml` | `ClientInit` gains six attributes and six `Field` entries (`myTeamspeakId`, `acTime`, `userPubKey`, `authSign`, `pubSign`, `pubSignCert`), so the generated struct carries them |
+| `utils/tsproto-structs/declarations/Book.toml` | `Client.SignedBadges` (optional string) keeps `client_signed_badges`, which upstream parses and then drops — the book only had the integration list (`Badges`), so no shell could draw the badges a client announced |
 | `utils/ts-bookkeeping/build/MessageDeclarations.tt` | `InMessage::new_response` parses a reply that arrived with no command name, as a type the caller names |
 | `utils/tsproto-structs/declarations/Messages.toml` | `ClientFind`, `PermGet`, `ServerInfoResponse` and `ServerSnapshotCreateResponse` gain declarations; `ServerInfo` was declared with no attributes, so its reply parsed to an empty struct |
 | `tsclientlib/src/lib.rs` | `Connection::send_expecting` records the reply type against the `return_code` it writes, and the receive path parses a nameless packet only when a matching request is outstanding |

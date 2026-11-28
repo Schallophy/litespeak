@@ -131,11 +131,7 @@ fun ChannelsTab(
                     // say that something is waiting there.
                     unread = ui.unreadPrivate[member.id] ?: 0,
                     titles = ui.state.titlesFor(member),
-                    badges = if (member.id == ui.state.ownClientId) {
-                        ui.state.ownSignedBadges
-                    } else {
-                        member.signedBadges
-                    },
+                    badges = member.signedBadges,
                     whispering = member.id in ui.state.whisperClients,
                     onClick = { onSelectUser(member) },
                 )

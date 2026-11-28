@@ -29,7 +29,6 @@ returns the identical cached string, so calling this at 50 Hz is cheap.
   "away": false,
   "awayMessage": "",
   "ownTalking": false,
-  "ownSignedBadges": [],
   "server": {
     "name": "Example", "version": "6.0.0", "platform": "Linux",
     "clientsOnline": 8, "maxClients": 32, "welcomeMessage": "…"
@@ -170,10 +169,8 @@ returns the identical cached string, so calling this at 50 Hz is cheap.
 * `users[].badges` is the server's raw `client_badges` (e.g. `overwolf=0`),
   empty when it reported none — which is also what a client that sent no
   myTeamSpeak proof gets. It is the integration list, not the account's.
-* `ownSignedBadges` is the list this client announced on this connection (the
-  account's `client_signed_badges`), empty when it announced none.
-* `users[].signedBadges` is the same list for other clients, but the
-  bookkeeping layer drops `client_signed_badges`, so it is empty for now.
+* `users[].signedBadges` is the account's myTeamSpeak badges: the badge UUIDs
+  from `client_signed_badges`, empty for a client that announced none.
 * `files` is sorted by the core: directories first, then case-insensitive name.
   Render the list as given.
 * `permissionHints` on a channel is `0` until a `list_files` request for it has

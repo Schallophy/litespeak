@@ -188,6 +188,11 @@ properties = [
 	{ name="CountryCode", type="str", doc="Like US, DE" },
 	{ name="InheritedChannelGroupFromChannel", type="ChannelId" },
 	{ name="Badges", type="str" },
+	# **Local change (litespeak):** the myTeamSpeak badge UUIDs the client signed
+	# for (`client_signed_badges`). Upstream's property list stops at the
+	# integration list (`Badges`), so the artwork a client announced was parsed
+	# and then dropped before a shell could draw it.
+	{ name="SignedBadges", type="str", opt=true },
 	{ name="UserTag", type="str", opt=true },
 	{ name="PermissionHints", type="ClientPermissionHint", opt=true },
 	{ name="OptionalData", type="OptionalClientData", opt=true },
