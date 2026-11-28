@@ -609,6 +609,7 @@ pub fn parse(name: &str, args: &str) -> Result<Command, String> {
             info: flag(&json, "info"),
             country: flag(&json, "country"),
             ip: flag(&json, "ip"),
+            badges: flag(&json, "badges"),
         }),
 
         "server_list" => Ok(Command::ServerList {
