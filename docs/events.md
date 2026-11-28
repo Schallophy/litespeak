@@ -173,6 +173,8 @@ returns the identical cached string, so calling this at 50 Hz is cheap.
   from `client_signed_badges`, empty for a client that announced none. The
   client's own list comes from its `cliententerview`; everyone else's comes
   from the `clientlist -badges` the connection requests after subscribing.
+  A client that shares this identity's UID carries the same list even when it
+  announced none of its own — badges belong to the identity, not the socket.
 * `files` is sorted by the core: directories first, then case-insensitive name.
   Render the list as given.
 * `permissionHints` on a channel is `0` until a `list_files` request for it has
