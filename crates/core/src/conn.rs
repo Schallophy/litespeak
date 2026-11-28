@@ -29,6 +29,7 @@ use tsproto_packets::packets::{Direction, Flags, OutCommand, PacketType};
 use crate::audio::{AudioEngine, WhisperTargets};
 use crate::events::QueuedEvent;
 use crate::handle::{Command, ConnectParams, Inner, TextTarget};
+use crate::state::badges_from_property;
 use crate::state::{
     compute_file_permission_hints, FileEntry, GroupEntry, NetworkEntry, WhisperGroupEntry,
 };
@@ -435,7 +436,7 @@ fn handle_stream_item(
                         .collect();
                     snapshot.set_channel_groups(channel_groups);
                     group_events.extend(snapshot.take_group_events());
-                    let mut events = snapshot.sync_from(book, &talking);
+                    let mut events = snapshot.sync_from(book, &talking, &inner.client_badges());
                     events.splice(0..0, group_events);
                     (events, snapshot.connected)
                 })),
@@ -465,6 +466,14 @@ fn handle_stream_item(
                     // Group names back the whisper and member panels; asking on
                     // every connection keeps them from outliving a server change.
                     request_group_lists(connection);
+                    // `clientlist -badges` is the only request that reports a
+                    // client's badges; the bookkeeping layer never sees this
+                    // reply, so it only feeds the badge log for now.
+                    let packet = with_options(
+                        c2s::OutClientListRequestMessage::new(),
+                        &[("-badges", true)],
+                    );
+                    send_expecting_packet(inner, connection, packet, "ClientList", "clientlist");
                 }
             }
             true
@@ -1259,6 +1268,22 @@ fn handle_message(
 
         InMessage::ClientList(list) => {
             for part in list.iter() {
+                if let Some(raw) = &part.badges {
+                    let badges = badges_from_property(raw);
+                    if !badges.is_empty() {
+                        log::debug!(
+                            "client {} reported badges: {}",
+                            part.client_id.0,
+                            badges.len()
+                        );
+                        inner.set_client_badges(part.client_id.0 as i32, badges);
+                    }
+                }
+                if let Some(badges) = &part.badges {
+                    if !badges.is_empty() {
+                        log::debug!("client {} badges: {}", part.client_id.0, badges);
+                    }
+                }
                 inner.push_event(
                     QueuedEvent::new("client_listed")
                         .int("client_id", part.client_id.0 as i32)
@@ -3193,6 +3218,7 @@ fn handle_command(
             info,
             country,
             ip,
+            badges,
         } => {
             let packet = with_options(
                 c2s::OutClientListRequestMessage::new(),
@@ -3205,6 +3231,7 @@ fn handle_command(
                     ("-info", info),
                     ("-country", country),
                     ("-ip", ip),
+                    ("-badges", badges),
                 ],
             );
             send_expecting_packet(inner, connection, packet, "ClientList", "clientlist");
