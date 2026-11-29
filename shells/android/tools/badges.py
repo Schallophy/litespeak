@@ -10,11 +10,11 @@ name is the mapping — there is no table to keep in step.
 The source files are the badge artwork myTeamSpeak serves, fetched once and
 checked in (see `badges/README.md`). The converter reads Illustrator class fills,
 turns each scale/translate/rotate chain into a nested `<group>`, and expands
-basic shapes to path data; 88 of 91 convert. The remaining three use an
-elliptical radial gradient, an embedded raster image, or a gradient stroke and
-are refused rather than approximated. Those are reported and skipped — a
-missing badge is better than a wrong picture, and the build must not fail
-because one badge uses a shape the converter does not claim to handle.
+basic shapes to path data, which covers 88 of the 91 badges. The other three use
+an elliptical radial gradient, an embedded raster image, or a gradient stroke;
+they are rendered once and checked in under `badges/raster/`, and this script
+copies them as PNG drawables under the same name. Every badge therefore has a
+picture: 88 vectors and 3 rasters.
 """
 import os
 import sys
@@ -26,10 +26,29 @@ import svg2vector  # noqa: E402
 def main(src, out):
     os.makedirs(out, exist_ok=True)
     written = skipped = 0
+    # The three SVGs VectorDrawable cannot express are rendered once and checked
+    # in under `raster/`. They are copied as PNG drawables, not approximated.
+    raster_dir = os.path.join(src, "raster")
+    raster = set()
+    if os.path.isdir(raster_dir):
+        for name in sorted(os.listdir(raster_dir)):
+            if not name.endswith(".png"):
+                continue
+            uuid = name[: -len(".png")]
+            raster.add(uuid)
+            resource = "badge_" + uuid.replace("-", "_")
+            with open(os.path.join(raster_dir, name), "rb") as f:
+                data = f.read()
+            with open(os.path.join(out, resource + ".png"), "wb") as f:
+                f.write(data)
+            written += 1
+
     for name in sorted(os.listdir(src)):
         if not name.endswith(".svg"):
             continue
         uuid = name[: -len(".svg")]
+        if uuid in raster:
+            continue
         resource = "badge_" + uuid.replace("-", "_")
         try:
             text, warns = svg2vector.convert(os.path.join(src, name), uuid, badge=True)
