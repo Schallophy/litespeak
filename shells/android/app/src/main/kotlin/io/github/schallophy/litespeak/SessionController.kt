@@ -844,7 +844,42 @@ class SessionController(
 
     fun setChannelCommander(enabled: Boolean) {
         client?.setChannelCommander(enabled)
-        setToast(if (enabled) "频道指挥官已开启" else "频道指挥官已关闭")
+        // A commander flag alone only makes this client a whisper target. The
+        // desktop client reaches other commanders by holding a whisper key;
+        // a phone has no such key, so the role enters the commander target
+        // with it. The second switch in the sheet leaves again without
+        // dropping the role.
+        setCommanderLink(enabled, toast = false)
+        setToast(
+            if (enabled) "频道指挥官已开启，已进入指挥官通话" else "频道指挥官已关闭",
+        )
+    }
+
+    /**
+     * Route outgoing voice to every channel commander, or back to the channel.
+     *
+     * This is the protocol's group whisper, the same thing the desktop client
+     * does while its commander key is held. It replaces the whisper target set
+     * because the target is a mode, not an addition: ordinary channel voice and
+     * commander voice cannot be sent in the same packet.
+     */
+    fun setCommanderLink(enabled: Boolean, toast: Boolean = true) {
+        val state = _ui.value.state
+        val target = io.github.schallophy.litespeak.model.WhisperGroup(
+            "channel_commander",
+            "all_channels",
+            0,
+        )
+        val groups = state.whisperGroups.toMutableList()
+        if (enabled) {
+            if (target !in groups) groups.add(target)
+        } else {
+            groups.removeAll { it == target }
+        }
+        client?.setWhisperTargets(state.whisperClients, state.whisperChannels, groups)
+        if (toast) {
+            setToast(if (enabled) "已加入指挥官通话" else "已退出指挥官通话")
+        }
     }
 
     fun setNickname(nickname: String) {

@@ -160,6 +160,13 @@ fun SessionScreen(
             whispering = vm.isWhisperingTo(member),
             onWhisper = { enabled -> vm.setWhisperTo(member, enabled) },
             onChannelCommander = vm::setChannelCommander,
+            commanderLink = member.isChannelCommander &&
+                io.github.schallophy.litespeak.model.WhisperGroup(
+                    "channel_commander",
+                    "all_channels",
+                    0,
+                ) in ui.state.whisperGroups,
+            onCommanderLink = vm::setCommanderLink,
             onPermissions = {
                 permissionTarget = PermissionTarget(
                     kind = "client",
