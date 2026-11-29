@@ -24,4 +24,6 @@
     <string name="section_events">Event log</string>
     <string name="no_events">No events yet</string>
     <string name="members_count">%1$d members</string>
+    <string name="notif_messages_channel">Messages</string>
+    <string name="notif_messages_description">Private messages, mentions and pokes</string>
 </resources>

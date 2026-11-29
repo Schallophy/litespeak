@@ -181,6 +181,27 @@ class Settings(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_FILES_TAB, value).apply()
 
     /**
+     * Whether an unexpected disconnect is retried automatically.
+     *
+     * Default on: a voice client that stays dead after a Wi-Fi/cellular handoff
+     * looks like the server vanished. The retry backs off and stops after a few
+     * attempts; a manual retry starts a fresh budget.
+     */
+    var autoReconnect: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_RECONNECT, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_RECONNECT, value).apply()
+
+    /**
+     * The in-session destination last shown (channels, chat or files).
+     *
+     * Separate from [navTab]: Home/Settings are outside a session, and a saved
+     * session tab is only meaningful once a connection exists again.
+     */
+    var sessionTab: String
+        get() = prefs.getString(KEY_SESSION_TAB, "Channels").orEmpty().ifEmpty { "Channels" }
+        set(value) = prefs.edit().putString(KEY_SESSION_TAB, value).apply()
+
+    /**
      * Keep the session alive when the app is swiped off the recent-tasks list.
      *
      * On, the foreground service survives the swipe and the notification is the
@@ -251,6 +272,8 @@ class Settings(context: Context) {
         const val KEY_IDENTITY_PREFIX = "identity_for_v2_"
         const val KEY_FILES_TAB = "files_tab_enabled"
         const val KEY_NAV_TAB = "nav_tab"
+        const val KEY_SESSION_TAB = "session_tab"
+        const val KEY_AUTO_RECONNECT = "auto_reconnect"
         const val KEY_KEEP_BACKGROUND = "keep_in_background"
         const val KEY_FOCUS_ACTION = "audio_focus_action"
         const val KEY_BATTERY_HINT = "battery_hint_shown"

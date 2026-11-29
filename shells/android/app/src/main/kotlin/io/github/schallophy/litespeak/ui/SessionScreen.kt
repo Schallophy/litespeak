@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +48,7 @@ import io.github.schallophy.litespeak.ui.components.IconPlate
 import io.github.schallophy.litespeak.ui.components.StatusDot
 import io.github.schallophy.litespeak.ui.components.inputStatusIcon
 import io.github.schallophy.litespeak.ui.components.outputStatusIcon
+import io.github.schallophy.litespeak.ui.sheets.ChannelCreateSheet
 import io.github.schallophy.litespeak.ui.sheets.ChannelSettingsSheet
 import io.github.schallophy.litespeak.ui.sheets.GroupTargetPickerSheet
 import io.github.schallophy.litespeak.ui.sheets.PermissionSheet
@@ -77,6 +79,8 @@ fun SessionScreen(
     var editChannel by remember { mutableStateOf<Channel?>(null) }
     var permissionTarget by remember { mutableStateOf<PermissionTarget?>(null) }
     var groupPickerOpen by remember { mutableStateOf(false) }
+    var createChannelOpen by remember { mutableStateOf(false) }
+    val tabState = rememberSaveableStateHolder()
 
     // The server never reports our own voice, so the core derives this from the
     // capture path (gain, silence gate and a tail). The local meter is only for
@@ -94,27 +98,30 @@ fun SessionScreen(
         )
 
         Box(modifier = Modifier.weight(1f)) {
-            when (ui.tab) {
-                io.github.schallophy.litespeak.SessionTab.Channels -> ChannelsTab(
-                    ui = ui,
-                    ownTalking = ownTalking,
-                    onJoinChannel = vm::joinChannel,
-                    onSelectUser = { sheetUser = it },
-                    onEditChannel = { editChannel = it },
-                )
+            tabState.SaveableStateProvider("${ui.config?.address}:${ui.tab.name}") {
+                when (ui.tab) {
+                    io.github.schallophy.litespeak.SessionTab.Channels -> ChannelsTab(
+                        ui = ui,
+                        ownTalking = ownTalking,
+                        onJoinChannel = vm::joinChannel,
+                        onSelectUser = { sheetUser = it },
+                        onEditChannel = { editChannel = it },
+                        onCreateChannel = { createChannelOpen = true },
+                    )
 
-                io.github.schallophy.litespeak.SessionTab.Chat -> ChatTab(
-                    ui = ui,
-                    onScope = vm::selectScope,
-                    onSend = vm::sendMessage,
-                )
+                    io.github.schallophy.litespeak.SessionTab.Chat -> ChatTab(
+                        ui = ui,
+                        onScope = vm::selectScope,
+                        onSend = vm::sendMessage,
+                    )
 
-                io.github.schallophy.litespeak.SessionTab.Files -> FilesTab(
-                    ui = ui,
-                    onRefresh = vm::refreshFiles,
-                    onDownload = vm::downloadFile,
-                    onUpload = { uri: android.net.Uri -> ui.filesChannelId?.let { vm.uploadFile(uri, it) } },
-                )
+                    io.github.schallophy.litespeak.SessionTab.Files -> FilesTab(
+                        ui = ui,
+                        onRefresh = vm::refreshFiles,
+                        onDownload = vm::downloadFile,
+                        onUpload = { uri: android.net.Uri -> ui.filesChannelId?.let { vm.uploadFile(uri, it) } },
+                    )
+                }
             }
 
             // Overlay, not an inline row: a failure banner that pushes the list
@@ -243,6 +250,7 @@ fun SessionScreen(
         ChannelSettingsSheet(
             channel = channel,
             onDismiss = { editChannel = null },
+            onDelete = { vm.deleteChannel(channel.id) },
             onPermissions = {
                 permissionTarget = PermissionTarget(
                     kind = "channel",
@@ -269,6 +277,14 @@ fun SessionScreen(
                     password = password,
                 )
             },
+        )
+    }
+
+    if (createChannelOpen) {
+        ChannelCreateSheet(
+            currentChannel = ui.state.channel(ui.state.ownChannelId),
+            onDismiss = { createChannelOpen = false },
+            onCreate = { name, parentId -> vm.createChannel(name, parentId) },
         )
     }
 }
