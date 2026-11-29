@@ -55,8 +55,6 @@ fun UserSheet(
     onPoke: (String) -> Unit,
     initialVolume: Float,
     onVolume: (Float) -> Unit,
-    whispering: Boolean,
-    onWhisper: (Boolean) -> Unit,
     onChannelCommander: (Boolean) -> Unit,
     commanderLink: Boolean,
     onCommanderLink: (Boolean) -> Unit,
@@ -178,9 +176,6 @@ fun UserSheet(
                         onValueChangeFinished = { onVolume(volume) },
                         valueRange = 0f..2f,
                     )
-                }
-                OutlinedButton(onClick = { onWhisper(!whispering) }) {
-                    Text(if (whispering) "停止悄悄话" else "悄悄话")
                 }
                 OutlinedButton(onClick = onPermissions) {
                     Text("权限")
