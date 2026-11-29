@@ -126,6 +126,16 @@ class NativeClient(
     private var pollJob: Job? = null
     private var lastRev = -1L
 
+    /**
+     * How often the native snapshot is polled.
+     *
+     * 20 ms keeps a foreground voice list live. When the app is not visible the
+     * same session still needs audio and messages, but a 50 Hz Compose update is
+     * wasted battery, so [SessionController] slows it down.
+     */
+    @Volatile
+    private var pollIntervalMs = POLL_INTERVAL_MS
+
     /** The identity is handed over once; it never changes within a session. */
     private var identityCaptured = false
 
@@ -209,7 +219,7 @@ class NativeClient(
                 // frozen on stale data, so report it as an event and keep going.
                 _events.tryEmit(ServerEvent.Failure(t.message ?: t.toString(), "poll"))
             }
-            delay(POLL_INTERVAL_MS)
+            delay(pollIntervalMs)
         }
     }
 
@@ -280,6 +290,11 @@ class NativeClient(
         exec("join_channel", mapOf("channelId" to channelId, "password" to password))
     }
 
+    /** Change the snapshot tick without rebuilding the session. */
+    fun setPollInterval(ms: Long) {
+        pollIntervalMs = ms.coerceIn(POLL_INTERVAL_MS, 1000L)
+    }
+
     fun setInputMuted(muted: Boolean) = exec("set_input_muted", mapOf("muted" to muted))
 
     fun setOutputMuted(muted: Boolean) = exec("set_output_muted", mapOf("muted" to muted))
@@ -293,6 +308,17 @@ class NativeClient(
     fun setNickname(nickname: String) = exec("set_nickname", mapOf("nickname" to nickname))
 
     /** Edit a channel; `args` carries the typed fields and raw `properties`. */
+    fun createChannel(name: String, parentId: Long = 0) = exec(
+        "channel_create",
+        buildMap {
+            put("name", name)
+            if (parentId > 0) put("parentId", parentId)
+        },
+    )
+
+    fun deleteChannel(channelId: Long, force: Boolean = true) =
+        exec("channel_delete", mapOf("channelId" to channelId, "force" to force))
+
     fun editChannel(channelId: Long, args: Map<String, Any?>) =
         exec("channel_edit", mapOf("channelId" to channelId) + args)
 

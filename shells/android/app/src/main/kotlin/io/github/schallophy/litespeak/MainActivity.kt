@@ -31,6 +31,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -44,6 +45,9 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.schallophy.litespeak.core.ServerConfig
@@ -91,6 +95,22 @@ private fun App() {
     val accountError by session.accountError.collectAsStateWithLifecycle()
     val navTab by session.navTab.collectAsStateWithLifecycle()
     val filesEnabled by session.filesTabEnabled.collectAsStateWithLifecycle()
+
+    // Foreground/background is what decides whether a chat message becomes a
+    // notification, and whether the snapshot needs a 50 Hz tick. ON_START /
+    // ON_STOP also cover the screen turning off without destroying the Activity.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> session.setAppVisible(true)
+                Lifecycle.Event.ON_STOP -> session.setAppVisible(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // The manifest declares `configChanges="…|uiMode"`, so switching the system
     // theme does not recreate the Activity — `enableEdgeToEdge()` therefore never

@@ -13,10 +13,10 @@ another shell does not have to re-derive anything.
 
 | | |
 |---|---|
-| **Connection** | connect by address, optional channel + password, saved server list |
-| **Channels** | full tree with nesting, lock icon, member counts, join (with password) |
+| **Connection** | connect by address, optional channel + password, saved server list, bounded automatic reconnect after an unexpected drop |
+| **Channels** | full tree with nesting, lock icon, member counts, join (with password), create/delete channels |
 | **Members** | live list per channel, mute state (button and switched-off device), away state, speaking indicator |
-| **Chat** | channel / server / private messages, unread badges, own messages right-aligned |
+| **Chat** | channel / server / private messages, unread badges, own messages right-aligned, background notifications for private messages/mentions/pokes |
 | **Pokes** | send and receive, shown inline as an amber system line |
 | **Status** | away + away message, mic mute, speaker mute — all server-visible |
 | **Voice** | Opus 24 kbps mono both ways, 20 ms frames, jitter buffer + PLC |

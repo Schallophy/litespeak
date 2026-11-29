@@ -25,6 +25,8 @@
     <string name="no_events">暂无事件</string>
     <string name="members_count">%1$d 人</string>
 
+    <string name="notif_messages_channel">消息</string>
+    <string name="notif_messages_description">私信、提及和戳一戳的通知</string>
     <string name="notif_channel">通话</string>
     <string name="notif_channel_description">连接服务器期间显示</string>
     <string name="notif_mic">麦克风</string>
