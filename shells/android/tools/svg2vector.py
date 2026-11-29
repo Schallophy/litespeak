@@ -22,8 +22,10 @@ use:
     uses real scale/translate/rotate transforms, and dropping them left paths
     outside the viewBox
 
-Anything else — a radial gradient, an `objectBoundingBox` gradient, a `rect`
-with a fill it cannot express, a shear transform — is reported and the file is
+Basic shapes (`circle`, `ellipse`, `polygon`, `polyline`, `line`, rounded
+`rect`) become path data, and element opacity is folded into the paint. Anything
+else — a non-uniform radial gradient, an embedded `<image>`, a gradient stroke,
+an `objectBoundingBox` gradient, a shear transform — is reported and the file is
 refused rather than approximated. A silently wrong icon is worse than a missing
 one.
 """
@@ -156,8 +158,9 @@ def css_styles(root):
 
 def style_of(el, css=None):
     out = {}
-    for attr in ('fill', 'fill-rule', 'stroke', 'stroke-width', 'stroke-linecap',
-                 'stroke-linejoin', 'stroke-miterlimit', 'stroke-opacity', 'fill-opacity'):
+    for attr in ('fill', 'fill-rule', 'fill-opacity', 'stroke', 'stroke-width',
+                 'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit',
+                 'stroke-opacity', 'stop-color', 'stop-opacity', 'opacity', 'display'):
         if el.get(attr):
             out[attr] = el.get(attr)
     # CSS rules beat presentation attributes; inline style beats both.
@@ -199,30 +202,78 @@ def argb(rgb, opacity=1.0):
 
 
 def collect_gradients(root, css=None):
-    """id → (start, end, [(offset, colour, opacity)]) in user space."""
-    out = {}
-    for grad in root.iter(SVG + 'linearGradient'):
-        gid = grad.get('id')
-        m = parse_transform(grad.get('gradientTransform'))
-        if grad.get('gradientUnits') != 'userSpaceOnUse':
-            raise SystemExit(f'{gid}: only userSpaceOnUse is supported')
-        x1, y1 = float(grad.get('x1', 0)), float(grad.get('y1', 0))
-        x2, y2 = float(grad.get('x2', 1)), float(grad.get('y2', 0))
-        sx = m[0] * x1 + m[2] * y1 + m[4]
-        sy = m[1] * x1 + m[3] * y1 + m[5]
-        ex = m[0] * x2 + m[2] * y2 + m[4]
-        ey = m[1] * x2 + m[3] * y2 + m[5]
-        stops = []
-        for stop in grad.iter(SVG + 'stop'):
+    """Gradient id → a linear or radial paint in user space, or None.
+
+    Illustrator exports often keep the stops (and the units) on one gradient
+    and let siblings reference it with `xlink:href`. Resolving that chain is
+    part of reading the file, not an optional nicety: without it a referenced
+    gradient looks like a missing paint.
+    """
+    elements = {}
+    for el in root.iter():
+        tag = el.tag.replace(SVG, '')
+        if tag in ('linearGradient', 'radialGradient') and el.get('id'):
+            elements[el.get('id')] = el
+
+    def resolve(gid, seen=()):
+        el = elements.get(gid)
+        if el is None or gid in seen:
+            return None
+        tag = el.tag.replace(SVG, '')
+        href = el.get('{http://www.w3.org/1999/xlink}href') or el.get('href')
+        base = resolve(href[1:], seen + (gid,)) if href and href.startswith('#') else None
+        attrs = dict(base[1]) if base else {}
+        attrs.update({k: v for k, v in el.attrib.items() if k != 'id'})
+        stops = base[2] if base else []
+        own = []
+        for stop in el.iter(SVG + 'stop'):
             style = style_of(stop, css)
-            offset = float(stop.get('offset', 0))
-            colour = parse_color(style.get('stop-color', 'black'))
-            opacity = float(style.get('stop-opacity', 1))
-            stops.append((offset, colour, opacity))
-        out[gid] = ((sx, sy), (ex, ey), stops)
+            offset_text = stop.get('offset', '0')
+            offset = (
+                float(offset_text[:-1]) / 100
+                if offset_text.endswith('%')
+                else float(offset_text)
+            )
+            own.append((offset, parse_color(style.get('stop-color', 'black')),
+                        float(style.get('stop-opacity', 1))))
+        if own:
+            stops = own
+        return (tag, attrs, stops)
+
+    out = {}
+    for gid in elements:
+        resolved = resolve(gid)
+        if not resolved:
+            out[gid] = None
+            continue
+        tag, attrs, stops = resolved
+        if not stops:
+            out[gid] = None
+            continue
+        if attrs.get('gradientUnits') != 'userSpaceOnUse':
+            out[gid] = None
+            continue
+        m = parse_transform(attrs.get('gradientTransform'))
+        if tag == 'linearGradient':
+            x1, y1 = float(attrs.get('x1', 0)), float(attrs.get('y1', 0))
+            x2, y2 = float(attrs.get('x2', 1)), float(attrs.get('y2', 0))
+            start = (m[0] * x1 + m[2] * y1 + m[4], m[1] * x1 + m[3] * y1 + m[5])
+            end = (m[0] * x2 + m[2] * y2 + m[4], m[1] * x2 + m[3] * y2 + m[5])
+            out[gid] = ('linear', start, end, stops)
+        else:
+            cx, cy, r = float(attrs.get('cx', 0)), float(attrs.get('cy', 0)), float(attrs.get('r', 0))
+            fx, fy = float(attrs.get('fx', cx)), float(attrs.get('fy', cy))
+            if abs(fx - cx) > 1e-3 or abs(fy - cy) > 1e-3:
+                out[gid] = None
+                continue
+            center = (m[0] * cx + m[2] * cy + m[4], m[1] * cx + m[3] * cy + m[5])
+            scale_x = (m[0] * m[0] + m[1] * m[1]) ** 0.5
+            scale_y = (m[2] * m[2] + m[3] * m[3]) ** 0.5
+            if abs(scale_x - scale_y) > 1e-3:
+                out[gid] = None
+                continue
+            out[gid] = ('radial', center, r * scale_x, stops)
     return out
-
-
 
 
 def clip_rect(root, clip_id):
@@ -281,6 +332,66 @@ def glyph_paths(text, font_family, font_size, x, y):
         advance += glyph_set[glyph_name].width * scale
     return pen_paths, advance
 
+def shape_path(tag, el, name):
+    """A basic SVG shape as path data, or None when it is not artwork."""
+    def number(key, default=0.0):
+        return float(el.get(key, default))
+
+    if tag == 'circle':
+        cx, cy, r = number('cx'), number('cy'), number('r')
+        if r <= 0:
+            return None
+        return (
+            f'M{cx - r:.4f},{cy:.4f} '
+            f'A{r:.4f},{r:.4f} 0 1,0 {cx + r:.4f},{cy:.4f} '
+            f'A{r:.4f},{r:.4f} 0 1,0 {cx - r:.4f},{cy:.4f} Z'
+        )
+    if tag == 'ellipse':
+        cx, cy, rx, ry = number('cx'), number('cy'), number('rx'), number('ry')
+        if rx <= 0 or ry <= 0:
+            return None
+        return (
+            f'M{cx - rx:.4f},{cy:.4f} '
+            f'A{rx:.4f},{ry:.4f} 0 1,0 {cx + rx:.4f},{cy:.4f} '
+            f'A{rx:.4f},{ry:.4f} 0 1,0 {cx - rx:.4f},{cy:.4f} Z'
+        )
+    if tag in ('polygon', 'polyline'):
+        values = [float(v) for v in re.findall(r'-?\d*\.?\d+(?:e[-+]?\d+)?', el.get('points', ''))]
+        if len(values) < 4 or len(values) % 2:
+            raise SystemExit(f'{name}: malformed <{tag}> points')
+        points = list(zip(values[0::2], values[1::2]))
+        d = 'M' + 'L'.join(f'{x:.4f},{y:.4f}' for x, y in points)
+        return d + ('Z' if tag == 'polygon' else '')
+    if tag == 'line':
+        return (
+            f'M{number("x1"):.4f},{number("y1"):.4f} '
+            f'L{number("x2"):.4f},{number("y2"):.4f}'
+        )
+    if tag == 'rect':
+        x, y, w, h = number('x'), number('y'), number('width'), number('height')
+        rx = float(el.get('rx') or el.get('ry') or 0)
+        ry = float(el.get('ry') or el.get('rx') or 0)
+        if rx or ry:
+            rx = min(rx, w / 2)
+            ry = min(ry, h / 2)
+            return (
+                f'M{x + rx:.4f},{y:.4f} '
+                f'L{x + w - rx:.4f},{y:.4f} '
+                f'A{rx:.4f},{ry:.4f} 0 0,1 {x + w:.4f},{y + ry:.4f} '
+                f'L{x + w:.4f},{y + h - ry:.4f} '
+                f'A{rx:.4f},{ry:.4f} 0 0,1 {x + w - rx:.4f},{y + h:.4f} '
+                f'L{x + rx:.4f},{y + h:.4f} '
+                f'A{rx:.4f},{ry:.4f} 0 0,1 {x:.4f},{y + h - ry:.4f} '
+                f'L{x:.4f},{y + ry:.4f} '
+                f'A{rx:.4f},{ry:.4f} 0 0,1 {x + rx:.4f},{y:.4f} Z'
+            )
+        return (
+            f'M{x:.4f},{y:.4f} L{x + w:.4f},{y:.4f} '
+            f'L{x + w:.4f},{y + h:.4f} L{x:.4f},{y + h:.4f} Z'
+        )
+    return None
+
+
 def header(name, override=False, badge=False):
     if badge:
         return [
@@ -326,67 +437,85 @@ def convert(source, name, override=False, badge=False):
     paths = []
     warnings = []
 
-    def walk(el, matrix, inside_clip=False):
+    def walk(el, matrix, inside_clip=False, opacity=1.0):
+        if el.tag.startswith('{') and not el.tag.startswith(SVG):
+            # Illustrator/Sodipodi metadata lives in its own namespace.
+            return
         # Content is transformed by the innermost group first, then its parents.
         m = mat_mul(parse_transform(el.get('transform')), matrix)
         tag = el.tag.replace(SVG, '')
-        if tag == 'clipPath':
-            # A clipPath is a mask, not artwork: its rect describes the region
-            # and must not be turned into a filled shape.
+        style = style_of(el, css)
+        if style.get('display') == 'none':
             return
-        if tag == 'path':
-            style = style_of(el, css)
-            d = el.get('d', '').strip()
-            if not d:
+        containers = ('svg', 'g', 'clipPath', 'defs', 'metadata', 'sodipodi:namedview',
+                      'title', 'style', 'linearGradient', 'radialGradient', 'stop',
+                      'switch', 'foreignObject')
+        shapes = ('path', 'rect', 'circle', 'ellipse', 'polygon', 'polyline',
+                  'line', 'text')
+        if tag in containers:
+            # These either hold no artwork or are handled by their parent.
+            if tag in ('clipPath', 'defs', 'metadata', 'sodipodi:namedview', 'title',
+                       'style', 'linearGradient', 'radialGradient', 'stop', 'switch',
+                       'foreignObject'):
                 return
-            if style.get('fill', 'black') == 'none' and style.get('stroke', 'none') == 'none':
+        elif tag == 'image':
+            raise SystemExit(f'{name}: embedded <image> is not converted')
+        elif tag not in shapes:
+            raise SystemExit(f'{name}: unsupported <{tag}>')
+        element_opacity = opacity * float(style.get('opacity', 1))
+
+        def add(d):
+            fill = style.get('fill', 'black')
+            stroke = style.get('stroke', 'none')
+            if fill == 'none' and stroke == 'none':
                 return
-            # Icon-pack chains are Inkscape page geometry (a -3392 x offset and
-            # a 0.999996 scale), and the path coordinates are already in the
-            # viewBox, so those stay ignored. Badge chains are artwork and are
-            # passed through as a group unless the caller asked not to.
             if not badge:
-                m = IDENTITY
-            paths.append((d, style, m))
-        elif tag == 'rect':
-            style = style_of(el, css)
-            if inside_clip or style.get('fill') == 'none':
-                return
-            # A filled rect is artwork (a badge, a bar, a recording square).
-            # VectorDrawable has no rect primitive, so it becomes a path. The
-            # pack has no rounded or rotated rects, and a radius here would be
-            # silently square, so it is refused instead.
-            if el.get('rx') or el.get('ry'):
-                raise SystemExit(f'{name}: rounded <rect> is not converted')
-            x = float(el.get('x', 0))
-            y = float(el.get('y', 0))
-            w = float(el.get('width', 0))
-            h = float(el.get('height', 0))
-            corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
-            if badge:
-                d = 'M' + 'L'.join(f'{px:.4f},{py:.4f}' for px, py in corners) + 'Z'
-                paths.append((d, style, m))
+                m2 = IDENTITY
             else:
+                m2 = m
+            flat = dict(style)
+            flat['_opacity'] = element_opacity
+            paths.append((d, flat, m2))
+
+        if tag == 'path':
+            d = el.get('d', '').strip()
+            if d:
+                add(d)
+        elif tag == 'rect':
+            if inside_clip:
+                return
+            if not badge:
                 # Icon-pack rects are mapped here, the pack uses exactly one
                 # rotated rect (the slash through `ban_list`).
+                x = float(el.get('x', 0))
+                y = float(el.get('y', 0))
+                w = float(el.get('width', 0))
+                h = float(el.get('height', 0))
+                corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
                 pts = [(m[0] * cx + m[2] * cy + m[4], m[1] * cx + m[3] * cy + m[5])
                        for cx, cy in corners]
                 d = 'M' + 'L'.join(f'{px:.4f},{py:.4f}' for px, py in pts) + 'Z'
-                paths.append((d, style, IDENTITY))
+            else:
+                d = shape_path('rect', el, name)
+            if d:
+                add(d)
+        elif tag in ('circle', 'ellipse', 'polygon', 'polyline', 'line'):
+            d = shape_path(tag, el, name)
+            if d:
+                add(d)
         elif tag == 'text':
-            style = style_of(el, css)
             body = (el.text or '').strip()
-            if not body:
-                return
-            size = float(re.sub(r'[^0-9.]', '', style.get('font-size', '16')))
-            tx = float(re.sub(r'[^0-9.\-]', '', el.get('x', '0')) or 0)
-            ty = float(re.sub(r'[^0-9.\-]', '', el.get('y', '0')) or 0)
-            outline, _advance = glyph_paths(body, style.get('font-family', ''), size, tx, ty)
-            for d in outline:
-                paths.append((d, {'fill': style.get('fill', 'black'),
-                                  'fill-rule': style.get('fill-rule', 'nonzero')},
-                              m if badge else IDENTITY))
-        elif tag == 'g' and el.get('clip-path'):
+            if body:
+                size = float(re.sub(r'[^0-9.]', '', style.get('font-size', '16')))
+                tx = float(re.sub(r'[^0-9.\-]', '', el.get('x', '0')) or 0)
+                ty = float(re.sub(r'[^0-9.\-]', '', el.get('y', '0')) or 0)
+                outline, _advance = glyph_paths(body, style.get('font-family', ''), size, tx, ty)
+                for d in outline:
+                    flat = {'fill': style.get('fill', 'black'),
+                            'fill-rule': style.get('fill-rule', 'nonzero'),
+                            '_opacity': element_opacity}
+                    paths.append((d, flat, m if badge else IDENTITY))
+        elif el.get('clip-path'):
             clip = el.get('clip-path')
             gid = re.search(r'url\(#([^)]+)\)', clip)
             if not gid:
@@ -403,10 +532,9 @@ def convert(source, name, override=False, badge=False):
                     f'{name}: clip-path {gid.group(1)} is {rect}, not the full '
                     f'viewBox ({0.0}, {0.0}, {vw}, {vh}); refusing to drop it'
                 )
+
         for child in el:
-            if child.tag.replace(SVG, '') in ('defs', 'metadata', 'sodipodi:namedview'):
-                continue
-            walk(child, m, inside_clip)
+            walk(child, m, inside_clip, element_opacity)
 
     walk(root, IDENTITY)
 
@@ -424,18 +552,35 @@ def convert(source, name, override=False, badge=False):
     def draw(d, style, indent):
         out = []
         fill = style.get('fill', 'black')
-        fill_opacity = float(style.get('fill-opacity', 1))
+        opacity = float(style.get('_opacity', 1))
+        fill_opacity = float(style.get('fill-opacity', 1)) * opacity
         attrs = [f'{indent}    android:pathData="{d}"']
         if fill.startswith('url(#'):
             gid = fill[5:-1]
-            if gid not in grads:
-                raise SystemExit(f'{name}: {gid} is not a supported linear gradient')
-            (sx, sy), (ex, ey), stops = grads[gid]
+            grad = grads.get(gid)
+            if grad is None:
+                raise SystemExit(f'{name}: {gid} is not a supported gradient')
+            kind, start, end, stops = grad
             out.append(f'{indent}<path android:pathData="{d}">')
             out.append(f'{indent}    <aapt:attr name="android:fillColor">')
-            out.append(f'{indent}        <gradient android:type="linear"')
-            out.append(f'{indent}            android:startX="{sx:.4g}" android:startY="{sy:.4g}"')
-            out.append(f'{indent}            android:endX="{ex:.4g}" android:endY="{ey:.4g}">')
+            out.append(f'{indent}        <gradient android:type="{kind}"')
+            if kind == 'linear':
+                out.append(
+                    f'{indent}            android:startX="{start[0]:.4g}" '
+                    f'android:startY="{start[1]:.4g}"'
+                )
+                out.append(
+                    f'{indent}            android:endX="{end[0]:.4g}" '
+                    f'android:endY="{end[1]:.4g}">'
+                )
+            else:
+                out.append(
+                    f'{indent}            android:centerX="{start[0]:.4g}" '
+                    f'android:centerY="{start[1]:.4g}"'
+                )
+                out.append(
+                    f'{indent}            android:gradientRadius="{end:.4g}">'
+                )
             for offset, colour, opacity in stops:
                 out.append(
                     f'{indent}            <item android:offset="{offset:g}" '
@@ -447,16 +592,30 @@ def convert(source, name, override=False, badge=False):
             return out
         if fill != 'none':
             attrs.append(f'{indent}    android:fillColor="{argb(parse_color(fill), fill_opacity)}"')
-        if style.get('fill-rule') == 'evenOdd':
+        if style.get('fill-rule', '').lower() == 'evenodd':
             attrs.append(f'{indent}    android:fillType="evenOdd"')
         stroke = style.get('stroke')
         if stroke and stroke != 'none':
             if stroke.startswith('url(#'):
                 raise SystemExit(f'{name}: gradient strokes are not supported')
-            attrs.append(f'{indent}    android:strokeColor="{argb(parse_color(stroke))}"')
+            stroke_opacity = float(style.get('stroke-opacity', 1)) * opacity
+            attrs.append(
+                f'{indent}    android:strokeColor="{argb(parse_color(stroke), stroke_opacity)}"'
+            )
             attrs.append(
                 f'{indent}    android:strokeWidth="{float(style.get("stroke-width", 1)):g}"'
             )
+            for key, attr in (
+                ('stroke-linecap', 'strokeLineCap'),
+                ('stroke-linejoin', 'strokeLineJoin'),
+            ):
+                value = style.get(key)
+                if value and value != 'butt':
+                    attrs.append(f'{indent}    android:{attr}="{value}"')
+            if style.get('stroke-miterlimit'):
+                attrs.append(
+                    f'{indent}    android:strokeMiterLimit="{style["stroke-miterlimit"]}"'
+                )
         out.append(f'{indent}<path')
         out.extend(attrs)
         out.append(f'{indent}    />')

@@ -8,13 +8,13 @@ Each badge is named by its myTeamSpeak UUID, and the output keeps it:
 name is the mapping — there is no table to keep in step.
 
 The source files are the badge artwork myTeamSpeak serves, fetched once and
-checked in (see `badges/README.md`). The converter reads Illustrator class fills
-and turns each scale/translate/rotate chain into a nested `<group>`; not all
-badges are expressible, however: a radial or `objectBoundingBox` gradient, a
-rounded rect or a shear transform is refused rather than approximated. Those
-are reported and skipped — a missing badge is better than a wrong picture, and
-the build must not fail because one badge uses a shape the converter does not
-claim to handle.
+checked in (see `badges/README.md`). The converter reads Illustrator class fills,
+turns each scale/translate/rotate chain into a nested `<group>`, and expands
+basic shapes to path data; 88 of 91 convert. The remaining three use an
+elliptical radial gradient, an embedded raster image, or a gradient stroke and
+are refused rather than approximated. Those are reported and skipped — a
+missing badge is better than a wrong picture, and the build must not fail
+because one badge uses a shape the converter does not claim to handle.
 """
 import os
 import sys
