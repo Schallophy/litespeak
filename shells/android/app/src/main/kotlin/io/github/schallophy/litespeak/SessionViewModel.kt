@@ -297,6 +297,8 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
      * Moves the bar and remembers it. Every assignment goes through here so a
      * recreated activity cannot land on a tab the user did not choose.
      */
+    private var appVisible = true
+
     private fun setNavTab(tab: NavTab) {
         if (_navTab.value != tab) _navTab.value = tab
         if (settings.navTab != tab.name) settings.navTab = tab.name
@@ -356,6 +358,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     /** Hands the controller the two callbacks that talk back to the UI. */
     private fun wire(controller: SessionController) {
         controller.onNavigate = { setNavTab(it) }
+        controller.setAppVisible(appVisible)
     }
 
     // ── session commands ──────────────────────────────────────────────────
@@ -407,6 +410,18 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         withController { it.deletePermission(target, name) }
     fun joinChannel(channelId: Long, password: String? = null) =
         withController { it.joinChannel(channelId, password) }
+
+    fun createChannel(name: String, parentId: Long = 0) =
+        withController { it.createChannel(name, parentId) }
+
+    fun deleteChannel(channelId: Long) = withController { it.deleteChannel(channelId) }
+
+    /** Forward the screen's visibility to the session's snapshot tick. */
+    fun setAppVisible(visible: Boolean) {
+        appVisible = visible
+        service?.setAppVisible(visible)
+        withController { it.setAppVisible(visible) }
+    }
     fun toggleMic() = withController { it.toggleMic() }
     fun toggleSpeaker() = withController { it.toggleSpeaker() }
     fun setAway(away: Boolean, message: String = "") = withController { it.setAway(away, message) }

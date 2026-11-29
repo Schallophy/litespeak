@@ -26,14 +26,16 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,40 +66,68 @@ fun ChannelsTab(
     onJoinChannel: (Long, String?) -> Unit,
     onSelectUser: (User) -> Unit,
     onEditChannel: (Channel) -> Unit,
+    onCreateChannel: () -> Unit,
     /** Whether the local user is transmitting; the native list never has us. */
     ownTalking: Boolean = false,
 ) {
-    val collapsed = remember { mutableStateMapOf<Long, Boolean>() }
+    // A set of collapsed ids, saveable across tab switches and recreation. The
+    // old map was lost as soon as ChannelsTab left composition.
+    var collapsed by rememberSaveable(
+        stateSaver = listSaver(
+            save = { it.toList() },
+            restore = { it.toSet() },
+        ),
+    ) { mutableStateOf(emptySet<Long>()) }
     var passwordTarget by remember { mutableStateOf<Channel?>(null) }
     var password by remember { mutableStateOf("") }
 
     val tree = ui.state.channelTree()
-    val visible = remember(tree, collapsed.toMap()) {
+    val visible = remember(tree, collapsed) {
         val result = mutableListOf<io.github.schallophy.litespeak.model.ChannelNode>()
         var skipBelowDepth = -1
         for (node in tree) {
             if (skipBelowDepth >= 0 && node.depth > skipBelowDepth) continue
             skipBelowDepth = -1
             result += node
-            if (collapsed[node.channel.id] == true) skipBelowDepth = node.depth
+            if (node.channel.id in collapsed) skipBelowDepth = node.depth
         }
         result
     }
 
-    if (visible.isEmpty()) {
-        EmptyState(
-            title = "还没有频道",
-            hint = "服务器信息还没到，稍等一下",
-        )
-        return
-    }
-
-    LazyColumn(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 8.dp, top = 4.dp),
+        ) {
+            Text(
+                text = "频道",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = onCreateChannel, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    Icons.Default.Add,
+                    contentDescription = "新建频道",
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        if (visible.isEmpty()) {
+            EmptyState(
+                title = "还没有频道",
+                hint = "服务器信息还没到，稍等一下",
+            )
+            return@Column
+        }
+        LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f)) {
         items(visible, key = { it.channel.id }) { node ->
             val channel = node.channel
             val members = ui.state.usersIn(channel.id)
             val hasChildren = ui.state.channels.any { it.parentId == channel.id }
-            val expanded = collapsed[channel.id] != true
+            val expanded = channel.id !in collapsed
             val current = channel.id == ui.state.ownChannelId
 
             ChannelRow(
@@ -109,7 +139,9 @@ fun ChannelsTab(
                 expanded = expanded,
                 whispering = channel.id in ui.state.whisperChannels,
                 onEdit = { onEditChannel(channel) },
-                onToggle = { collapsed[channel.id] = expanded },
+                onToggle = {
+                    collapsed = if (expanded) collapsed + channel.id else collapsed - channel.id
+                },
                 onJoin = {
                     if (channel.hasPassword) {
                         passwordTarget = channel
@@ -137,6 +169,7 @@ fun ChannelsTab(
                 )
             }
         }
+    }
     }
 
     passwordTarget?.let { channel ->

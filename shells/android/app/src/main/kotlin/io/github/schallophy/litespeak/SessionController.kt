@@ -34,6 +34,7 @@ import io.github.schallophy.litespeak.model.User
 import androidx.compose.runtime.getValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -88,6 +89,9 @@ class SessionController(
     /** Called whenever something the notification shows (mic, speaker) changes. */
     var onStateChanged: (() -> Unit)? = null
 
+    /** Called for messages that arrived while the screen may not be watching. */
+    var onMessage: ((ChatMessage) -> Unit)? = null
+
     /**
      * Asks the UI to switch bottom-navigation destination.
      *
@@ -136,6 +140,20 @@ class SessionController(
      */
     private var reconnectAfterGoodbye: ServerConfig? = null
 
+    /**
+     * Whether the user still wants a session.
+     *
+     * A leave clears it; an unexpected disconnect leaves it set so the retry
+     * loop knows the difference between "the network dropped" and "the user
+     * hung up".
+     */
+    private var sessionDesired = false
+    private var autoReconnectAttempts = 0
+    private var autoReconnectJob: Job? = null
+    private var lastChannelId: Long? = null
+    private var rejoinChannelId: Long? = null
+    private var appVisible = true
+
     private val _ui = MutableStateFlow(SessionUiState())
     val ui: StateFlow<SessionUiState> = _ui.asStateFlow()
 
@@ -163,6 +181,18 @@ class SessionController(
     // ── session lifecycle ───────────────────────────────────────────────────
 
     fun connect(config: ServerConfig) {
+        // A manual connect starts a fresh retry budget and cancels a pending
+        // automatic one.
+        autoReconnectAttempts = 0
+        rejoinChannelId = null
+        autoReconnectJob?.cancel()
+        autoReconnectJob = null
+        connectInternal(config)
+    }
+
+    private fun connectInternal(config: ServerConfig) {
+        sessionDesired = true
+        autoReconnectJob = null
         goodbyePending = false
         reconnectAfterGoodbye = null
         appliedVolumes.clear()
@@ -199,19 +229,40 @@ class SessionController(
                 status = SessionStatus.Failed,
                 lastError = session.startError ?: "无法建立连接",
             )
+            if (autoReconnectAttempts > 0) scheduleAutoReconnect()
             return
         }
         client = session
+        session.setPollInterval(if (appVisible) 20L else 150L)
         // Gain belongs to the core so every platform clips the same way.
         session.setMicGain(settings.micGain)
 
-        // A successful connection lands on the channel list: that is where the
-        // user expects to see people and where the mic bar's context lives.
-        selectTab(SessionTab.Channels)
-        onNavigate?.invoke(NavTab.Channels)
+        // Return to the in-session destination last used. A reconnect should
+        // land where the user was, not reset them to the channel list.
+        val saved = SessionTab.entries.firstOrNull { it.name == settings.sessionTab }
+            ?.takeUnless { it == SessionTab.Files && !settings.filesTabEnabled }
+            ?: SessionTab.Channels
+        selectTab(saved)
+        onNavigate?.invoke(navFor(saved))
 
         scope.launch {
             session.state.collect { state ->
+                if (state.connected) {
+                    autoReconnectAttempts = 0
+                    autoReconnectJob = null
+                }
+                if (state.ownChannelId != null) {
+                    lastChannelId = state.ownChannelId
+                }
+                // A reconnect lands in the configured default channel; restore
+                // the one the user was in before the drop.
+                if (state.connected && state.ownChannelId != null) {
+                    val target = rejoinChannelId
+                    if (target != null) {
+                        rejoinChannelId = null
+                        if (state.ownChannelId != target) client?.joinChannel(target)
+                    }
+                }
                 applyUserVolumes(state.users)
                 _ui.update { current ->
                     current.copy(
@@ -289,6 +340,10 @@ class SessionController(
     fun leave() {
         // A leave cancels any pending reconnect: the user asked to go back, not
         // to come straight back to the same server.
+        sessionDesired = false
+        autoReconnectJob?.cancel()
+        autoReconnectJob = null
+        rejoinChannelId = null
         reconnectAfterGoodbye = null
         if (client == null) {
             _ui.value = SessionUiState()
@@ -377,9 +432,54 @@ class SessionController(
         connect(config.copy(token = token.trim()))
     }
 
+    /**
+     * Whether the screen is in front. Backgrounding keeps the socket and audio
+     * alive but slows the snapshot tick: 50 Hz UI updates are wasted there.
+     */
+    fun setAppVisible(visible: Boolean) {
+        appVisible = visible
+        client?.setPollInterval(if (visible) 20L else 150L)
+    }
+
+    /**
+     * Retries an unexpected disconnect with a bounded exponential backoff.
+     *
+     * The old client is already closed by the event path; this only waits and
+     * opens a fresh one. A manual connect starts a new budget, so a user who
+     * fixes the network is not held back by an exhausted automatic one.
+     */
+    private fun scheduleAutoReconnect() {
+        if (!sessionDesired || !settings.autoReconnect) return
+        if (autoReconnectJob?.isActive == true) return
+        if (autoReconnectAttempts >= MAX_AUTO_RECONNECT_ATTEMPTS) {
+            _ui.update {
+                it.copy(
+                    status = SessionStatus.Failed,
+                    lastError = "自动重连失败，请手动重试",
+                )
+            }
+            onStateChanged?.invoke()
+            return
+        }
+
+        val attempt = autoReconnectAttempts++
+        if (attempt == 0) rejoinChannelId = lastChannelId
+        _ui.update { it.copy(status = SessionStatus.Connecting, lastError = null) }
+        onStateChanged?.invoke()
+        autoReconnectJob = scope.launch {
+            delay(autoReconnectDelayMs(attempt))
+            if (!sessionDesired || !settings.autoReconnect) return@launch
+            val config = _ui.value.config ?: return@launch
+            connectInternal(settings.withAnnouncedVersion(config))
+        }
+    }
+
     /** Stops the session: audio, the native client and the collectors. */
     fun shutdown() {
         // Terminal: whatever the last state was, no screen may keep drawing it.
+        sessionDesired = false
+        autoReconnectJob?.cancel()
+        autoReconnectJob = null
         _ui.value = SessionUiState()
         goodbyePending = false
         releaseWakeLock()
@@ -489,6 +589,7 @@ class SessionController(
     // ── commands ────────────────────────────────────────────────────────────
 
     fun selectTab(tab: SessionTab) {
+        settings.sessionTab = tab.name
         _ui.update {
             it.copy(
                 tab = tab,
@@ -497,6 +598,12 @@ class SessionController(
                 unreadPrivate = if (tab == SessionTab.Chat && it.scope == ChatScope.Private) emptyMap() else it.unreadPrivate,
             )
         }
+    }
+
+    private fun navFor(tab: SessionTab): NavTab = when (tab) {
+        SessionTab.Channels -> NavTab.Channels
+        SessionTab.Chat -> NavTab.Chat
+        SessionTab.Files -> NavTab.Files
     }
 
     /**
@@ -888,6 +995,19 @@ class SessionController(
         setToast("昵称已更新")
     }
 
+    fun createChannel(name: String, parentId: Long = 0) {
+        if (name.isBlank()) return
+        val session = client ?: return setToast("未连接")
+        val error = session.createChannel(name.trim(), parentId)
+        if (error != null) setToast(error) else setToast("频道已创建")
+    }
+
+    fun deleteChannel(channelId: Long) {
+        val session = client ?: return setToast("未连接")
+        val error = session.deleteChannel(channelId)
+        if (error != null) setToast(error) else setToast("频道已删除")
+    }
+
     fun editChannel(
         channelId: Long,
         name: String,
@@ -1216,11 +1336,38 @@ class SessionController(
         if (event is ServerEvent.TextMessage) {
             appendMessage(event)
         }
+
+        if (event is ServerEvent.Reconnecting) {
+            if (!settings.autoReconnect) {
+                // The core reconnects the native handle on its own; closing it
+                // is the only way to honour "do not reconnect".
+                cleanupSession()
+                _ui.value = SessionUiState()
+                onNavigate?.invoke(NavTab.Home)
+                onSessionEnded?.invoke()
+                return
+            }
+            // tsclientlib reconnects the same handle itself. Land back in the
+            // channel the user was in once the new session is ready.
+            rejoinChannelId = lastChannelId
+        }
+
+        if (event is ServerEvent.Disconnected &&
+            sessionDesired &&
+            settings.autoReconnect &&
+            _ui.value.status != SessionStatus.Failed
+        ) {
+            cleanupSession()
+            scheduleAutoReconnect()
+            return
+        }
+
         applyPermissionEvent(event)
 
         // The notification is built from this status; without this the shade
         // keeps saying "connecting" after a failure or a successful join.
         val statusBefore = _ui.value.status
+        var notifyMessage: ChatMessage? = null
         _ui.update { current ->
             when (event) {
                 is ServerEvent.Connected -> current.copy(status = SessionStatus.Online)
@@ -1259,6 +1406,7 @@ class SessionController(
                         peerId = event.fromId,
                         poke = true,
                     )
+                    notifyMessage = poke
                     // Reading that conversation right now? Then it is already
                     // seen; otherwise count it like an unread message so the
                     // 私信 chip lights up and the poke cannot be missed.
@@ -1359,6 +1507,7 @@ class SessionController(
                 else -> current
             }
         }
+        notifyMessage?.let { onMessage?.invoke(it) }
         if (_ui.value.status != statusBefore) onStateChanged?.invoke()
 
         if (event !is ServerEvent.TransferProgress) {
@@ -1432,6 +1581,7 @@ class SessionController(
                 },
             )
         }
+        if (!mine) onMessage?.invoke(message)
     }
 
     private fun appendLog(line: String) {

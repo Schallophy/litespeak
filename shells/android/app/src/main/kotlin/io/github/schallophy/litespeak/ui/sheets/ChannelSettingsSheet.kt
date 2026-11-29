@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -54,6 +55,7 @@ fun ChannelSettingsSheet(
     channel: Channel,
     onDismiss: () -> Unit,
     onPermissions: () -> Unit,
+    onDelete: () -> Unit,
     onApply: (
         name: String,
         topic: String,
@@ -90,6 +92,7 @@ fun ChannelSettingsSheet(
     var isPermanent by remember(channel.id) { mutableStateOf(channel.deleteDelay == 0L) }
     var isSemiPermanent by remember(channel.id) { mutableStateOf(false) }
     var password by remember(channel.id) { mutableStateOf("") }
+    var confirmDelete by remember(channel.id) { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -208,6 +211,7 @@ fun ChannelSettingsSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
+                    TextButton(onClick = { confirmDelete = true }) { Text("删除") }
                     TextButton(onClick = onPermissions) { Text("权限") }
                     TextButton(onClick = onDismiss) { Text("取消") }
                     Button(onClick = {
@@ -231,6 +235,23 @@ fun ChannelSettingsSheet(
                 }
             }
         }
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("删除频道") },
+            text = { Text("删除「${channel.name}」？频道里还有人时服务器会拒绝。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    onDelete()
+                    onDismiss()
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("取消") }
+            },
+        )
     }
 }
 

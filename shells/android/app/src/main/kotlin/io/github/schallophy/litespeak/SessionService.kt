@@ -10,10 +10,15 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Binder
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import io.github.schallophy.litespeak.data.ServerStore
 import io.github.schallophy.litespeak.data.Settings
+import io.github.schallophy.litespeak.model.ChatMessage
+import io.github.schallophy.litespeak.model.ChatScope
+import io.github.schallophy.litespeak.model.shouldNotifyMessage
 
 /**
  * Hosts the session so it outlives the Activity.
@@ -36,6 +41,20 @@ class SessionService : Service() {
     /** The live session, or null before the first connect and after the last leave. */
     var controller: SessionController? = null
         private set
+
+    private var appVisible = true
+    private val handler = Handler(Looper.getMainLooper())
+    private val pendingMessages = ArrayDeque<ChatMessage>()
+    private var messageNotifyPending = false
+    private var messageUnread = 0
+
+    private val sessionRefresh = Runnable {
+        controller?.let { manager().notify(NOTIFICATION_ID, buildNotification()) }
+    }
+    private val messageRefresh = Runnable {
+        messageNotifyPending = false
+        postMessageNotification()
+    }
 
     inner class LocalBinder : Binder() {
         /** The service itself, so a bound client can reach [controller]. */
@@ -67,6 +86,8 @@ class SessionService : Service() {
         )
         created.onSessionEnded = { endSession() }
         created.onStateChanged = { refreshNotification() }
+        created.onMessage = { message -> onChatMessage(message) }
+        created.setAppVisible(appVisible)
         controller = created
         return created
     }
@@ -79,14 +100,24 @@ class SessionService : Service() {
      * lingering as an empty process.
      */
     fun endSession() {
+        clearMessageNotification()
         controller?.let {
             it.onSessionEnded = null
             it.onStateChanged = null
             it.shutdown()
         }
         controller = null
+        handler.removeCallbacks(sessionRefresh)
+        handler.removeCallbacks(messageRefresh)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    /** Tell the service whether the UI is in front, so background chat can notify. */
+    fun setAppVisible(visible: Boolean) {
+        appVisible = visible
+        controller?.setAppVisible(visible)
+        if (visible) clearMessageNotification()
     }
 
     override fun onDestroy() {
@@ -96,6 +127,9 @@ class SessionService : Service() {
             it.shutdown()
         }
         controller = null
+        handler.removeCallbacks(sessionRefresh)
+        handler.removeCallbacks(messageRefresh)
+        clearMessageNotification()
         super.onDestroy()
     }
 
@@ -118,8 +152,11 @@ class SessionService : Service() {
 
     // ── foreground notification ───────────────────────────────────────────
 
+    private fun manager(): NotificationManager =
+        getSystemService(NotificationManager::class.java)
+
     private fun createChannel() {
-        val manager = getSystemService(NotificationManager::class.java)
+        val manager = manager()
         // The old channel was IMPORTANCE_LOW, and importance cannot be raised in
         // place. A notification whose controls must be reachable from the lock
         // screen ranks above "quiet", but it stays silent: the clock updates it
@@ -137,6 +174,86 @@ class SessionService : Service() {
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
         manager.createNotificationChannel(channel)
+
+        // Messages are the one notification that should make a sound. Kept in
+        // a separate channel so the ongoing call can stay silent while chat
+        // still alerts, and so Android's own per-channel controls can silence
+        // one without the other.
+        val messages = NotificationChannel(
+            MESSAGE_CHANNEL_ID,
+            getString(R.string.notif_messages_channel),
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = getString(R.string.notif_messages_description)
+            setShowBadge(true)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        }
+        manager.createNotificationChannel(messages)
+    }
+
+    private fun onChatMessage(message: ChatMessage) {
+        if (appVisible) return
+        val ui = controller?.ui?.value ?: return
+        if (!shouldNotifyMessage(message.scope, message.poke, message.text, ui.state.nickname)) {
+            return
+        }
+        pendingMessages.addLast(message)
+        while (pendingMessages.size > 5) pendingMessages.removeFirst()
+        messageUnread++
+        if (!messageNotifyPending) {
+            messageNotifyPending = true
+            handler.postDelayed(messageRefresh, 1_000L)
+        }
+    }
+
+    private fun postMessageNotification() {
+        if (appVisible || pendingMessages.isEmpty()) return
+        val last = pendingMessages.last()
+        val count = messageUnread
+        val title = if (count > 1) {
+            "$count 条新消息"
+        } else {
+            when (last.scope) {
+                ChatScope.Private -> "新私信"
+                ChatScope.Channel -> "频道消息"
+                ChatScope.Server -> "服务器消息"
+            }
+        }
+        val subtitle = last.fromName
+        val open = PendingIntent.getActivity(
+            this,
+            1,
+            Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val style = Notification.InboxStyle()
+            .setBigContentTitle(title)
+        for (line in pendingMessages) {
+            style.addLine("${line.fromName}: ${line.text.take(100)}")
+        }
+        val notification = Notification.Builder(this, MESSAGE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.icon_message_incoming)
+            .setContentTitle(title)
+            .setContentText(last.text.take(160))
+            .setSubText(subtitle)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
+            .setNumber(count)
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setStyle(style)
+            .build()
+        manager().notify(MESSAGE_NOTIFICATION_ID, notification)
+    }
+
+    private fun clearMessageNotification() {
+        pendingMessages.clear()
+        messageUnread = 0
+        messageNotifyPending = false
+        handler.removeCallbacks(messageRefresh)
+        manager().cancel(MESSAGE_NOTIFICATION_ID)
     }
 
     private fun buildNotification(): Notification {
@@ -231,10 +348,14 @@ class SessionService : Service() {
         ).build()
     }
 
+    /**
+     * Coalesce notification rebuilds: a burst of mic/away changes only needs the
+     * last state, and the call notification is not a chat feed.
+     */
     private fun refreshNotification() {
         if (controller == null) return
-        getSystemService(NotificationManager::class.java)
-            .notify(NOTIFICATION_ID, buildNotification())
+        handler.removeCallbacks(sessionRefresh)
+        handler.postDelayed(sessionRefresh, 1_000L)
     }
 
     private fun startInForeground() {
@@ -275,6 +396,8 @@ class SessionService : Service() {
         const val CHANNEL_ID = "session-v3"
         const val LEGACY_CHANNEL_ID = "session"
         const val NOTIFICATION_ID = 1
+        const val MESSAGE_NOTIFICATION_ID = 2
+        const val MESSAGE_CHANNEL_ID = "messages-v1"
         const val ACTION_MIC = "io.github.schallophy.litespeak.MIC"
         const val ACTION_SPEAKER = "io.github.schallophy.litespeak.SPEAKER"
         const val ACTION_DISCONNECT = "io.github.schallophy.litespeak.DISCONNECT"

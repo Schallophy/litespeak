@@ -71,6 +71,7 @@ fun SettingsScreen(vm: SessionViewModel) {
     // shell follows the same value, and they must not be able to disagree.
     val filesEnabled by vm.filesTabEnabled.collectAsStateWithLifecycle()
     var keepInBackground by remember { mutableStateOf(settings.keepInBackground) }
+    var autoReconnect by remember { mutableStateOf(settings.autoReconnect) }
     var startMuted by remember { mutableStateOf(settings.startMuted) }
     var focusAction by remember { mutableStateOf(settings.audioFocusAction) }
     // A stored pair can be impossible (an older build wrote a version number
@@ -177,6 +178,14 @@ fun SettingsScreen(vm: SessionViewModel) {
                 version = clientVersion,
                 platform = clientPlatform,
                 onChoose = ::saveVersion,
+            )
+            ToggleRow(
+                label = "断线自动重连",
+                checked = autoReconnect,
+                onChange = {
+                    autoReconnect = it
+                    settings.autoReconnect = it
+                },
             )
 
         }
