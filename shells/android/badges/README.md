@@ -15,10 +15,18 @@ instead of hotlinking their CDN. `tools/badges.py` converts each SVG into an
 Android VectorDrawable at build time and names the resource after the UUID, so
 the shell looks a badge up by the id it already has.
 
-Not every badge is expressible as a VectorDrawable: 88 of the 91 checked-in
-badges convert. The three that do not use an elliptical radial gradient, an
-embedded raster image, or a gradient stroke; they are refused by
-`svg2vector.py` and reported at build time rather than approximated. Those
-badges simply have no picture; the row still shows the others. The converter
-does understand what most of the artwork needs: CSS class fills, scaled/
-rotated/translated groups, basic shapes, opacity, and `fill:none` strokes.
+All 91 checked-in badges have a picture. 88 are VectorDrawables; the three
+whose SVG uses an elliptical radial gradient, an embedded raster image, or a
+gradient stroke cannot be expressed that way. Those three are rendered once
+from the same SVG at 256×256 into `raster/` and checked in as PNG drawables.
+The build copies them under the same `badge_<uuid>` name, so the row does not
+care which format answered.
+
+The raster files are not redrawn or approximated: they are a browser rendering
+of the full SVG, at a resolution far above the 16 dp the row asks for. They are
+committed because the build has no SVG rasterizer dependency; regenerating one
+is the same browser screenshot of the original SVG.
+
+The vector path handles what most of the artwork needs: CSS class fills,
+scaled/rotated/translated groups, basic shapes, opacity, and `fill:none`
+strokes.
