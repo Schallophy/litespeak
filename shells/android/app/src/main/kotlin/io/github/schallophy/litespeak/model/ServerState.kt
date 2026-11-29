@@ -209,6 +209,8 @@ data class User(
      * list and is a different thing.
      */
     val signedBadges: List<String> = emptyList(),
+    /** `true` when the server marks this client as a channel commander. */
+    val isChannelCommander: Boolean = false,
 )
 
 @Serializable

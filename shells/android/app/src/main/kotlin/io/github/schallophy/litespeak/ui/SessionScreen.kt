@@ -139,36 +139,41 @@ fun SessionScreen(
     }
 
     sheetUser?.let { user ->
+        // Follow the snapshot rather than the object captured on tap: the
+        // channel-commander switch is answered by the server, and the sheet has
+        // to show that answer instead of the state it opened with.
+        val member = ui.state.user(user.id) ?: user
         UserSheet(
-            user = user,
+            user = member,
             ownClientId = ui.state.ownClientId,
             onDismiss = { sheetUser = null },
             onPrivate = {
-                vm.openPrivateChat(user)
+                vm.openPrivateChat(member)
                 sheetUser = null
             },
             onPoke = { message ->
-                vm.poke(user, message)
+                vm.poke(member, message)
                 sheetUser = null
             },
-            initialVolume = vm.userVolume(user),
-            onVolume = { volume -> vm.setUserVolume(user, volume) },
-            whispering = vm.isWhisperingTo(user),
-            onWhisper = { enabled -> vm.setWhisperTo(user, enabled) },
+            initialVolume = vm.userVolume(member),
+            onVolume = { volume -> vm.setUserVolume(member, volume) },
+            whispering = vm.isWhisperingTo(member),
+            onWhisper = { enabled -> vm.setWhisperTo(member, enabled) },
+            onChannelCommander = vm::setChannelCommander,
             onPermissions = {
                 permissionTarget = PermissionTarget(
                     kind = "client",
-                    id = user.databaseId,
-                    title = "客户端权限 · ${user.nickname}",
+                    id = member.databaseId,
+                    title = "客户端权限 · ${member.nickname}",
                 )
                 sheetUser = null
             },
             onChannelPermissions = {
                 permissionTarget = PermissionTarget(
                     kind = "channel_client",
-                    id = user.databaseId,
-                    title = "频道内权限 · ${user.nickname}",
-                    secondaryId = user.channelId,
+                    id = member.databaseId,
+                    title = "频道内权限 · ${member.nickname}",
+                    secondaryId = member.channelId,
                 )
                 sheetUser = null
             },

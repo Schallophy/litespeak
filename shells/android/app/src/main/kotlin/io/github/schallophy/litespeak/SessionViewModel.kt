@@ -410,6 +410,9 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     fun toggleMic() = withController { it.toggleMic() }
     fun toggleSpeaker() = withController { it.toggleSpeaker() }
     fun setAway(away: Boolean, message: String = "") = withController { it.setAway(away, message) }
+
+    fun setChannelCommander(enabled: Boolean) =
+        withController { it.setChannelCommander(enabled) }
     fun setNickname(nickname: String) = withController { it.setNickname(nickname) }
     fun editServer(
         name: String,

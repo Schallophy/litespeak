@@ -1189,6 +1189,7 @@ mod tests {
                 r#"{"clientId":1,"properties":{"client_is_talker":true}}"#,
             ),
             ("client_update", r#"{"recording":true}"#),
+            ("client_update", r#"{"channelCommander":true}"#),
             (
                 "client_update",
                 r#"{"properties":{"client_away":true,"client_away_message":"AFK"}}"#,
