@@ -262,6 +262,9 @@ class NativeClient(
     fun setAway(away: Boolean, message: String = "") =
         exec("set_away", mapOf("away" to away, "message" to message))
 
+    fun setChannelCommander(enabled: Boolean) =
+        exec("client_update", mapOf("channelCommander" to enabled))
+
     fun setNickname(nickname: String) = exec("set_nickname", mapOf("nickname" to nickname))
 
     /** Edit a channel; `args` carries the typed fields and raw `properties`. */

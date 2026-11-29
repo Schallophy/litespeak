@@ -842,6 +842,11 @@ class SessionController(
         setToast(if (away) "已切换为离开" else "已切换为在线")
     }
 
+    fun setChannelCommander(enabled: Boolean) {
+        client?.setChannelCommander(enabled)
+        setToast(if (enabled) "频道指挥官已开启" else "频道指挥官已关闭")
+    }
+
     fun setNickname(nickname: String) {
         if (nickname.isBlank()) return
         client?.setNickname(nickname.trim())
