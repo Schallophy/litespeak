@@ -118,10 +118,11 @@ from `https://badges-content.teamspeak.com/list` by `tools/fetch-badges.py`.
 `tools/badges.py` converts them at build time into VectorDrawables named
 `badge_<uuid>`, so a member row resolves a badge by the id it already carries.
 The art belongs to TeamSpeak; `badges/README.md` records the source. The
-converter reads the badge export's CSS class fills and turns its
-scale/translate/rotate chains into nested VectorDrawable groups. A badge whose
-SVG still cannot be expressed exactly — a radial or `objectBoundingBox`
-gradient, a rounded rect — is skipped, not approximated.
+converter reads the badge export's CSS class fills, turns its
+scale/translate/rotate chains into nested VectorDrawable groups, and expands
+basic shapes and opacity. 88 of 91 badges convert; the three left use an
+elliptical radial gradient, an embedded raster image, or a gradient stroke and
+are skipped, not approximated.
 
 `client_signed_badges` arrives in `cliententerview`; the bookkeeping layer
 keeps it now (a marked vendoring change), so every member's badges are drawn —
