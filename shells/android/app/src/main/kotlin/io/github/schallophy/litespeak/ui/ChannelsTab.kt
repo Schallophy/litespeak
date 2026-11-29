@@ -304,7 +304,6 @@ private fun MemberRow(
             deafened = member.outputMuted,
             muted = member.inputMuted,
             talking = talking,
-            commander = member.isChannelCommander,
             inputHardwareEnabled = member.inputHardwareEnabled,
             outputHardwareEnabled = member.outputHardwareEnabled,
             size = 26.dp,
