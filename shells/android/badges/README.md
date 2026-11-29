@@ -15,7 +15,10 @@ instead of hotlinking their CDN. `tools/badges.py` converts each SVG into an
 Android VectorDrawable at build time and names the resource after the UUID, so
 the shell looks a badge up by the id it already has.
 
-Not every badge is expressible as a VectorDrawable — a rotated transform, an
-`objectBoundingBox` gradient or a `fill:none` stroke is refused by
-`svg2vector.py` and reported at build time. Those badges simply have no picture
-until the converter learns the shape; the row still shows the others.
+Not every badge is expressible as a VectorDrawable — a radial or
+`objectBoundingBox` gradient, a rounded rect, or a transform with shear is
+refused by `svg2vector.py` and reported at build time. Those badges simply have
+no picture until the converter learns the shape; the row still shows the others.
+The converter does understand what most of the artwork needs: CSS class fills,
+`fill:none` strokes, and scale/translate/rotate transforms (kept as nested
+VectorDrawable `<group>`s).
