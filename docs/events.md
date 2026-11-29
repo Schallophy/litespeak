@@ -39,7 +39,8 @@ returns the identical cached string, so calling this at 50 Hz is cheap.
       "inputHardwareEnabled": true, "outputHardwareEnabled": true,
       "clientType": 0,
       "away": false, "awayMessage": "", "description": "", "talking": false,
-      "serverGroups": [7], "badges": "", "signedBadges": [] }
+      "serverGroups": [7], "badges": "", "signedBadges": [],
+      "isChannelCommander": false }
   ],
   "channels": [
     { "id": 12, "parentId": 0, "name": "Lobby", "order": 0,
@@ -175,6 +176,10 @@ returns the identical cached string, so calling this at 50 Hz is cheap.
   from the `clientlist -badges` the connection requests after subscribing.
   A client that shares this identity's UID carries the same list even when it
   announced none of its own — badges belong to the identity, not the socket.
+* `users[].isChannelCommander` is `client_is_channel_commander`. The client sets
+  its own flag with `client_update {"channelCommander": true|false}`; the server
+  then routes voice between every commander regardless of channel. The flag is
+  connection-scoped, so a rejoin starts with it off.
 * `files` is sorted by the core: directories first, then case-insensitive name.
   Render the list as given.
 * `permissionHints` on a channel is `0` until a `list_files` request for it has

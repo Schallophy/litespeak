@@ -15,6 +15,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -39,6 +40,10 @@ import kotlin.math.roundToInt
  * Private message, poke, their details, and their playback volume. The volume
  * is local to this device and keyed by the person's UID, so it survives a
  * reconnect and a nickname change; it does not need a server permission.
+ *
+ * Your own sheet also carries the channel-commander switch. It is a client
+ * property rather than a stored account setting, so it is offered here and
+ * nowhere else: the desktop client resets it on the next connection too.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -52,6 +57,7 @@ fun UserSheet(
     onVolume: (Float) -> Unit,
     whispering: Boolean,
     onWhisper: (Boolean) -> Unit,
+    onChannelCommander: (Boolean) -> Unit,
     onPermissions: () -> Unit,
     onChannelPermissions: () -> Unit,
 ) {
@@ -104,6 +110,29 @@ fun UserSheet(
             }
 
             DetailRow("UID", user.uid.ifEmpty { "未知" }, mono = true)
+
+            if (isSelf) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "频道指挥官",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        Text(
+                            text = "与其他频道的指挥官通话",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = user.isChannelCommander,
+                        onCheckedChange = onChannelCommander,
+                    )
+                }
+            }
 
             if (!isSelf) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
