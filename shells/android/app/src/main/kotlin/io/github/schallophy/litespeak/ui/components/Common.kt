@@ -194,8 +194,7 @@ fun memberStatusDescription(
  * Five of the states use TeamSpeak's own icons, converted straight from the
  * `dark` icon pack the desktop client is wearing — a hand-drawn approximation
  * would only look close. The remaining state is the player ball the client
- * draws before every name: bright while talking, dim otherwise. A channel
- * commander keeps the same ball in the pack's orange/yellow commander colours.
+ * draws before every name: bright while talking, dim otherwise.
  *
  * Everything shares one slot, so the states overwrite each other in a fixed
  * order: away, then the output side, then the input side. Away wins because
@@ -215,7 +214,6 @@ fun MemberStatusBadge(
     deafened: Boolean,
     muted: Boolean,
     talking: Boolean,
-    commander: Boolean = false,
     inputHardwareEnabled: Boolean = true,
     outputHardwareEnabled: Boolean = true,
     size: Dp = 26.dp,
@@ -249,23 +247,11 @@ fun MemberStatusBadge(
     // approximation that used to live here sampled those two SVGs for its
     // colours but could not reproduce their two vertical gradients and rim, so
     // it read as a flatter disc next to the TeamSpeak marks it sits among.
-    // A channel commander keeps the same ball, in the pack's commander colours:
-    // the desktop client answers "is this person a commander?" from the ball
-    // alone, so the row does not need a second mark next to the name.
-    val ball = when {
-        commander && talking -> R.drawable.icon_player_commander_on
-        commander -> R.drawable.icon_player_commander_off
-        talking -> R.drawable.icon_player_on
-        else -> R.drawable.icon_player_off
-    }
     Image(
-        painter = painterResource(ball),
-        contentDescription = when {
-            commander && talking -> "频道指挥官，正在说话"
-            commander -> "频道指挥官"
-            talking -> "正在说话"
-            else -> null
-        },
+        painter = painterResource(
+            if (talking) R.drawable.icon_player_on else R.drawable.icon_player_off,
+        ),
+        contentDescription = if (talking) "正在说话" else null,
         modifier = modifier.size(size),
     )
 }
