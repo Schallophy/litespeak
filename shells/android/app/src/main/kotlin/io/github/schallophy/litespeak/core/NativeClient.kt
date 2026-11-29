@@ -21,9 +21,41 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+
+/**
+ * The command payload's value as JSON.
+ *
+ * The old one-liner turned every list into `toString()` (`"[1, 2]"`) and every
+ * number into a long, so a whisper target list never parsed and a gain of 0.5
+ * was sent as 0. Lists and maps recurse; numbers keep their fraction.
+ */
+internal fun jsonValue(value: Any?): JsonElement = when (value) {
+    null -> JsonNull
+    is JsonElement -> value
+    is Boolean -> JsonPrimitive(value)
+    is Number -> JsonPrimitive(value)
+    is String -> JsonPrimitive(value)
+    is Map<*, *> -> buildJsonObject {
+        for ((key, child) in value) {
+            put(key.toString(), jsonValue(child))
+        }
+    }
+    is Iterable<*> -> buildJsonArray {
+        for (child in value) add(jsonValue(child))
+    }
+    is Array<*> -> buildJsonArray {
+        for (child in value) add(jsonValue(child))
+    }
+    else -> JsonPrimitive(value.toString())
+}
 
 data class ServerConfig(
     val address: String,
@@ -218,14 +250,7 @@ class NativeClient(
         if (handle == 0L) return "not connected"
         val payload: JsonObject = buildJsonObject {
             for ((key, value) in args) {
-                when (value) {
-                    null -> Unit
-                    is Boolean -> put(key, value)
-                    is Int -> put(key, value)
-                    is Long -> put(key, value)
-                    is Number -> put(key, value.toLong())
-                    else -> put(key, value.toString())
-                }
+                put(key, jsonValue(value))
             }
         }
         val error = Native.nativeExec(handle, name, payload.toString())
