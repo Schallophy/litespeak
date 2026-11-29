@@ -1279,11 +1279,6 @@ fn handle_message(
                         inner.set_client_badges(part.client_id.0 as i32, badges);
                     }
                 }
-                if let Some(badges) = &part.badges {
-                    if !badges.is_empty() {
-                        log::debug!("client {} badges: {}", part.client_id.0, badges);
-                    }
-                }
                 inner.push_event(
                     QueuedEvent::new("client_listed")
                         .int("client_id", part.client_id.0 as i32)

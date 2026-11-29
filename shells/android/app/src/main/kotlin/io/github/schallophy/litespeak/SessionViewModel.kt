@@ -413,6 +413,9 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
 
     fun setChannelCommander(enabled: Boolean) =
         withController { it.setChannelCommander(enabled) }
+
+    fun setCommanderLink(enabled: Boolean) =
+        withController { it.setCommanderLink(enabled) }
     fun setNickname(nickname: String) = withController { it.setNickname(nickname) }
     fun editServer(
         name: String,

@@ -58,6 +58,8 @@ fun UserSheet(
     whispering: Boolean,
     onWhisper: (Boolean) -> Unit,
     onChannelCommander: (Boolean) -> Unit,
+    commanderLink: Boolean,
+    onCommanderLink: (Boolean) -> Unit,
     onPermissions: () -> Unit,
     onChannelPermissions: () -> Unit,
 ) {
@@ -131,6 +133,28 @@ fun UserSheet(
                         checked = user.isChannelCommander,
                         onCheckedChange = onChannelCommander,
                     )
+                }
+                if (user.isChannelCommander) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "指挥官通话",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            Text(
+                                text = "只发往各频道的指挥官",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = commanderLink,
+                            onCheckedChange = onCommanderLink,
+                        )
+                    }
                 }
             }
 

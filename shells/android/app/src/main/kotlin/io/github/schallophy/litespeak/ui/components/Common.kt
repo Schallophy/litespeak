@@ -195,9 +195,7 @@ fun memberStatusDescription(
  * `dark` icon pack the desktop client is wearing — a hand-drawn approximation
  * would only look close. The remaining state is the player ball the client
  * draws before every name: bright while talking, dim otherwise. A channel
- * commander keeps the same ball in the pack's orange/yellow commander colours;
- * the row also draws the commander mark itself, because away and mute states
- * claim this slot and the role has to stay visible there.
+ * commander keeps the same ball in the pack's orange/yellow commander colours.
  *
  * Everything shares one slot, so the states overwrite each other in a fixed
  * order: away, then the output side, then the input side. Away wins because
