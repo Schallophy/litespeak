@@ -327,17 +327,6 @@ private fun MemberRow(
         if (whispering) {
             WhisperMark()
         }
-        // The commander mark is always drawn, not only when the left slot has
-        // room for the commander-coloured ball: away and mute states claim that
-        // slot, and a commander who is muted must still read as a commander.
-        if (member.isChannelCommander) {
-            Spacer(5.dp)
-            Image(
-                painter = painterResource(R.drawable.icon_channel_commander),
-                contentDescription = "频道指挥官",
-                modifier = Modifier.size(14.dp),
-            )
-        }
         // The badges this client announced, as the artwork myTeamSpeak serves.
         // A UUID with no converted image is skipped rather than replaced by a
         // placeholder: the badge is still real, we just have no picture for it.
