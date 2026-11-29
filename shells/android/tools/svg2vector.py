@@ -7,19 +7,27 @@ The output keeps the pack's own icon name as its file name, and the vector
 carries no width/height of its own beyond a 26 dp default: the name is the
 contract, so a different pack can be dropped in without touching call sites.
 
-What it handles, which is what the TeamSpeak dark pack uses:
+What it handles, which is what the TeamSpeak dark pack and the badge artwork
+use:
 
   * `rgb(r,g,b)`, `#rrggbb`, `#rgb`, `white`, `black`
+  * `.class { fill: ... }` rules from a `<style>` block (the Illustrator badge
+    exports paint through classes, not presentation attributes)
   * vertical `userSpaceOnUse` linear gradients, as `<aapt:attr>` + `<gradient>`
   * `fill-rule:evenOdd`
-  * nested Inkscape `matrix(...)` transforms, which are ignored on purpose: the
-    pack's chains are page geometry (a large offset and a 1.000004 scale), and
-    the path coordinates are already in the viewBox
+  * icon-pack `matrix(...)` chains, which are ignored on purpose: the pack's
+    chains are page geometry (a large offset and a 1.000004 scale), and the path
+    coordinates are already in the viewBox
+  * badge `matrix(...)` chains, which become nested `<group>`s: a badge export
+    uses real scale/translate/rotate transforms, and dropping them left paths
+    outside the viewBox
 
-Anything else — a radial gradient, a `rect` with a fill, a stroked path it
-cannot express — is reported and the file is refused rather than approximated.
-A silently wrong icon is worse than a missing one.
+Anything else — a radial gradient, an `objectBoundingBox` gradient, a `rect`
+with a fill it cannot express, a shear transform — is reported and the file is
+refused rather than approximated. A silently wrong icon is worse than a missing
+one.
 """
+import math
 import os
 import re
 import sys
@@ -53,9 +61,9 @@ IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 
 
 def parse_transform(text):
-    m = IDENTITY
     if not text:
-        return m
+        return IDENTITY
+    ops = []
     for name, args in re.findall(r'(\w+)\s*\(([^)]*)\)', text):
         v = [float(x) for x in re.split(r'[,\s]+', args.strip()) if x]
         if name == 'matrix':
@@ -64,29 +72,99 @@ def parse_transform(text):
             t = (1, 0, 0, 1, v[0], v[1] if len(v) > 1 else 0)
         elif name == 'scale':
             t = (v[0], 0, 0, v[1] if len(v) > 1 else v[0], 0, 0)
+        elif name == 'rotate':
+            angle = math.radians(v[0])
+            cx = v[1] if len(v) > 1 else 0
+            cy = v[2] if len(v) > 2 else 0
+            cos, sin = math.cos(angle), math.sin(angle)
+            # translate(-c), rotate, translate(c): a rotation about the point.
+            t = mat_mul(
+                mat_mul((1, 0, 0, 1, -cx, -cy), (cos, sin, -sin, cos, 0, 0)),
+                (1, 0, 0, 1, cx, cy),
+            )
         else:
             raise SystemExit(f'unsupported transform: {name}')
+        ops.append(t)
+    # A transform list multiplies left to right, so the rightmost operation
+    # reaches a point first. Build the chain from the end.
+    m = IDENTITY
+    for t in reversed(ops):
         m = mat_mul(m, t)
     return m
 
 
 def is_identity(m, tol=1e-3, shift_tol=1.0):
-    """Kept for the report; transforms are deliberately not applied."""
     scale_ok = all(abs(m[i] - IDENTITY[i]) < tol for i in (0, 1, 2, 3))
     shift_ok = abs(m[4]) < shift_tol and abs(m[5]) < shift_tol
     return scale_ok and shift_ok
 
 
-def style_of(el):
+def group_attrs(m):
+    """A matrix as VectorDrawable <group> attributes, or None for identity.
+
+    Android applies `translate * rotate * scale` (pivot 0), so any matrix without
+    shear decomposes exactly. Badge artwork uses scale/translate/rotate chains;
+    a shear would need baking path coordinates, which this converter does not
+    pretend to do.
+    """
+    a, b, c, d, e, f = m
+    if is_identity((a, b, c, d, e, f), tol=1e-5, shift_tol=1e-5):
+        return None
+    sx = (a * a + b * b) ** 0.5
+    if sx < 1e-9:
+        raise SystemExit('degenerate transform')
+    theta = math.atan2(b, a)
+    cos, sin = math.cos(theta), math.sin(theta)
+    # The y axis after undoing the rotation; a non-zero x means shear.
+    vx = c * cos + d * sin
+    vy = -c * sin + d * cos
+    if abs(vx) > 1e-3:
+        raise SystemExit('unsupported transform: shear')
+    return (e, f, math.degrees(theta), sx, vy)
+
+
+def declarations(text):
     out = {}
-    for part in (el.get('style') or '').split(';'):
+    for part in text.split(';'):
         if ':' in part:
             k, v = part.split(':', 1)
             out[k.strip()] = v.strip()
+    return out
+
+
+def css_styles(root):
+    """`.class { fill: ... }` rules from the SVG's <style> block.
+
+    The badge artwork from myTeamSpeak is Illustrator output that paints
+    through classes (`class="st0"`), while the icon pack uses presentation
+    attributes. Reading only attributes turned the flask badge's green and blue
+    layers black; the rules have to be merged before the element's own
+    attributes and inline style, which override them as CSS does.
+    """
+    out = {}
+    for style_el in root.iter(SVG + 'style'):
+        text = ''.join(style_el.itertext())
+        text = re.sub(r'/\*.*?\*/', '', text, flags=re.S)
+        for selector, body in re.findall(r'([.#][^{]+){([^}]*)}', text):
+            decls = declarations(body)
+            for sel in selector.split(','):
+                sel = sel.strip()
+                if sel.startswith('.'):
+                    out.setdefault(sel[1:], {}).update(decls)
+    return out
+
+
+def style_of(el, css=None):
+    out = {}
     for attr in ('fill', 'fill-rule', 'stroke', 'stroke-width', 'stroke-linecap',
                  'stroke-linejoin', 'stroke-miterlimit', 'stroke-opacity', 'fill-opacity'):
         if el.get(attr):
             out[attr] = el.get(attr)
+    # CSS rules beat presentation attributes; inline style beats both.
+    for cls in (el.get('class') or '').split():
+        if css and cls in css:
+            out.update(css[cls])
+    out.update(declarations(el.get('style') or ''))
     return out
 
 
@@ -109,6 +187,8 @@ def parse_color(text):
         return 255, 255, 255
     if text.lower() == 'black':
         return 0, 0, 0
+    if text.lower() in ('gray', 'grey'):
+        return 128, 128, 128
     raise SystemExit(f'unsupported colour: {text}')
 
 
@@ -118,7 +198,7 @@ def argb(rgb, opacity=1.0):
     return f'#{a:02X}{r:02X}{g:02X}{b:02X}'
 
 
-def collect_gradients(root):
+def collect_gradients(root, css=None):
     """id → (start, end, [(offset, colour, opacity)]) in user space."""
     out = {}
     for grad in root.iter(SVG + 'linearGradient'):
@@ -134,7 +214,7 @@ def collect_gradients(root):
         ey = m[1] * x2 + m[3] * y2 + m[5]
         stops = []
         for stop in grad.iter(SVG + 'stop'):
-            style = style_of(stop)
+            style = style_of(stop, css)
             offset = float(stop.get('offset', 0))
             colour = parse_color(style.get('stop-color', 'black'))
             opacity = float(style.get('stop-opacity', 1))
@@ -201,7 +281,16 @@ def glyph_paths(text, font_family, font_size, x, y):
         advance += glyph_set[glyph_name].width * scale
     return pen_paths, advance
 
-def header(name, override=False):
+def header(name, override=False, badge=False):
+    if badge:
+        return [
+            '<!--',
+            f'    myTeamSpeak badge artwork `{name}`, fetched from',
+            '    https://badges-content.teamspeak.com/ (see badges/README.md).',
+            '    Paths, fills and transforms are unchanged; only the envelope is',
+            '    Android vector XML. The artwork belongs to TeamSpeak.',
+            '-->',
+        ]
     if override:
         return [
             '<!--',
@@ -223,38 +312,44 @@ def header(name, override=False):
     ]
 
 
-def convert(source, name, override=False):
+def convert(source, name, override=False, badge=False):
     tree = ET.parse(source)
     root = tree.getroot()
     viewbox = root.get('viewBox', '0 0 128 128').split()
     vw, vh = float(viewbox[2]), float(viewbox[3])
-    grads = collect_gradients(root)
+    css = css_styles(root)
+    grads = collect_gradients(root, css)
 
+    # Each entry is (path data, style, transform matrix). Icon-pack transforms
+    # are page geometry and stay ignored; badge artwork carries real
+    # scale/translate/rotate chains, which become VectorDrawable <group>s.
     paths = []
     warnings = []
 
     def walk(el, matrix, inside_clip=False):
-        m = mat_mul(matrix, parse_transform(el.get('transform')))
+        # Content is transformed by the innermost group first, then its parents.
+        m = mat_mul(parse_transform(el.get('transform')), matrix)
         tag = el.tag.replace(SVG, '')
         if tag == 'clipPath':
             # A clipPath is a mask, not artwork: its rect describes the region
             # and must not be turned into a filled shape.
             return
         if tag == 'path':
-            style = style_of(el)
+            style = style_of(el, css)
             d = el.get('d', '').strip()
             if not d:
                 return
             if style.get('fill', 'black') == 'none' and style.get('stroke', 'none') == 'none':
                 return
-            # The transform chain is Inkscape page geometry (a -3392 x offset
-            # and a 0.999996 scale), not a size change: the path coordinates are
-            # already in the 128x128 viewBox. The seven icons this repo already
-            # ships were copied the same way and render correctly, so the chain
-            # is ignored rather than baked in.
-            paths.append((d, style))
+            # Icon-pack chains are Inkscape page geometry (a -3392 x offset and
+            # a 0.999996 scale), and the path coordinates are already in the
+            # viewBox, so those stay ignored. Badge chains are artwork and are
+            # passed through as a group unless the caller asked not to.
+            if not badge:
+                m = IDENTITY
+            paths.append((d, style, m))
         elif tag == 'rect':
-            style = style_of(el)
+            style = style_of(el, css)
             if inside_clip or style.get('fill') == 'none':
                 return
             # A filled rect is artwork (a badge, a bar, a recording square).
@@ -267,16 +362,19 @@ def convert(source, name, override=False):
             y = float(el.get('y', 0))
             w = float(el.get('width', 0))
             h = float(el.get('height', 0))
-            # Apply whatever transform the rect sits under by mapping its four
-            # corners: a rotated rect is still a quadrilateral, and the pack
-            # uses exactly one (the slash through `ban_list`).
             corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
-            pts = [(m[0] * cx + m[2] * cy + m[4], m[1] * cx + m[3] * cy + m[5])
-                   for cx, cy in corners]
-            d = 'M' + 'L'.join(f'{px:.4f},{py:.4f}' for px, py in pts) + 'Z'
-            paths.append((d, style))
+            if badge:
+                d = 'M' + 'L'.join(f'{px:.4f},{py:.4f}' for px, py in corners) + 'Z'
+                paths.append((d, style, m))
+            else:
+                # Icon-pack rects are mapped here, the pack uses exactly one
+                # rotated rect (the slash through `ban_list`).
+                pts = [(m[0] * cx + m[2] * cy + m[4], m[1] * cx + m[3] * cy + m[5])
+                       for cx, cy in corners]
+                d = 'M' + 'L'.join(f'{px:.4f},{py:.4f}' for px, py in pts) + 'Z'
+                paths.append((d, style, IDENTITY))
         elif tag == 'text':
-            style = style_of(el)
+            style = style_of(el, css)
             body = (el.text or '').strip()
             if not body:
                 return
@@ -286,7 +384,8 @@ def convert(source, name, override=False):
             outline, _advance = glyph_paths(body, style.get('font-family', ''), size, tx, ty)
             for d in outline:
                 paths.append((d, {'fill': style.get('fill', 'black'),
-                                  'fill-rule': style.get('fill-rule', 'nonzero')}))
+                                  'fill-rule': style.get('fill-rule', 'nonzero')},
+                              m if badge else IDENTITY))
         elif tag == 'g' and el.get('clip-path'):
             clip = el.get('clip-path')
             gid = re.search(r'url\(#([^)]+)\)', clip)
@@ -313,7 +412,7 @@ def convert(source, name, override=False):
 
     lines = [
         '<?xml version="1.0" encoding="utf-8"?>',
-        *header(name, override),
+        *header(name, override, badge),
         '<vector xmlns:android="http://schemas.android.com/apk/res/android"',
         '    xmlns:aapt="http://schemas.android.com/aapt"',
         f'    android:width="26dp"',
@@ -322,37 +421,61 @@ def convert(source, name, override=False):
         f'    android:viewportHeight="{vh:g}">',
     ]
 
-    for d, style in paths:
+    def draw(d, style, indent):
+        out = []
         fill = style.get('fill', 'black')
         fill_opacity = float(style.get('fill-opacity', 1))
-        attrs = [f'        android:pathData="{d}"']
+        attrs = [f'{indent}    android:pathData="{d}"']
         if fill.startswith('url(#'):
             gid = fill[5:-1]
+            if gid not in grads:
+                raise SystemExit(f'{name}: {gid} is not a supported linear gradient')
             (sx, sy), (ex, ey), stops = grads[gid]
-            lines.append('    <path android:pathData="%s">' % d)
-            lines.append('        <aapt:attr name="android:fillColor">')
-            lines.append(f'            <gradient android:type="linear"')
-            lines.append(f'                android:startX="{sx:.4g}" android:startY="{sy:.4g}"')
-            lines.append(f'                android:endX="{ex:.4g}" android:endY="{ey:.4g}">')
+            out.append(f'{indent}<path android:pathData="{d}">')
+            out.append(f'{indent}    <aapt:attr name="android:fillColor">')
+            out.append(f'{indent}        <gradient android:type="linear"')
+            out.append(f'{indent}            android:startX="{sx:.4g}" android:startY="{sy:.4g}"')
+            out.append(f'{indent}            android:endX="{ex:.4g}" android:endY="{ey:.4g}">')
             for offset, colour, opacity in stops:
-                lines.append(
-                    f'                <item android:offset="{offset:g}" '
+                out.append(
+                    f'{indent}            <item android:offset="{offset:g}" '
                     f'android:color="{argb(colour, opacity * fill_opacity)}"/>'
                 )
-            lines.append('            </gradient>')
-            lines.append('        </aapt:attr>')
-            lines.append('    </path>')
-            continue
-        attrs.append(f'        android:fillColor="{argb(parse_color(fill), fill_opacity)}"')
+            out.append(f'{indent}        </gradient>')
+            out.append(f'{indent}    </aapt:attr>')
+            out.append(f'{indent}</path>')
+            return out
+        if fill != 'none':
+            attrs.append(f'{indent}    android:fillColor="{argb(parse_color(fill), fill_opacity)}"')
         if style.get('fill-rule') == 'evenOdd':
-            attrs.append('        android:fillType="evenOdd"')
+            attrs.append(f'{indent}    android:fillType="evenOdd"')
         stroke = style.get('stroke')
         if stroke and stroke != 'none':
-            attrs.append(f'        android:strokeColor="{argb(parse_color(stroke))}"')
-            attrs.append(f'        android:strokeWidth="{float(style.get("stroke-width", 1)):g}"')
-        lines.append('    <path')
-        lines.extend(a + '' for a in attrs)
-        lines.append('        />')
+            if stroke.startswith('url(#'):
+                raise SystemExit(f'{name}: gradient strokes are not supported')
+            attrs.append(f'{indent}    android:strokeColor="{argb(parse_color(stroke))}"')
+            attrs.append(
+                f'{indent}    android:strokeWidth="{float(style.get("stroke-width", 1)):g}"'
+            )
+        out.append(f'{indent}<path')
+        out.extend(attrs)
+        out.append(f'{indent}    />')
+        return out
+
+    for d, style, matrix in paths:
+        group = group_attrs(matrix)
+        if group is not None:
+            tx, ty, rotation, sx, sy = group
+            lines.append(
+                '    <group '
+                f'android:translateX="{tx:.6g}" android:translateY="{ty:.6g}" '
+                f'android:rotation="{rotation:.6g}" '
+                f'android:scaleX="{sx:.6g}" android:scaleY="{sy:.6g}">'
+            )
+            lines.extend(draw(d, style, '        '))
+            lines.append('    </group>')
+        else:
+            lines.extend(draw(d, style, '    '))
 
     lines.append('</vector>')
     text = '\n'.join(lines).replace('        />', '        />')
