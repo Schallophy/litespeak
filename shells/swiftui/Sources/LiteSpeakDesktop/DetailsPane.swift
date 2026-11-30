@@ -118,7 +118,7 @@ struct UserDetails: View {
                 )
             }
             if let since = user.onlineSince {
-                detailRow("Online", since)
+                detailRow("Online since", since)
             }
             detailRow("Unique ID", user.uid.isEmpty ? "Unknown" : user.uid, mono: true, copyable: true)
             if user.databaseId != 0 {
