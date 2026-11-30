@@ -278,31 +278,31 @@ struct UserEntry: Decodable, Identifiable {
         return "Speaker on"
     }
 
-    /// `3.6.3 [Build: 1701166057]` is what the server reports, but the build
-    /// number is noise in a details pane; the version part is what identifies a
-    /// client. Everything before the first `[` is kept, so a server that sends
-    /// just `3.6.3` still reads correctly.
+    /// `3.6.2 [Stable] Windows`, the way the official client prints it.
+    ///
+    /// The bracketed part is whatever the client announced — `[Stable]` from a
+    /// release build, `[Build: 1701166057]` from an older one — and it is kept
+    /// verbatim: it distinguishes two clients that report the same number, and
+    /// a shell has no business guessing which of them the server meant.
     var versionSummary: String? {
         let trimmed = version.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return nil }
-        guard let bracket = trimmed.firstIndex(of: "[") else { return trimmed }
-        let head = trimmed[..<bracket].trimmingCharacters(in: .whitespaces)
-        return head.isEmpty ? trimmed : head
+        let platform = platform.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty { return platform.isEmpty ? nil : platform }
+        return platform.isEmpty ? trimmed : "\(trimmed) \(platform)"
     }
 
-    /// `14:32`, or a date and time when the connection started on an earlier
-    /// day. `nil` when the server did not report a start time.
+    /// `5 hour(s) 11 minute(s) 15 second(s)`, the official client's phrasing.
     ///
-    /// The value only: the row's label already says "Online since", and a value
-    /// that repeats it reads as "Online since: since 14:32".
-    var onlineSince: String? {
-        guard connectedSince > 0 else { return nil }
-        let started = Date(timeIntervalSince1970: TimeInterval(connectedSince))
-        let calendar = Calendar.current
-        if calendar.isDateInToday(started) {
-            return started.formatted(date: .omitted, time: .shortened)
-        }
-        return started.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+    /// A duration, not a clock time: the connection start is a timestamp, so the
+    /// elapsed time is computed against `now` on every tick. All three units are
+    /// always printed, because that is the shape the official client shows and a
+    /// row that drops units is harder to compare between two people.
+    static func onlineDuration(since start: Int64, at now: Date) -> String {
+        let elapsed = max(0, Int(now.timeIntervalSince1970) - Int(start))
+        let hours = elapsed / 3600
+        let minutes = (elapsed % 3600) / 60
+        let seconds = elapsed % 60
+        return "\(hours) hour(s) \(minutes) minute(s) \(seconds) second(s)"
     }
 }
 

@@ -144,10 +144,13 @@ enum SmokeTest {
         print("own channel: \(snapshot.currentChannel?.displayName ?? "none")")
         print("members: \(snapshot.users.filter { $0.clientType == 0 }.map(\.name).joined(separator: ", "))")
         for user in snapshot.users where user.clientType == 0 {
-            let version = user.versionSummary ?? "-"
-            let platform = user.platform.isEmpty ? "-" : user.platform
-            let since = user.onlineSince.map { "online since \($0)" } ?? "online since unknown"
-            print("  \(user.name): \(version) · \(platform), \(since)")
+            // `versionSummary` already carries the platform, the way the details
+            // pane prints it; repeating it here made the line read "Windows · Windows".
+            let version = user.versionSummary ?? "version unknown"
+            let since = user.connectedSince > 0
+                ? UserEntry.onlineDuration(since: user.connectedSince, at: Date())
+                : "unknown"
+            print("  \(user.name): \(version), online since \(since)")
         }
         print("messages: \(messages.count)")
         for message in messages {
