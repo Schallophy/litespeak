@@ -49,5 +49,7 @@ device implementation.
 [DESIGN.md](DESIGN.md) is the direction: an operator console rather than a
 dashboard, a brass signal colour used sparingly, Avenir Next for the interface
 and Menlo for technical detail, three columns around a permanent talk strip.
+The window has no system titlebar; the native traffic lights sit inline in the
+top-left of the ink surface.
 
 Screens are real GPUI frames captured with `screencapture -l <window-id>`.
