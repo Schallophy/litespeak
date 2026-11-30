@@ -110,6 +110,16 @@ struct UserDetails: View {
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let version = user.versionSummary {
+                detailRow(
+                    "Version",
+                    user.platform.isEmpty ? version : "\(version) · \(user.platform)",
+                    copyable: true
+                )
+            }
+            if let since = user.onlineSince {
+                detailRow("Online", since)
+            }
             detailRow("Unique ID", user.uid.isEmpty ? "Unknown" : user.uid, mono: true, copyable: true)
             if user.databaseId != 0 {
                 detailRow("Database ID", "\(user.databaseId)", mono: true)

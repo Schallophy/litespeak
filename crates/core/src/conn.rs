@@ -446,7 +446,12 @@ fn handle_stream_item(
                         .collect();
                     snapshot.set_channel_groups(channel_groups);
                     group_events.extend(snapshot.take_group_events());
-                    let mut events = snapshot.sync_from(book, &talking, &inner.client_badges());
+                    let mut events = snapshot.sync_from(
+                        book,
+                        &talking,
+                        &inner.client_badges(),
+                        &inner.client_details(),
+                    );
                     events.splice(0..0, group_events);
                     (events, snapshot.connected)
                 })),
@@ -476,12 +481,14 @@ fn handle_stream_item(
                     // Group names back the whisper and member panels; asking on
                     // every connection keeps them from outliving a server change.
                     request_group_lists(connection);
-                    // `clientlist -badges` is the only request that reports a
-                    // client's badges; the bookkeeping layer never sees this
-                    // reply, so it only feeds the badge log for now.
+                    // One `clientlist` covers badges, version, platform and the
+                    // two connection timestamps. The bookkeeping layer never
+                    // folds this reply into the book, so each of them is kept
+                    // aside by `InMessage::ClientList` below — asking twice
+                    // would only produce two copies of the same answer.
                     let packet = with_options(
                         c2s::OutClientListRequestMessage::new(),
-                        &[("-badges", true)],
+                        &[("-badges", true), ("-info", true), ("-times", true)],
                     );
                     send_expecting_packet(inner, connection, packet, "ClientList", "clientlist");
                 }
@@ -1338,7 +1345,31 @@ fn handle_message(
         }
 
         InMessage::ClientList(list) => {
+            let mut recorded = false;
             for part in list.iter() {
+                // `-info -times` are the only source of these four, and the
+                // bookkeeping layer discards the reply, so they are recorded
+                // here for the snapshot to merge.
+                if part.version.is_some()
+                    || part.platform.is_some()
+                    || part.last_connected.is_some()
+                    || part.created.is_some()
+                {
+                    recorded = true;
+                    inner.set_client_details(
+                        part.client_id.0 as i32,
+                        crate::state::ClientDetails {
+                            version: part.version.clone().unwrap_or_default(),
+                            platform: part.platform.clone().unwrap_or_default(),
+                            connected_since: part
+                                .last_connected
+                                .map(|t| t.unix_timestamp())
+                                .unwrap_or(0),
+                            created: part.created.map(|t| t.unix_timestamp()).unwrap_or(0),
+                        },
+                    );
+                }
+
                 if let Some(raw) = &part.badges {
                     let badges = badges_from_property(raw);
                     if !badges.is_empty() {
@@ -1379,6 +1410,15 @@ fn handle_message(
                         .str("version", part.version.clone().unwrap_or_default())
                         .str("country", part.country_code.clone().unwrap_or_default()),
                 );
+            }
+            if recorded {
+                // Push the fields into the rows that already exist. The book
+                // has long since been built, so `sync_from` will not run again
+                // until the next server event — which may be minutes away.
+                let details = inner.client_details();
+                for event in inner.with_state(|snapshot| snapshot.apply_client_details(&details)) {
+                    inner.push_event(event);
+                }
             }
             inner.push_event(QueuedEvent::new("client_list_done"));
         }
