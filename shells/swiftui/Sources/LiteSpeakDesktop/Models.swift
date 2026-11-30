@@ -290,16 +290,19 @@ struct UserEntry: Decodable, Identifiable {
         return head.isEmpty ? trimmed : head
     }
 
-    /// `since 14:32`, or the date when the connection started on an earlier day.
-    /// `nil` when the server did not report a start time.
+    /// `14:32`, or a date and time when the connection started on an earlier
+    /// day. `nil` when the server did not report a start time.
+    ///
+    /// The value only: the row's label already says "Online since", and a value
+    /// that repeats it reads as "Online since: since 14:32".
     var onlineSince: String? {
         guard connectedSince > 0 else { return nil }
         let started = Date(timeIntervalSince1970: TimeInterval(connectedSince))
         let calendar = Calendar.current
         if calendar.isDateInToday(started) {
-            return "since " + started.formatted(date: .omitted, time: .shortened)
+            return started.formatted(date: .omitted, time: .shortened)
         }
-        return "since " + started.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+        return started.formatted(.dateTime.month(.abbreviated).day().hour().minute())
     }
 }
 
