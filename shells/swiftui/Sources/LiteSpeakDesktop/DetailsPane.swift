@@ -111,14 +111,20 @@ struct UserDetails: View {
     private var details: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let version = user.versionSummary {
-                detailRow(
-                    "Version",
-                    user.platform.isEmpty ? version : "\(version) · \(user.platform)",
-                    copyable: true
-                )
+                // `3.6.2 [Stable] Windows`, as the official client prints it.
+                detailRow("Version", version, copyable: true)
             }
-            if let since = user.onlineSince {
-                detailRow("Online since", since)
+            if user.connectedSince > 0 {
+                // A duration that ticks: the start time is a timestamp, and a
+                // row frozen at "since 19:45" makes the reader do the
+                // subtraction. `TimelineView` redraws once a second without the
+                // model publishing anything.
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    detailRow("Online since", UserEntry.onlineDuration(
+                        since: user.connectedSince,
+                        at: context.date
+                    ))
+                }
             }
             detailRow("Unique ID", user.uid.isEmpty ? "Unknown" : user.uid, mono: true, copyable: true)
             if user.databaseId != 0 {

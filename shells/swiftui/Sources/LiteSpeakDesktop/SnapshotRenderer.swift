@@ -148,7 +148,7 @@ private enum SampleData {
       "users": [
         { "id": 5, "nickname": "Schallophy", "channelId": 12, "uid": "crthEAZoqrPQA2pjLM/hJ/otzIE=",
           "serverGroups": [7], "channelGroup": 9, "databaseId": 1187,
-          "version": "3.6.3 [Build: 1701166057]", "platform": "macOS",
+          "version": "3.6.3 [Stable]", "platform": "macOS",
           "connectedSince": __SINCE__, "created": 1690000000 },
         { "id": 6, "nickname": "MUTECZ", "channelId": 12, "inputMuted": true,
           "uid": "JJB0B2sIWxKff4cBSMpUWQ7I0+s=", "channelGroup": 10 },
@@ -156,7 +156,7 @@ private enum SampleData {
           "awayMessage": "back at eight", "uid": "mFG63S8xYSjtebopvZ81kEQkdLY=",
           "description": "Runs the Tuesday raid. Pings before nine.",
           "serverGroups": [7], "channelGroup": 9, "isChannelCommander": true,
-          "version": "3.6.3 [Build: 1701166057]", "platform": "Windows",
+          "version": "3.6.2 [Stable]", "platform": "Windows",
           "connectedSince": __SINCE__, "created": 1690000000 },
         { "id": 8, "nickname": "Kestrel", "channelId": 14, "uid": "TruMeirJ/19Nm2QY5US5H/9/Mtg=",
           "outputHardwareEnabled": false, "channelGroup": 10 }
