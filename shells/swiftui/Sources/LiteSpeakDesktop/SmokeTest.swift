@@ -146,7 +146,7 @@ enum SmokeTest {
         for user in snapshot.users where user.clientType == 0 {
             let version = user.versionSummary ?? "-"
             let platform = user.platform.isEmpty ? "-" : user.platform
-            let since = user.onlineSince ?? "-"
+            let since = user.onlineSince.map { "online since \($0)" } ?? "online since unknown"
             print("  \(user.name): \(version) · \(platform), \(since)")
         }
         print("messages: \(messages.count)")
