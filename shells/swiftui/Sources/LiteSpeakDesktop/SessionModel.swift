@@ -621,10 +621,55 @@ final class SessionModel: ObservableObject {
     /// Channel commander is a connection-scoped client property, not a stored
     /// account setting: the desktop client resets it on the next connection, so
     /// it is offered on your own details and nowhere else.
+    ///
+    /// **It is only a marker.** It makes this client a target for a whisper list
+    /// aimed at the channel-commander group; it does not route this client's own
+    /// voice anywhere. The official client still needs a whisper hotkey on top,
+    /// and so does this one — see `setCommanderWhisper`.
     func setChannelCommander(_ enabled: Bool) {
         guard let bridge else { return }
         do {
             try bridge.exec("client_update", ["channelCommander": enabled])
+        } catch {
+            show(Banner(text: describe(error), isError: true))
+        }
+    }
+
+    /// Whether outgoing voice currently goes to the channel-commander group
+    /// instead of this channel.
+    var isWhisperingToCommanders: Bool {
+        snapshot.whisperGroups.contains {
+            $0.kind == "channel_commander" && $0.target == "all_channels"
+        }
+    }
+
+    /// Sends outgoing voice to every channel commander, or back to the channel.
+    ///
+    /// This is the protocol's group whisper, the same thing the official client
+    /// does while its commander key is held. It *replaces* the whisper target
+    /// set rather than adding to it: the target is a mode, and ordinary channel
+    /// voice and commander voice cannot ride in the same packet. Setting it back
+    /// to empty restores ordinary channel talk.
+    func setCommanderWhisper(_ enabled: Bool) {
+        guard let bridge else { return }
+
+        // The existing client/channel targets are kept: a shell may have set
+        // them from a whisper list, and toggling the commander link should not
+        // silently drop them.
+        var groups: [[String: Any]] = snapshot.whisperGroups.map { group in
+            ["type": group.kind, "target": group.target, "id": group.id]
+        }
+        groups.removeAll { ($0["type"] as? String) == "channel_commander" }
+        if enabled {
+            groups.append(["type": "channel_commander", "target": "all_channels", "id": 0])
+        }
+
+        do {
+            try bridge.exec("set_whisper_targets", [
+                "clients": snapshot.whisperClients,
+                "channels": snapshot.whisperChannels,
+                "groups": groups,
+            ])
         } catch {
             show(Banner(text: describe(error), isError: true))
         }

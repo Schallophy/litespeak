@@ -209,19 +209,38 @@ struct UserDetails: View {
         }
 
         if isOwn {
+            // Two switches, because they are two facts. The flag makes this
+            // client a *target*; it does not move this client's own voice. The
+            // official client pairs the same flag with a whisper hotkey, and
+            // calling the first one "talk to commanders" was simply wrong.
             Toggle(isOn: Binding(
                 get: { user.isChannelCommander },
                 set: { model.setChannelCommander($0) }
             )) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Channel commander")
-                    Text("Talk to commanders in other channels")
+                    Text("Other commanders can whisper to you")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
             .toggleStyle(.switch)
             .controlSize(.small)
+
+            Toggle(isOn: Binding(
+                get: { model.isWhisperingToCommanders },
+                set: { model.setCommanderWhisper($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Commander channel")
+                    Text("Send your voice to commanders instead of this channel")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .disabled(!user.isChannelCommander)
         }
     }
 
