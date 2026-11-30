@@ -69,6 +69,38 @@ enum SnapshotRenderer {
             size: CGSize(width: 1180, height: 720),
             to: directory.appendingPathComponent("self-details.png")
         )
+
+        // The admin sheets are their own windows, so they are not in any of the
+        // shots above. Rendering them keeps a broken form from shipping unseen.
+        let sheetModel = SessionModel(preview: true)
+        sheetModel.loadPreview(
+            snapshot: SampleData.session,
+            messages: SampleData.messages,
+            selectedUserID: 7
+        )
+        guard let target = sheetModel.snapshot.user(7) else { return true }
+        let sheets: [(String, AnyView)] = [
+            ("sheet-moderate", AnyView(ModerateSheet(user: target).environmentObject(sheetModel))),
+            ("sheet-move", AnyView(MoveClientSheet(user: target).environmentObject(sheetModel))),
+            ("sheet-groups", AnyView(GroupSheet(user: target).environmentObject(sheetModel))),
+            ("sheet-description", AnyView(DescriptionSheet(user: target).environmentObject(sheetModel))),
+            ("sheet-channel-edit", AnyView(
+                ChannelEditorSheet(
+                    editing: sheetModel.snapshot.channel(14),
+                    parent: nil
+                ).environmentObject(sheetModel)
+            )),
+            ("sheet-channel-new", AnyView(
+                ChannelEditorSheet(
+                    editing: nil,
+                    parent: sheetModel.snapshot.channel(14)
+                ).environmentObject(sheetModel)
+            )),
+        ]
+        for (name, sheet) in sheets {
+            render(sheet, size: CGSize(width: 460, height: 420),
+                   to: directory.appendingPathComponent("\(name).png"))
+        }
         return true
     }
 
@@ -76,6 +108,13 @@ enum SnapshotRenderer {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
         host.frame = CGRect(origin: .zero, size: size)
         host.appearance = NSAppearance(named: .darkAqua)
+
+        // The hosting view is transparent; `cacheDisplay` copies the view's own
+        // layer, not the window behind it. A full-window view like the session
+        // fills every pixel and hides that, but a sheet is a padded form and the
+        // transparent surround would come out white with white text on it.
+        host.wantsLayer = true
+        host.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
 
         let window = NSWindow(
             contentRect: CGRect(origin: .zero, size: size),

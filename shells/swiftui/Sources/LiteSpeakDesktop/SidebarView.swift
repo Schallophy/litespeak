@@ -14,6 +14,16 @@ struct SidebarView: View {
     @EnvironmentObject private var model: SessionModel
     @State private var collapsed: Set<Int64> = []
 
+    // Which admin sheet is open, if any. One at a time, because they all act on
+    // a person or a channel that the user just picked.
+    @State private var moderating: UserEntry?
+    @State private var moving: UserEntry?
+    @State private var grouping: UserEntry?
+    @State private var describing: UserEntry?
+    @State private var editingChannel: ChannelEntry?
+    @State private var creatingIn: ChannelEntry?
+    @State private var deletingChannel: ChannelEntry?
+
     /// The tree minus everything below a collapsed channel. `channelTree` is a
     /// pre-order list, so one pass with a "skip until depth drops" marker is
     /// enough — no recursion and no rebuilding the parent map.
@@ -50,19 +60,15 @@ struct SidebarView: View {
                         hasChildren: hasChildren(row.channel),
                         isExpanded: !collapsed.contains(row.channel.id),
                         onToggleExpand: { toggle(row.channel.id) },
-                        onJoin: { model.join(row.channel) }
+                        onJoin: { model.join(row.channel) },
+                        onNewChannel: { creatingIn = $0 },
+                        onEditChannel: { editingChannel = $0 },
+                        onDeleteChannel: { deletingChannel = $0 }
                     )
                     .tag(row.channel.id)
 
                     ForEach(members) { member in
-                        MemberListRow(
-                            member: member,
-                            depth: row.depth,
-                            isSelected: member.id == model.selectedUserID,
-                            isOwn: member.id == model.snapshot.ownClientId
-                        ) {
-                            model.selectUser(member.id)
-                        }
+                        memberRow(member, depth: row.depth)
                     }
                 }
             } header: {
@@ -84,6 +90,44 @@ struct SidebarView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             SidebarFooter()
         }
+        .sheet(item: $moderating) { user in
+            ModerateSheet(user: user).environmentObject(model)
+        }
+        .sheet(item: $moving) { user in
+            MoveClientSheet(user: user).environmentObject(model)
+        }
+        .sheet(item: $grouping) { user in
+            GroupSheet(user: user).environmentObject(model)
+        }
+        .sheet(item: $describing) { user in
+            DescriptionSheet(user: user).environmentObject(model)
+        }
+        .sheet(item: $editingChannel) { channel in
+            ChannelEditorSheet(editing: channel, parent: nil).environmentObject(model)
+        }
+        .sheet(item: $creatingIn) { channel in
+            ChannelEditorSheet(editing: nil, parent: channel).environmentObject(model)
+        }
+        .confirmationDialog(
+            deletingChannel.map { "Delete \($0.displayName)?" } ?? "Delete channel?",
+            isPresented: Binding(
+                get: { deletingChannel != nil },
+                set: { if !$0 { deletingChannel = nil } }
+            ),
+            presenting: deletingChannel
+        ) { channel in
+            Button("Delete", role: .destructive) {
+                model.run(.deleteChannel(channelId: channel.id, force: false))
+            }
+            // The server refuses to delete an occupied channel, so the force
+            // path is a second, explicit choice rather than the default.
+            Button("Delete and move everyone out", role: .destructive) {
+                model.run(.deleteChannel(channelId: channel.id, force: true))
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("A channel with people in it needs the second option.")
+        }
     }
 
     private func toggle(_ id: Int64) {
@@ -92,6 +136,24 @@ struct SidebarView: View {
         } else {
             collapsed.insert(id)
         }
+    }
+
+    /// One member row with its menu actions attached.
+    ///
+    /// Pulled out of the `ForEach` because the whole list with four closures
+    /// inline is more than the type checker will accept in one expression.
+    private func memberRow(_ member: UserEntry, depth: Int) -> some View {
+        MemberListRow(
+            member: member,
+            depth: depth,
+            isSelected: member.id == model.selectedUserID,
+            isOwn: member.id == model.snapshot.ownClientId,
+            onSelect: { model.selectUser(member.id) },
+            onModerate: { moderating = $0 },
+            onMove: { moving = $0 },
+            onGroups: { grouping = $0 },
+            onDescription: { describing = $0 }
+        )
     }
 }
 
@@ -164,10 +226,28 @@ struct ChannelRowView: View {
                 Text("Password protected")
                     .disabled(true)
             }
+            Divider()
+            Button("New sub-channel…") {
+                onNewChannel(row.channel)
+            }
+            Button("Edit channel…") {
+                onEditChannel(row.channel)
+            }
+            Button("Delete channel…") {
+                onDeleteChannel(row.channel)
+            }
+            .disabled(row.channel.isDefault)
         }
         .onTapGesture(count: 2, perform: onJoin)
         .help(row.channel.topic.isEmpty ? "" : row.channel.topic)
     }
+
+    /// The three channel actions are closures rather than model calls so the row
+    /// stays a value: it is drawn once per channel and rebuilding it whenever
+    /// the model changes would defeat the point of a cheap row.
+    var onNewChannel: (ChannelEntry) -> Void = { _ in }
+    var onEditChannel: (ChannelEntry) -> Void = { _ in }
+    var onDeleteChannel: (ChannelEntry) -> Void = { _ in }
 }
 
 /// One person under their channel.
@@ -182,6 +262,13 @@ struct MemberListRow: View {
     let isSelected: Bool
     let isOwn: Bool
     let onSelect: () -> Void
+
+    /// The actions the official client's member menu offers. They are closures
+    /// so this row stays a plain value; `SidebarView` decides what each one opens.
+    var onModerate: (UserEntry) -> Void = { _ in }
+    var onMove: (UserEntry) -> Void = { _ in }
+    var onGroups: (UserEntry) -> Void = { _ in }
+    var onDescription: (UserEntry) -> Void = { _ in }
 
     var body: some View {
         HStack(spacing: 7) {
@@ -219,6 +306,24 @@ struct MemberListRow: View {
         .contentShape(Rectangle())
         .listRowBackground(isSelected ? Color.litespeakAccent.opacity(0.14) : Color.clear)
         .onTapGesture(perform: onSelect)
+        .contextMenu {
+            // Your own row gets the self actions, not the moderation ones: the
+            // server rejects a kick against yourself and the menu would be a
+            // list of things that cannot work.
+            if isOwn {
+                Button("Change nickname…") {
+                    NotificationCenter.default.post(name: .renameNickname, object: nil)
+                }
+                Button("Edit description…") { onDescription(member) }
+            } else {
+                Button("Message") { onSelect() }
+                Divider()
+                Button("Kick, ban or complain…") { onModerate(member) }
+                Button("Move to channel…") { onMove(member) }
+                Button("Groups…") { onGroups(member) }
+                Button("Description…") { onDescription(member) }
+            }
+        }
         .help(member.away && !member.awayMessage.isEmpty ? member.awayMessage : member.name)
     }
 }

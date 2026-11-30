@@ -675,6 +675,59 @@ final class SessionModel: ObservableObject {
         }
     }
 
+    // MARK: Moderation and channel administration
+
+    /// Runs one admin command and reports whatever the server says about it.
+    ///
+    /// `exec` returns "" as soon as the command is *accepted*, not when the
+    /// server has answered: a permission failure arrives later as a
+    /// `command_error` event, which `apply(_ event:)` turns into a banner. This
+    /// only catches the errors that are knowable locally (a malformed body).
+    func run(_ command: AdminCommand) {
+        guard let bridge else { return }
+        do {
+            try bridge.exec(command.name, command.arguments)
+        } catch {
+            show(Banner(text: describe(error), isError: true))
+        }
+    }
+
+    /// The server groups a member could be given, minus the ones they already
+    /// hold and the templates nobody can join.
+    ///
+    /// Offering a group the member is already in is not wrong so much as useless:
+    /// the server answers `already member of group`, which reads as an error for
+    /// something the user did not do wrong.
+    func assignableServerGroups(for member: UserEntry) -> [GroupEntry] {
+        snapshot.serverGroups.filter { group in
+            group.groupType != "template" && group.groupType != "query"
+                && !member.serverGroups.contains(group.id)
+        }
+    }
+
+    /// The channel groups a member could be moved to. Unlike server groups, a
+    /// member holds exactly one, so every regular group except the current one
+    /// is a candidate.
+    func assignableChannelGroups(for member: UserEntry) -> [GroupEntry] {
+        snapshot.channelGroups.filter { group in
+            group.groupType != "template" && group.groupType != "query"
+                && group.id != member.channelGroup
+        }
+    }
+
+    /// Whether the server has told us this client may do administrative things.
+    ///
+    /// This is a *hint*, not a gate: the server decides, and it answers each
+    /// command individually. Hiding the controls behind a guess would be worse
+    /// than letting them fail with the server's own wording, because a client
+    /// can be granted a single permission that this check does not know about.
+    var looksLikeAdministrator: Bool {
+        guard let own = snapshot.user(snapshot.ownClientId) else { return false }
+        return own.serverGroups.contains { id in
+            snapshot.serverGroups.contains { $0.id == id && $0.name.localizedCaseInsensitiveContains("admin") }
+        }
+    }
+
     func setNickname(_ nickname: String) {
         guard let bridge else { return }
         let trimmed = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
