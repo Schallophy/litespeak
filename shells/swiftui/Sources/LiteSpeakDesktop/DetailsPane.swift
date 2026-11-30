@@ -2,9 +2,14 @@ import SwiftUI
 
 // MARK: - Details
 
-/// Details for the selected person, in the shape the Android shell's user sheet
-/// uses: who they are, what they are wearing, and the actions a client can take
-/// against them.
+/// The selected person, laid out like the official client's info panel.
+///
+/// The official panel is a block of labelled facts with the client's own marks
+/// beside them — the player ball and badge artwork on the left, the nickname on
+/// the right, then `Version`, `Online since`, `Badge Showcase`, `Server Groups`,
+/// `Channel Group` and the audio state. This keeps that order and that wording
+/// so the same person reads the same in either client, while the surrounding
+/// window stays the three-column layout rather than a single pane.
 struct UserDetails: View {
     @EnvironmentObject private var model: SessionModel
     let user: UserEntry
@@ -32,38 +37,35 @@ struct UserDetails: View {
         model.snapshot.channel(user.channelId)?.displayName
     }
 
-    private var titles: [GroupEntry] {
-        model.snapshot.groups(of: user)
-    }
-
-    private var stateLine: String {
-        if user.away {
-            return user.awayMessage.isEmpty ? "Away" : user.awayMessage
-        }
-        if user.talking {
-            return "Speaking"
-        }
-        return "Available"
+    private var badges: [String] {
+        user.signedBadges.filter { BadgeCatalog.hasArtwork($0) }
     }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 14) {
                 header
-                details
+                facts
+                badgeShowcase
+                serverGroups
+                channelGroup
+                flags
                 audio
-                groups
                 if !user.description.isEmpty {
-                    section("Description") {
+                    labelled("Description") {
                         Text(user.description)
+                            .font(.callout)
                             .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 if !isOwn {
                     actions
                 }
             }
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .onAppear {
             guard !volumeLoaded else { return }
@@ -71,85 +73,178 @@ struct UserDetails: View {
             volume = model.userVolume(clientId: user.id)
         }
         .onChange(of: user.id) { _, _ in
-            volumeLoaded = false
             volume = model.userVolume(clientId: user.id)
             volumeLoaded = true
         }
     }
 
-    private var header: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Avatar(name: user.name, talking: user.talking, away: user.away, size: 44)
+    // MARK: Header
 
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(user.name)
-                        .font(.title3.weight(.semibold))
-                        .lineLimit(1)
-                    if isOwn {
-                        Text("you")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                Text(stateLine)
-                    .font(.caption)
-                    .foregroundStyle(user.away ? .orange : .secondary)
-                    .lineLimit(2)
-                if let channelName {
-                    Text(channelName)
+    /// The name with the client's own marks to its left, as the official panel
+    /// opens: player ball, then the badges it wears.
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                MemberStatusBadge(member: user, size: 22)
+                Text(user.name)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.link)
+                    .lineLimit(1)
+                if isOwn {
+                    Text("you")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
-                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+
+            if !badges.isEmpty {
+                HStack(spacing: 3) {
+                    // The header strip is the official client's badge line: one
+                    // picture per badge, names in the Badge Showcase below.
+                    ForEach(badges, id: \.self) { uuid in
+                        BadgeIcon(uuid: uuid, size: 16)
+                    }
                 }
             }
 
-            Spacer(minLength: 0)
+            if let channelName {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.turn.down.right")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                    Text(channelName)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
         }
     }
 
-    private var details: some View {
-        VStack(alignment: .leading, spacing: 6) {
+    // MARK: Facts
+
+    private var facts: some View {
+        VStack(alignment: .leading, spacing: 3) {
             if let version = user.versionSummary {
                 // `3.6.2 [Stable] Windows`, as the official client prints it.
-                detailRow("Version", version, copyable: true)
+                fact("Version:", version, copyable: true)
             }
             if user.connectedSince > 0 {
                 // A duration that ticks: the start time is a timestamp, and a
-                // row frozen at "since 19:45" makes the reader do the
-                // subtraction. `TimelineView` redraws once a second without the
-                // model publishing anything.
+                // row frozen at a clock time makes the reader do the subtraction.
                 TimelineView(.periodic(from: .now, by: 1)) { context in
-                    detailRow("Online since", UserEntry.onlineDuration(
+                    fact("Online since:", UserEntry.onlineDuration(
                         since: user.connectedSince,
                         at: context.date
                     ))
                 }
             }
-            detailRow("Unique ID", user.uid.isEmpty ? "Unknown" : user.uid, mono: true, copyable: true)
-            if user.databaseId != 0 {
-                detailRow("Database ID", "\(user.databaseId)", mono: true)
-            }
-            detailRow("Client ID", "\(user.id)", mono: true)
+            fact("Unique ID:", user.uid.isEmpty ? "Unknown" : user.uid, mono: true, copyable: true)
         }
     }
 
+    // MARK: Badges
+
+    @ViewBuilder
+    private var badgeShowcase: some View {
+        if !badges.isEmpty {
+            labelled("Badge Showcase:") {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(badges, id: \.self) { uuid in
+                        BadgeRow(uuid: uuid)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Groups
+
+    @ViewBuilder
+    private var serverGroups: some View {
+        let groups = model.snapshot.serverGroups(of: user)
+        if !groups.isEmpty {
+            labelled("Server Groups:") {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(groups) { group in
+                        GroupLine(group: group)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var channelGroup: some View {
+        if let group = model.snapshot.channelGroup(of: user) {
+            labelled("Channel Group:") {
+                GroupLine(group: group)
+            }
+        }
+    }
+
+    // MARK: Flags
+
+    @ViewBuilder
+    private var flags: some View {
+        if user.isChannelCommander || user.isPrioritySpeaker || user.recording {
+            VStack(alignment: .leading, spacing: 4) {
+                if user.isChannelCommander {
+                    Label("Channel commander", systemImage: "star.fill")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                }
+                if user.isPrioritySpeaker {
+                    Label("Priority speaker", systemImage: "bolt.fill")
+                        .font(.callout)
+                        .foregroundStyle(.yellow)
+                }
+                if user.recording {
+                    Label("Recording", systemImage: "record.circle")
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                }
+            }
+        }
+
+        if isOwn {
+            Toggle(isOn: Binding(
+                get: { user.isChannelCommander },
+                set: { model.setChannelCommander($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Channel commander")
+                    Text("Talk to commanders in other channels")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+        }
+    }
+
+    // MARK: Audio
+
+    /// The official panel's audio line: one mark, one sentence. The volume
+    /// slider is ours — the server has no say in what you hear, and the official
+    /// client puts it in a separate dialog.
     private var audio: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 14) {
-                HStack(spacing: 6) {
-                    PackIconView(icon: microphoneIcon, size: 18)
-                    Text(user.microphoneSummary)
-                        .font(.callout)
-                        .foregroundStyle(user.microphoneIsOff ? .red : .secondary)
-                }
-                Spacer()
-                HStack(spacing: 6) {
-                    PackIconView(icon: speakerIcon, size: 18)
-                    Text(user.speakerSummary)
-                        .font(.callout)
-                        .foregroundStyle(user.outputMuted ? .red : .secondary)
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                PackIconView(icon: microphoneIcon, size: 18)
+                Text(user.microphoneSummary)
+                    .font(.callout)
+                    .foregroundStyle(user.microphoneIsOff ? .red : .primary)
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 6) {
+                PackIconView(icon: speakerIcon, size: 18)
+                Text(user.speakerSummary)
+                    .font(.callout)
+                    .foregroundStyle(user.outputMuted ? .red : .primary)
+                Spacer(minLength: 0)
             }
 
             if !isOwn {
@@ -179,48 +274,7 @@ struct UserDetails: View {
         }
     }
 
-    @ViewBuilder
-    private var groups: some View {
-        if !titles.isEmpty {
-            section("Groups") {
-                FlowLayout(spacing: 5) {
-                    ForEach(titles) { group in
-                        GroupChip(group: group)
-                    }
-                }
-            }
-        }
-
-        if isOwn {
-            Toggle(isOn: Binding(
-                get: { user.isChannelCommander },
-                set: { model.setChannelCommander($0) }
-            )) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Channel commander")
-                    Text("Talk to commanders in other channels")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .toggleStyle(.switch)
-            .controlSize(.small)
-        } else if user.isChannelCommander {
-            Label("Channel commander", systemImage: "star.fill")
-                .font(.callout)
-                .foregroundStyle(.orange)
-        }
-        if user.isPrioritySpeaker {
-            Label("Priority speaker", systemImage: "bolt.fill")
-                .font(.callout)
-                .foregroundStyle(.yellow)
-        }
-        if user.recording {
-            Label("Recording", systemImage: "record.circle")
-                .font(.callout)
-                .foregroundStyle(.red)
-        }
-    }
+    // MARK: Actions
 
     private var actions: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -249,25 +303,36 @@ struct UserDetails: View {
         }
     }
 
-    private func section<Content: View>(
+    // MARK: Building blocks
+
+    /// A label and its content, in the official panel's shape: the label is a
+    /// quiet line above, the value sits under it.
+    private func labelled<Content: View>(
         _ title: String,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(.caption.weight(.semibold))
+                .font(.callout.weight(.semibold))
                 .foregroundStyle(.secondary)
             content()
         }
     }
 
-    private func detailRow(_ label: String, _ value: String, mono: Bool = false, copyable: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
+    /// `Version:` and its value on one line, the label dimmed and the value
+    /// selectable — the official panel prints them inline, not stacked.
+    private func fact(
+        _ label: String,
+        _ value: String,
+        mono: Bool = false,
+        copyable: Bool = false
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(label)
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.secondary)
             Text(value)
-                .font(mono ? .system(.caption, design: .monospaced) : .callout)
+                .font(mono ? .system(.callout, design: .monospaced) : .callout)
                 .textSelection(.enabled)
                 .lineLimit(2)
                 .truncationMode(.middle)
@@ -279,14 +344,30 @@ struct UserDetails: View {
                         }
                     }
                 }
+            Spacer(minLength: 0)
         }
     }
 }
 
-/// One group title. The stock server's groups all have a bundled picture, and
-/// the desktop client draws that rather than the name; the text only appears for
-/// a custom group this build has no icon for, where it is the only identifier
-/// there is.
+/// One group with its bundled picture, as the official panel lists them.
+struct GroupLine: View {
+    let group: GroupEntry
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let icon = group.packIcon {
+                PackIconView(icon: icon, size: 16)
+            }
+            Text(group.name)
+                .font(.callout)
+                .lineLimit(1)
+        }
+        .help(group.name)
+    }
+}
+
+/// One group title as a chip. Kept for the channel pane, where several fit on a
+/// line and a stacked list would waste the column.
 struct GroupChip: View {
     let group: GroupEntry
 
@@ -305,7 +386,7 @@ struct GroupChip: View {
     }
 }
 
-/// What the inspector shows when no person is selected: the channel itself.
+/// What the details pane shows when no person is selected: the channel itself.
 struct ChannelDetails: View {
     let channel: ChannelEntry
 
