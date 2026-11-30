@@ -41,7 +41,8 @@ swift run LiteSpeakDesktop 127.0.0.1:9987 your-name
 | **Details** | the right column shows the selected person: UID, groups, audio state, volume, poke, direct message |
 | **Chat** | channel messages in and out, day separators, pokes marked, text selection |
 | **Direct messages** | a private transcript per person, kept out of the channel log |
-| **Voice controls** | microphone and speaker mute, mic gain, channel commander, all as commands on the core |
+| **Voice controls** | microphone and speaker mute, mic gain, all as commands on the core |
+| **Commander** | the marker that makes you a whisper target, and a separate switch that actually routes your voice to the commander group |
 | **Connection info** | round trip, packet loss, server version, client ids, unhandled event kinds |
 | **Leave** | sends the core's goodbye before dropping the session |
 
@@ -89,6 +90,10 @@ controls.
   button and `inputHardwareEnabled` is the client's own capture switch; both are
   shown, because a client that disabled its microphone sends no audio while
   `inputMuted` stays false.
+- **A marker is not a mode.** "Channel commander" only makes you a *target* for
+  someone else's whisper; your own voice keeps going to your channel. Sending it
+  to the commander group is a second, separate switch, because that is what the
+  official client needs too — the flag plus a whisper hotkey.
 
 Errors and confirmations appear as a floating banner over the window, never as a
 row inserted into the layout, so a failed command does not push the member list
