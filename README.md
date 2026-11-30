@@ -32,6 +32,7 @@ Linux   ── liblitespeak.so    ──┘
 | Path | What it is |
 |---|---|
 | `shells/android` | The Android client: Compose UI in Kotlin over the JNI shim, plus the Gradle tasks that compile the core for arm64. |
+| `shells/desktop` | The GPUI desktop client: links `litespeak-core` directly, with its own design direction and a three-column session view. |
 | `crates/core` | Platform-neutral session: connection loop, snapshot, events, Opus, file transfers. Zero FFI, zero platform types. |
 | `crates/c` | The C ABI. `cdylib` + `staticlib`, one opaque handle, JSON everywhere except audio. |
 | `crates/jni` | The Android shim. `JNI_OnLoad`, `android_logger`, `ndk-context` for DNS, `HashMap[]` events. |
