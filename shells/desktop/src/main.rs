@@ -7,8 +7,8 @@
 use std::{rc::Rc, time::Duration};
 
 use gpui::{
-    App, Application, Bounds, Context, FocusHandle, FontWeight, KeyDownEvent, Timer, Window,
-    WindowBounds, WindowOptions, div, prelude::*, px, rgb,
+    App, Application, Bounds, Context, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Timer,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
 };
 use litespeak_core::{
     ChannelEntry, QueuedEvent, Session, SessionConfig, Snapshot, UserEntry, Value,
@@ -349,11 +349,21 @@ impl Desktop {
             .flex_col()
             .child(
                 div()
+                    .id("connect-titlebar")
                     .h(px(72.))
-                    .px_8()
+                    .pl(px(96.))
+                    .pr_8()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.start_window_move()
+                    })
+                    .on_click(|event, window, _| {
+                        if event.click_count() == 2 {
+                            window.titlebar_double_click()
+                        }
+                    })
                     .child(
                         div()
                             .text_size(px(18.))
@@ -508,53 +518,70 @@ impl Desktop {
                 div()
                     .h(px(64.))
                     .flex_none()
-                    .px_6()
+                    .pl(px(96.))
+                    .pr_6()
                     .flex()
                     .items_center()
                     .gap_6()
                     .child(
                         div()
-                            .w(px(250.))
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(px(18.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("LiteSpeak"),
-                            )
-                            .child(
-                                div()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(10.))
-                                    .text_color(rgb(MUTED))
-                                    .child(address),
-                            ),
-                    )
-                    .child(signal_bars(online))
-                    .child(
-                        div()
+                            .id("session-titlebar")
                             .flex_1()
                             .flex()
-                            .flex_col()
-                            .gap_1()
+                            .items_center()
+                            .gap_6()
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.start_window_move()
+                            })
+                            .on_click(|event, window, _| {
+                                if event.click_count() == 2 {
+                                    window.titlebar_double_click()
+                                }
+                            })
                             .child(
                                 div()
-                                    .text_size(px(15.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child(if server.is_empty() {
-                                        "opening the line…".to_string()
-                                    } else {
-                                        server
-                                    }),
+                                    .w(px(250.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_size(px(18.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .child("LiteSpeak"),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(MONO_FONT)
+                                            .text_size(px(10.))
+                                            .text_color(rgb(MUTED))
+                                            .child(address),
+                                    ),
                             )
+                            .child(signal_bars(online))
                             .child(
                                 div()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(10.))
-                                    .text_color(if online { rgb(SAGE) } else { rgb(MUTED) })
-                                    .child(status),
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_size(px(15.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .child(if server.is_empty() {
+                                                "opening the line…".to_string()
+                                            } else {
+                                                server
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(MONO_FONT)
+                                            .text_size(px(10.))
+                                            .text_color(if online { rgb(SAGE) } else { rgb(MUTED) })
+                                            .child(status),
+                                    ),
                             ),
                     )
                     .child(
@@ -1241,7 +1268,11 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: None,
+                titlebar: Some(TitlebarOptions {
+                    title: Some("LiteSpeak".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(gpui::point(px(18.), px(20.))),
+                }),
                 ..Default::default()
             },
             |_, cx| cx.new(Desktop::new),

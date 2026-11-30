@@ -59,6 +59,13 @@ One accent carries selection and focus: brass. Coral only means "voice" or
   along the top, mic state on the left, speaker on the right. The rest of the
   window is flat.
 
+## Window chrome
+
+No system titlebar. The traffic lights sit in the content's top-left corner,
+over the ink surface, and both headers clear 96 px so nothing crowds them.
+Close, minimise and zoom keep their native shapes; the interface does not
+redraw them.
+
 ## Connect screen
 
 The first frame is a title spread, not a login card: a large `LiteSpeak` on the
