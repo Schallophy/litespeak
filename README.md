@@ -33,6 +33,7 @@ Linux   ── liblitespeak.so    ──┘
 |---|---|
 | `shells/android` | The Android client: Compose UI in Kotlin over the JNI shim, plus the Gradle tasks that compile the core for arm64. |
 | `shells/desktop` | The GPUI desktop client: links `litespeak-core` directly, with its own design direction and a three-column session view. |
+| `shells/swiftui` | The SwiftUI macOS client: a SwiftPM executable over the `swift/` package, native split-view window, no Xcode project. |
 | `crates/core` | Platform-neutral session: connection loop, snapshot, events, Opus, file transfers. Zero FFI, zero platform types. |
 | `crates/c` | The C ABI. `cdylib` + `staticlib`, one opaque handle, JSON everywhere except audio. |
 | `crates/jni` | The Android shim. `JNI_OnLoad`, `android_logger`, `ndk-context` for DNS, `HashMap[]` events. |
@@ -114,6 +115,11 @@ cargo run -p litespeak-cli -- host 20  # connect with no FFI, print events + sna
 cd shells/android
 ./gradlew :app:assembleDebug          # debug APK; compiles the JNI library with cargo-ndk
 ./gradlew :app:testDebugUnitTest      # JVM tests; no NDK, no device
+
+./tools/build-macos.sh                # produces swift/Vendor/litespeak.xcframework
+cd shells/swiftui
+swift run                             # SwiftUI shell, straight from SwiftPM
+./scripts/build-app.sh                # or a signed-for-local .app bundle
 ```
 
 `release` is the shipping profile (fat LTO). For a local optimised build use
