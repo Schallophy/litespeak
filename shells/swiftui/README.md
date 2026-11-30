@@ -75,10 +75,12 @@ controls.
   button, and the player ball — bright while talking — when nothing is wrong. The
   order lives in one place so the row and the details pane cannot disagree.
 - **The right column is about a person.** Selecting somebody shows their client
-  version and platform, when their connection started, UID, groups, audio state,
-  playback volume, description, and the two things a client can do to them: a
-  poke and a direct message. Selecting a channel clears the person, so the column
-  answers one question at a time.
+  version (`3.6.2 [Stable] Windows`), how long they have been online
+  (`5 hour(s) 11 minute(s) 15 second(s)`), UID, groups, audio state, playback
+  volume, description, and the two things a client can do to them: a poke and a
+  direct message. Both strings use the official client's wording, so the same
+  person reads the same in either client. Selecting a channel clears the person,
+  so the column answers one question at a time.
 - **Chat reads like Messages.** Own lines sit right in an accent-tinted bubble,
   other people's sit left with an avatar and a name. Pokes get an orange border
   instead of a separate panel.
