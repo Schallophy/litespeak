@@ -1,0 +1,135 @@
+import AppKit
+import SwiftUI
+
+@main
+struct LiteSpeakApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @StateObject private var model = SessionModel()
+
+    init() {
+        if SnapshotRenderer.runIfRequested() || SmokeTest.runIfRequested() {
+            exit(0)
+        }
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environmentObject(model)
+                .frame(minWidth: 900, minHeight: 560)
+        }
+        .defaultSize(width: 1120, height: 720)
+        .commands {
+            CommandGroup(replacing: .newItem) {}
+
+            CommandMenu("Connection") {
+                Button("Connect…") { model.returnToConnectScreen() }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+                    .disabled(!model.isConnectedToServer)
+
+                Divider()
+
+                Button(model.isMicrophoneMuted ? "Unmute Microphone" : "Mute Microphone") {
+                    model.toggleMicrophone()
+                }
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+                .disabled(!model.isConnectedToServer)
+
+                Button(model.isSpeakerMuted ? "Unmute Speaker" : "Mute Speaker") {
+                    model.toggleSpeaker()
+                }
+                .keyboardShortcut("d", modifiers: [.command, .shift])
+                .disabled(!model.isConnectedToServer)
+
+                Divider()
+
+                Button("Leave Server") { model.leave() }
+                    .keyboardShortcut("w", modifiers: [.command, .shift])
+                    .disabled(!model.isConnectedToServer)
+            }
+
+            CommandGroup(after: .appInfo) {
+                Button("Copy Identity…") { model.copyIdentity() }
+                    .disabled(model.identity == nil)
+            }
+        }
+
+        Settings {
+            SettingsView()
+                .environmentObject(model)
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // `swift run` starts a bare executable rather than a bundle; without
+        // this the window opens behind everything and the menu bar is unusable.
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+}
+
+private struct RootView: View {
+    @EnvironmentObject private var model: SessionModel
+
+    var body: some View {
+        Group {
+            switch model.phase {
+            case .connect:
+                ConnectView()
+            case .session:
+                SessionView()
+            }
+        }
+        .tint(.litespeakAccent)
+        .overlay(alignment: .top) {
+            if let banner = model.banner {
+                BannerView(banner: banner)
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy(duration: 0.2), value: model.banner?.id)
+        .task {
+            await model.runPollLoop()
+        }
+    }
+}
+
+private struct BannerView: View {
+    let banner: Banner
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: banner.isError ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                .foregroundStyle(banner.isError ? .red : .secondary)
+            Text(banner.text)
+                .lineLimit(2)
+            Button("Dismiss") {
+                // The banner removes itself on a timer as well; this is for the
+                // case where the user wants it gone now.
+                NotificationCenter.default.post(name: .dismissBanner, object: banner.id)
+            }
+            .buttonStyle(.link)
+        }
+        .font(.callout)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(.separator, lineWidth: 1)
+        )
+        .shadow(radius: 12, y: 4)
+    }
+}
+
+extension Notification.Name {
+    static let dismissBanner = Notification.Name("LiteSpeak.dismissBanner")
+    static let renameNickname = Notification.Name("LiteSpeak.renameNickname")
+}
