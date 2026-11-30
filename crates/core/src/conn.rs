@@ -397,9 +397,19 @@ fn handle_stream_item(
     item: StreamItem,
 ) -> bool {
     match item {
-        StreamItem::BookEvents(_) => {
+        StreamItem::BookEvents(events) => {
             // The book has already been updated when these arrive, so the
             // snapshot diff sees the new state even if the event batch is split.
+            //
+            // Chat and pokes are folded into the book by tsclientlib: they
+            // arrive here, not as a `MessageEvent`, so the payload is the only
+            // place they exist. Ignoring it (the previous behaviour) meant no
+            // shell ever saw a text message.
+            let own_client = ClientId(own_id(connection));
+            for event in &events {
+                push_book_message(inner, own_client, event);
+            }
+
             let talking = inner.talking();
             let outcome = match connection.get_state() {
                 Ok(book) => Some(inner.with_state(|snapshot| {
@@ -606,6 +616,67 @@ fn transfer_failed(inner: &Arc<Inner>, session: &mut Session, handle: u16, error
         QueuedEvent::new("transfer_error")
             .str("name", &name)
             .str("message", error),
+    );
+}
+
+/// Turns a bookkeeping `Event::Message` into the event a shell renders.
+///
+/// Both a text message and a poke arrive as `Event::Message`, told apart by the
+/// target. tsclientlib folds them into the book, so this is the path that
+/// actually runs; the `InMessage` arms in `handle_message` stay as a fallback
+/// for a server that answers outside the book.
+///
+/// The folded event carries no server timestamp, so `timestamp` and
+/// `timestamp_ms` are 0 — which `docs/events.md` defines as "unknown", and a
+/// shell falls back to the moment it received the event. The fallback arm does
+/// have one, because it is built from the raw notification.
+fn push_book_message(inner: &Arc<Inner>, own_client: ClientId, event: &tsclientlib::events::Event) {
+    let tsclientlib::events::Event::Message {
+        target,
+        invoker,
+        message,
+    } = event
+    else {
+        return;
+    };
+
+    if matches!(target, MessageTarget::Poke(_)) {
+        inner.push_event(
+            QueuedEvent::new("poked")
+                .int("from_id", invoker.id.0 as i32)
+                .str("from_name", &invoker.name)
+                .str("message", message),
+        );
+        return;
+    }
+
+    let (name, to_id) = match target {
+        MessageTarget::Server => ("server", 0),
+        MessageTarget::Channel => ("channel", 0),
+        MessageTarget::Client(id) => ("client", id.0 as i32),
+        MessageTarget::Poke(_) => unreachable!("handled above"),
+    };
+
+    inner.push_event(
+        QueuedEvent::new("text_message")
+            .str("target", name)
+            .int("from_id", invoker.id.0 as i32)
+            .str("from_name", &invoker.name)
+            .str(
+                "from_uid",
+                invoker
+                    .uid
+                    .as_ref()
+                    .map(|uid| uid.to_string())
+                    .unwrap_or_default(),
+            )
+            .str("message", message)
+            .int("to_id", to_id)
+            // The shell compares ids anyway; the flag saves every shell from
+            // having to know its own id at event time.
+            .bool("from_self", invoker.id == own_client)
+            .long("timestamp", 0)
+            .long("timestamp_ms", 0),
     );
 }
 

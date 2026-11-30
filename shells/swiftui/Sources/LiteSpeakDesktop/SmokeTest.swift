@@ -1,0 +1,107 @@
+import Foundation
+import LiteSpeak
+
+/// A headless end-to-end check of the Swift layer.
+///
+///     swift run LiteSpeakDesktop --smoke 127.0.0.1:9987 SwiftUI [seconds]
+///
+/// It drives the same `Bridge` the app drives and prints what a shell would
+/// render: connection state, channels, members and chat. A UI cannot be tested
+/// by clicking in CI, but "does the Swift wrapper see the server" can be, and it
+/// is the layer most likely to break silently.
+enum SmokeTest {
+    static func runIfRequested() -> Bool {
+        let arguments = CommandLine.arguments
+        guard let flag = arguments.firstIndex(of: "--smoke"),
+              arguments.index(after: flag) < arguments.endIndex
+        else { return false }
+
+        let address = arguments[arguments.index(after: flag)]
+        let nicknameIndex = arguments.index(after: flag) + 1
+        let nickname = nicknameIndex < arguments.endIndex ? arguments[nicknameIndex] : "smoke"
+        let secondsIndex = nicknameIndex + 1
+        let seconds = secondsIndex < arguments.endIndex
+            ? (Double(arguments[secondsIndex]) ?? 8)
+            : 8
+
+        let result = run(address: address, nickname: nickname, seconds: seconds)
+        exit(result ? 0 : 1)
+    }
+
+    private static func run(address: String, nickname: String, seconds: Double) -> Bool {
+        let config = BridgeConfig(address: address, nickname: nickname)
+        guard let bridge = try? Bridge(config: config) else {
+            FileHandle.standardError.write(Data("could not open a session\n".utf8))
+            return false
+        }
+
+        let deadline = Date().addingTimeInterval(seconds)
+        var lastRev: UInt64?
+        var snapshot = Snapshot()
+        var messages: [ChatMessage] = []
+        var sawConnected = false
+
+        while Date() < deadline {
+            if let raw = bridge.snapshotJSON(),
+               let decoded = try? JSONDecoder().decode(Snapshot.self, from: Data(raw.utf8)),
+               decoded.rev != lastRev {
+                lastRev = decoded.rev
+                snapshot = decoded
+                if decoded.connected { sawConnected = true }
+            }
+
+            for fields in bridge.pollEvents() {
+                let event = CoreEvent(fields: fields)
+                switch event.type {
+                case "connected":
+                    sawConnected = true
+                case "text_message":
+                    messages.append(
+                        ChatMessage(
+                            sender: event.string("from_name"),
+                            senderId: event.int("from_id"),
+                            text: event.string("message"),
+                            isMine: event.bool("from_self"),
+                            isPoke: false,
+                            receivedAt: Date(),
+                            timestamp: nil
+                        )
+                    )
+                case "poked":
+                    messages.append(
+                        ChatMessage(
+                            sender: event.string("from_name"),
+                            senderId: event.int("from_id"),
+                            text: "poked you: \(event.string("message"))",
+                            isMine: false,
+                            isPoke: true,
+                            receivedAt: Date(),
+                            timestamp: nil
+                        )
+                    )
+                case "error", "command_error":
+                    FileHandle.standardError.write(
+                        Data("\(event.type): \(event.string("message"))\n".utf8)
+                    )
+                default:
+                    break
+                }
+            }
+
+            Thread.sleep(forTimeInterval: 0.04)
+        }
+
+        print("connected: \(sawConnected)")
+        print("server: \(snapshot.server.name) \(snapshot.server.version)")
+        print("channels: \(snapshot.channels.map(\.name).joined(separator: ", "))")
+        print("own channel: \(snapshot.currentChannel?.displayName ?? "none")")
+        print("members: \(snapshot.users.filter { $0.clientType == 0 }.map(\.name).joined(separator: ", "))")
+        print("messages: \(messages.count)")
+        for message in messages {
+            print("  \(message.isMine ? "you" : message.sender): \(message.text)")
+        }
+
+        bridge.disconnect()
+        return sawConnected
+    }
+}
