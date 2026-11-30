@@ -24,11 +24,29 @@ enum SmokeTest {
             ? (Double(arguments[secondsIndex]) ?? 8)
             : 8
 
-        let result = run(address: address, nickname: nickname, seconds: seconds)
+        // `--smoke host name seconds --peer` also sends a poke and a direct
+        // message to every other voice client on the channel. It needs a second
+        // client to be useful, and it is how the private-conversation path is
+        // checked against a real server: the reply comes back as an event, so a
+        // wrong target or a wrong peer id shows up as a missing line rather than
+        // as a silent success.
+        let pokePeers = arguments.contains("--peer")
+
+        let result = run(
+            address: address,
+            nickname: nickname,
+            seconds: seconds,
+            pokePeers: pokePeers
+        )
         exit(result ? 0 : 1)
     }
 
-    private static func run(address: String, nickname: String, seconds: Double) -> Bool {
+    private static func run(
+        address: String,
+        nickname: String,
+        seconds: Double,
+        pokePeers: Bool
+    ) -> Bool {
         let config = BridgeConfig(address: address, nickname: nickname)
         guard let bridge = try? Bridge(config: config) else {
             FileHandle.standardError.write(Data("could not open a session\n".utf8))
@@ -39,7 +57,9 @@ enum SmokeTest {
         var lastRev: UInt64?
         var snapshot = Snapshot()
         var messages: [ChatMessage] = []
+        var privateMessages: [Int: [ChatMessage]] = [:]
         var sawConnected = false
+        var pokedPeers: Set<Int> = []
 
         while Date() < deadline {
             if let raw = bridge.snapshotJSON(),
@@ -56,22 +76,34 @@ enum SmokeTest {
                 case "connected":
                     sawConnected = true
                 case "text_message":
-                    messages.append(
-                        ChatMessage(
-                            sender: event.string("from_name"),
-                            senderId: event.int("from_id"),
-                            text: event.string("message"),
-                            isMine: event.bool("from_self"),
-                            isPoke: false,
-                            receivedAt: Date(),
-                            timestamp: nil
-                        )
+                    let line = ChatMessage(
+                        sender: event.string("from_name"),
+                        senderId: event.int("from_id"),
+                        text: event.string("message"),
+                        isMine: event.bool("from_self"),
+                        isPoke: false,
+                        receivedAt: Date(),
+                        timestamp: nil
                     )
+                    switch ChatRouter.destination(
+                        target: event.string("target"),
+                        fromId: event.int("from_id"),
+                        toId: event.int("to_id"),
+                        ownId: snapshot.ownClientId
+                    ) {
+                    case .channel:
+                        messages.append(line)
+                    case let .direct(peer):
+                        privateMessages[peer, default: []].append(line)
+                    case .dropped:
+                        break
+                    }
                 case "poked":
-                    messages.append(
+                    let fromId = event.int("from_id")
+                    privateMessages[fromId, default: []].append(
                         ChatMessage(
                             sender: event.string("from_name"),
-                            senderId: event.int("from_id"),
+                            senderId: fromId,
                             text: "poked you: \(event.string("message"))",
                             isMine: false,
                             isPoke: true,
@@ -88,6 +120,21 @@ enum SmokeTest {
                 }
             }
 
+            // Once the handshake has settled, poke and message everybody else
+            // in the channel. Doing it from the loop means it happens exactly
+            // once, after the member list is real.
+            if pokePeers, snapshot.connected, let ownId = snapshot.ownClientId {
+                let peers = snapshot.users.filter { $0.clientType == 0 && $0.id != ownId }
+                for peer in peers where !pokedPeers.contains(peer.id) {
+                    pokedPeers.insert(peer.id)
+                    try? bridge.exec("poke", ["clientId": peer.id, "message": "smoke poke"])
+                    try? bridge.exec(
+                        "send_text",
+                        ["target": "client", "clientId": peer.id, "message": "smoke dm"]
+                    )
+                }
+            }
+
             Thread.sleep(forTimeInterval: 0.04)
         }
 
@@ -99,6 +146,13 @@ enum SmokeTest {
         print("messages: \(messages.count)")
         for message in messages {
             print("  \(message.isMine ? "you" : message.sender): \(message.text)")
+        }
+        for (peer, lines) in privateMessages.sorted(by: { $0.key < $1.key }) {
+            let name = snapshot.user(peer)?.name ?? "client \(peer)"
+            print("private with \(name): \(lines.count)")
+            for line in lines {
+                print("  \(line.isMine ? "you" : line.sender): \(line.text)")
+            }
         }
 
         bridge.disconnect()

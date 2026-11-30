@@ -80,8 +80,33 @@ struct Snapshot: Decodable {
         return users.filter { $0.channelId == channelId && $0.clientType == 0 }
     }
 
-    func memberCount(of channelId: Int64) -> Int {
-        users.filter { $0.channelId == channelId && $0.clientType == 0 }.count
+    func user(_ id: Int?) -> UserEntry? {
+        guard let id else { return nil }
+        return users.first { $0.id == id }
+    }
+
+    /// The groups a member actually wears, in the order the desktop client draws
+    /// them: the channel group first, then the server groups.
+    ///
+    /// Ids are resolved against `channelGroups` / `serverGroups`; an id with no
+    /// name yet (the group list has not arrived) is skipped rather than shown as
+    /// a number. Template groups carry the same names as the regular ones and no
+    /// client can be a member of them, so they are excluded.
+    func groups(of member: UserEntry) -> [GroupEntry] {
+        var titles: [GroupEntry] = []
+        if member.channelGroup != 0 {
+            if let group = channelGroups.first(where: {
+                $0.id == member.channelGroup && $0.groupType != "template"
+            }) {
+                titles.append(group)
+            }
+        }
+        for id in member.serverGroups {
+            if let group = serverGroups.first(where: { $0.id == id && $0.groupType != "template" }) {
+                titles.append(group)
+            }
+        }
+        return titles
     }
 
     /// The channel rows in the server's own display order. `channelTree` is a
@@ -92,10 +117,6 @@ struct Snapshot: Decodable {
         }
     }
 
-    /// People grouped by channel, for the sidebar's per-channel expansion.
-    func membersByChannel() -> [Int64: [UserEntry]] {
-        Dictionary(grouping: users.filter { $0.clientType == 0 }, by: \.channelId)
-    }
 }
 
 struct ServerInfo: Decodable {
@@ -215,11 +236,29 @@ struct UserEntry: Decodable, Identifiable {
         inputMuted || !inputHardwareEnabled
     }
 
-    var status: StatusDot.State {
-        if talking { return .speaking }
+    /// The mark a member row shows. Away first, then the output side, then the
+    /// input side, and a switched-off device before the mute button — the order
+    /// the Android shell settled on, which is the desktop client's legend.
+    var statusKind: MemberStatusKind {
         if away { return .away }
-        if microphoneIsOff { return .muted }
-        return .idle
+        if !outputHardwareEnabled { return .outputDeviceOff }
+        if outputMuted { return .outputMuted }
+        if !inputHardwareEnabled { return .inputDeviceOff }
+        if inputMuted { return .inputMuted }
+        return talking ? .speaking : .idle
+    }
+
+    /// One line for the details pane: the same precedence, in words.
+    var microphoneSummary: String {
+        if !inputHardwareEnabled { return "Microphone device off" }
+        if inputMuted { return "Microphone muted" }
+        return "Microphone on"
+    }
+
+    var speakerSummary: String {
+        if !outputHardwareEnabled { return "Speaker device off" }
+        if outputMuted { return "Speaker muted" }
+        return "Speaker on"
     }
 }
 
@@ -305,11 +344,13 @@ struct GroupEntry: Decodable, Identifiable {
     var id: Int64 = 0
     var name = ""
     var iconId: Int64 = 0
+    /// `template`, `regular` or `query`; template groups can never have members.
+    var groupType = ""
 
     init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, iconId
+        case id, name, iconId, groupType
     }
 
     init(from decoder: Decoder) throws {
@@ -317,6 +358,24 @@ struct GroupEntry: Decodable, Identifiable {
         id = c.value(.id, Int64(0))
         name = c.value(.name, "")
         iconId = c.value(.iconId, Int64(0))
+        groupType = c.value(.groupType, "")
+    }
+
+    /// The bundled picture for this group's icon id, or `nil` when there is none.
+    ///
+    /// These are the ids a stock server assigns: 100 Channel Admin, 200 Operator,
+    /// 300 Server Admin, 500 Admin Server Query, 600 Voice. A server may set any
+    /// id it likes on its own groups, and those are fetched as server files rather
+    /// than bundled, so an unknown id is ordinary and must not be an error.
+    var packIcon: PackIcon? {
+        switch iconId {
+        case 100: return .group100
+        case 200: return .group200
+        case 300: return .group300
+        case 500: return .group500
+        case 600: return .group600
+        default: return nil
+        }
     }
 }
 

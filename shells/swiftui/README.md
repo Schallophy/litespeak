@@ -35,11 +35,13 @@ swift run LiteSpeakDesktop 127.0.0.1:9987 your-name
 | | |
 |---|---|
 | **Connect** | server and nickname, remembered between launches; recent servers in a menu on the address field |
-| **Channels** | the server's channel tree in its own order, nesting, member counts, double-click to join |
+| **Channels** | the server's channel tree in its own order, nesting, member counts, collapsible, double-click to join |
+| **Members** | people sit under their channel, with the desktop client's status marks and the speaking ball |
 | **Passwords** | a locked channel asks for its password instead of failing quietly |
-| **Members** | who is in the selected channel, speaking / muted / away state, away messages |
+| **Details** | the right column shows the selected person: UID, groups, audio state, volume, poke, direct message |
 | **Chat** | channel messages in and out, day separators, pokes marked, text selection |
-| **Voice controls** | microphone and speaker mute, mic gain, all as commands on the core |
+| **Direct messages** | a private transcript per person, kept out of the channel log |
+| **Voice controls** | microphone and speaker mute, mic gain, channel commander, all as commands on the core |
 | **Connection info** | round trip, packet loss, server version, client ids, unhandled event kinds |
 | **Leave** | sends the core's goodbye before dropping the session |
 
@@ -50,18 +52,32 @@ implementation.
 
 ## Design
 
-macOS first. The window is a `NavigationSplitView` with a sidebar, a chat detail
-and an inspector, so it collapses, resizes and takes keyboard focus the way every
-other Mac app does. No custom chrome, no fake titlebar: the traffic lights, the
-toolbar, the search field and the sidebar are the system's own controls.
+macOS first. The window is a `NavigationSplitView` for the sidebar, with the chat
+and the details pane in an `HSplitView` beside it, so it collapses, resizes and
+takes keyboard focus the way every other Mac app does. No custom chrome, no fake
+titlebar: the traffic lights, the toolbar and the sidebar are the system's own
+controls.
 
 - **Semantic colours only.** Light and dark mode both work because nothing is
   hard-coded except one accent: a muted amber that reads as a voice client and
   resolves per appearance. Selection, the speaking ring and the send button use
   it; everything else is `.primary`, `.secondary` and the system materials.
-- **State is a dot, not a word.** A member's status is a small coloured dot with
-  an accessibility label. It is the same at a glance as a word and does not make
-  the list jitter when someone speaks.
+- **The icons are the Android shell's icons.** Both shells draw the TeamSpeak
+  icon pack (`dark.ts3_iconpack`, BSD-3-Clause), not SF Symbols: `mic.slash` and
+  `speaker.slash` are one silhouette in two tints, while the pack's grey
+  microphone, red cross and blue ball are distinct marks for distinct states. The
+  SVGs are copied out of the Android shell's release artifact by
+  `scripts/import-icons.sh`; the mute marks sit on the same fixed dark plate the
+  Android mic bar uses, because the pack was drawn for a dark client.
+- **The member row is the Android shell's row.** People are listed under their
+  channel, and the left slot holds one status mark, not an avatar: away, then the
+  speaker, then the microphone, with a switched-off device outranking the mute
+  button, and the player ball — bright while talking — when nothing is wrong. The
+  order lives in one place so the row and the details pane cannot disagree.
+- **The right column is about a person.** Selecting somebody shows their UID,
+  groups, audio state, playback volume, description, and the two things a client
+  can do to them: a poke and a direct message. Selecting a channel clears the
+  person, so the column answers one question at a time.
 - **Chat reads like Messages.** Own lines sit right in an accent-tinted bubble,
   other people's sit left with an avatar and a name. Pokes get an orange border
   instead of a separate panel.
@@ -78,14 +94,17 @@ down.
 
 ```
 ┌───────────────┬──────────────────────────────────┬───────────────────┐
-│ sidebar       │  # general                       │ In this channel   │
-│  search       │  topic                           │  ● Bob         │
-│  ▸ general 3  │  ─────────────────────────────   │  ● Alice     │
-│  ▸ ops     1  │  chat, grouped by day            │  ● Aurelia        │
-│    ▸ raid     │                                  │                   │
-│  ▸ music      │                                  │ Channel           │
-│  ▸ afk        │  ─────────────────────────────   │  name, topic      │
-│               │  message                    ↑    │ Your groups       │
+│ Channels    5 │  general                         │ AU  Aurelia       │
+│ ▾ general  3  │  Anything that is not a raid…    │     back at eight │
+│   🔇 Bob   │  ─────────────────────────────   │                   │
+│   ○ Schall…   │  chat, grouped by day            │ Unique ID         │
+│   🚶 Aurelia  │                                  │ Client ID         │
+│ ▾ ops      1  │                                  │ ───────────────── │
+│   🎤 Kestrel  │                                  │ mic · speaker     │
+│   ▸ raid      │                                  │ volume            │
+│   music       │                                  │ groups            │
+│ 🔒 afk        │  ─────────────────────────────   │ ───────────────── │
+│               │  message                    ↑    │ Message   Poke    │
 ├───────────────┴──────────────────────────────────┴───────────────────┤
 │ ● Alice · general                                  mic   speaker │
 └──────────────────────────────────────────────────────────────────────┘
@@ -101,7 +120,30 @@ writes happen off the main thread: a locked Keychain must not freeze the first
 frame. Losing the string makes the server register the user as a new person, so
 it is saved as soon as the core reports it.
 
+## Icons
+
+The status marks are the TeamSpeak icon pack, not SF Symbols. The source of
+truth is the Android shell's release artifact
+(`shells/android/iconpack/dark.ts3_iconpack`), and this shell copies the files it
+draws out of it:
+
+```sh
+./scripts/import-icons.sh     # after changing the icon list
+```
+
+`PackIcon.allCases` is the list; adding one is a single enum case plus a line in
+the script. `swift test` fails if a file is missing, because `PackIconView` draws
+a gap rather than a placeholder — a wrong mark next to the real ones reads as a
+mistake, but a gap is easy to miss.
+
+The pack is BSD-3-Clause and its licence text ships in the bundle as
+`Resources/LICENSE-TEAMSPEAK-ICONS`.
+
 ## Checks
+
+```sh
+swift test        # chat routing, and that every pack icon is in the bundle
+```
 
 Two headless entry points, because neither a screenshot nor a click can be
 scripted on a machine whose display is asleep:
@@ -110,12 +152,34 @@ scripted on a machine whose display is asleep:
 # Drives the same Bridge the app drives; prints what a shell would render.
 swift run LiteSpeakDesktop --smoke 127.0.0.1:9987 smoke-check 10
 
-# Draws the two screens to PNG without opening a window.
+# ...and poke plus direct-message every other client in the channel.
+swift run LiteSpeakDesktop --smoke 127.0.0.1:9987 smoke-check 16 --peer
+
+# Draws the screens to PNG without opening a window.
 swift run LiteSpeakDesktop --render-shots ./shots
 ```
 
 `--smoke` is the one that matters: it proves the Swift wrapper sees the server,
-which is the layer most likely to break silently.
+which is the layer most likely to break silently. `--peer` covers the private
+path, where the reply comes back as an event and a wrong target shows up as a
+missing line rather than as an error.
+
+## Threading
+
+`Bridge` is not `Sendable`, so every call runs on the main actor and the poll
+loop hops back to it. Two things are deliberately off the main thread:
+
+- **The Keychain read**, with a two-second deadline. A locked login keychain
+  blocks `SecItemCopyMatching` until somebody types the password, and awaiting
+  that would leave the app on the connect screen for as long as the user is away.
+  The file copy is read synchronously instead, so there is always something to
+  connect with.
+- **The Keychain and file writes**, because a connection must not wait for a disk
+  or a lock.
+
+The poll loop also starts from the app's initializer rather than a view's
+`.task`: a window does not appear until the session is unlocked, and a connection
+that waits for the user to look at it is backwards for a voice client.
 
 ## Notes on the core
 

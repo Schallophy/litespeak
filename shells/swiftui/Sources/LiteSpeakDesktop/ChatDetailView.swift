@@ -10,6 +10,10 @@ struct ChatDetailView: View {
         model.focusedChannel
     }
 
+    private var privatePeer: UserEntry? {
+        model.openConversationPeer
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             channelHeader
@@ -26,40 +30,63 @@ struct ChatDetailView: View {
         }
     }
 
+    @ViewBuilder
     private var channelHeader: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(channel?.displayName ?? "No channel")
-                    .font(.title2.weight(.semibold))
+        if let privatePeer {
+            HStack(spacing: 10) {
+                Avatar(name: privatePeer.name, talking: privatePeer.talking, size: 30)
 
-                if let topic = channel?.topic, !topic.isEmpty {
-                    Text(topic)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(privatePeer.name)
+                        .font(.title3.weight(.semibold))
+                        .lineLimit(1)
+                    Text("Direct messages")
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                } else {
-                    Text("No topic set")
-                        .font(.callout)
-                        .foregroundStyle(.tertiary)
                 }
-            }
 
-            Spacer()
+                Spacer()
 
-            if channel?.id != model.snapshot.ownChannelId, let channel {
-                Button("Join") { model.join(channel) }
+                Button("Back to channel") { model.closePrivateConversation() }
                     .controlSize(.small)
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(channel?.displayName ?? "No channel")
+                        .font(.title2.weight(.semibold))
+
+                    if let topic = channel?.topic, !topic.isEmpty {
+                        Text(topic)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    } else {
+                        Text("No topic set")
+                            .font(.callout)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+
+                Spacer()
+
+                if channel?.id != model.snapshot.ownChannelId, let channel {
+                    Button("Join") { model.join(channel) }
+                        .controlSize(.small)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
     }
 
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if model.messages.isEmpty {
+                    if model.visibleMessages.isEmpty {
                         EmptyTranscript()
                             .padding(.top, 40)
                     }
@@ -77,10 +104,13 @@ struct ChatDetailView: View {
                 .padding(.bottom, 12)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .onChange(of: model.messages.count) { _, _ in
+            .onChange(of: model.visibleMessages.count) { _, _ in
                 withAnimation(.easeOut(duration: 0.15)) {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
+            }
+            .onChange(of: model.openConversationWith) { _, _ in
+                proxy.scrollTo("bottom", anchor: .bottom)
             }
             .onAppear {
                 proxy.scrollTo("bottom", anchor: .bottom)
@@ -90,7 +120,11 @@ struct ChatDetailView: View {
 
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            TextField("Message", text: $model.draft, axis: .vertical)
+            TextField(
+                privatePeer.map { "Message \($0.name)" } ?? "Message",
+                text: $model.draft,
+                axis: .vertical
+            )
                 .textFieldStyle(.plain)
                 .lineLimit(1...6)
                 .focused($composerFocused)
@@ -137,7 +171,7 @@ struct ChatDetailView: View {
     private var groupedMessages: [MessageGroup] {
         var groups: [MessageGroup] = []
         let calendar = Calendar.current
-        for message in model.messages {
+        for message in model.visibleMessages {
             let day = calendar.startOfDay(for: message.timestamp ?? message.receivedAt)
             if let last = groups.last, calendar.isDate(last.day, inSameDayAs: day) {
                 groups[groups.count - 1].messages.append(message)
@@ -160,7 +194,11 @@ struct EmptyTranscript: View {
             Text("No messages yet")
                 .font(.headline)
                 .foregroundStyle(.secondary)
-            if let channel = model.focusedChannel {
+            if let peer = model.openConversationPeer {
+                Text("Messages with \(peer.name) appear here.")
+                    .font(.callout)
+                    .foregroundStyle(.tertiary)
+            } else if let channel = model.focusedChannel {
                 Text("Messages in \(channel.displayName) appear here.")
                     .font(.callout)
                     .foregroundStyle(.tertiary)
