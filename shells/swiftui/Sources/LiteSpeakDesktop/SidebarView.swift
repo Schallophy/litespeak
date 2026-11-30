@@ -2,31 +2,68 @@ import SwiftUI
 
 // MARK: - Sidebar
 
+/// The channel tree with the people inside each channel, which is the screen a
+/// voice client is actually used from: who is where, who is muted, who is
+/// talking. Rows are dense on purpose so a 30-channel server fits without
+/// endless scrolling.
+///
+/// A channel with children gets a disclosure chevron that collapses its
+/// descendants; its own members stay visible either way, so a collapsed channel
+/// still answers "is anybody in there".
 struct SidebarView: View {
     @EnvironmentObject private var model: SessionModel
-    @State private var expanded: Set<Int64> = []
-    @State private var filter = ""
-    @State private var showOnlyCurrentChannel = false
+    @State private var collapsed: Set<Int64> = []
 
-    private var membersByChannel: [Int64: [UserEntry]] {
-        model.snapshot.membersByChannel()
+    /// The tree minus everything below a collapsed channel. `channelTree` is a
+    /// pre-order list, so one pass with a "skip until depth drops" marker is
+    /// enough — no recursion and no rebuilding the parent map.
+    private var visibleRows: [ChannelRow] {
+        let rows = model.snapshot.channelRows
+        var result: [ChannelRow] = []
+        var skipBelowDepth = -1
+        for row in rows {
+            if skipBelowDepth >= 0 && row.depth > skipBelowDepth { continue }
+            skipBelowDepth = -1
+            result.append(row)
+            if collapsed.contains(row.channel.id) {
+                skipBelowDepth = row.depth
+            }
+        }
+        return result
+    }
+
+    private func hasChildren(_ channel: ChannelEntry) -> Bool {
+        model.snapshot.channels.contains { $0.parentId == channel.id }
     }
 
     var body: some View {
         List(selection: $model.selectedChannelID) {
             Section {
-                ForEach(filteredRows) { row in
+                ForEach(visibleRows) { row in
+                    let members = model.members(of: row.channel.id)
+
                     ChannelRowView(
                         row: row,
-                        memberCount: model.snapshot.memberCount(of: row.channel.id),
+                        memberCount: members.count,
                         isCurrent: row.channel.id == model.snapshot.ownChannelId,
                         isPending: row.channel.id == model.pendingChannelID,
-                        members: membersByChannel[row.channel.id] ?? [],
-                        isExpanded: expanded.contains(row.channel.id),
+                        hasChildren: hasChildren(row.channel),
+                        isExpanded: !collapsed.contains(row.channel.id),
                         onToggleExpand: { toggle(row.channel.id) },
                         onJoin: { model.join(row.channel) }
                     )
                     .tag(row.channel.id)
+
+                    ForEach(members) { member in
+                        MemberListRow(
+                            member: member,
+                            depth: row.depth,
+                            isSelected: member.id == model.selectedUserID,
+                            isOwn: member.id == model.snapshot.ownClientId
+                        ) {
+                            model.selectUser(member.id)
+                        }
+                    }
                 }
             } header: {
                 HStack {
@@ -39,56 +76,21 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
-        .searchable(text: $filter, placement: .sidebar, prompt: "Filter channels and members")
-        .toolbar {
-            ToolbarItem(placement: .automatic) {
-                Toggle(isOn: $showOnlyCurrentChannel) {
-                    Label("Current channel only", systemImage: "line.3.horizontal.decrease.circle")
-                }
-                .help("Show only the channel you are in")
-            }
-        }
         .onChange(of: model.snapshot.ownChannelId) { _, value in
-            if let value { expanded.insert(value) }
+            // Opening the channel you are in is what makes the tree useful the
+            // moment you land somewhere new.
+            if let value { collapsed.remove(value) }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             SidebarFooter()
         }
     }
 
-    private var filteredRows: [ChannelRow] {
-        var rows = model.snapshot.channelRows
-        if showOnlyCurrentChannel, let current = model.snapshot.ownChannelId {
-            // Keep the current channel's ancestors so its indentation still
-            // reads as a tree rather than a lone row at depth 3.
-            let ancestors = ancestorIDs(of: current)
-            rows = rows.filter { $0.channel.id == current || ancestors.contains($0.channel.id) }
-        }
-        let query = filter.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else { return rows }
-        return rows.filter {
-            $0.channel.name.localizedCaseInsensitiveContains(query)
-                || (membersByChannel[$0.channel.id] ?? []).contains {
-                    $0.name.localizedCaseInsensitiveContains(query)
-                }
-        }
-    }
-
-    private func ancestorIDs(of id: Int64) -> Set<Int64> {
-        var result: Set<Int64> = []
-        var current = model.snapshot.channel(id)
-        while let parentID = current?.parentId, parentID != 0, !result.contains(parentID) {
-            result.insert(parentID)
-            current = model.snapshot.channel(parentID)
-        }
-        return result
-    }
-
     private func toggle(_ id: Int64) {
-        if expanded.contains(id) {
-            expanded.remove(id)
+        if collapsed.contains(id) {
+            collapsed.remove(id)
         } else {
-            expanded.insert(id)
+            collapsed.insert(id)
         }
     }
 }
@@ -98,67 +100,64 @@ struct ChannelRowView: View {
     let memberCount: Int
     let isCurrent: Bool
     let isPending: Bool
-    let members: [UserEntry]
+    let hasChildren: Bool
     let isExpanded: Bool
     let onToggleExpand: () -> Void
     let onJoin: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Color.clear.frame(width: CGFloat(max(row.depth, 0)) * 12, height: 1)
+        HStack(spacing: 6) {
+            Color.clear.frame(width: CGFloat(max(row.depth, 0)) * 14, height: 1)
 
-                if !members.isEmpty {
-                    Button(action: onToggleExpand) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .bold))
-                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    Color.clear.frame(width: 9)
-                }
-
-                Image(systemName: row.channel.hasPassword ? "lock.fill" : "bubble.left.and.bubble.right")
-                    .font(.system(size: 11))
-                    .foregroundStyle(isCurrent ? Color.litespeakAccent : .secondary)
-                    .frame(width: 14)
-
-                Text(row.channel.displayName)
-                    .lineLimit(1)
-                    .fontWeight(isCurrent ? .semibold : .regular)
-
-                if isPending {
-                    ProgressView()
-                        .controlSize(.mini)
-                }
-
-                Spacer(minLength: 4)
-
-                if memberCount > 0 {
-                    Text("\(memberCount)")
-                        .font(.caption)
+            if hasChildren {
+                Button(action: onToggleExpand) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
                         .foregroundStyle(.secondary)
-                        .monospacedDigit()
+                        .frame(width: 10)
                 }
+                .buttonStyle(.plain)
+            } else {
+                Color.clear.frame(width: 10)
             }
 
-            if isExpanded {
-                ForEach(members) { member in
-                    HStack(spacing: 6) {
-                        Color.clear.frame(width: CGFloat(max(row.depth, 0)) * 12 + 23, height: 1)
-                        StatusDot(state: member.status)
-                        Text(member.name)
-                            .font(.callout)
-                            .foregroundStyle(member.away ? .secondary : .primary)
-                            .lineLimit(1)
-                    }
+            // A bar marks the channel you are actually in; colour alone would
+            // disappear against the selection highlight.
+            RoundedRectangle(cornerRadius: 1)
+                .fill(isCurrent ? Color.litespeakAccent : .clear)
+                .frame(width: 2, height: 14)
+
+            if row.channel.hasPassword {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary)
+            }
+
+            Text(row.channel.displayName)
+                .lineLimit(1)
+                .fontWeight(isCurrent ? .semibold : .regular)
+                .foregroundStyle(isCurrent ? Color.litespeakAccent : .primary)
+
+            if isPending {
+                ProgressView()
+                    .controlSize(.mini)
+            }
+
+            Spacer(minLength: 4)
+
+            if memberCount > 0 {
+                Text("\(memberCount)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .padding(.horizontal, 5)
                     .padding(.vertical, 1)
-                }
+                    .background(Capsule().fill(Color.secondary.opacity(0.15)))
             }
         }
         .padding(.vertical, 2)
+        .contentShape(Rectangle())
         .contextMenu {
             Button("Join channel", action: onJoin)
             if row.channel.hasPassword {
@@ -168,6 +167,59 @@ struct ChannelRowView: View {
         }
         .onTapGesture(count: 2, perform: onJoin)
         .help(row.channel.topic.isEmpty ? "" : row.channel.topic)
+    }
+}
+
+/// One person under their channel.
+///
+/// The left slot is the status badge, not an avatar: the list is scanned for
+/// "can I hear this person, and are they even here", and initials answer
+/// neither. Speaking is told by the ball alone; colouring the name as well made
+/// the row shout twice.
+struct MemberListRow: View {
+    let member: UserEntry
+    let depth: Int
+    let isSelected: Bool
+    let isOwn: Bool
+    let onSelect: () -> Void
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Color.clear.frame(width: CGFloat(max(depth, 0)) * 14 + 16, height: 1)
+
+            MemberStatusBadge(member: member, size: 24)
+
+            Text(member.name)
+                .lineLimit(1)
+                .font(.callout)
+                .foregroundStyle(member.away ? .secondary : .primary)
+
+            if isOwn {
+                Text("you")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+
+            Spacer(minLength: 4)
+
+            if member.isPrioritySpeaker {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.yellow)
+                    .help("Priority speaker")
+            }
+
+            // Group titles are not repeated here. A 280 px rail has no room for
+            // "Channel Admin" and "Server Admin" beside a name, and the details
+            // pane is where a user goes to read them — the row keeps the marks
+            // that change second to second, not the ones that never move.
+        }
+        .padding(.vertical, 2)
+        .padding(.leading, 4)
+        .contentShape(Rectangle())
+        .listRowBackground(isSelected ? Color.litespeakAccent.opacity(0.14) : Color.clear)
+        .onTapGesture(perform: onSelect)
+        .help(member.away && !member.awayMessage.isEmpty ? member.awayMessage : member.name)
     }
 }
 
@@ -191,19 +243,19 @@ struct SidebarFooter: View {
             Spacer()
 
             if model.isMicrophoneMuted {
-                Image(systemName: "mic.slash.fill")
-                    .foregroundStyle(.red)
+                PackIconView(icon: .inputMuted, size: 16)
                     .help("Microphone muted")
             }
             if model.isSpeakerMuted {
-                Image(systemName: "speaker.slash.fill")
-                    .foregroundStyle(.red)
+                PackIconView(icon: .outputMuted, size: 16)
                     .help("Speaker muted")
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.bar)
+        .contentShape(Rectangle())
+        .onTapGesture { model.selectUser(model.snapshot.ownClientId) }
         .contextMenu {
             Button("Change nickname…") {
                 NotificationCenter.default.post(name: .renameNickname, object: nil)
@@ -213,4 +265,3 @@ struct SidebarFooter: View {
         }
     }
 }
-

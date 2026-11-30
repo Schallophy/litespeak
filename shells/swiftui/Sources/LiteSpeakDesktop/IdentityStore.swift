@@ -28,13 +28,50 @@ enum IdentityStore {
         return value
     }
 
-    /// Reads the Keychain off the main thread. `nil` means "nothing stored" or
-    /// "the Keychain could not be read"; both are safe to treat the same way.
-    static func loadFromKeychain() async -> String? {
+    /// Reads the Keychain off the main thread, giving up after `timeout`.
+    ///
+    /// `nil` means "nothing stored", "the Keychain could not be read", or "it did
+    /// not answer in time". All three are safe to treat the same way, and the
+    /// deadline is not optional: a login keychain that is locked, or waiting for
+    /// its password, makes `SecItemCopyMatching` block until somebody types it.
+    /// Awaiting that would leave the app on the connect screen for as long as the
+    /// user is away from the machine.
+    ///
+    /// The deadline is a plain timer rather than a `TaskGroup`, because a task
+    /// group cannot return while a child is still running — and the blocked
+    /// Keychain call is not cooperative, so cancelling it does nothing. The
+    /// continuation is resumed by whichever comes first and the loser is dropped.
+    static func loadFromKeychain(timeout: Duration = .seconds(2)) async -> String? {
         await withCheckedContinuation { continuation in
+            let once = ResumeOnce(continuation)
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: readKeychain())
+                once.resume(readKeychain())
             }
+            DispatchQueue.global(qos: .utility).asyncAfter(
+                deadline: .now() + .seconds(Int(timeout.components.seconds))
+            ) {
+                once.resume(nil)
+            }
+        }
+    }
+
+    /// Resumes a continuation exactly once. The Keychain call that never returns
+    /// still tries to resume when (if) it eventually finishes; without this guard
+    /// that would trap the process.
+    private final class ResumeOnce: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<String?, Never>?
+
+        init(_ continuation: CheckedContinuation<String?, Never>) {
+            self.continuation = continuation
+        }
+
+        func resume(_ value: String?) {
+            lock.lock()
+            let pending = continuation
+            continuation = nil
+            lock.unlock()
+            pending?.resume(returning: value)
         }
     }
 
