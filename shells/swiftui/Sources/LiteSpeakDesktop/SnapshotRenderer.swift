@@ -175,7 +175,8 @@ private enum SampleData {
         { "id": 9, "name": "Channel Admin", "groupType": "regular", "iconId": 100 },
         { "id": 10, "name": "Guest", "groupType": "regular", "iconId": 0 }
       ],
-      "ownServerGroups": [ { "id": 7, "name": "Server Admin" } ]
+      "ownServerGroups": [ { "id": 7, "name": "Server Admin" } ],
+      "whisperClients": [], "whisperChannels": [], "whisperGroups": []
     }
     """)
 

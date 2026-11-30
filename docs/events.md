@@ -188,10 +188,14 @@ returns the identical cached string, so calling this at 50 Hz is cheap.
   nothing, and the options are optional. **`connectedSince` is a timestamp, not
   a duration**: it stays put while the client sits there, so a shell renders
   "since 14:32" rather than counting up, and a reconnect moves it.
-* `users[].isChannelCommander` is `client_is_channel_commander`. The client sets
-  its own flag with `client_update {"channelCommander": true|false}`; the server
-  then routes voice between every commander regardless of channel. The flag is
-  connection-scoped, so a rejoin starts with it off.
+* `users[].isChannelCommander` is `client_is_channel_commander`: the client sets
+  its own flag with `client_update {"channelCommander": true|false}`. **The flag
+  is only a marker.** It makes the client a *target* for a whisper list aimed at
+  the channel-commander group; it does not change where that client's own voice
+  goes. Talking to other commanders still requires an active whisper target —
+  `set_whisper_targets` with `{"type":"channel_commander", ...}` — the same way
+  the official client needs a whisper hotkey. Ordinary channel talk stays in the
+  channel. The flag is connection-scoped, so a rejoin starts with it off.
 * `files` is sorted by the core: directories first, then case-insensitive name.
   Render the list as given.
 * `permissionHints` on a channel is `0` until a `list_files` request for it has

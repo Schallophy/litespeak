@@ -28,6 +28,10 @@ struct Snapshot: Decodable {
     var serverGroups: [GroupEntry] = []
     var channelGroups: [GroupEntry] = []
     var ownServerGroups: [GroupEntry] = []
+    /// The whisper targets in force. Empty means ordinary channel talk.
+    var whisperClients: [Int] = []
+    var whisperChannels: [Int64] = []
+    var whisperGroups: [WhisperGroupEntry] = []
 
     init() {}
 
@@ -38,6 +42,7 @@ struct Snapshot: Decodable {
         case away, awayMessage, ownTalking
         case server, network, users, channels, channelTree
         case serverGroups, channelGroups, ownServerGroups
+        case whisperClients, whisperChannels, whisperGroups
     }
 
     init(from decoder: Decoder) throws {
@@ -63,6 +68,9 @@ struct Snapshot: Decodable {
         serverGroups = c.value(.serverGroups, [])
         channelGroups = c.value(.channelGroups, [])
         ownServerGroups = c.value(.ownServerGroups, [])
+        whisperClients = c.value(.whisperClients, [])
+        whisperChannels = c.value(.whisperChannels, [])
+        whisperGroups = c.value(.whisperGroups, [])
     }
 
     var currentChannel: ChannelEntry? {
@@ -389,6 +397,27 @@ struct ChannelRow: Identifiable {
     let depth: Int
 
     var id: Int64 { channel.id }
+}
+
+/// One group whisper target, in the names `set_whisper_targets` accepts.
+struct WhisperGroupEntry: Decodable, Identifiable {
+    var kind = ""
+    var target = "all_channels"
+    var id: Int64 = 0
+
+    init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case kind = "type"
+        case target, id
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = c.value(.kind, "")
+        target = c.value(.target, "all_channels")
+        id = c.value(.id, Int64(0))
+    }
 }
 
 struct GroupEntry: Decodable, Identifiable {
