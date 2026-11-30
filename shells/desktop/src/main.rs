@@ -147,8 +147,24 @@ impl Desktop {
                     self.lines.remove(0);
                 }
             }
-            "failure" => {
+            "poked" => {
+                self.lines.push(ChatLine {
+                    from: event_str(event, "from_name"),
+                    text: format!("poked you: {}", event_str(event, "message")),
+                    mine: false,
+                });
+            }
+            "error" => {
                 self.error = Some(event_str(event, "message"));
+                self.session = None;
+                self.snapshot = Snapshot::default();
+                self.ever_connected = false;
+            }
+            "disconnected" => {
+                self.error = Some("The line closed before the server answered.".to_string());
+                self.session = None;
+                self.snapshot = Snapshot::default();
+                self.ever_connected = false;
             }
             _ => {}
         }
@@ -263,9 +279,7 @@ impl Desktop {
         if key == "backspace" {
             target.pop();
         } else if let Some(text) = event.keystroke.key_char.as_deref() {
-            if !text.is_empty() {
-                target.push_str(text);
-            }
+            target.push_str(text);
         }
         cx.notify();
     }
@@ -1137,6 +1151,7 @@ fn level_meter(active: bool) -> impl IntoElement {
         }))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn field(
     id: &'static str,
     label: &'static str,

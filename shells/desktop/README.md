@@ -6,6 +6,8 @@ on a 40 ms UI clock and drains the core's event queue for chat.
 
 ![connect screen](docs/connect.png)
 
+![session view](docs/session.png)
+
 ## Run
 
 GPUI needs a Metal-capable machine. This shell enables GPUI's
