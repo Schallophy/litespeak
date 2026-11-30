@@ -979,6 +979,13 @@ pub struct Inner {
     /// `cliententerview`; the list request is the one place the server names
     /// every client's badges, and the bookkeeping layer never sees it.
     client_badges: Mutex<HashMap<i32, Vec<String>>>,
+    /// Version, platform and connection timestamps per client, from
+    /// `clientlist -info -times`.
+    ///
+    /// The bookkeeping layer never folds that reply into the book, so this is
+    /// the only place those fields exist. They are merged into the snapshot the
+    /// same way `client_badges` is.
+    client_details: Mutex<HashMap<i32, crate::state::ClientDetails>>,
     /// The command name behind each outstanding return code.
     ///
     /// The server answers a list with `error 1281` instead of an empty answer;
@@ -1040,6 +1047,7 @@ impl Inner {
             goodbye_sent: AtomicBool::new(false),
             command_names: Mutex::new(HashMap::new()),
             client_badges: Mutex::new(HashMap::new()),
+            client_details: Mutex::new(HashMap::new()),
             events: Mutex::new(VecDeque::new()),
             state: Mutex::new(Snapshot::default()),
             cached_json: Mutex::new((u64::MAX, String::new())),
@@ -1086,6 +1094,24 @@ impl Inner {
             Err(poisoned) => {
                 poisoned.into_inner().insert(client_id, badges);
             }
+        }
+    }
+
+    pub fn set_client_details(&self, client_id: i32, details: crate::state::ClientDetails) {
+        match self.client_details.lock() {
+            Ok(mut map) => {
+                map.insert(client_id, details);
+            }
+            Err(poisoned) => {
+                poisoned.into_inner().insert(client_id, details);
+            }
+        }
+    }
+
+    pub fn client_details(&self) -> HashMap<i32, crate::state::ClientDetails> {
+        match self.client_details.lock() {
+            Ok(map) => map.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
         }
     }
 

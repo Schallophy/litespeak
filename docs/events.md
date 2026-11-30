@@ -40,7 +40,9 @@ returns the identical cached string, so calling this at 50 Hz is cheap.
       "clientType": 0,
       "away": false, "awayMessage": "", "description": "", "talking": false,
       "serverGroups": [7], "badges": "", "signedBadges": [],
-      "isChannelCommander": false }
+      "isChannelCommander": false,
+      "version": "3.6.3 [Build: 1701166057]", "platform": "Windows",
+      "connectedSince": 1a10000000, "created": 1690000000 }
   ],
   "channels": [
     { "id": 12, "parentId": 0, "name": "Lobby", "order": 0,
@@ -176,6 +178,16 @@ returns the identical cached string, so calling this at 50 Hz is cheap.
   from the `clientlist -badges` the connection requests after subscribing.
   A client that shares this identity's UID carries the same list even when it
   announced none of its own — badges belong to the identity, not the socket.
+* `users[].version` / `users[].platform` are what the client announced
+  (`client_version` / `client_platform`), and `users[].connectedSince` /
+  `users[].created` are unix seconds of the current connection and of the
+  client's first connection to this server. All four come from
+  `clientlist -info -times`, which the bookkeeping layer does not fold into the
+  book, so the core keeps them aside and merges them into the rows. Empty or `0`
+  means the server did not say — a client that hides its version reports
+  nothing, and the options are optional. **`connectedSince` is a timestamp, not
+  a duration**: it stays put while the client sits there, so a shell renders
+  "since 14:32" rather than counting up, and a reconnect moves it.
 * `users[].isChannelCommander` is `client_is_channel_commander`. The client sets
   its own flag with `client_update {"channelCommander": true|false}`; the server
   then routes voice between every commander regardless of channel. The flag is

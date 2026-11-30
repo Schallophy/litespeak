@@ -143,6 +143,12 @@ enum SmokeTest {
         print("channels: \(snapshot.channels.map(\.name).joined(separator: ", "))")
         print("own channel: \(snapshot.currentChannel?.displayName ?? "none")")
         print("members: \(snapshot.users.filter { $0.clientType == 0 }.map(\.name).joined(separator: ", "))")
+        for user in snapshot.users where user.clientType == 0 {
+            let version = user.versionSummary ?? "-"
+            let platform = user.platform.isEmpty ? "-" : user.platform
+            let since = user.onlineSince ?? "-"
+            print("  \(user.name): \(version) · \(platform), \(since)")
+        }
         print("messages: \(messages.count)")
         for message in messages {
             print("  \(message.isMine ? "you" : message.sender): \(message.text)")

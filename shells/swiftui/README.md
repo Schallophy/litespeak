@@ -74,10 +74,11 @@ controls.
   speaker, then the microphone, with a switched-off device outranking the mute
   button, and the player ball — bright while talking — when nothing is wrong. The
   order lives in one place so the row and the details pane cannot disagree.
-- **The right column is about a person.** Selecting somebody shows their UID,
-  groups, audio state, playback volume, description, and the two things a client
-  can do to them: a poke and a direct message. Selecting a channel clears the
-  person, so the column answers one question at a time.
+- **The right column is about a person.** Selecting somebody shows their client
+  version and platform, when their connection started, UID, groups, audio state,
+  playback volume, description, and the two things a client can do to them: a
+  poke and a direct message. Selecting a channel clears the person, so the column
+  answers one question at a time.
 - **Chat reads like Messages.** Own lines sit right in an accent-tinted bubble,
   other people's sit left with an avatar and a name. Pokes get an orange border
   instead of a separate panel.
