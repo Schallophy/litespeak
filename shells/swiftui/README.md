@@ -74,13 +74,14 @@ controls.
   speaker, then the microphone, with a switched-off device outranking the mute
   button, and the player ball — bright while talking — when nothing is wrong. The
   order lives in one place so the row and the details pane cannot disagree.
-- **The right column is about a person.** Selecting somebody shows their client
-  version (`3.6.2 [Stable] Windows`), how long they have been online
-  (`5 hour(s) 11 minute(s) 15 second(s)`), UID, groups, audio state, playback
-  volume, description, and the two things a client can do to them: a poke and a
-  direct message. Both strings use the official client's wording, so the same
-  person reads the same in either client. Selecting a channel clears the person,
-  so the column answers one question at a time.
+- **The right column is the official client's info panel.** Selecting somebody
+  shows the same facts in the same order and the same words: the name with its
+  status mark and badges, `Version: 3.6.2 [Stable] Windows`, `Online since: 5
+  hour(s) 11 minute(s) 15 second(s)`, `Badge Showcase` with each badge's artwork
+  and name, `Server Groups`, `Channel Group`, and the audio state. Two things are
+  ours because the server has no say in them: the playback volume and the poke /
+  direct-message buttons. Selecting a channel clears the person, so the column
+  answers one question at a time.
 - **Chat reads like Messages.** Own lines sit right in an accent-tinted bubble,
   other people's sit left with an avatar and a name. Pokes get an orange border
   instead of a separate panel.
@@ -123,7 +124,7 @@ writes happen off the main thread: a locked Keychain must not freeze the first
 frame. Losing the string makes the server register the user as a new person, so
 it is saved as soon as the core reports it.
 
-## Icons
+## Icons and badges
 
 The status marks are the TeamSpeak icon pack, not SF Symbols. The source of
 truth is the Android shell's release artifact
@@ -133,6 +134,19 @@ draws out of it:
 ```sh
 ./scripts/import-icons.sh     # after changing the icon list
 ```
+
+The myTeamSpeak badges come from `shells/android/badges` — the same 91 SVGs the
+Android shell ships — plus a UUID-to-name table that no protocol message carries:
+
+```sh
+./scripts/import-badges.sh       # the artwork
+./scripts/fetch-badge-names.py   # the names, from the myTeamSpeak list endpoint
+```
+
+`client_signed_badges` is UUIDs only, so a details pane that printed the name had
+to get it from somewhere; the list endpoint the artwork already comes from is
+that somewhere. A UUID with no picture is skipped rather than drawn as a
+placeholder, and `swift test` fails when the two imports disagree.
 
 `PackIcon.allCases` is the list; adding one is a single enum case plus a line in
 the script. `swift test` fails if a file is missing, because `PackIconView` draws
