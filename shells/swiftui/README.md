@@ -43,6 +43,8 @@ swift run LiteSpeakDesktop 127.0.0.1:9987 your-name
 | **Direct messages** | a private transcript per person, kept out of the channel log |
 | **Voice controls** | microphone and speaker mute, mic gain, all as commands on the core |
 | **Commander** | the marker that makes you a whisper target, and a separate switch that actually routes your voice to the commander group |
+| **Moderation** | kick from channel or server, ban with a duration, complain, move somebody, give or take a server group, change a channel group, edit a description |
+| **Channel admin** | create a channel or sub-channel, rename it, change topic/description/slots, delete it (with an explicit "move everyone out" path) |
 | **Connection info** | round trip, packet loss, server version, client ids, unhandled event kinds |
 | **Leave** | sends the core's goodbye before dropping the session |
 
@@ -90,6 +92,15 @@ controls.
   button and `inputHardwareEnabled` is the client's own capture switch; both are
   shown, because a client that disabled its microphone sends no audio while
   `inputMuted` stays false.
+- **Admin controls are not hidden behind a guess.** They are drawn for every
+  member and the server decides: a client can hold a single permission without
+  belonging to a group called "Admin", so hiding the menu would hide a button
+  that works. A refusal comes back as the server's own wording in a banner.
+- **Three of the official client's menu entries are absent on purpose.** Priority
+  speaker, force-mute and request-talk-power have no working command on a 3.13.9
+  server — the fields are `invalid parameter` even for an admin. Drawing a button
+  that always fails would be worse than leaving it out; the details are in
+  `docs/events.md`.
 - **A marker is not a mode.** "Channel commander" only makes you a *target* for
   someone else's whisper; your own voice keeps going to your channel. Sending it
   to the commander group is a second, separate switch, because that is what the

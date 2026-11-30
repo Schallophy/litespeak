@@ -19,6 +19,13 @@ struct UserDetails: View {
     @State private var volume: Double = 1.0
     @State private var volumeLoaded = false
 
+    // Which admin sheet is open. One at a time: each acts on the person this
+    // pane is showing.
+    @State private var moderating = false
+    @State private var moving = false
+    @State private var grouping = false
+    @State private var describing = false
+
     /// The same precedence the row uses: a switched-off device outranks the mute
     /// button, and an open device gets the pack's plain capture / volume mark.
     private var microphoneIcon: PackIcon {
@@ -75,6 +82,18 @@ struct UserDetails: View {
         .onChange(of: user.id) { _, _ in
             volume = model.userVolume(clientId: user.id)
             volumeLoaded = true
+        }
+        .sheet(isPresented: $moderating) {
+            ModerateSheet(user: user).environmentObject(model)
+        }
+        .sheet(isPresented: $moving) {
+            MoveClientSheet(user: user).environmentObject(model)
+        }
+        .sheet(isPresented: $grouping) {
+            GroupSheet(user: user).environmentObject(model)
+        }
+        .sheet(isPresented: $describing) {
+            DescriptionSheet(user: user).environmentObject(model)
         }
     }
 
@@ -168,7 +187,21 @@ struct UserDetails: View {
             labelled("Server Groups:") {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(groups) { group in
+                        // A moderator can take a server group away; the official
+                        // client puts this in the member's context menu, and a
+                        // right-click on the row that lists the groups is where
+                        // someone looks for it.
                         GroupLine(group: group)
+                            .contextMenu {
+                                if !isOwn {
+                                    Button("Remove \(group.name)") {
+                                        model.run(.removeServerGroup(
+                                            groupId: group.id,
+                                            clientDbId: user.databaseId
+                                        ))
+                                    }
+                                }
+                            }
                     }
                 }
             }
@@ -319,7 +352,30 @@ struct UserDetails: View {
             TextField("Poke message (optional)", text: $pokeText)
                 .textFieldStyle(.roundedBorder)
                 .font(.callout)
+
+            moderation
         }
+    }
+
+    /// The administrative actions the official client's member menu offers.
+    ///
+    /// Not hidden behind a permission check: the server decides per command and
+    /// answers with its own wording, which lands in the banner. A client can be
+    /// granted one of these without holding a group called "Admin", so guessing
+    /// from the group list would hide a button that works.
+    @ViewBuilder
+    private var moderation: some View {
+        Divider()
+
+        HStack(spacing: 8) {
+            Button("Kick, ban or complain…") { moderating = true }
+            Button("Move to channel…") { moving = true }
+            Button("Groups…") { grouping = true }
+        }
+        .controlSize(.small)
+
+        Button("Edit description…") { describing = true }
+            .controlSize(.small)
     }
 
     // MARK: Building blocks
