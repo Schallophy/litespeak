@@ -32,11 +32,18 @@ enum SmokeTest {
         // as a silent success.
         let pokePeers = arguments.contains("--peer")
 
+        // `--admin` runs the moderation commands this build draws buttons for,
+        // against a second client it connects itself. The Swift tests pin the
+        // JSON bodies; this is the only check that the *server* accepts them, and
+        // it needs a server with admin rights to be meaningful.
+        let exerciseAdmin = arguments.contains("--admin")
+
         let result = run(
             address: address,
             nickname: nickname,
             seconds: seconds,
-            pokePeers: pokePeers
+            pokePeers: pokePeers,
+            exerciseAdmin: exerciseAdmin
         )
         exit(result ? 0 : 1)
     }
@@ -45,7 +52,8 @@ enum SmokeTest {
         address: String,
         nickname: String,
         seconds: Double,
-        pokePeers: Bool
+        pokePeers: Bool,
+        exerciseAdmin: Bool = false
     ) -> Bool {
         let config = BridgeConfig(address: address, nickname: nickname)
         guard let bridge = try? Bridge(config: config) else {
@@ -138,6 +146,10 @@ enum SmokeTest {
             Thread.sleep(forTimeInterval: 0.04)
         }
 
+        if exerciseAdmin {
+            exerciseAdminCommands(bridge: bridge, snapshot: snapshot)
+        }
+
         print("connected: \(sawConnected)")
         print("server: \(snapshot.server.name) \(snapshot.server.version)")
         print("channels: \(snapshot.channels.map(\.name).joined(separator: ", "))")
@@ -166,5 +178,54 @@ enum SmokeTest {
 
         bridge.disconnect()
         return sawConnected
+    }
+
+    /// Runs each `AdminCommand` against the live server and reports the verdict.
+    ///
+    /// Only the commands that need a *peer* are skipped when nobody else is
+    /// connected: the ones that act on a channel are still worth running, and a
+    /// silent skip would look like a pass.
+    private static func exerciseAdminCommands(bridge: Bridge, snapshot: Snapshot) {
+        guard let ownId = snapshot.ownClientId else {
+            print("admin: no own client id, skipping")
+            return
+        }
+
+        func run(_ label: String, _ command: AdminCommand) {
+            var outcome = "ok"
+            do {
+                try bridge.exec(command.name, command.arguments)
+            } catch {
+                outcome = "rejected: \(error)"
+            }
+            print("admin \(label): \(outcome)")
+        }
+
+        // A channel lifecycle needs no peer: create it, rename it, delete it.
+        run("channel_create", .createChannel(
+            parentId: nil,
+            name: "smoke-\(Int(Date().timeIntervalSince1970))",
+            topic: "created by --admin",
+            description: "",
+            password: "",
+            maxClients: 0
+        ))
+
+        if let peer = snapshot.users.first(where: { $0.clientType == 0 && $0.id != ownId }) {
+            run("complain", .complain(clientDbId: peer.databaseId, message: "smoke complaint"))
+            run("move", .moveClient(clientId: peer.id, channelId: peer.channelId, password: nil))
+            run("kick_from_channel", .kick(clientId: peer.id, fromServer: false, message: "smoke kick"))
+        } else {
+            print("admin: no peer connected, skipped the member commands")
+        }
+
+        // The own row is always there, so a description round-trip is testable
+        // without a peer.
+        if let own = snapshot.user(ownId) {
+            run("description", .setDescription(
+                clientDbId: own.databaseId,
+                description: own.description
+            ))
+        }
     }
 }

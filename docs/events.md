@@ -374,6 +374,40 @@ See `include/litespeak.h` for the table of names and their arguments. Every
 command returns `""` on success or a user-facing error string. Errors are
 returned rather than thrown: a rejected poke must not take the session down.
 
+`""` means *accepted*, not *done*: a permission failure arrives later as a
+`command_error` event. A shell that shows a success message on a non-empty return
+is reporting the wrong thing.
+
+### What the server refuses, even with admin rights
+
+Three of the official client's menu entries have no working command behind them
+on a 3.13.9 server. They were each probed directly, with the same client that
+holds `Server Admin`:
+
+| Official menu entry | What happens |
+|---|---|
+| **Priority Speaker** | `clientedit client_is_priority_speaker=1` → `invalid parameter`. The permission `b_client_is_priority_speaker` exists in `permissionlist` but `clientaddperm` answers `parameter not found`, so it cannot be granted either. |
+| **Mute Client** | There is no server-side "force mute that person". `clientedit client_input_muted=1` is `invalid parameter`; the official client's version mutes locally, in your own mix. |
+| **Request Talk Power** | `clientupdate client_talk_request=1` → `invalid parameter` unless the channel actually requires more talk power than the client has, which this server cannot be configured to do. |
+
+`clientedit` on that server accepts **only** `client_description`. Every other
+field — talk power, talker flag, mutes, channel commander — is `invalid
+parameter`, because those are `clientupdate` properties that the client sets on
+itself, not properties a moderator can push onto somebody else.
+
+The moderation commands that *do* work, each verified by its effect on a second
+connection: `client_db_edit` (description), `complain_add`, `server_group_add_client`,
+`server_group_del_client`, `set_client_channel_group`, `move_client`,
+`kick_client` (reason 4 = from channel, 5 = from server), `ban_client`, and the
+`channel_create` / `channel_edit` / `channel_delete` set.
+
+Two protocol details a shell gets wrong by default:
+
+* `channel_delete` refuses a channel that still has people in it (`channel not
+  empty`). `force: true` moves them out and deletes it; it is a second, explicit
+  choice rather than a default.
+* `ban_client` without `seconds` is a permanent ban, not a zero-length one.
+
 ## Audio
 
 Not JSON. `litespeak_audio_write` / `litespeak_audio_read` move raw PCM16 at
