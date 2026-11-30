@@ -190,6 +190,18 @@ struct UserEntry: Decodable, Identifiable {
     var isPrioritySpeaker = false
     var isChannelCommander = false
     var recording = false
+    /// The client's announced version (`3.6.3 [Build: 1701166057]`), empty when
+    /// the server did not report it.
+    var version = ""
+    /// The announced platform (`Windows`, `Linux`, …), empty when unknown.
+    var platform = ""
+    /// Unix seconds of this connection's start; `0` when the server did not say.
+    ///
+    /// A timestamp, not a duration: it stays put while the client sits there, so
+    /// the shell renders "since 14:32" instead of counting up.
+    var connectedSince: Int64 = 0
+    /// Unix seconds of the client's first connection to this server; `0` unknown.
+    var created: Int64 = 0
 
     init() {}
 
@@ -199,6 +211,7 @@ struct UserEntry: Decodable, Identifiable {
         case away, awayMessage, description, talking
         case serverGroups, channelGroup, signedBadges
         case isPrioritySpeaker, isChannelCommander, recording
+        case version, platform, connectedSince, created
     }
 
     init(from decoder: Decoder) throws {
@@ -223,6 +236,10 @@ struct UserEntry: Decodable, Identifiable {
         isPrioritySpeaker = c.value(.isPrioritySpeaker, false)
         isChannelCommander = c.value(.isChannelCommander, false)
         recording = c.value(.recording, false)
+        version = c.value(.version, "")
+        platform = c.value(.platform, "")
+        connectedSince = c.value(.connectedSince, Int64(0))
+        created = c.value(.created, Int64(0))
     }
 
     var name: String {
@@ -259,6 +276,30 @@ struct UserEntry: Decodable, Identifiable {
         if !outputHardwareEnabled { return "Speaker device off" }
         if outputMuted { return "Speaker muted" }
         return "Speaker on"
+    }
+
+    /// `3.6.3 [Build: 1701166057]` is what the server reports, but the build
+    /// number is noise in a details pane; the version part is what identifies a
+    /// client. Everything before the first `[` is kept, so a server that sends
+    /// just `3.6.3` still reads correctly.
+    var versionSummary: String? {
+        let trimmed = version.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        guard let bracket = trimmed.firstIndex(of: "[") else { return trimmed }
+        let head = trimmed[..<bracket].trimmingCharacters(in: .whitespaces)
+        return head.isEmpty ? trimmed : head
+    }
+
+    /// `since 14:32`, or the date when the connection started on an earlier day.
+    /// `nil` when the server did not report a start time.
+    var onlineSince: String? {
+        guard connectedSince > 0 else { return nil }
+        let started = Date(timeIntervalSince1970: TimeInterval(connectedSince))
+        let calendar = Calendar.current
+        if calendar.isDateInToday(started) {
+            return "since " + started.formatted(date: .omitted, time: .shortened)
+        }
+        return "since " + started.formatted(.dateTime.month(.abbreviated).day().hour().minute())
     }
 }
 

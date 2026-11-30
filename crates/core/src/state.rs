@@ -113,6 +113,28 @@ pub struct UserEntry {
     /// `true` when the server granted this client the right to talk despite the
     /// channel's talk power.
     pub talk_power_granted: bool,
+    /// The client's own version string (`3.6.3 [Build: 1701166057]`), empty
+    /// until the server reports it.
+    ///
+    /// Only `clientlist -info` carries it, and the bookkeeping layer does not
+    /// fold that reply into the book, so it arrives through
+    /// [`ClientDetails`] and is merged here. Empty is ordinary: a server may
+    /// answer without the option, and a client that hid its version reports
+    /// nothing.
+    pub version: String,
+    /// The client's platform as it announced it (`Windows`, `Linux`, …), empty
+    /// when unknown. Comes with `version`.
+    pub platform: String,
+    /// Unix seconds of the client's **current** connection start, or `0` when
+    /// the server did not say.
+    ///
+    /// This is `client_lastconnected` from `clientlist -times`, which is
+    /// stamped when the client connects, so "online since" is this value and
+    /// not a countdown: it stays put while the client sits there, and a
+    /// reconnect moves it.
+    pub connected_since: i64,
+    /// Unix seconds of the client's first connection to this server, or `0`.
+    pub created: i64,
     /// Where this client sits in the 3D field, when the shell placed it.
     ///
     /// `None` is the ordinary case and means "mixed centred"; a shell that draws
@@ -120,6 +142,47 @@ pub struct UserEntry {
     /// is a compass bearing (0 ahead, 90 right) and the distance is in whatever
     /// unit the shell draws, so the snapshot never has to agree on metres.
     pub position: Option<UserPosition>,
+}
+
+/// What `clientlist -info -times` reports that the book does not hold.
+///
+/// The bookkeeping layer folds `clientlist` into nothing — the reply never
+/// reaches `sync_from` — so version, platform and the two timestamps are kept
+/// aside by client id and merged when the snapshot is rebuilt. Empty strings and
+/// `0` mean "the server did not say", which is ordinary: the options are
+/// optional and a server may answer without them.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct ClientDetails {
+    pub version: String,
+    pub platform: String,
+    /// Unix seconds; `client_lastconnected`.
+    pub connected_since: i64,
+    /// Unix seconds; `client_created`.
+    pub created: i64,
+}
+
+/// The previous snapshot's value for a client field, so a book event that does
+/// not carry the `clientlist -info -times` fields cannot blank them.
+fn prev_version(users: &BTreeMap<i32, UserEntry>, id: i32) -> String {
+    users
+        .get(&id)
+        .map(|u| u.version.clone())
+        .unwrap_or_default()
+}
+
+fn prev_platform(users: &BTreeMap<i32, UserEntry>, id: i32) -> String {
+    users
+        .get(&id)
+        .map(|u| u.platform.clone())
+        .unwrap_or_default()
+}
+
+fn prev_connected_since(users: &BTreeMap<i32, UserEntry>, id: i32) -> i64 {
+    users.get(&id).map(|u| u.connected_since).unwrap_or(0)
+}
+
+fn prev_created(users: &BTreeMap<i32, UserEntry>, id: i32) -> i64 {
+    users.get(&id).map(|u| u.created).unwrap_or(0)
 }
 
 /// Pulls the myTeamSpeak badges out of a `client_badges` value.
@@ -194,6 +257,10 @@ impl Default for UserEntry {
             recording: false,
             metadata: String::new(),
             talk_power_granted: false,
+            version: String::new(),
+            platform: String::new(),
+            connected_since: 0,
+            created: 0,
             position: None,
         }
     }
@@ -491,6 +558,7 @@ impl Snapshot {
         book: &data::Connection,
         talking: &[i32],
         client_badges: &HashMap<i32, Vec<String>>,
+        client_details: &HashMap<i32, ClientDetails>,
     ) -> Vec<QueuedEvent> {
         let mut events = Vec::new();
 
@@ -616,6 +684,7 @@ impl Snapshot {
         // ── clients ─────────────────────────────────────────────────────────
         let mut next_users: BTreeMap<i32, UserEntry> = BTreeMap::new();
         for (id, client) in &book.clients {
+            let details = client_details.get(&(id.0 as i32));
             let away_message = client.away_message.clone().unwrap_or_default();
             if let Some(badges) = &client.signed_badges {
                 let parsed = split_badges(badges);
@@ -696,6 +765,22 @@ impl Snapshot {
                     recording: client.is_recording,
                     metadata: client.metadata.clone(),
                     talk_power_granted: client.talk_power_granted,
+                    // Version, platform and the two timestamps come from
+                    // `clientlist -info -times`, not the book. Keeping the
+                    // previous value when the side table has nothing is what
+                    // stops a later book event from blanking them.
+                    version: details
+                        .map(|d| d.version.clone())
+                        .unwrap_or_else(|| prev_version(&prev_users, id.0 as i32)),
+                    platform: details
+                        .map(|d| d.platform.clone())
+                        .unwrap_or_else(|| prev_platform(&prev_users, id.0 as i32)),
+                    connected_since: details
+                        .map(|d| d.connected_since)
+                        .unwrap_or_else(|| prev_connected_since(&prev_users, id.0 as i32)),
+                    created: details
+                        .map(|d| d.created)
+                        .unwrap_or_else(|| prev_created(&prev_users, id.0 as i32)),
                     // A position is something the shell set, not something the
                     // server sends, so a client update must not wipe it.
                     position: prev_users.get(&(id.0 as i32)).and_then(|old| old.position),
@@ -855,6 +940,47 @@ impl Snapshot {
             self.own_talking = talking;
             self.rev = self.rev.wrapping_add(1);
         }
+    }
+
+    /// Merges what `clientlist -info -times` reported into the matching users.
+    ///
+    /// The reply arrives after the book has already built the member list, and
+    /// the bookkeeping layer discards it, so without this the version and the
+    /// timestamps would be recorded in the side table and never reach a shell.
+    /// Returns the `user_updated` events the change implies.
+    ///
+    /// A client the book does not know yet is skipped: it has no row to attach
+    /// the fields to, and the next `sync_from` will pick the details up from the
+    /// table anyway.
+    pub fn apply_client_details(
+        &mut self,
+        details: &HashMap<i32, ClientDetails>,
+    ) -> Vec<QueuedEvent> {
+        let mut events = Vec::new();
+        for user in &mut self.users {
+            let Some(incoming) = details.get(&user.id) else {
+                continue;
+            };
+            if user.version == incoming.version
+                && user.platform == incoming.platform
+                && user.connected_since == incoming.connected_since
+                && user.created == incoming.created
+            {
+                continue;
+            }
+            user.version = incoming.version.clone();
+            user.platform = incoming.platform.clone();
+            user.connected_since = incoming.connected_since;
+            user.created = incoming.created;
+            self.rev = self.rev.wrapping_add(1);
+            events.push(
+                QueuedEvent::new("user_updated")
+                    .int("client_id", user.id)
+                    .str("nickname", &user.nickname)
+                    .str("changed", "version,platform,connected_since,created"),
+            );
+        }
+        events
     }
 
     /// Marks the identity as readable. Bumps `rev` so a cached snapshot string
@@ -1462,6 +1588,18 @@ fn changed_user_fields(old: &UserEntry, new: &UserEntry) -> Vec<&'static str> {
     }
     if old.talk_power_granted != new.talk_power_granted {
         changed.push("talk_power_granted");
+    }
+    if old.version != new.version {
+        changed.push("version");
+    }
+    if old.platform != new.platform {
+        changed.push("platform");
+    }
+    if old.connected_since != new.connected_since {
+        changed.push("connected_since");
+    }
+    if old.created != new.created {
+        changed.push("created");
     }
     changed
 }

@@ -147,13 +147,17 @@ private enum SampleData {
       ],
       "users": [
         { "id": 5, "nickname": "Alice", "channelId": 12, "uid": "crthEAZoqrPQA2pjLM/hJ/otzIE=",
-          "serverGroups": [7], "channelGroup": 9, "databaseId": 1187 },
+          "serverGroups": [7], "channelGroup": 9, "databaseId": 1187,
+          "version": "3.6.3 [Build: 1701166057]", "platform": "macOS",
+          "connectedSince": __SINCE__, "created": 1690000000 },
         { "id": 6, "nickname": "Bob", "channelId": 12, "inputMuted": true,
           "uid": "JJB0B2sIWxKff4cBSMpUWQ7I0+s=", "channelGroup": 10 },
         { "id": 7, "nickname": "Aurelia", "channelId": 12, "away": true,
           "awayMessage": "back at eight", "uid": "mFG63S8xYSjtebopvZ81kEQkdLY=",
           "description": "Runs the Tuesday raid. Pings before nine.",
-          "serverGroups": [7], "channelGroup": 9, "isChannelCommander": true },
+          "serverGroups": [7], "channelGroup": 9, "isChannelCommander": true,
+          "version": "3.6.3 [Build: 1701166057]", "platform": "Windows",
+          "connectedSince": __SINCE__, "created": 1690000000 },
         { "id": 8, "nickname": "Kestrel", "channelId": 14, "uid": "TruMeirJ/19Nm2QY5US5H/9/Mtg=",
           "outputHardwareEnabled": false, "channelGroup": 10 }
       ],
@@ -177,7 +181,12 @@ private enum SampleData {
     ]
 
     private static func decode(_ json: String) -> Snapshot {
-        guard let snapshot = try? JSONDecoder().decode(Snapshot.self, from: Data(json.utf8)) else {
+        // "Online since" is relative to the moment of the render, so the sample
+        // substitutes a real timestamp: a hard-coded one would read as "since
+        // 2023" a year later, and `0` would hide the row entirely.
+        let since = Int(Date().timeIntervalSince1970) - 3 * 3600 - 12 * 60
+        let filled = json.replacingOccurrences(of: "__SINCE__", with: "\(since)")
+        guard let snapshot = try? JSONDecoder().decode(Snapshot.self, from: Data(filled.utf8)) else {
             fatalError("the sample snapshot no longer decodes")
         }
         return snapshot

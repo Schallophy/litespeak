@@ -372,3 +372,58 @@ fn a_channel_message_arrives() {
     }
     panic!("the server did not deliver the message back within {REPLY_TIMEOUT:?}");
 }
+
+/// `clientlist -info -times` reports a client's version, platform and the
+/// timestamp its current connection started.
+///
+/// Those four fields are not in the book: the bookkeeping layer discards the
+/// reply, so the core has to keep them aside and merge them into the snapshot.
+/// When it did not, a details pane could only say "unknown", which is what this
+/// checks against.
+#[test]
+#[ignore = "needs LITESPEAK_TEST_SERVER"]
+fn a_client_reports_its_version_and_start_time() {
+    let Some(handle) = connect() else {
+        panic!("LITESPEAK_TEST_SERVER is not set");
+    };
+
+    // The reply arrives shortly after the handshake; the snapshot is rebuilt
+    // when it does, so waiting for the fields is the wait for the reply.
+    let deadline = Instant::now() + REPLY_TIMEOUT;
+    while Instant::now() < deadline {
+        let snapshot = handle.snapshot();
+        if let Some(own) = snapshot.own_client_id {
+            if let Some(user) = snapshot.users.iter().find(|user| user.id == own) {
+                if !user.version.is_empty() {
+                    assert!(
+                        !user.platform.is_empty(),
+                        "a version arrived without a platform: {user:?}"
+                    );
+                    assert!(
+                        user.connected_since > 0,
+                        "the connection start time is missing: {user:?}"
+                    );
+                    // The start time has to be in the past, and not older than
+                    // the reply could plausibly be. A server that reported a
+                    // duration here instead of a timestamp would be far off.
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .expect("clock")
+                        .as_secs() as i64;
+                    assert!(
+                        user.connected_since <= now && user.connected_since > now - 600,
+                        "the start time is not a recent timestamp: {} vs now {now}",
+                        user.connected_since
+                    );
+                    println!(
+                        "client details: version={} platform={} since={}",
+                        user.version, user.platform, user.connected_since
+                    );
+                    return;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("the client's version never reached the snapshot");
+}
