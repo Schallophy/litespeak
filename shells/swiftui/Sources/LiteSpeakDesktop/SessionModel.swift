@@ -28,6 +28,18 @@ final class SessionModel: ObservableObject {
 
     /// The channel the user is looking at. Defaults to the one they are in.
     @Published var selectedChannelID: Int64?
+    /// The person the details pane is showing. Selecting a channel clears it,
+    /// because the pane answers one question at a time.
+    @Published private(set) var selectedUserID: Int?
+    /// Private conversations, keyed by client id. A direct message or a poke
+    /// lands here instead of the channel transcript, the way the Android shell
+    /// keeps it out of the public log.
+    @Published private(set) var privateConversations: [Int: [ChatMessage]] = [:]
+    /// Which private conversation the detail column is showing, if any.
+    @Published private(set) var openConversationWith: Int?
+    /// Per-person playback volume, keyed by UID so it survives a reconnect and a
+    /// nickname change. This is local state: the server has no say in it.
+    @Published private(set) var userVolumes: [String: Double] = [:]
     /// What the user typed in the composer.
     @Published var draft = ""
     /// Channel the user asked to join, until the server confirms the move.
@@ -105,10 +117,11 @@ final class SessionModel: ObservableObject {
 
     /// Fills the model with a fixed state so a view can be rendered offscreen.
     /// Only the snapshot renderer uses it; nothing here touches a bridge.
-    func loadPreview(snapshot: Snapshot, messages: [ChatMessage]) {
+    func loadPreview(snapshot: Snapshot, messages: [ChatMessage], selectedUserID: Int? = nil) {
         self.snapshot = snapshot
         self.messages = messages
         selectedChannelID = snapshot.ownChannelId
+        self.selectedUserID = selectedUserID
         connectionState = .connected
         phase = .session
     }
@@ -163,17 +176,18 @@ final class SessionModel: ObservableObject {
         snapshot.channel(selectedChannelID ?? snapshot.ownChannelId)
     }
 
-    var focusedMembers: [UserEntry] {
-        let channelID = selectedChannelID ?? snapshot.ownChannelId
-        let members = snapshot.members(of: channelID)
-
+    /// The people in one channel, in the order the member list draws them.
+    ///
+    /// The snapshot's own order is the server's, which is arbitrary. Speaking
+    /// first, then people who are not away, then by name — a list that reorders
+    /// on every voice spike is unusable, so only the speaking flag moves rows and
+    /// only while it is lit. The preference switches to a plain name sort for
+    /// people who would rather the rows never move at all.
+    func members(of channelId: Int64) -> [UserEntry] {
+        let members = snapshot.members(of: channelId)
         if preferences.sortMembersByName {
             return members.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }
-
-        // Speaking first, then people who are not away, then by name. A member
-        // list that reorders on every voice spike is unusable, so only the
-        // speaking flag moves rows, and only while it is lit.
         return members.sorted { left, right in
             if left.talking != right.talking { return left.talking }
             if left.away != right.away { return !left.away }
@@ -181,8 +195,23 @@ final class SessionModel: ObservableObject {
         }
     }
 
-    var ownServerGroupNames: [String] {
-        snapshot.ownServerGroups.map(\.name).sorted()
+    /// The person the details pane shows, resolved fresh from the snapshot so a
+    /// rename or a mute is reflected without a second copy of the row.
+    var selectedUser: UserEntry? {
+        snapshot.user(selectedUserID)
+    }
+
+    var openConversationPeer: UserEntry? {
+        snapshot.user(openConversationWith)
+    }
+
+    /// Messages for the detail column: the open private conversation when there
+    /// is one, otherwise the channel the user is looking at.
+    var visibleMessages: [ChatMessage] {
+        if let peer = openConversationWith {
+            return privateConversations[peer] ?? []
+        }
+        return messages
     }
 
     // MARK: Poll loop
@@ -192,9 +221,10 @@ final class SessionModel: ObservableObject {
     func runPollLoop() async {
         guard pollTask == nil else { return }
 
-        // The Keychain read happens once, before the loop, so a locked login
-        // keychain delays the first snapshot rather than the first frame. The
-        // file copy already gave us something to connect with.
+        // The Keychain read happens once, before the loop and with a deadline.
+        // It must not be unbounded: a locked login keychain blocks the query
+        // until somebody unlocks it, and awaiting that would leave the app on
+        // the connect screen with no way to tell why.
         if identity == nil, let stored = await IdentityStore.loadFromKeychain() {
             identity = stored
         }
@@ -309,30 +339,44 @@ final class SessionModel: ObservableObject {
         case "text_message":
             let text = event.string("message")
             guard !text.isEmpty else { return }
-            append(
-                ChatMessage(
-                    sender: event.string("from_name").isEmpty ? "Unknown" : event.string("from_name"),
-                    senderId: event.int("from_id"),
-                    text: text,
-                    isMine: event.bool("from_self"),
-                    isPoke: false,
-                    receivedAt: Date(),
-                    timestamp: eventTimestamp(event)
-                )
+            let line = ChatMessage(
+                sender: event.string("from_name").isEmpty ? "Unknown" : event.string("from_name"),
+                senderId: event.int("from_id"),
+                text: text,
+                isMine: event.bool("from_self"),
+                isPoke: false,
+                receivedAt: Date(),
+                timestamp: eventTimestamp(event)
             )
+            // A direct message is a conversation, not a channel line.
+            switch ChatRouter.destination(
+                target: event.string("target"),
+                fromId: event.int("from_id"),
+                toId: event.int("to_id"),
+                ownId: snapshot.ownClientId
+            ) {
+            case .channel:
+                append(line)
+            case let .direct(peer):
+                appendPrivate(line, peer: peer)
+            case .dropped:
+                break
+            }
 
         case "poked":
             let message = event.string("message")
-            append(
+            let fromId = event.int("from_id")
+            appendPrivate(
                 ChatMessage(
                     sender: event.string("from_name").isEmpty ? "Someone" : event.string("from_name"),
-                    senderId: event.int("from_id"),
+                    senderId: fromId,
                     text: message.isEmpty ? "poked you" : "poked you: \(message)",
                     isMine: false,
                     isPoke: true,
                     receivedAt: Date(),
                     timestamp: nil
-                )
+                ),
+                peer: fromId
             )
 
         case "server_query_login_password":
@@ -374,6 +418,15 @@ final class SessionModel: ObservableObject {
         }
     }
 
+    private func appendPrivate(_ message: ChatMessage, peer: Int) {
+        var conversation = privateConversations[peer] ?? []
+        conversation.append(message)
+        if conversation.count > 200 {
+            conversation.removeFirst(conversation.count - 200)
+        }
+        privateConversations[peer] = conversation
+    }
+
     // MARK: Commands
 
     func connect() {
@@ -408,6 +461,9 @@ final class SessionModel: ObservableObject {
         messages = []
         pendingChannelID = nil
         selectedChannelID = nil
+        selectedUserID = nil
+        openConversationWith = nil
+        privateConversations = [:]
         hasEverConnected = false
         identityCaptured = false
         lastSnapshotJSON = ""
@@ -424,6 +480,9 @@ final class SessionModel: ObservableObject {
         snapshot = Snapshot()
         messages = []
         selectedChannelID = nil
+        selectedUserID = nil
+        openConversationWith = nil
+        privateConversations = [:]
         pendingChannelID = nil
         hasEverConnected = false
         identityCaptured = false
@@ -434,6 +493,59 @@ final class SessionModel: ObservableObject {
 
     func returnToConnectScreen() {
         leave()
+    }
+
+    func selectUser(_ id: Int?) {
+        selectedUserID = id
+        openConversationWith = nil
+    }
+
+    func clearUserSelection() {
+        selectedUserID = nil
+        openConversationWith = nil
+    }
+
+    func userVolume(clientId: Int) -> Double {
+        guard let uid = snapshot.user(clientId)?.uid, !uid.isEmpty else { return 1.0 }
+        return userVolumes[uid] ?? 1.0
+    }
+
+    func setUserVolume(clientId: Int, volume: Float) {
+        guard let uid = snapshot.user(clientId)?.uid, !uid.isEmpty else { return }
+        userVolumes[uid] = Double(volume)
+        guard let bridge else { return }
+        do {
+            try bridge.exec("set_user_volume", ["clientId": clientId, "volume": volume])
+        } catch {
+            show(Banner(text: describe(error), isError: true))
+        }
+    }
+
+    func poke(clientId: Int, message: String) {
+        guard let bridge else { return }
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        var arguments: [String: Any] = ["clientId": clientId]
+        // The server sends "poked you" when the message is empty, which is the
+        // ordinary poke; only a non-empty message is worth carrying.
+        if !trimmed.isEmpty {
+            arguments["message"] = trimmed
+        }
+        do {
+            try bridge.exec("poke", arguments)
+        } catch {
+            show(Banner(text: describe(error), isError: true))
+        }
+    }
+
+    /// Opens the private transcript for one person and makes them the selection,
+    /// so the detail column and the inspector agree.
+    func startPrivateConversation(with user: UserEntry) {
+        selectedUserID = user.id
+        openConversationWith = user.id
+    }
+
+    func closePrivateConversation() {
+        openConversationWith = nil
     }
 
     func join(_ channel: ChannelEntry, password: String? = nil) {
@@ -465,7 +577,14 @@ final class SessionModel: ObservableObject {
         guard !text.isEmpty else { return }
 
         do {
-            try bridge.exec("send_text", ["target": "channel", "message": text])
+            if let peer = openConversationWith {
+                try bridge.exec(
+                    "send_text",
+                    ["target": "client", "clientId": peer, "message": text]
+                )
+            } else {
+                try bridge.exec("send_text", ["target": "channel", "message": text])
+            }
             draft = ""
         } catch {
             show(Banner(text: describe(error), isError: true))
@@ -494,6 +613,18 @@ final class SessionModel: ObservableObject {
         guard let bridge else { return }
         do {
             try bridge.exec("set_away", ["away": away, "message": message])
+        } catch {
+            show(Banner(text: describe(error), isError: true))
+        }
+    }
+
+    /// Channel commander is a connection-scoped client property, not a stored
+    /// account setting: the desktop client resets it on the next connection, so
+    /// it is offered on your own details and nowhere else.
+    func setChannelCommander(_ enabled: Bool) {
+        guard let bridge else { return }
+        do {
+            try bridge.exec("client_update", ["channelCommander": enabled])
         } catch {
             show(Banner(text: describe(error), isError: true))
         }
@@ -542,6 +673,9 @@ final class SessionModel: ObservableObject {
         snapshot = Snapshot()
         messages = []
         selectedChannelID = nil
+        selectedUserID = nil
+        openConversationWith = nil
+        privateConversations = [:]
         pendingChannelID = nil
         hasEverConnected = false
         identityCaptured = false

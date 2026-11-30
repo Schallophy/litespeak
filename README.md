@@ -118,6 +118,7 @@ cd shells/android
 
 ./tools/build-macos.sh                # produces swift/Vendor/litespeak.xcframework
 cd shells/swiftui
+swift test                            # chat routing + icon pack, no server needed
 swift run                             # SwiftUI shell, straight from SwiftPM
 ./scripts/build-app.sh                # or a signed-for-local .app bundle
 ```

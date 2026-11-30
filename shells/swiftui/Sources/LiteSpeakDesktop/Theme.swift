@@ -18,68 +18,184 @@ extension NSColor {
     }
 }
 
-/// A circular avatar with the first letter of the name. Initials are enough at
-/// this size and avoid a network fetch for every member.
+/// A circular avatar with initials, coloured from a fixed palette.
+///
+/// The palette is the Android shell's: the colour is a stable function of the
+/// name, so the same person is the same colour in both clients and in every
+/// session, without the server or the account being consulted.
 struct Avatar: View {
     let name: String
     var talking = false
+    var away = false
     var size: CGFloat = 28
 
-    private var initial: String {
-        name.first.map { String($0).uppercased() } ?? "?"
+    private static let palette: [Color] = [
+        Color(hex: 0x3E7CB1),
+        Color(hex: 0x5B8C5A),
+        Color(hex: 0x9C6B3F),
+        Color(hex: 0x7A5FA8),
+        Color(hex: 0xB05A6D),
+        Color(hex: 0x3F8C8C),
+        Color(hex: 0x8A7B3F),
+    ]
+
+    private var initials: String {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard let first = trimmed.first else { return "?" }
+        // A CJK name is already one "letter" per character; one reads better
+        // than two at this size.
+        let count = first.unicodeScalars.first.map { $0.value > 0x2E80 } == true ? 1 : 2
+        return String(trimmed.prefix(count)).uppercased()
+    }
+
+    private var fill: Color {
+        // `hashValue` is seeded per process in Swift, so the colour would change
+        // on every launch. Sum the scalars instead: stable, and close enough to
+        // a hash for a seven-entry palette.
+        let sum = name.unicodeScalars.reduce(0) { ($0 &+ Int($1.value)) % 4096 }
+        return Self.palette[sum % Self.palette.count]
     }
 
     var body: some View {
         ZStack {
-            Circle()
-                .fill(talking ? Color.litespeakAccent.opacity(0.9) : Color.secondary.opacity(0.18))
-            Text(initial)
-                .font(.system(size: size * 0.42, weight: .semibold, design: .rounded))
-                .foregroundStyle(talking ? Color.white : Color.primary)
+            Circle().fill(fill.opacity(away ? 0.45 : 0.9))
+            Text(initials)
+                .font(.system(size: size * 0.38, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white)
         }
         .frame(width: size, height: size)
         .overlay(
-            Circle()
-                .strokeBorder(Color.litespeakAccent, lineWidth: talking ? 2 : 0)
+            Circle().strokeBorder(
+                talking ? Color.litespeakAccent : .white.opacity(0.12),
+                lineWidth: talking ? 2.2 : 1
+            )
         )
-        .animation(.easeOut(duration: 0.12), value: talking)
+        .animation(.easeOut(duration: 0.22), value: talking)
         .accessibilityLabel(name)
     }
 }
 
-/// A small status dot for a member: speaking, muted, away or idle.
-struct StatusDot: View {
-    enum State {
-        case speaking
-        case muted
-        case away
-        case idle
-    }
+/// The one mark a member row shows.
+///
+/// The order is the Android shell's, which is the desktop client's legend:
+/// away first, then the output side, then the input side. A switched-off device
+/// outranks the mute button, because the device is the harder fact — pressing
+/// mute would not bring the audio back. When neither side is wrong the slot
+/// holds the player ball: bright while talking, dim otherwise.
+///
+/// The marks themselves are the TeamSpeak icon pack (`PackIcon`), not SF Symbols:
+/// `mic.slash` and `speaker.slash` are one silhouette in two tints, which is
+/// exactly the difference the pack exists to draw.
+enum MemberStatusKind {
+    case away
+    case outputDeviceOff
+    case outputMuted
+    case inputDeviceOff
+    case inputMuted
+    case speaking
+    case idle
 
-    let state: State
-
-    private var color: Color {
-        switch state {
-        case .speaking: return .litespeakAccent
-        case .muted: return .red
-        case .away: return .orange
-        case .idle: return .secondary
+    var icon: PackIcon? {
+        switch self {
+        case .away: return .away
+        case .outputDeviceOff: return .hardwareOutputMuted
+        case .outputMuted: return .outputMuted
+        case .inputDeviceOff: return .hardwareInputMuted
+        case .inputMuted: return .inputMuted
+        case .speaking, .idle: return nil
         }
     }
 
-    private var label: String {
-        switch state {
-        case .speaking: return "Speaking"
-        case .muted: return "Microphone muted"
+    var label: String {
+        switch self {
         case .away: return "Away"
+        case .outputDeviceOff: return "Speaker device off"
+        case .outputMuted: return "Speaker muted"
+        case .inputDeviceOff: return "Microphone device off"
+        case .inputMuted: return "Microphone muted"
+        case .speaking: return "Speaking"
         case .idle: return "Idle"
         }
     }
+}
+
+struct MemberStatusBadge: View {
+    let member: UserEntry
+    var size: CGFloat = 20
+
+    private var kind: MemberStatusKind {
+        member.statusKind
+    }
+
+    var body: some View {
+        Group {
+            if let icon = kind.icon {
+                // The pack's mute marks are grey-and-red on transparent, drawn
+                // for a dark client. On the window they need no plate: the
+                // surrounding surface is already dark in the default theme, and
+                // the red cross carries the state in light mode.
+                PackIconView(icon: icon, size: size)
+            } else {
+                PackIconView(
+                    icon: playerIcon(talking: kind == .speaking, commander: member.isChannelCommander),
+                    size: size
+                )
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityLabel(kind.label)
+    }
+
+    private func playerIcon(talking: Bool, commander: Bool) -> PackIcon {
+        switch (commander, talking) {
+        case (true, true): return .playerCommanderOn
+        case (true, false): return .playerCommanderOff
+        case (false, true): return .playerOn
+        case (false, false): return .playerOff
+        }
+    }
+}
+
+/// The player ball on its own, for places that are not a member row.
+struct PlayerBall: View {
+    let talking: Bool
+    var commander = false
+    var size: CGFloat = 20
+
+    var body: some View {
+        PackIconView(
+            icon: {
+                switch (commander, talking) {
+                case (true, true): return .playerCommanderOn
+                case (true, false): return .playerCommanderOff
+                case (false, true): return .playerOn
+                case (false, false): return .playerOff
+                }
+            }(),
+            size: size
+        )
+    }
+}
+
+/// A small status dot, for places that are not a member row.
+struct StatusDot: View {
+    let color: Color
 
     var body: some View {
         Circle()
             .fill(color)
             .frame(width: 7, height: 7)
-            .accessibilityLabel(label)
+    }
+}
+
+extension Color {
+    init(hex: UInt32) {
+        self.init(
+            .sRGB,
+            red: Double((hex >> 16) & 0xFF) / 255,
+            green: Double((hex >> 8) & 0xFF) / 255,
+            blue: Double(hex & 0xFF) / 255,
+            opacity: 1
+        )
     }
 }

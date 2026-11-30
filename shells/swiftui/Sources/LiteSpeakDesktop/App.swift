@@ -10,6 +10,15 @@ struct LiteSpeakApp: App {
         if SnapshotRenderer.runIfRequested() || SmokeTest.runIfRequested() {
             exit(0)
         }
+
+        // The poll loop starts here, not in a view's `.task`. A window does not
+        // become visible until the session is unlocked and the app is frontmost,
+        // and until then a `.task` never runs — so the connection would wait for
+        // the user to look at it, which is exactly backwards for a voice client.
+        let model = self.model
+        Task { @MainActor in
+            await model.runPollLoop()
+        }
     }
 
     var body: some Scene {
@@ -96,6 +105,8 @@ private struct RootView: View {
         }
         .animation(.snappy(duration: 0.2), value: model.banner?.id)
         .task {
+            // Idempotent: the loop usually already runs, started from the app's
+            // initializer so it does not depend on this view appearing.
             await model.runPollLoop()
         }
     }

@@ -22,6 +22,14 @@ enum SnapshotRenderer {
         let directory = URL(fileURLWithPath: arguments[arguments.index(after: flag)])
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
+        // Materials and vibrancy resolve against the app appearance, not the
+        // window's, so setting only the window left the inspector drawing a
+        // light material under dark text. `NSApp` exists once the application
+        // object has been created, which has not happened yet in `init`.
+        if let app = NSApplication.shared as NSApplication? {
+            app.appearance = NSAppearance(named: .darkAqua)
+        }
+
         let session = SessionModel(preview: true)
         session.loadPreview(snapshot: SampleData.session, messages: SampleData.messages)
 
@@ -32,8 +40,34 @@ enum SnapshotRenderer {
         )
         render(
             SessionView().environmentObject(session),
-            size: CGSize(width: 1120, height: 720),
+            size: CGSize(width: 1180, height: 720),
             to: directory.appendingPathComponent("session.png")
+        )
+
+        // The details pane with a person selected: it is the state the window
+        // is in most of the time, and the one with the most layout to get wrong.
+        let details = SessionModel(preview: true)
+        details.loadPreview(
+            snapshot: SampleData.session,
+            messages: SampleData.messages,
+            selectedUserID: 7
+        )
+        render(
+            SessionView().environmentObject(details),
+            size: CGSize(width: 1180, height: 720),
+            to: directory.appendingPathComponent("user-details.png")
+        )
+
+        let own = SessionModel(preview: true)
+        own.loadPreview(
+            snapshot: SampleData.session,
+            messages: SampleData.messages,
+            selectedUserID: 5
+        )
+        render(
+            SessionView().environmentObject(own),
+            size: CGSize(width: 1180, height: 720),
+            to: directory.appendingPathComponent("self-details.png")
         )
         return true
     }
@@ -41,6 +75,7 @@ enum SnapshotRenderer {
     private static func render(_ view: some View, size: CGSize, to url: URL) {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
         host.frame = CGRect(origin: .zero, size: size)
+        host.appearance = NSAppearance(named: .darkAqua)
 
         let window = NSWindow(
             contentRect: CGRect(origin: .zero, size: size),
@@ -48,6 +83,11 @@ enum SnapshotRenderer {
             backing: .buffered,
             defer: false
         )
+        // Match the app: the views resolve semantic colours against the
+        // appearance, and a light window would draw the inspector's material in
+        // light mode while the text resolved dark.
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = .windowBackgroundColor
         window.contentView = host
         window.setFrame(CGRect(origin: .zero, size: size), display: false)
         host.layoutSubtreeIfNeeded()
@@ -92,11 +132,11 @@ private enum SampleData {
       },
       "network": { "rttMs": 18, "rttDevMs": 3, "measured": true },
       "channels": [
-        { "id": 12, "name": "general", "topic": "Anything that is not a raid plan.", "subscribed": true },
-        { "id": 14, "name": "ops", "topic": "Raid calls, comps and cooldowns.", "subscribed": true },
-        { "id": 15, "name": "raid", "topic": "", "subscribed": true },
+        { "id": 12, "name": "general", "topic": "Anything that is not a raid plan.", "subscribed": true, "maxClients": -1 },
+        { "id": 14, "name": "ops", "topic": "Raid calls, comps and cooldowns.", "subscribed": true, "neededTalkPower": 25 },
+        { "id": 15, "name": "raid", "parentId": 14, "topic": "", "subscribed": true },
         { "id": 16, "name": "music", "topic": "What is playing right now.", "subscribed": true },
-        { "id": 17, "name": "afk", "topic": "", "subscribed": true }
+        { "id": 17, "name": "afk", "topic": "", "subscribed": true, "hasPassword": true }
       ],
       "channelTree": [
         { "id": 12, "depth": 0 },
@@ -106,14 +146,24 @@ private enum SampleData {
         { "id": 17, "depth": 0 }
       ],
       "users": [
-        { "id": 5, "nickname": "Schallophy", "channelId": 12 },
-        { "id": 6, "nickname": "MUTECZ", "channelId": 12, "inputMuted": true },
-        { "id": 7, "nickname": "Aurelia", "channelId": 12, "away": true, "awayMessage": "back at eight" },
-        { "id": 8, "nickname": "Kestrel", "channelId": 14 }
+        { "id": 5, "nickname": "Schallophy", "channelId": 12, "uid": "crthEAZoqrPQA2pjLM/hJ/otzIE=",
+          "serverGroups": [7], "channelGroup": 9, "databaseId": 1187 },
+        { "id": 6, "nickname": "MUTECZ", "channelId": 12, "inputMuted": true,
+          "uid": "JJB0B2sIWxKff4cBSMpUWQ7I0+s=", "channelGroup": 10 },
+        { "id": 7, "nickname": "Aurelia", "channelId": 12, "away": true,
+          "awayMessage": "back at eight", "uid": "mFG63S8xYSjtebopvZ81kEQkdLY=",
+          "description": "Runs the Tuesday raid. Pings before nine.",
+          "serverGroups": [7], "channelGroup": 9, "isChannelCommander": true },
+        { "id": 8, "nickname": "Kestrel", "channelId": 14, "uid": "TruMeirJ/19Nm2QY5US5H/9/Mtg=",
+          "outputHardwareEnabled": false, "channelGroup": 10 }
       ],
       "serverGroups": [
-        { "id": 6, "name": "Normal" },
-        { "id": 7, "name": "Server Admin" }
+        { "id": 6, "name": "Normal", "groupType": "regular", "iconId": 0 },
+        { "id": 7, "name": "Server Admin", "groupType": "regular", "iconId": 300 }
+      ],
+      "channelGroups": [
+        { "id": 9, "name": "Channel Admin", "groupType": "regular", "iconId": 100 },
+        { "id": 10, "name": "Guest", "groupType": "regular", "iconId": 0 }
       ],
       "ownServerGroups": [ { "id": 7, "name": "Server Admin" } ]
     }

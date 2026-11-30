@@ -19,7 +19,19 @@ let package = Package(
             dependencies: [
                 .product(name: "LiteSpeak", package: "swift"),
             ],
-            path: "Sources/LiteSpeakDesktop"
+            path: "Sources/LiteSpeakDesktop",
+            resources: [
+                // The TeamSpeak icon pack, copied from the Android shell's
+                // release artifact by `scripts/import-icons.sh`.
+                .copy("Resources/Icons"),
+                // The pack's BSD-3-Clause text has to ship with the artwork.
+                .copy("Resources/LICENSE-TEAMSPEAK-ICONS"),
+            ]
+        ),
+        .testTarget(
+            name: "LiteSpeakDesktopTests",
+            dependencies: ["LiteSpeakDesktop"],
+            path: "Tests/LiteSpeakDesktopTests"
         ),
     ]
 )

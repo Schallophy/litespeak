@@ -28,6 +28,12 @@ swift build -c release
 BINARY=".build/release/LiteSpeakDesktop"
 APP=".build/LiteSpeak.app"
 DYLIB="$(find "$FRAMEWORK" -name liblitespeak.dylib -print -quit)"
+# SwiftPM builds the resource bundle next to the executable, and `Bundle.module`
+# looks for it beside the *executable*, not inside Resources. Without this copy
+# every pack icon silently draws nothing in the .app while `swift run` looks fine.
+# `.build/release` is a symlink into `.build/out/Products/Release`, and plain
+# `find` does not descend into it — hence `-L`.
+RESOURCES="$(find -L .build/release -maxdepth 1 -name '*.bundle' -print -quit)"
 
 if [[ ! -x "$BINARY" || -z "$DYLIB" ]]; then
     echo "build did not produce $BINARY or a dylib in $FRAMEWORK" >&2
@@ -41,6 +47,13 @@ cp "$BINARY" "$APP/Contents/MacOS/LiteSpeak"
 cp "$DYLIB" "$APP/Contents/Frameworks/liblitespeak.dylib"
 cp Support/Info.plist "$APP/Contents/Info.plist"
 
+if [[ -n "$RESOURCES" ]]; then
+    cp -R "$RESOURCES" "$APP/Contents/MacOS/"
+else
+    echo "no SwiftPM resource bundle found; the icon pack will be missing" >&2
+    exit 1
+fi
+
 # The framework's install name is @rpath/liblitespeak.dylib. SwiftPM already
 # adds a loader path for `swift run`; the bundle needs its own.
 if ! otool -l "$APP/Contents/MacOS/LiteSpeak" | grep -q "@executable_path/../Frameworks"; then
@@ -48,7 +61,12 @@ if ! otool -l "$APP/Contents/MacOS/LiteSpeak" | grep -q "@executable_path/../Fra
         "$APP/Contents/MacOS/LiteSpeak"
 fi
 
+# Sign inside out: a nested bundle with its own code directory cannot be signed
+# as part of the app afterwards.
 codesign --force --sign - "$APP/Contents/Frameworks/liblitespeak.dylib"
+if [[ -n "$RESOURCES" ]]; then
+    codesign --force --sign - "$APP/Contents/MacOS/$(basename "$RESOURCES")"
+fi
 codesign --force --sign - "$APP"
 
 echo "built: $APP"
