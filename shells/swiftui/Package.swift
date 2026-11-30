@@ -24,6 +24,10 @@ let package = Package(
                 // The TeamSpeak icon pack, copied from the Android shell's
                 // release artifact by `scripts/import-icons.sh`.
                 .copy("Resources/Icons"),
+                // The myTeamSpeak badge artwork and its names, from the same
+                // set the Android shell ships.
+                .copy("Resources/Badges"),
+                .copy("Resources/badge-names.json"),
                 // The pack's BSD-3-Clause text has to ship with the artwork.
                 .copy("Resources/LICENSE-TEAMSPEAK-ICONS"),
             ]

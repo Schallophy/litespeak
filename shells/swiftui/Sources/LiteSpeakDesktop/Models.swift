@@ -94,19 +94,26 @@ struct Snapshot: Decodable {
     /// client can be a member of them, so they are excluded.
     func groups(of member: UserEntry) -> [GroupEntry] {
         var titles: [GroupEntry] = []
-        if member.channelGroup != 0 {
-            if let group = channelGroups.first(where: {
-                $0.id == member.channelGroup && $0.groupType != "template"
-            }) {
-                titles.append(group)
-            }
+        if let group = channelGroup(of: member) {
+            titles.append(group)
         }
-        for id in member.serverGroups {
-            if let group = serverGroups.first(where: { $0.id == id && $0.groupType != "template" }) {
-                titles.append(group)
-            }
-        }
+        titles.append(contentsOf: serverGroups(of: member))
         return titles
+    }
+
+    /// The one channel group a member sits in, resolved against the group list.
+    func channelGroup(of member: UserEntry) -> GroupEntry? {
+        guard member.channelGroup != 0 else { return nil }
+        return channelGroups.first {
+            $0.id == member.channelGroup && $0.groupType != "template"
+        }
+    }
+
+    /// The server groups a member holds, in the order the server listed them.
+    func serverGroups(of member: UserEntry) -> [GroupEntry] {
+        member.serverGroups.compactMap { id in
+            serverGroups.first { $0.id == id && $0.groupType != "template" }
+        }
     }
 
     /// The channel rows in the server's own display order. `channelTree` is a
