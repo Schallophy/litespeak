@@ -58,6 +58,23 @@ enum SnapshotRenderer {
 
         // The file panel on its own: it has the most layout of its own, and
         // the empty state is the one a user sees first.
+        // The session with its title bar: the top strip is where the title,
+        // the traffic lights and the toolbar are, and the plain render does
+        // not show it at all.
+        renderWithTitleBar(
+            SessionView().environmentObject(session),
+            size: CGSize(width: 1180, height: 720),
+            to: directory.appendingPathComponent("session-window.png")
+        )
+
+        // The sidebar on its own: the member rows are read at a size where
+        // the status marks can be told apart.
+        render(
+            SidebarView().environmentObject(session),
+            size: CGSize(width: 420, height: 560),
+            to: directory.appendingPathComponent("sidebar.png")
+        )
+
         render(
             FilesPanel().environmentObject(session),
             size: CGSize(width: 620, height: 320),
@@ -134,6 +151,53 @@ enum SnapshotRenderer {
                    to: directory.appendingPathComponent("\(name).png"))
         }
         return true
+    }
+
+    /// Renders the view in a window that has a title bar, and captures the
+    /// whole thing including it.
+    ///
+    /// The plain renderer draws the content area only, so the top strip of the
+    /// window — where the title, the traffic lights and the toolbar live — is
+    /// not in the picture at all. The theme frame is the view that holds the
+    /// title bar, so capturing that is the way to see the top of the window.
+    private static func renderWithTitleBar(
+        _ view: some View,
+        size: CGSize,
+        to url: URL
+    ) {
+        let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+        host.frame = CGRect(origin: .zero, size: size)
+        host.appearance = NSAppearance(named: .darkAqua)
+        host.wantsLayer = true
+        host.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = .windowBackgroundColor
+        // The same window setup the app does, so the picture shows the top of
+        // the window as the user sees it rather than a plain titled window.
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.title = ""
+        window.contentView = host
+        window.setFrame(CGRect(origin: .zero, size: size), display: false)
+
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        host.layoutSubtreeIfNeeded()
+        // The frame is the title bar plus the content; its bounds are the whole
+        // window as the user sees it.
+        guard let frame = host.superview,
+              let rep = frame.bitmapImageRepForCachingDisplay(in: frame.bounds)
+        else { return }
+        frame.cacheDisplay(in: frame.bounds, to: rep)
+        guard let data = rep.representation(using: .png, properties: [:]) else { return }
+        try? data.write(to: url)
+        FileHandle.standardError.write(Data("wrote \(url.lastPathComponent)\n".utf8))
     }
 
     private static func render(_ view: some View, size: CGSize, to url: URL) {
