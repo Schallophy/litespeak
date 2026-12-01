@@ -1,0 +1,440 @@
+import AVFoundation
+import AudioToolbox
+import CoreAudio
+import Foundation
+import LiteSpeak
+
+/// Capture and playback for the voice path, on the shell's side of the ABI.
+///
+/// The core only sees PCM16 at 48 kHz mono: everything hard about voice lives
+/// here, because it is where the platform's own processing, device routing and
+/// echo cancellation are.
+///
+/// **The device is the clock.** The output node pulls one buffer at a time and
+/// this tops up from the core's playback queue just enough to fill it. Nothing
+/// pushes on a timer: a timer would drift against the hardware, and the drift
+/// shows up as a stutter rather than as a gap. Pulling is also what makes a
+/// late frame a gap — the queue is short, so audio that arrives late is simply
+/// not there to play, which is the behaviour you want on a call.
+///
+/// **Capture is the reverse.** The input tap hands over whatever the device
+/// produced — 512 samples at 44.1 or 48 kHz, more or less, depending on the
+/// hardware — and this converts it to 48 kHz mono and feeds it to the core,
+/// which does its own framing, gating and gain.
+final class AudioEngine {
+    /// The wire format. Fixed by the protocol, not by the device.
+    static let sampleRate: Double = 48_000
+    /// One 20 ms frame, the unit the core's queues deal in.
+    static let frameSamples = 960
+
+    /// What went wrong with the session as a whole. `nil` once audio works.
+    private(set) var lastError: String?
+
+    /// Why capture is not running, while playback is. Shown against the
+    /// microphone, not as a session error: receiving still works.
+    private(set) var captureError: String?
+
+    /// Whether capture and playback are running.
+    private(set) var isRunning = false
+
+    /// Linear input gain, applied by the core so every platform sounds the same.
+    var micGain: Float = 1.0 {
+        didSet { try? bridge?.exec("set_mic_gain", ["gain": micGain]) }
+    }
+
+    /// Linear playback gain, applied here: it is a loudness preference of this
+    /// device's output chain, not part of the protocol.
+    var outputGain: Float = 1.0
+
+    /// Speaker mute, applied here rather than in the core.
+    ///
+    /// `set_output_muted` in the core only records the flag for the snapshot;
+    /// the playback queue keeps filling. So the mute has to drop the samples on
+    /// this side, which is also where the button's state already lives.
+    var isOutputMuted = false
+
+    /// Input level, 0...1, for the meter around the microphone button.
+    private(set) var level: Float = 0
+
+    /// How many buffers the render callback has produced. Read by
+    /// `--audio-check`; a source node connected the wrong way still starts the
+    /// engine and still reports success, so "it started" proves nothing.
+    private(set) var renderedSamples = 0
+
+    private let engine = AVAudioEngine()
+    private var bridge: Bridge?
+    private var isTapInstalled = false
+    private var sourceNode: AVAudioSourceNode?
+
+    /// Playback samples taken from the core but not yet rendered. The render
+    /// callback runs on a real-time thread, so the lock is held only for a
+    /// `memcpy`-sized copy and never across a call that can block for long.
+    private let lock = NSLock()
+    private var buffer = PlaybackBuffer()
+    /// Reused read buffer, so the render callback does not allocate.
+    private var scratch = [Int16](repeating: 0, count: frameSamples)
+
+    /// The wire format, as an `AVAudioFormat`, built once.
+    private var wireFormat: AVAudioFormat? {
+        AVAudioFormat(
+            commonFormat: .pcmFormatInt16,
+            sampleRate: Self.sampleRate,
+            channels: 1,
+            interleaved: true
+        )
+    }
+
+    // MARK: - Lifecycle
+
+    /// Starts playback, and capture if the microphone is usable.
+    ///
+    /// **Playback never depends on capture.** A headset without a microphone, a
+    /// denied permission and a machine with no input at all are all cases where
+    /// you still want to hear everyone else. So the two halves are started
+    /// separately and only a failure of both is a failure of `start`.
+    ///
+    /// Idempotent: calling it twice while running does nothing.
+    func start(bridge: Bridge?) {
+        guard !isRunning else { return }
+        self.bridge = bridge
+        lastError = nil
+        captureError = nil
+
+        do {
+            try startPlayback()
+        } catch {
+            lastError = describe(error)
+            stop()
+            return
+        }
+        isRunning = true
+
+        // Capture is best-effort. Its failure is reported in `captureError`,
+        // which the details pane shows against the microphone rather than as a
+        // session-wide error, because receiving still works.
+        let access = Self.microphoneAccess()
+        if access.needsPrompt {
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                guard let self, granted else { return }
+                self.pendingPermission = true
+            }
+            captureError = AudioError.permissionRequested.message
+            return
+        }
+        if !access.authorized {
+            captureError = AudioError.permissionDenied.message
+            return
+        }
+
+        do {
+            try startCapture()
+        } catch {
+            captureError = describe(error)
+        }
+    }
+
+    /// Set when a permission prompt was shown and answered while the session was
+    /// already open; the session model restarts audio when it sees this.
+    private(set) var pendingPermission = false
+
+    /// Clears `pendingPermission` after the caller has restarted audio.
+    func acknowledgePermission() {
+        pendingPermission = false
+    }
+
+    func stop() {
+        guard isRunning || engine.isRunning else {
+            bridge?.audioReset()
+            bridge = nil
+            return
+        }
+
+        if isTapInstalled {
+            engine.inputNode.removeTap(onBus: 0)
+            isTapInstalled = false
+        }
+        if let sourceNode {
+            engine.detach(sourceNode)
+            self.sourceNode = nil
+        }
+        engine.stop()
+        isRunning = false
+        level = 0
+        captureError = nil
+        lock.lock()
+        buffer = PlaybackBuffer()
+        lock.unlock()
+        // The core keeps a playback queue too; dropping it stops the next
+        // session from starting with the last second of the previous one.
+        bridge?.audioReset()
+        bridge = nil
+    }
+
+    /// Re-applies the mic gain after a settings change.
+    func refresh() {
+        guard isRunning else { return }
+        try? bridge?.exec("set_mic_gain", ["gain": micGain])
+    }
+
+    /// Whether the system has a default output device.
+    ///
+    /// `AVAudioSourceNode` and `AVAudioEngine.outputNode` both raise an
+    /// Objective-C exception when there is none — on a machine with no audio
+    /// hardware at all, or in a container — and an exception cannot be caught in
+    /// Swift. The HAL answers the same question without throwing.
+    static var hasOutputDevice: Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var device = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        let status = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &size,
+            &device
+        )
+        return status == noErr && device != AudioObjectID(kAudioObjectUnknown)
+    }
+
+    /// Whether the platform can hand over an input device at all.
+    ///
+    /// `AVAudioEngine.inputNode` raises an Objective-C exception rather than
+    /// returning an error when the audio HAL has no input — a locked screen, no
+    /// input device, or a process without microphone access. An exception
+    /// cannot be caught in Swift, so the only safe thing is to ask first and
+    /// refuse to touch the node when the answer is no.
+    private static var hasInputDevice: Bool {
+        AVCaptureDevice.default(for: .audio) != nil
+    }
+
+    /// Asks for microphone access if the system has not decided yet.
+    ///
+    /// Without this the first capture silently returns zeros: macOS gates the
+    /// device on a permission the user has never been shown. `authorized` is the
+    /// synchronous answer; a `.notDetermined` status starts the prompt and the
+    /// caller is told to try again once it is answered.
+    static func microphoneAccess() -> (authorized: Bool, needsPrompt: Bool) {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized:
+            return (true, false)
+        case .notDetermined:
+            return (false, true)
+        default:
+            return (false, false)
+        }
+    }
+
+    // MARK: - Engine
+
+    /// Connects the render path. This is the half that must always work.
+    private func startPlayback() throws {
+        guard let wireFormat else {
+            throw AudioError.formatUnavailable
+        }
+        guard Self.hasOutputDevice else {
+            throw AudioError.noOutputDevice
+        }
+        // The mixer is already wired to the output node by the engine, and it
+        // converts from the wire format to whatever the hardware runs at.
+        // Connecting it again by hand would pin the output to 48 kHz and fail on
+        // a 44.1 kHz device.
+        installPlaybackSource(format: wireFormat)
+        engine.mainMixerNode.outputVolume = 1
+
+        do {
+            try engine.start()
+        } catch {
+            throw AudioError.engineStart(error.localizedDescription)
+        }
+    }
+
+    /// Installs the input tap. Best-effort: playback is already running.
+    private func startCapture() throws {
+        guard Self.hasInputDevice else {
+            throw AudioError.noInputDevice
+        }
+
+        let input = engine.inputNode
+        let inputFormat = input.outputFormat(forBus: 0)
+        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+            throw AudioError.noInputDevice
+        }
+
+        // A tap buffer of one frame is what the core wants; the device will
+        // hand over more or fewer samples than that and the converter below
+        // fixes the count.
+        input.installTap(
+            onBus: 0,
+            bufferSize: AVAudioFrameCount(Self.frameSamples),
+            format: inputFormat
+        ) { [weak self] buffer, _ in
+            self?.capture(buffer)
+        }
+        isTapInstalled = true
+    }
+
+    /// Feeds the mixer from the core's playback queue.
+    ///
+    /// The source node pulls; nothing pushes. That is what makes a late frame a
+    /// gap instead of a growing delay.
+    private func installPlaybackSource(format: AVAudioFormat) {
+        let source = AVAudioSourceNode(format: format) { [weak self] isSilence, _, frameCount, audioBufferList -> OSStatus in
+            guard let self else { return noErr }
+            let buffers = UnsafeMutableAudioBufferListPointer(audioBufferList)
+            guard let first = buffers.first,
+                  let raw = first.mData?.assumingMemoryBound(to: Int16.self)
+            else { return noErr }
+
+            self.render(raw, count: Int(frameCount), isSilence: isSilence)
+            return noErr
+        }
+        engine.attach(source)
+        engine.connect(source, to: engine.mainMixerNode, format: format)
+        sourceNode = source
+    }
+
+    /// Renders `count` samples into the device buffer.
+    ///
+    /// Called from the render thread: the work is the buffer's, under the lock,
+    /// and the core is read only as far as this callback needs.
+    private func render(
+        _ out: UnsafeMutablePointer<Int16>,
+        count: Int,
+        isSilence: UnsafeMutablePointer<ObjCBool>
+    ) {
+        lock.lock()
+        renderedSamples += count
+        if let bridge {
+            buffer.fill(wanted: count, read: { bridge.audioRead(into: &$0) }, scratch: &scratch)
+        }
+        let muted = isOutputMuted
+        let hadAudio = buffer.render(into: out, count: count, muted: muted, gain: outputGain)
+        // Telling the engine this is silence lets it skip the whole render
+        // chain, which is what makes a muted client cheap rather than merely
+        // quiet.
+        isSilence.pointee = ObjCBool(muted || !hadAudio)
+        lock.unlock()
+    }
+
+    /// Takes one device buffer, converts it to the wire format, and hands it to
+    /// the core.
+    ///
+    /// Runs on the audio thread. The converter allocates a small buffer per
+    /// callback, which is what the platform converter costs; writing a resampler
+    /// to avoid it would be a lot of code to save a few hundred bytes.
+    private func capture(_ buffer: AVAudioPCMBuffer) {
+        guard let wireFormat else { return }
+        guard let converted = convert(buffer, to: wireFormat) else { return }
+        guard converted.frameLength > 0, let channel = converted.int16ChannelData?[0] else { return }
+
+        let count = Int(converted.frameLength)
+
+        // The meter shows what will be transmitted, so it is measured after the
+        // gain the core applies. The core scales the frame itself; this only
+        // needs the peak for display.
+        var peak: Float = 0
+        let gain = micGain
+        for index in 0..<count {
+            let magnitude = abs(Float(channel[index]) * gain)
+            if magnitude > peak { peak = magnitude }
+        }
+        level = min(peak / 32768, 1)
+
+        // With no bridge there is nowhere to send it, but the meter above still
+        // runs — which is what `--audio-check` measures without a server.
+        bridge?.audioWrite(Array(UnsafeBufferPointer(start: channel, count: count)))
+    }
+
+    /// Converts one device buffer into the wire format.
+    ///
+    /// The engine's input format is whatever the hardware is running at; the
+    /// converter is the documented way to get from that to 48 kHz mono without
+    /// writing a resampler, and it handles the channel-count change too (a
+    /// stereo USB interface is common).
+    private func convert(_ buffer: AVAudioPCMBuffer, to format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        guard let converter = AVAudioConverter(from: buffer.format, to: format) else {
+            return nil
+        }
+        // The output frame count scales with the rate, and the converter wants
+        // it up front.
+        let ratio = format.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
+        guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else {
+            return nil
+        }
+
+        var supplied = false
+        var error: NSError?
+        let status = converter.convert(to: output, error: &error) { _, outStatus in
+            if supplied {
+                outStatus.pointee = .endOfStream
+                return nil
+            }
+            supplied = true
+            outStatus.pointee = .haveData
+            return buffer
+        }
+
+        switch status {
+        case .haveData, .inputRanDry, .endOfStream:
+            return output.frameLength > 0 ? output : nil
+        default:
+            return nil
+        }
+    }
+
+    /// Hands samples straight to the render thread, bypassing the core.
+    ///
+    /// Only the check uses this: it is how a known tone reaches the device when
+    /// there is no server to send one.
+    func enqueueTone(seconds: Double) {
+        let count = Int(Self.sampleRate * seconds)
+        var tone = [Int16](repeating: 0, count: count)
+        let frequency = 440.0
+        for index in 0..<count {
+            let value = sin(2 * .pi * frequency * Double(index) / Self.sampleRate)
+            tone[index] = Int16(value * 8000)
+        }
+        lock.lock()
+        buffer.append(tone)
+        lock.unlock()
+    }
+
+    private func describe(_ error: Error) -> String {
+        if let audio = error as? AudioError {
+            return audio.message
+        }
+        return error.localizedDescription
+    }
+
+    enum AudioError: Error {
+        case formatUnavailable
+        case noOutputDevice
+        case noInputDevice
+        case permissionRequested
+        case permissionDenied
+        case engineStart(String)
+
+        var message: String {
+            switch self {
+            case .formatUnavailable:
+                return "This Mac cannot open 48 kHz mono audio."
+            case .noOutputDevice:
+                return "No speaker is available. Check the output in System Settings › Sound."
+            case .noInputDevice:
+                return "No microphone is available. Check the input in System Settings › Sound."
+            case .permissionRequested:
+                return "Waiting for microphone access."
+            case .permissionDenied:
+                return "Microphone access is off. Turn it on in System Settings › Privacy & Security › Microphone."
+            case let .engineStart(reason):
+                return "The audio engine did not start: \(reason)"
+            }
+        }
+    }
+}

@@ -25,6 +25,10 @@ final class SessionModel: ObservableObject {
     @Published private(set) var connectionState: ConnectionState = .offline
     @Published private(set) var identity: String?
     @Published private(set) var unhandledEventTypes: [String] = []
+    /// Why the microphone is not capturing, if it is not. Published because the
+    /// permission answer arrives on a system callback, long after the session
+    /// started, and the toolbar has to redraw when it does.
+    @Published private(set) var microphoneProblem: String?
 
     /// The channel the user is looking at. Defaults to the one they are in.
     @Published var selectedChannelID: Int64?
@@ -73,6 +77,10 @@ final class SessionModel: ObservableObject {
 
     private var bridge: Bridge?
     private var pollTask: Task<Void, Never>?
+
+    /// Capture and playback. Owned here rather than by a view so audio keeps
+    /// running when the window is closed or the details pane is collapsed.
+    let audio = AudioEngine()
     private var bannerTask: Task<Void, Never>?
     private var lastSnapshotJSON = ""
     private var identityCaptured = false
@@ -160,6 +168,17 @@ final class SessionModel: ObservableObject {
 
     var isSpeakerMuted: Bool {
         snapshot.outputMuted
+    }
+
+    /// Refreshes `microphoneProblem` from the engine.
+    ///
+    /// Kept as a copy rather than a computed property so SwiftUI has something
+    /// to observe: the engine is not `@Published`, and a capture failure lands
+    /// asynchronously.
+    private func syncMicrophoneProblem() {
+        if microphoneProblem != audio.captureError {
+            microphoneProblem = audio.captureError
+        }
     }
 
     var microphoneIsUsable: Bool {
@@ -259,6 +278,14 @@ final class SessionModel: ObservableObject {
     private func tick() {
         guard let bridge else { return }
 
+        // The microphone prompt is answered on a system callback, so the
+        // engine cannot start from where it asked. Retry here, once.
+        if audio.pendingPermission {
+            audio.acknowledgePermission()
+            startAudio()
+        }
+        syncMicrophoneProblem()
+
         if let raw = bridge.snapshotJSON(), raw != lastSnapshotJSON {
             lastSnapshotJSON = raw
             if let decoded = try? JSONDecoder().decode(Snapshot.self, from: Data(raw.utf8)) {
@@ -275,6 +302,11 @@ final class SessionModel: ObservableObject {
         let wasConnected = snapshot.connected
         let previousOwnChannel = snapshot.ownChannelId
         snapshot = next
+
+        // The button already goes to the server, which records the flag for the
+        // snapshot; the audio has to be dropped here, because the core's
+        // playback queue keeps filling either way.
+        audio.isOutputMuted = next.outputMuted
 
         if next.connected && !wasConnected {
             hasEverConnected = true
@@ -480,10 +512,32 @@ final class SessionModel: ObservableObject {
         draft = ""
         connectionState = .connecting
         phase = .session
+
+        // Capture and playback start with the session, not with a view
+        // appearing: a voice client that only sends audio while its window is
+        // open is broken in a way that is easy to miss.
+        audio.micGain = Float(preferences.micGain)
+        startAudio()
+    }
+
+    /// Starts playback and capture, reporting only what stops the user hearing.
+    ///
+    /// A capture failure is not a session failure: a headset without a
+    /// microphone still receives. It goes to the details pane's microphone row
+    /// instead of a banner, and the permission prompt is silent because the
+    /// answer has not arrived yet.
+    private func startAudio() {
+        guard let bridge else { return }
+        audio.start(bridge: bridge)
+        if let error = audio.lastError {
+            show(Banner(text: error, isError: true))
+        }
+        syncMicrophoneProblem()
     }
 
     /// Drops the current connection but keeps the form filled in.
     func leave() {
+        audio.stop()
         bridge?.disconnect()
         bridge = nil
         phase = .connect
@@ -797,6 +851,10 @@ final class SessionModel: ObservableObject {
     // MARK: Helpers
 
     private func closeSession(reason: String, isError: Bool) {
+        // The engine holds a reference to the bridge it was started with, and
+        // that handle is about to go away; stopping first means no callback is
+        // left calling into a destroyed session.
+        audio.stop()
         bridge = nil
         phase = .connect
         snapshot = Snapshot()
