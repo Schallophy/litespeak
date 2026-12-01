@@ -32,6 +32,8 @@ struct Snapshot: Decodable {
     var whisperClients: [Int] = []
     var whisperChannels: [Int64] = []
     var whisperGroups: [WhisperGroupEntry] = []
+    /// The files of every channel that has been listed.
+    var files: [FileEntry] = []
 
     init() {}
 
@@ -43,6 +45,7 @@ struct Snapshot: Decodable {
         case server, network, users, channels, channelTree
         case serverGroups, channelGroups, ownServerGroups
         case whisperClients, whisperChannels, whisperGroups
+        case files
     }
 
     init(from decoder: Decoder) throws {
@@ -71,6 +74,7 @@ struct Snapshot: Decodable {
         whisperClients = c.value(.whisperClients, [])
         whisperChannels = c.value(.whisperChannels, [])
         whisperGroups = c.value(.whisperGroups, [])
+        files = c.value(.files, [FileEntry]())
     }
 
     var currentChannel: ChannelEntry? {
@@ -335,6 +339,12 @@ struct ChannelEntry: Decodable, Identifiable {
     var neededTalkPower = 0
     var codec = ""
     var codecQuality = 0
+    /// What the user may do in this channel, as a bit set.
+    ///
+    /// Zero means the core has not asked yet. A stated denial is what hides an
+    /// action; "not asked" is not a denial, so the action stays available until
+    /// the server says otherwise.
+    var permissionHints: UInt64 = 0
 
     init() {}
 
@@ -342,6 +352,7 @@ struct ChannelEntry: Decodable, Identifiable {
         case id, parentId, name, order, hasPassword, isDefault, topic
         case maxClients, subscribed, isPrivate, neededTalkPower
         case codec, codecQuality
+        case permissionHints
     }
 
     init(from decoder: Decoder) throws {
@@ -359,6 +370,7 @@ struct ChannelEntry: Decodable, Identifiable {
         neededTalkPower = c.value(.neededTalkPower, 0)
         codec = c.value(.codec, "")
         codecQuality = c.value(.codecQuality, 0)
+        permissionHints = c.value(.permissionHints, UInt64(0))
     }
 
     var displayName: String {

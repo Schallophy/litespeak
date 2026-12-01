@@ -43,6 +43,9 @@ struct PasswordSheet: View {
 }
 
 struct RenameSheet: View {
+    /// What is being renamed. The title says so, because "Rename" alone does
+    /// not say whether it is a nickname or a file.
+    var title = "Nickname"
     let current: String
     let onRename: (String) -> Void
 
@@ -52,7 +55,7 @@ struct RenameSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Nickname")
+            Text(title)
                 .font(.title3.weight(.semibold))
             TextField(current, text: $name)
                 .textFieldStyle(.roundedBorder)
@@ -81,6 +84,45 @@ struct RenameSheet: View {
         guard !value.isEmpty else { return }
         dismiss()
         onRename(value)
+    }
+}
+
+/// Asks for the name of a directory to create.
+struct NewDirectorySheet: View {
+    let onCreate: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("New folder")
+                .font(.title3.weight(.semibold))
+            TextField("name", text: $name)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+                .onSubmit(create)
+
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Create", action: create)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 360)
+        .onAppear { focused = true }
+    }
+
+    private func create() {
+        let value = name.trimmingCharacters(in: .whitespaces)
+        guard !value.isEmpty else { return }
+        dismiss()
+        onCreate(value)
     }
 }
 

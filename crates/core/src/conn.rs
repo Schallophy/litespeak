@@ -73,6 +73,12 @@ struct Session {
     /// is therefore an explicit `clientmove` once the channel list has arrived
     /// and the name can be resolved to an id.
     requested_channel: Option<(String, Option<String>)>,
+    /// Whether the last file listing had any entries.
+    ///
+    /// An empty directory sends no entries at all, so the end of the listing
+    /// is the only thing that says the directory was empty. Without this the
+    /// previous listing would stay on screen.
+    listing_had_entries: bool,
     /// Whether the move into the requested channel has been tried.
     ///
     /// One attempt is enough: either it worked, or the channel does not exist
@@ -252,6 +258,7 @@ pub async fn run(
         uploads: HashMap::new(),
         icon_fetches: HashMap::new(),
         listing_channel: None,
+        listing_had_entries: false,
         subscribed: false,
         last_voice: None,
         // The channel the connect asked for. The server does not honour the
@@ -853,12 +860,36 @@ fn handle_message(
         }
 
         InMessage::FileListFinished(finished) => {
-            // Marks the end of one directory listing, which an empty directory
-            // would otherwise be indistinguishable from "no reply yet".
+            // Marks the end of one directory listing.
+            //
+            // The entries of the listing have already been stored by the
+            // `FileList` message above, so the only thing left to do is to
+            // clear the ones that are gone. An empty directory sends no
+            // entries at all, and without this the previous listing would
+            // stay on screen — the files of the root, shown as if they were
+            // the files of the directory the user just opened.
             for part in finished.iter() {
+                let channel_id = part.channel_id.0 as i64;
+                // An empty directory sends no entries at all, so the listing
+                // has to be cleared here or the previous one stays on screen:
+                // the files of the root, shown as if they were the files of
+                // the directory the user just opened.
+                //
+                // Only when nothing came: a listing with entries has already
+                // replaced the channel's files.
+                let cleared = !session.listing_had_entries
+                    && inner.with_state(|snapshot| snapshot.clear_files(channel_id));
+                session.listing_had_entries = false;
+                if cleared {
+                    inner.push_event(
+                        QueuedEvent::new("file_list")
+                            .long("channel_id", channel_id)
+                            .int("count", 0),
+                    );
+                }
                 inner.push_event(
                     QueuedEvent::new("file_list_finished")
-                        .long("channel_id", part.channel_id.0 as i64)
+                        .long("channel_id", channel_id)
                         .str("path", &part.path),
                 );
             }
@@ -1857,12 +1888,19 @@ fn handle_message(
 
         InMessage::FileList(list) => {
             let mut entries = Vec::new();
+            // Remember that this listing had entries, so the finish does not
+            // clear them again.
+            session.listing_had_entries = list.iter().count() > 0;
             let mut channel_id = session.listing_channel.unwrap_or(0);
             for part in list.iter() {
                 channel_id = part.channel_id.0 as i64;
                 entries.push(FileEntry {
                     channel_id,
-                    path: part.path.clone(),
+                    // The server sends the *directory* that was listed, not the
+                    // path of the entry in it: every entry of a listing of `/`
+                    // arrives with the path `/`. The path of an entry is
+                    // therefore the directory plus the name.
+                    path: join_path(&part.path, &part.name),
                     name: part.name.clone(),
                     size: part.size,
                     is_file: part.is_file,
@@ -2002,6 +2040,20 @@ fn handle_command(
             password,
         } => {
             session.listing_channel = Some(channel_id);
+            // The previous listing is over. The entries that arrive now
+            // replace it, and an empty directory sends nothing at all — not
+            // even a "finished" — so without clearing here the files of the
+            // previous directory would stay on screen and look like the files
+            // of this one.
+            session.listing_had_entries = false;
+            let cleared = inner.with_state(|snapshot| snapshot.clear_files(channel_id));
+            if cleared {
+                inner.push_event(
+                    QueuedEvent::new("file_list")
+                        .long("channel_id", channel_id)
+                        .int("count", 0),
+                );
+            }
             let command = c2s::OutFileListRequestMessage::new(&mut std::iter::once(
                 c2s::OutFileListRequestPart {
                     channel_id: ChannelId(channel_id as u64),
@@ -3955,6 +4007,25 @@ fn refresh_group_lists(connection: &mut Connection) {
     request_group_lists(connection);
 }
 
+/// Joins a directory and a name into a path.
+///
+/// The server's file listing sends the directory it listed and the name of
+/// each entry, so an entry's path has to be put together from the two. A
+/// directory's own path keeps its separator, because that is what makes
+/// `/docs/` different from `/docs`.
+fn join_path(directory: &str, name: &str) -> String {
+    if name.is_empty() {
+        return directory.to_string();
+    }
+    if directory.is_empty() || directory == "/" {
+        return format!("/{name}");
+    }
+    if directory.ends_with('/') {
+        return format!("{directory}{name}");
+    }
+    format!("{directory}/{name}")
+}
+
 /// Moves this client into the channel the connect asked for.
 ///
 /// The channel in `clientinit` is a request, not a command: the server puts the
@@ -4686,6 +4757,21 @@ fn describe_stream_error(error: &tsclientlib::Error) -> (String, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The path of an entry is the directory that was listed plus the name of
+    /// the entry in it.
+    ///
+    /// The server sends the directory, not the entry's own path: every entry
+    /// of a listing of `/` arrives with the path `/`. Getting this wrong means
+    /// a download of the wrong file, or a delete of nothing.
+    #[test]
+    fn a_file_path_is_its_directory_and_its_name() {
+        assert_eq!(join_path("/", "notes.txt"), "/notes.txt");
+        assert_eq!(join_path("/docs/", "notes.txt"), "/docs/notes.txt");
+        assert_eq!(join_path("/docs", "notes.txt"), "/docs/notes.txt");
+        // An empty name is the directory itself.
+        assert_eq!(join_path("/docs/", ""), "/docs/");
+    }
 
     /// The channel a connect asks for is given as a name, a path or an id, and
     /// all three have to land on the same channel.

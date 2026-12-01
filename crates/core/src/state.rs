@@ -1092,6 +1092,20 @@ impl Snapshot {
             .int("count", count)
     }
 
+    /// Removes the cached file listing of one channel.
+    ///
+    /// Returns whether anything was removed, so the caller can tell an empty
+    /// directory from a channel that was never listed.
+    pub fn clear_files(&mut self, channel_id: i64) -> bool {
+        let before = self.files.len();
+        self.files.retain(|file| file.channel_id != channel_id);
+        if self.files.len() == before {
+            return false;
+        }
+        self.rev = self.rev.wrapping_add(1);
+        true
+    }
+
     /// Marks who is transmitting right now, bumping the revision only on change.
     pub fn set_talking(&mut self, talking: &[i32]) -> bool {
         let mut changed = false;
@@ -1607,6 +1621,52 @@ fn changed_user_fields(old: &UserEntry, new: &UserEntry) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A new listing replaces the previous one, and an empty directory clears
+    /// it.
+    ///
+    /// The empty case is the one that matters: the server sends no entries at
+    /// all for an empty directory, not even a "finished", so without an
+    /// explicit clear the files of the previous directory would stay on screen
+    /// and look like the files of the new one.
+    #[test]
+    fn a_new_listing_replaces_the_previous_one() {
+        let mut snapshot = Snapshot::default();
+        snapshot.set_files(
+            7,
+            vec![FileEntry {
+                channel_id: 7,
+                path: "/a.txt".to_string(),
+                name: "a.txt".to_string(),
+                ..FileEntry::default()
+            }],
+        );
+        assert_eq!(snapshot.files.len(), 1);
+
+        // Another channel is untouched.
+        assert!(!snapshot.clear_files(8));
+        assert_eq!(snapshot.files.len(), 1);
+
+        // The channel's own listing is replaced.
+        snapshot.set_files(
+            7,
+            vec![FileEntry {
+                channel_id: 7,
+                path: "/b.txt".to_string(),
+                name: "b.txt".to_string(),
+                ..FileEntry::default()
+            }],
+        );
+        assert_eq!(snapshot.files.len(), 1);
+        assert_eq!(snapshot.files[0].name, "b.txt");
+
+        // And an empty directory clears it.
+        assert!(snapshot.clear_files(7));
+        assert!(snapshot.files.is_empty());
+        // Clearing again changes nothing, so the caller can tell an empty
+        // directory from a channel that was never listed.
+        assert!(!snapshot.clear_files(7));
+    }
 
     /// `clientlist -badges` reports the signed list inside `client_badges`:
     /// `badges=<uuid>,<uuid>,…`, while integration badges are `Overwolf=0`.

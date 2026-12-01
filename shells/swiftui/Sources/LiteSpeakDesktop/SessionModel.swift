@@ -35,6 +35,19 @@ final class SessionModel: ObservableObject {
 
     /// Whether the advanced fields are showing.
     @Published var showsAdvancedConnectFields = false
+
+    /// The channel whose files are on screen, and the directory within it.
+    ///
+    /// `nil` for the channel means the panel follows the client: the files of
+    /// whatever channel the client is in. A channel that was picked explicitly
+    /// stays picked, because somebody browsing a channel does not want the list
+    /// to change under them when they move.
+    @Published private(set) var filesChannelID: Int64?
+    @Published private(set) var filesPath = "/"
+    /// Whether a file list is on its way.
+    @Published private(set) var isListingFiles = false
+    /// The transfers in flight, newest last.
+    @Published private(set) var transfers: [Transfer] = []
     /// Why the microphone is not capturing, if it is not. Published because the
     /// permission answer arrives on a system callback, long after the session
     /// started, and the toolbar has to redraw when it does.
@@ -394,6 +407,44 @@ final class SessionModel: ObservableObject {
             pendingChannelID = nil
             show(Banner(text: text, isError: true))
 
+        case "file_list":
+            isListingFiles = false
+
+        case "file_list_finished":
+            isListingFiles = false
+
+        case "transfer_started":
+            let name = event.string("name")
+            let direction = Transfer.Direction(rawValue: event.string("direction")) ?? .download
+            record(Transfer(name: name, direction: direction, total: event.int64("total")))
+
+        case "transfer_progress":
+            let name = event.string("name")
+            let direction = Transfer.Direction(rawValue: event.string("direction")) ?? .download
+            if let index = transfers.lastIndex(where: {
+                $0.name == name && $0.direction == direction
+            }) {
+                transfers[index].done = event.int64("done")
+                transfers[index].total = event.int64("total")
+            }
+
+        case "transfer_done":
+            let name = event.string("name")
+            let direction = Transfer.Direction(rawValue: event.string("direction")) ?? .download
+            if let index = transfers.lastIndex(where: {
+                $0.name == name && $0.direction == direction
+            }) {
+                transfers[index].done = event.int64("total")
+                transfers[index].total = event.int64("total")
+            }
+            // The list on the server changed, so it is stale now.
+            listFiles()
+
+        case "transfer_error":
+            let name = event.string("name")
+            let direction = Transfer.Direction(rawValue: event.string("direction")) ?? .download
+            failTransfer(named: name, direction: direction, message: event.string("message"))
+
         case "text_message":
             let text = event.string("message")
             guard !text.isEmpty else { return }
@@ -693,6 +744,237 @@ final class SessionModel: ObservableObject {
             pendingChannelID = nil
             show(Banner(text: describe(error), isError: true))
         }
+    }
+
+    // MARK: - Files
+
+    /// The channel whose files are shown.
+    ///
+    /// A channel picked explicitly wins; otherwise the panel follows the
+    /// client. The files of a channel nobody is in are still reachable, which
+    /// is what a picked channel is for.
+    var visibleFilesChannelID: Int64? {
+        filesChannelID ?? snapshot.ownChannelId
+    }
+
+    /// The files of the visible channel, at the visible path.
+    ///
+    /// The server answers a listing with the entries of *that* directory, so
+    /// there is nothing to filter: the entries that are in the snapshot for
+    /// this channel are the ones that were listed.
+    ///
+    /// The core keeps one list per channel and replaces it when the channel is
+    /// listed again, so a channel that was listed at `/` and then at `/docs`
+    /// holds the second listing. The path is not part of the entry, because
+    /// the server sends the directory it listed rather than the path of each
+    /// entry in it.
+    var visibleFiles: [FileEntry] {
+        guard let channelID = visibleFilesChannelID else { return [] }
+        return snapshot.files
+            .filter { $0.channelId == channelID }
+            .sorted { lhs, rhs in
+                if lhs.isFile != rhs.isFile { return !lhs.isFile }
+                return lhs.name.lowercased() < rhs.name.lowercased()
+            }
+    }
+
+    /// Whether the user may upload into the visible channel.
+    ///
+    /// Zero means the core has not asked yet. That is not a denial, so the
+    /// action stays available until the server says otherwise.
+    var canUploadFiles: Bool {
+        guard let channelID = visibleFilesChannelID else { return false }
+        let hints = snapshot.channel(channelID)?.permissionHints ?? 0
+        return hints == 0 || (hints & 64) != 0
+    }
+
+    /// Whether the user may download from the visible channel.
+    var canDownloadFiles: Bool {
+        guard let channelID = visibleFilesChannelID else { return false }
+        let hints = snapshot.channel(channelID)?.permissionHints ?? 0
+        return hints == 0 || (hints & 128) != 0
+    }
+
+    /// Asks the server for the files of a channel.
+    func listFiles(channelID: Int64? = nil, path: String? = nil) {
+        guard let bridge else { return }
+        let target = channelID ?? visibleFilesChannelID
+        guard let target else { return }
+        let directory = path ?? filesPath
+
+        var arguments: [String: Any] = ["channelId": target]
+        if !directory.isEmpty, directory != "/" {
+            arguments["path"] = directory
+        }
+
+        isListingFiles = true
+        do {
+            try bridge.exec("list_files", arguments)
+            filesChannelID = target
+            filesPath = directory
+        } catch {
+            isListingFiles = false
+            show(Banner(text: describe(error), isError: true))
+        }
+    }
+
+    /// Opens a directory in the file list.
+    func openDirectory(_ entry: FileEntry) {
+        guard !entry.isFile else { return }
+        listFiles(channelID: entry.channelId, path: entry.directoryPath)
+    }
+
+    /// Goes one level up in the file list.
+    ///
+    /// The root is `/`, and it is its own parent: going up from it stays
+    /// there.
+    func goUpInFiles() {
+        var path = filesPath
+        while path.hasSuffix("/"), path.count > 1 {
+            path.removeLast()
+        }
+        if let slash = path.lastIndex(of: "/") {
+            path = String(path[path.startIndex..<slash])
+            if path.isEmpty { path = "/" }
+        } else {
+            path = "/"
+        }
+        listFiles(path: path)
+    }
+
+    /// Downloads a file into the downloads folder.
+    func download(_ entry: FileEntry, password: String? = nil) {
+        guard let bridge else { return }
+        guard canDownloadFiles else {
+            show(Banner(text: "You cannot download files in this channel.", isError: true))
+            return
+        }
+
+        let destination = Self.downloadsDirectory
+            .appendingPathComponent(entry.name)
+        var arguments: [String: Any] = [
+            "channelId": entry.channelId,
+            "path": entry.serverPath,
+            "local": destination.path,
+        ]
+        if let password, !password.isEmpty {
+            arguments["password"] = password
+        }
+
+        record(Transfer(name: entry.name, direction: .download))
+        do {
+            try bridge.exec("download", arguments)
+        } catch {
+            failTransfer(named: entry.name, direction: .download, message: describe(error))
+        }
+    }
+
+    /// Uploads a local file into the visible channel.
+    func upload(localPath: String, password: String? = nil) {
+        guard let bridge else { return }
+        guard let channelID = visibleFilesChannelID else { return }
+        guard canUploadFiles else {
+            show(Banner(text: "You cannot upload files in this channel.", isError: true))
+            return
+        }
+
+        let name = (localPath as NSString).lastPathComponent
+        // The listing path keeps its separator, so the file's path is the
+        // directory plus the name — with one separator, not two.
+        let directory = filesPath.hasSuffix("/") ? filesPath : filesPath + "/"
+        let remote = directory + name
+
+        var arguments: [String: Any] = [
+            "channelId": channelID,
+            "path": remote,
+            "local": localPath,
+        ]
+        if let password, !password.isEmpty {
+            arguments["password"] = password
+        }
+
+        record(Transfer(name: name, direction: .upload))
+        do {
+            try bridge.exec("upload", arguments)
+        } catch {
+            failTransfer(named: name, direction: .upload, message: describe(error))
+        }
+    }
+
+    /// Creates a directory in the visible channel.
+    func createDirectory(named name: String) {
+        guard let bridge else { return }
+        guard let channelID = visibleFilesChannelID else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        let directory = filesPath.hasSuffix("/") ? filesPath : filesPath + "/"
+        let remote = directory + trimmed
+
+        do {
+            try bridge.exec("create_directory", ["channelId": channelID, "path": remote])
+            listFiles()
+        } catch {
+            show(Banner(text: describe(error), isError: true))
+        }
+    }
+
+    /// Deletes a file or directory.
+    func delete(_ entry: FileEntry) {
+        guard let bridge else { return }
+        do {
+            try bridge.exec(
+                "delete_file",
+                ["channelId": entry.channelId, "path": entry.serverPath]
+            )
+            listFiles()
+        } catch {
+            show(Banner(text: describe(error), isError: true))
+        }
+    }
+
+    /// Renames a file or directory.
+    func rename(_ entry: FileEntry, to newName: String) {
+        guard let bridge else { return }
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            try bridge.exec(
+                "rename_file",
+                ["channelId": entry.channelId, "path": entry.serverPath, "newName": trimmed]
+            )
+            listFiles()
+        } catch {
+            show(Banner(text: describe(error), isError: true))
+        }
+    }
+
+    /// Where downloads are put.
+    ///
+    /// The user's Downloads folder when it exists, the home directory
+    /// otherwise. A file browser that puts files somewhere the user cannot find
+    /// is worse than one that asks.
+    static var downloadsDirectory: URL {
+        let fileManager = FileManager.default
+        if let downloads = fileManager.urls(for: .downloadsDirectory, in: .userDomainMask).first,
+           fileManager.fileExists(atPath: downloads.path) {
+            return downloads
+        }
+        return fileManager.homeDirectoryForCurrentUser
+    }
+
+    /// Records a transfer that is starting.
+    private func record(_ transfer: Transfer) {
+        transfers.removeAll { $0.name == transfer.name && $0.direction == transfer.direction }
+        transfers.append(transfer)
+    }
+
+    /// Marks a transfer as failed.
+    private func failTransfer(named name: String, direction: Transfer.Direction, message: String) {
+        guard let index = transfers.lastIndex(where: {
+            $0.name == name && $0.direction == direction
+        }) else { return }
+        transfers[index].error = message
     }
 
     func send() {
