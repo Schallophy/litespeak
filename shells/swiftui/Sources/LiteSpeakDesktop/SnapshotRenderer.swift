@@ -181,7 +181,8 @@ enum SnapshotRenderer {
         window.backgroundColor = .windowBackgroundColor
         // The same window setup the app does, so the picture shows the top of
         // the window as the user sees it rather than a plain titled window.
-        window.titlebarAppearsTransparent = true
+        // The title bar is left alone otherwise: on macOS 26 the system draws
+        // it in Liquid Glass, and a background of our own would cover that.
         window.titleVisibility = .hidden
         window.title = ""
         window.contentView = host

@@ -36,10 +36,11 @@ convenience, not saved state:
 
 ## The window
 
-The top of the window is one strip: the title bar is transparent, the title
-itself is hidden, and the sidebar's header carries the server's name next to
-the traffic lights. The three columns then run up under it, so the top reads
-as one continuous surface instead of a band of its own above the columns.
+The title bar is a band of its own across the top, and the title sits *below*
+it, in the head of the left column — the arrangement the official client
+uses. The band's own look is the system's: the app sets no toolbar
+background, so on macOS 26 the title bar is drawn in Liquid Glass, and on an
+older system it is whatever the system draws for every app there.
 
 The microphone and the speaker are in the bottom-left of the sidebar, where
 the official client puts them: they are the two controls that get pressed
