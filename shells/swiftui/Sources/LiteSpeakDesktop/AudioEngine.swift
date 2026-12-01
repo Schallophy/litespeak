@@ -91,7 +91,7 @@ final class AudioEngine {
     /// **Playback never depends on capture.** A headset without a microphone, a
     /// denied permission and a machine with no input at all are all cases where
     /// you still want to hear everyone else. So the two halves are started
-    /// separately and only a failure of both is a failure of `start`.
+    /// separately and only a failure of playback is a failure of `start`.
     ///
     /// Idempotent: calling it twice while running does nothing.
     func start(bridge: Bridge?) {
@@ -99,6 +99,20 @@ final class AudioEngine {
         self.bridge = bridge
         lastError = nil
         captureError = nil
+
+        // The tap goes on before the engine starts whenever the permission is
+        // already known. Adding a tap to a running engine reconfigures the
+        // graph, and a reconfigured running engine stops calling the render
+        // callback — a silent loss of playback that shows up only as "I cannot
+        // hear anybody".
+        let access = Self.microphoneAccess()
+        if access.authorized {
+            do {
+                try installCaptureTap()
+            } catch {
+                captureError = describe(error)
+            }
+        }
 
         do {
             try startPlayback()
@@ -109,16 +123,37 @@ final class AudioEngine {
         }
         isRunning = true
 
-        // Capture is best-effort. Its failure is reported in `captureError`,
-        // which the details pane shows against the microphone rather than as a
-        // session-wide error, because receiving still works.
+        if access.needsPrompt {
+            captureError = AudioError.permissionRequested.message
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                guard let self else { return }
+                // The answer arrives on a system callback, off the main thread.
+                // The model polls `permissionResolved` and retries from there.
+                self.permissionResolved = true
+                if !granted {
+                    self.permissionDenied = true
+                }
+            }
+        } else if !access.authorized {
+            captureError = AudioError.permissionDenied.message
+        }
+    }
+
+    /// Starts capture, asking for permission first if it has not been decided.
+    ///
+    /// Called again when the permission answer arrives, so it must be safe to
+    /// call while playback is already running.
+    func startCaptureIfPossible() {
         let access = Self.microphoneAccess()
         if access.needsPrompt {
-            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
-                guard let self, granted else { return }
-                self.pendingPermission = true
-            }
             captureError = AudioError.permissionRequested.message
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                guard let self else { return }
+                self.permissionResolved = true
+                if !granted {
+                    self.permissionDenied = true
+                }
+            }
             return
         }
         if !access.authorized {
@@ -126,20 +161,39 @@ final class AudioEngine {
             return
         }
 
+        // The engine is already running here, so the tap cannot simply be
+        // added: the graph has to be stopped first, or the reconfiguration
+        // stops the render callback and the user loses playback silently.
+        let wasRunning = engine.isRunning
+        if wasRunning {
+            engine.stop()
+        }
         do {
-            try startCapture()
+            try installCaptureTap()
+            if wasRunning {
+                try engine.start()
+            }
+            captureError = nil
         } catch {
             captureError = describe(error)
+            // Playback matters more than capture; put it back either way.
+            if wasRunning, !engine.isRunning {
+                try? engine.start()
+            }
         }
     }
 
-    /// Set when a permission prompt was shown and answered while the session was
-    /// already open; the session model restarts audio when it sees this.
-    private(set) var pendingPermission = false
+    /// Set when the permission prompt was answered, granted or not. The model
+    /// polls this and retries capture.
+    private(set) var permissionResolved = false
 
-    /// Clears `pendingPermission` after the caller has restarted audio.
+    /// Whether the user refused the microphone.
+    private(set) var permissionDenied = false
+
+    /// Clears the permission state after the caller has retried capture.
     func acknowledgePermission() {
-        pendingPermission = false
+        permissionResolved = false
+        permissionDenied = false
     }
 
     func stop() {
@@ -161,6 +215,8 @@ final class AudioEngine {
         isRunning = false
         level = 0
         captureError = nil
+        permissionResolved = false
+        permissionDenied = false
         lock.lock()
         buffer = PlaybackBuffer()
         lock.unlock()
@@ -253,8 +309,12 @@ final class AudioEngine {
         }
     }
 
-    /// Installs the input tap. Best-effort: playback is already running.
-    private func startCapture() throws {
+    /// Installs the input tap.
+    ///
+    /// The engine must not be running: adding a tap reconfigures the graph,
+    /// and a reconfigured running engine stops calling the render callback.
+    /// The caller decides when to stop and start again.
+    func installCaptureTap() throws {
         guard Self.hasInputDevice else {
             throw AudioError.noInputDevice
         }
@@ -264,6 +324,7 @@ final class AudioEngine {
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
             throw AudioError.noInputDevice
         }
+        guard !isTapInstalled else { return }
 
         // A tap buffer of one frame is what the core wants; the device will
         // hand over more or fewer samples than that and the converter below
