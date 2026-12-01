@@ -124,8 +124,8 @@ struct SidebarView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, 78)
         .padding(.trailing, 12)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
+        .padding(.top, 14)
+        .padding(.bottom, 14)
     }
 
     /// One channel row with its menu actions attached.
