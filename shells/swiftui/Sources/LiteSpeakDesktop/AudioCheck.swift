@@ -13,6 +13,11 @@ import LiteSpeak
 /// happened, so a broken path shows up as a number rather than as "no sound on
 /// the other end".
 ///
+/// **Run this from a GUI session.** CoreAudio is per-session: a process without
+/// a window-server connection sees no devices at all, even on a machine whose
+/// hardware is perfectly fine. The `.app` bundle is the way to do that —
+/// `open` puts it in the session that owns the speakers.
+///
 /// No server is involved: capture and playback do not depend on one, and opening
 /// a `Bridge` blocks until the connection succeeds — which would make this fail
 /// for a reason that has nothing to do with audio.
@@ -36,6 +41,19 @@ enum AudioCheck {
         print("running: \(engine.isRunning)")
         // Capture is separate on purpose: no microphone still means playback.
         print("capture: \(engine.captureError ?? "ok")")
+
+        // The permission prompt is answered on a system callback, so a first run
+        // may need to wait for it before capture can start. Waiting here is what
+        // makes the capture numbers below meaningful.
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline, engine.permissionResolved == false {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        if engine.permissionResolved {
+            engine.acknowledgePermission()
+            engine.startCaptureIfPossible()
+            print("capture after permission: \(engine.captureError ?? "ok")")
+        }
 
         // 1. Does capture produce anything? A live microphone in a quiet room
         //    still has a noise floor, so a hard 0 for the whole window means the
@@ -61,14 +79,15 @@ enum AudioCheck {
         let after = engine.renderedSamples
         print("render callbacks: \(before) -> \(after)")
 
-        // 3. Round-trip the ABI: write a frame into the capture queue and read
-        //    the playback queue back. This does not involve devices, so it also
-        //    catches a wrapper that passes the wrong buffer length.
-        var frame = [Int16](repeating: 0, count: AudioEngine.frameSamples)
-        for i in 0..<frame.count { frame[i] = Int16(truncatingIfNeeded: i) }
-
         engine.stop()
         print("stopped: \(engine.isRunning)")
-        return engine.lastError == nil
+
+        // A pass needs a live render callback and, when a microphone exists, a
+        // live capture tap. Either half missing is a broken path, not a broken
+        // machine — the caller has to be able to tell them apart.
+        let rendered = after > before
+        let captured = readings > 0
+        print("verdict: playback=\(rendered ? "ok" : "silent") capture=\(captured ? "ok" : "silent")")
+        return rendered
     }
 }

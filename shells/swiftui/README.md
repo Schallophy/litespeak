@@ -65,12 +65,40 @@ Three decisions are worth knowing before changing it:
   syllables is an audible click at 50 frames per second.
 - **Speaker mute is applied here, not in the core.** `set_output_muted` only
   records the flag for the snapshot; the playback queue keeps filling either way.
+- **The tap goes on before the engine starts.** Adding a tap to a running
+  engine reconfigures the graph, and a reconfigured running engine stops calling
+  the render callback — playback dies silently while capture starts. The engine
+  is stopped, tapped and started as one step.
 
 `PlaybackBuffer` holds the arithmetic and is tested without an audio device, since
 CI has none. `swift run LiteSpeakDesktop --audio-check [seconds]` drives the real
 engine and prints what actually happened — capture peak, render callbacks, and
 whether the permission was ever granted. It reports failure rather than starting
 the GUI, so a broken path cannot be mistaken for a working one.
+
+### Run the check from a GUI session
+
+**CoreAudio is per-session.** A process without a window-server connection sees
+no devices at all, even on a machine whose hardware is perfectly fine — the HAL
+reports zero devices and `AVAudioEngine` has nothing to open. An agent shell,
+an SSH session or a CI runner are all such processes.
+
+The symptom is misleading: the machine has speakers, but the check says "No
+speaker is available". The difference is visible from the process:
+
+```swift
+CGSessionCopyCurrentDictionary() == nil   // no window server, no audio
+```
+
+So run the check from the `.app`, which LaunchServices puts in the session that
+owns the speakers:
+
+```
+./scripts/build-app.sh
+open .build/LiteSpeak.app --args --audio-check 8
+```
+
+A session that *can* see the hardware reports `playback=ok capture=ok`.
 
 ## Design
 

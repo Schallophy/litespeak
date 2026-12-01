@@ -279,12 +279,13 @@ final class SessionModel: ObservableObject {
         guard let bridge else { return }
 
         // The microphone prompt is answered on a system callback, so the
-        // engine cannot start from where it asked. Retry here, once.
-        if audio.pendingPermission {
+        // engine cannot start capture from where it asked. Retry here, once the
+        // answer is in. Playback is already running and must not be restarted.
+        if audio.permissionResolved {
             audio.acknowledgePermission()
-            startAudio()
+            audio.startCaptureIfPossible()
+            syncMicrophoneProblem()
         }
-        syncMicrophoneProblem()
 
         if let raw = bridge.snapshotJSON(), raw != lastSnapshotJSON {
             lastSnapshotJSON = raw
