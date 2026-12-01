@@ -126,7 +126,6 @@ struct SidebarView: View {
         ChannelRowView(
             row: row,
             memberCount: memberCount,
-            isCurrent: row.channel.id == model.snapshot.ownChannelId,
             // Only one thing is ever "selected" for the details column: a person
             // or a channel. Tinting both at once would say the pane is showing
             // two things.
@@ -168,9 +167,6 @@ struct SidebarView: View {
 struct ChannelRowView: View {
     let row: ChannelRow
     let memberCount: Int
-    /// The channel this client is in. Drawn with the checkmark, the way the
-    /// official client marks the channel you are sitting in.
-    let isCurrent: Bool
     /// The channel the details column is showing. Drawn with a grey highlight.
     let isSelected: Bool
     let isPending: Bool
@@ -209,12 +205,7 @@ struct ChannelRowView: View {
 
             Spacer(minLength: 4)
 
-            if isCurrent {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.litespeakAccent)
-                    .help("You are in this channel")
-            } else if memberCount > 0 {
+            if memberCount > 0 {
                 Text("\(memberCount)")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
