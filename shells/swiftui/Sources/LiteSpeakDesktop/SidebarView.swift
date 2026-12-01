@@ -35,8 +35,6 @@ struct SidebarView: View {
         GeometryReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    header
-
                     ForEach(model.snapshot.channelRows) { row in
                         let members = model.members(of: row.channel.id)
 
@@ -48,7 +46,7 @@ struct SidebarView: View {
                     }
                 }
                 .padding(.horizontal, 8)
-                .padding(.bottom, 8)
+                .padding(.vertical, 8)
                 // The blank space below the last row is part of the column, so a
                 // click there clears the selection instead of doing nothing.
                 // Rows attach their own tap gestures, and a child gesture wins
@@ -100,22 +98,6 @@ struct SidebarView: View {
         } message: { _ in
             Text("A channel with people in it needs the second option.")
         }
-    }
-
-    private var header: some View {
-        HStack {
-            Text("Channels")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Spacer()
-            Text("\(model.snapshot.channels.count)")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-                .monospacedDigit()
-        }
-        .padding(.horizontal, 6)
-        .padding(.top, 10)
-        .padding(.bottom, 4)
     }
 
     /// One channel row with its menu actions attached.
