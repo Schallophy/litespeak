@@ -15,26 +15,6 @@ struct SessionView: View {
     @State private var showConnectionInfo = false
     @State private var showRename = false
 
-    /// The toolbar mirrors the member row's precedence: device off, then the
-    /// mute button, then the plain capture / volume mark.
-    private var microphoneIcon: PackIcon {
-        if !model.snapshot.inputHardwareEnabled { return .hardwareInputMuted }
-        if model.snapshot.inputMuted { return .inputMuted }
-        return .capture
-    }
-
-    /// The microphone button's tooltip: why it is not working, if it is not.
-    private var microphoneHelp: String {
-        if let problem = model.microphoneProblem { return problem }
-        return model.isMicrophoneMuted ? "Unmute the microphone" : "Mute the microphone"
-    }
-
-    private var speakerIcon: PackIcon {
-        if !model.snapshot.outputHardwareEnabled { return .hardwareOutputMuted }
-        if model.snapshot.outputMuted { return .outputMuted }
-        return .volume
-    }
-
     var body: some View {
         HSplitView {
             SidebarView()
@@ -50,30 +30,6 @@ struct SessionView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                // The same pack marks the Android shell's mic bar draws, on the
-                // same dark plate: the pack's colours are baked in and it was
-                // drawn for a dark client, so a tinted SF Symbol would be a
-                // different picture for the same state.
-                Button {
-                    model.toggleMicrophone()
-                } label: {
-                    PackIconView(icon: microphoneIcon, size: 18)
-                        .padding(4)
-                        .background(IconPlate.color)
-                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                }
-                .help(microphoneHelp)
-
-                Button {
-                    model.toggleSpeaker()
-                } label: {
-                    PackIconView(icon: speakerIcon, size: 18)
-                        .padding(4)
-                        .background(IconPlate.color)
-                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                }
-                .help(model.isSpeakerMuted ? "Unmute the speaker" : "Mute the speaker")
-
                 Menu {
                     Section(model.serverTitle) {
                         Text(model.preferences.address)
@@ -101,6 +57,10 @@ struct SessionView: View {
         }
         .navigationTitle(model.serverTitle)
         .navigationSubtitle(model.connectionState.label)
+        // The toolbar's own background is hidden so the columns show through
+        // it: the top of the window is then one strip rather than a band of
+        // its own above the three columns.
+        .toolbarBackground(.hidden, for: .windowToolbar)
         .sheet(item: $model.passwordPrompt) { channel in
             PasswordSheet(channel: channel) { password in
                 model.join(channel, password: password)

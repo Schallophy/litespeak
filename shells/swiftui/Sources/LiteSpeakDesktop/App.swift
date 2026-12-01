@@ -45,6 +45,10 @@ struct LiteSpeakApp: App {
                 .frame(minWidth: 900, minHeight: 560)
         }
         .defaultSize(width: 1120, height: 720)
+        // A hidden title bar is what lets the columns run up under the top of
+        // the window. The traffic lights are drawn by the system over that
+        // area, so the sidebar's header leaves room for them.
+        .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {}
 
@@ -93,6 +97,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // this the window opens behind everything and the menu bar is unusable.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// The window is configured here rather than through SwiftUI's scene
+    /// modifiers, because two of them are macOS 15 and the app runs on macOS 14.
+    ///
+    /// **The title bar is transparent and the title is hidden.** The three
+    /// columns are drawn by the app and the title bar by the system, so by
+    /// default the top of the window is a band of its own with a separator
+    /// under it. Letting the columns run up under it — with the sidebar's own
+    /// header carrying the server's name next to the traffic lights — makes the
+    /// top read as one continuous strip, which is what the official client
+    /// shows.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        configureWindow()
+    }
+
+    private func configureWindow() {
+        guard let window = NSApp.windows.first else { return }
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.title = ""
+
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

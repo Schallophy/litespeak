@@ -32,34 +32,38 @@ struct SidebarView: View {
     @State private var deletingChannel: ChannelEntry?
 
     var body: some View {
-        GeometryReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(model.snapshot.channelRows) { row in
-                        let members = model.members(of: row.channel.id)
+        VStack(spacing: 0) {
+            sidebarHeader
 
-                        channelRow(row, memberCount: members.count)
+            GeometryReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(model.snapshot.channelRows) { row in
+                            let members = model.members(of: row.channel.id)
 
-                        ForEach(members) { member in
-                            memberRow(member, depth: row.depth)
+                            channelRow(row, memberCount: members.count)
+
+                            ForEach(members) { member in
+                                memberRow(member, depth: row.depth)
+                            }
                         }
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 8)
+                    // The blank space below the last row is part of the column, so a
+                    // click there clears the selection instead of doing nothing.
+                    // Rows attach their own tap gestures, and a child gesture wins
+                    // over this one, so clicking a row still selects it.
+                    .frame(maxWidth: .infinity, minHeight: proxy.size.height, alignment: .top)
+                    .contentShape(Rectangle())
+                    .onTapGesture { model.clearSelection() }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 8)
-                // The blank space below the last row is part of the column, so a
-                // click there clears the selection instead of doing nothing.
-                // Rows attach their own tap gestures, and a child gesture wins
-                // over this one, so clicking a row still selects it.
-                .frame(maxWidth: .infinity, minHeight: proxy.size.height, alignment: .top)
-                .contentShape(Rectangle())
-                .onTapGesture { model.clearSelection() }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                SidebarFooter()
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            SidebarFooter()
-        }
         .sheet(item: $moderating) { user in
             ModerateSheet(user: user).environmentObject(model)
         }
@@ -98,6 +102,30 @@ struct SidebarView: View {
         } message: { _ in
             Text("A channel with people in it needs the second option.")
         }
+    }
+
+    /// The head of the sidebar: the server's name and the connection state.
+    ///
+    /// The official client puts the title here rather than in the title bar,
+    /// next to the traffic lights, and the top of the window reads as one
+    /// continuous strip instead of a band of its own above the columns. The
+    /// left inset leaves room for the traffic lights, which are drawn by the
+    /// system over this area.
+    private var sidebarHeader: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(model.serverTitle)
+                .font(.callout.weight(.semibold))
+                .lineLimit(1)
+            Text(model.connectionState.label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, 78)
+        .padding(.trailing, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
     }
 
     /// One channel row with its menu actions attached.
@@ -331,48 +359,5 @@ struct MemberListRow: View {
             }
         }
         .help(member.away && !member.awayMessage.isEmpty ? member.awayMessage : member.name)
-    }
-}
-
-struct SidebarFooter: View {
-    @EnvironmentObject private var model: SessionModel
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Avatar(name: model.ownDisplayName, size: 26)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(model.ownDisplayName)
-                    .font(.callout.weight(.medium))
-                    .lineLimit(1)
-                Text(model.snapshot.currentChannel?.displayName ?? "No channel")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            Spacer()
-
-            if model.isMicrophoneMuted {
-                PackIconView(icon: .inputMuted, size: 16)
-                    .help("Microphone muted")
-            }
-            if model.isSpeakerMuted {
-                PackIconView(icon: .outputMuted, size: 16)
-                    .help("Speaker muted")
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.bar)
-        .contentShape(Rectangle())
-        .onTapGesture { model.selectUser(model.snapshot.ownClientId) }
-        .contextMenu {
-            Button("Change nickname…") {
-                NotificationCenter.default.post(name: .renameNickname, object: nil)
-            }
-            Button("Copy identity") { model.copyIdentity() }
-                .disabled(model.identity == nil)
-        }
     }
 }

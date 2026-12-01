@@ -84,12 +84,3 @@ struct PackIconView: View {
 /// The pack was drawn for a dark client, so on a light window its grey
 /// microphone and pale ball wash out. Putting them on one fixed dark plate —
 /// the same colour in both appearances — makes them read as badges rather than
-/// as part of the surface, which is what they are.
-enum IconPlate {
-    static let color = Color(nsColor: NSColor(
-        srgbRed: CGFloat(0x16) / 255,
-        green: CGFloat(0x16) / 255,
-        blue: CGFloat(0x18) / 255,
-        alpha: 1
-    ))
-}
