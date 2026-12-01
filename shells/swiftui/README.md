@@ -41,6 +41,7 @@ swift run LiteSpeakDesktop 127.0.0.1:9987 your-name
 | **Details** | the right column shows the selected person: UID, groups, audio state, volume, poke, direct message |
 | **Chat** | channel messages in and out, day separators, pokes marked, text selection |
 | **Direct messages** | a private transcript per person, kept out of the channel log |
+| **Voice** | capture and playback through `AVAudioEngine`, 48 kHz mono PCM16 at the ABI's 20 ms frame |
 | **Voice controls** | microphone and speaker mute, mic gain, all as commands on the core |
 | **Commander** | the marker that makes you a whisper target, and a separate switch that actually routes your voice to the commander group |
 | **Moderation** | kick from channel or server, ban with a duration, complain, move somebody, give or take a server group, change a channel group, edit a description |
@@ -48,10 +49,28 @@ swift run LiteSpeakDesktop 127.0.0.1:9987 your-name
 | **Connection info** | round trip, packet loss, server version, client ids, unhandled event kinds |
 | **Leave** | sends the core's goodbye before dropping the session |
 
-Audio device I/O is out of scope: the core exposes `audio_write` / `audio_read`
-and each platform brings its own capture, echo cancellation and routing. This
-shell draws and controls the session. The Android `AudioBridge` is the reference
-implementation.
+## Audio
+
+`AudioEngine` owns capture and playback; the core only sees PCM16 at 48 kHz mono
+in 20 ms frames. Everything hard about voice — device formats, resampling, the
+mute, the meter — lives on this side, because that is where the platform is.
+
+Three decisions are worth knowing before changing it:
+
+- **The device is the clock.** The output node pulls a buffer and the render
+  callback tops up from the core's queue by exactly that much. Pushing frames on
+  a timer instead would drift against the hardware, and drift sounds like a
+  stutter rather than a gap.
+- **A starved queue repeats the last frame, not silence.** Silence between
+  syllables is an audible click at 50 frames per second.
+- **Speaker mute is applied here, not in the core.** `set_output_muted` only
+  records the flag for the snapshot; the playback queue keeps filling either way.
+
+`PlaybackBuffer` holds the arithmetic and is tested without an audio device, since
+CI has none. `swift run LiteSpeakDesktop --audio-check [seconds]` drives the real
+engine and prints what actually happened — capture peak, render callbacks, and
+whether the permission was ever granted. It reports failure rather than starting
+the GUI, so a broken path cannot be mistaken for a working one.
 
 ## Design
 

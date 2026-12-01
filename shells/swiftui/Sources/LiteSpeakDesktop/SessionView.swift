@@ -23,6 +23,12 @@ struct SessionView: View {
         return .capture
     }
 
+    /// The microphone button's tooltip: why it is not working, if it is not.
+    private var microphoneHelp: String {
+        if let problem = model.microphoneProblem { return problem }
+        return model.isMicrophoneMuted ? "Unmute the microphone" : "Mute the microphone"
+    }
+
     private var speakerIcon: PackIcon {
         if !model.snapshot.outputHardwareEnabled { return .hardwareOutputMuted }
         if model.snapshot.outputMuted { return .outputMuted }
@@ -56,7 +62,7 @@ struct SessionView: View {
                         .background(IconPlate.color)
                         .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
-                .help(model.isMicrophoneMuted ? "Unmute the microphone" : "Mute the microphone")
+                .help(microphoneHelp)
 
                 Button {
                     model.toggleSpeaker()

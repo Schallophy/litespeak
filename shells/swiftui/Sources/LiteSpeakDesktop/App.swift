@@ -10,6 +10,12 @@ struct LiteSpeakApp: App {
         if SnapshotRenderer.runIfRequested() || SmokeTest.runIfRequested() {
             exit(0)
         }
+        if CommandLine.arguments.contains("--audio-check") {
+            // A diagnostic must never fall through into the GUI: the app would
+            // sit there with a window open and the caller would wait forever.
+            let ok = AudioCheck.run()
+            exit(ok ? 0 : 1)
+        }
 
         // The poll loop starts here, not in a view's `.task`. A window does not
         // become visible until the session is unlocked and the app is frontmost,
