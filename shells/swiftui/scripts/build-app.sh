@@ -14,6 +14,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+SCRIPTS="$PWD/scripts"
 ROOT="$(cd ../.. && pwd)"
 FRAMEWORK="$ROOT/swift/Vendor/litespeak.xcframework"
 
@@ -49,6 +50,13 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resourc
 cp "$BINARY" "$APP/Contents/MacOS/LiteSpeak"
 cp "$DYLIB" "$APP/Contents/Frameworks/liblitespeak.dylib"
 cp Support/Info.plist "$APP/Contents/Info.plist"
+
+# The window chrome comes from the app's own binary, and whether it is drawn
+# in Liquid Glass depends on the SDK the binary was linked against. The
+# deployment target and that SDK are two different things, so they are set
+# apart here; `scripts/apply-design-sdk.sh` explains why.
+MIN_OS="14.0"
+"$SCRIPTS/apply-design-sdk.sh" "$APP/Contents/MacOS/LiteSpeak" "$MIN_OS" >/dev/null
 
 if [[ -n "$RESOURCES" ]]; then
     cp -R "$RESOURCES" "$APP/Contents/Resources/"
