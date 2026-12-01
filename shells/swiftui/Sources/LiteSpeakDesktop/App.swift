@@ -7,6 +7,13 @@ struct LiteSpeakApp: App {
     @StateObject private var model = SessionModel()
 
     init() {
+        // Each diagnostic owns its own flag. They cannot be chained: the
+        // smoke test reads the positional arguments, and a diagnostic that
+        // claimed them first would leave it connecting to a nickname.
+        if CommandLine.arguments.contains("--connect-probe") {
+            let ok = ConnectProbe.run()
+            exit(ok ? 0 : 1)
+        }
         if SnapshotRenderer.runIfRequested() || SmokeTest.runIfRequested() {
             exit(0)
         }

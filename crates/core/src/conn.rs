@@ -66,6 +66,26 @@ struct Session {
     /// When voice was last sent. The speaking flag holds for a short tail so
     /// word gaps do not flicker the indicator.
     last_voice: Option<Instant>,
+    /// The channel the connect asked for, and the password for it.
+    ///
+    /// Kept because the server does not honour `clientinit`'s channel on its
+    /// own: the client lands in the default channel and stays there. The move
+    /// is therefore an explicit `clientmove` once the channel list has arrived
+    /// and the name can be resolved to an id.
+    requested_channel: Option<(String, Option<String>)>,
+    /// Whether the move into the requested channel has been tried.
+    ///
+    /// One attempt is enough: either it worked, or the channel does not exist
+    /// and retrying would produce the same error forever.
+    channel_move_tried: bool,
+    /// When to stop waiting for the channel list.
+    ///
+    /// The move needs the list to resolve a name into an id, and the list
+    /// arrives after the connection — so the first attempts usually find
+    /// nothing. Giving up on the first miss would break every channel given
+    /// as a path, because the "does this channel exist" check only knows bare
+    /// names.
+    channel_move_deadline: Option<Instant>,
 }
 
 enum Step {
@@ -234,6 +254,15 @@ pub async fn run(
         listing_channel: None,
         subscribed: false,
         last_voice: None,
+        // The channel the connect asked for. The server does not honour the
+        // channel in `clientinit` on its own — the client lands in the default
+        // channel — so the move happens once the channel list has arrived and
+        // the name can be resolved to an id.
+        requested_channel: channel
+            .as_ref()
+            .map(|name| (name.clone(), channel_password.clone())),
+        channel_move_tried: false,
+        channel_move_deadline: None,
     };
 
     // 20 ms is one Opus frame: the same clock drives capture and playback, so
@@ -478,6 +507,12 @@ fn handle_stream_item(
                 if connected && !session.subscribed && subscribe_all(connection) {
                     session.subscribed = true;
                     log::info!("Subscribed to all channels");
+                    // The channel tree needs the *list*, not just the
+                    // subscription: `channelsubscribeall` only says "send me
+                    // events for every channel", it does not send the channels
+                    // themselves. Without this the tree holds the default
+                    // channel alone until somebody happens to ask for the list,
+                    // and the sidebar shows a server with one channel in it.
                     // Group names back the whisper and member panels; asking on
                     // every connection keeps them from outliving a server change.
                     request_group_lists(connection);
@@ -491,7 +526,19 @@ fn handle_stream_item(
                         &[("-badges", true), ("-info", true), ("-times", true)],
                     );
                     send_expecting_packet(inner, connection, packet, "ClientList", "clientlist");
+                    // The channel list goes last on purpose. Its answer is
+                    // several packets with one return code, and a reply that
+                    // carries no code is matched against whatever request is
+                    // waiting — so a channel list in flight would be taken for
+                    // the client list's answer, and the members would lose
+                    // their version and their connection time.
+                    request_channel_list(connection);
                 }
+                // The server ignores the channel in `clientinit`, so the move
+                // into the requested channel is an explicit command. It can
+                // only happen once the channel list has arrived, because the
+                // name in the form is not an id until then.
+                move_into_requested_channel(inner, connection, session);
             }
             true
         }
@@ -3908,6 +3955,178 @@ fn refresh_group_lists(connection: &mut Connection) {
     request_group_lists(connection);
 }
 
+/// Moves this client into the channel the connect asked for.
+///
+/// The channel in `clientinit` is a request, not a command: the server puts the
+/// client in the default channel and leaves it there. The move is therefore
+/// explicit, and it needs the channel list first — the name in the connect
+/// form is not a channel id until the server has sent the list.
+///
+/// The channel can be given as a name, as a path (`Parent/Child`) or as an id
+/// (`/12`), which is what the protocol allows.
+fn move_into_requested_channel(
+    inner: &Arc<Inner>,
+    connection: &mut Connection,
+    session: &mut Session,
+) {
+    let Some((requested, password)) = session.requested_channel.clone() else {
+        return;
+    };
+    if session.channel_move_tried {
+        return;
+    }
+
+    let Ok(book) = connection.get_state() else {
+        // The book is not ready yet; the next tick tries again.
+        return;
+    };
+
+    // The move can only happen once the channel list has arrived, because the
+    // name in the connect form is not a channel id until then. The deadline is
+    // what stops this from retrying forever on a server that never answers:
+    // a name that does not exist is reported instead of hanging.
+    let deadline = *session
+        .channel_move_deadline
+        .get_or_insert_with(|| Instant::now() + Duration::from_secs(10));
+
+    let target = resolve_channel(&book, &requested);
+    let Some(target) = target else {
+        if Instant::now() < deadline {
+            // Still waiting for the list.
+            return;
+        }
+        session.channel_move_tried = true;
+        log::warn!("No channel named `{requested}`; staying in the default channel");
+        inner.push_event(
+            QueuedEvent::new("error")
+                .str("message", format!("no channel named `{requested}`"))
+                .str("kind", "channel")
+                .bool("terminal", false),
+        );
+        return;
+    };
+
+    // Moving into the channel the client is already in is refused by the
+    // server, and the refusal reads like a failure. It is not one: the client
+    // is where it was asked to be.
+    //
+    // The own client has to be known for that comparison to mean anything. It
+    // arrives with the client list, which is *after* the channel list, so the
+    // move waits for it — otherwise every connect would move a client that
+    // the server had already put in the right place.
+    let Some(own_channel) = book
+        .clients
+        .get(&book.own_client)
+        .map(|client| client.channel.0 as i64)
+    else {
+        return;
+    };
+    if own_channel == target {
+        session.channel_move_tried = true;
+        log::info!("Already in channel {target} (`{requested}`)");
+        return;
+    }
+
+    session.channel_move_tried = true;
+    log::info!("Moving into channel {target} (`{requested}`)");
+    let part = c2s::OutClientMovePart {
+        client_id: ClientId(own_id(connection)),
+        channel_id: ChannelId(target as u64),
+        channel_password: password.map(std::borrow::Cow::Owned),
+    };
+    send_message(inner, connection, part, "clientmove");
+}
+
+/// Resolves a channel name, path or id to a channel id.
+///
+/// The protocol allows `clientinit`'s channel to be a path or `/<id>`, and a
+/// user typing a channel name expects the name to work too. A path is matched
+/// against the names along the parent chain, so `Parent/Child` finds the child
+/// of that parent rather than any channel called `Child`.
+fn resolve_channel(book: &tsclientlib::data::Connection, requested: &str) -> Option<i64> {
+    let channels: Vec<(i64, String, i64)> = book
+        .channels
+        .values()
+        .map(|channel| {
+            (
+                channel.id.0 as i64,
+                channel.name.clone(),
+                channel.parent.0 as i64,
+            )
+        })
+        .collect();
+    resolve_channel_in(&channels, requested)
+}
+
+/// The resolver, over plain data so it can be tested without a server.
+fn resolve_channel_in(channels: &[(i64, String, i64)], requested: &str) -> Option<i64> {
+    let wanted = requested.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+
+    // `/12` is an id.
+    if let Some(id) = wanted.strip_prefix('/') {
+        if let Ok(id) = id.parse::<u64>() {
+            return Some(id as i64);
+        }
+    }
+
+    // A plain number is an id too.
+    if let Ok(id) = wanted.parse::<u64>() {
+        return Some(id as i64);
+    }
+
+    let parts: Vec<&str> = wanted
+        .split('/')
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+
+    // Walk the chain: each part must be a child of the previous one.
+    let mut parent: Option<i64> = None;
+    let mut found: Option<i64> = None;
+    for part in parts.iter() {
+        let candidates: Vec<&(i64, String, i64)> = channels
+            .iter()
+            .filter(|(_, name, channel_parent)| {
+                name == *part
+                    && match parent {
+                        Some(parent) => *channel_parent == parent,
+                        None => true,
+                    }
+            })
+            .collect();
+        // Several channels can share a name under different parents; the first
+        // match is as good a guess as the tree allows.
+        let Some((id, _, _)) = candidates.first() else {
+            return None;
+        };
+        parent = Some(*id);
+        found = Some(*id);
+    }
+    found
+}
+
+/// Asks for the channel list, which is what fills the channel tree.
+///
+/// Without it the book holds only the channel the client landed in, and the
+/// sidebar shows a server with a single channel in it. The bookkeeping layer
+/// folds this reply into the book, so the answer never arrives as a message
+/// the shell could see — the tree simply becomes correct.
+fn request_channel_list(connection: &mut Connection) {
+    let packet = with_options(
+        c2s::OutChannelListRequestMessage::new(),
+        &[("-topic", true), ("-flags", true), ("-limits", true)],
+    );
+    if let Err(e) = packet.send(connection) {
+        log::warn!("Requesting the channel list failed: {e}");
+    }
+}
+
 fn request_group_lists(connection: &mut Connection) {
     for (name, command) in [
         (
@@ -4467,6 +4686,35 @@ fn describe_stream_error(error: &tsclientlib::Error) -> (String, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The channel a connect asks for is given as a name, a path or an id, and
+    /// all three have to land on the same channel.
+    ///
+    /// A path is the interesting one: `Parent/Child` must find the child of
+    /// *that* parent, not any channel with that name.
+    #[test]
+    fn a_channel_resolves_by_name_path_and_id() {
+        let channels = vec![
+            (1, "Default Channel".to_string(), 0),
+            (2, "Lobby".to_string(), 1),
+            (3, "General".to_string(), 1),
+            (4, "Lobby".to_string(), 3),
+            (5, "Nested".to_string(), 2),
+        ];
+
+        assert_eq!(resolve_channel_in(&channels, "Lobby"), Some(2));
+        assert_eq!(resolve_channel_in(&channels, "/4"), Some(4));
+        assert_eq!(resolve_channel_in(&channels, "4"), Some(4));
+        // `Lobby/Nested` is the Lobby under Default Channel, whose child Nested
+        // is channel 5 — and not the other Lobby's.
+        assert_eq!(resolve_channel_in(&channels, "Lobby/Nested"), Some(5));
+        // The other Lobby is the one under General, so the path finds it.
+        assert_eq!(resolve_channel_in(&channels, "General/Lobby"), Some(4));
+        // A path through a channel that does not exist does not resolve.
+        assert_eq!(resolve_channel_in(&channels, "Nowhere/Child"), None);
+        assert_eq!(resolve_channel_in(&channels, "Nowhere"), None);
+        assert_eq!(resolve_channel_in(&channels, ""), None);
+    }
 
     /// The wire `type` of a group is `0` template, `1` regular, `2` query.
     ///

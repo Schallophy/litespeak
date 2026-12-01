@@ -25,6 +25,16 @@ final class SessionModel: ObservableObject {
     @Published private(set) var connectionState: ConnectionState = .offline
     @Published private(set) var identity: String?
     @Published private(set) var unhandledEventTypes: [String] = []
+
+    /// The secrets the connect form collected, keyed by kind.
+    ///
+    /// Published because the form binds to them, and because the Keychain read
+    /// finishes after the form is already on screen. They are held in memory for
+    /// the session and written back to the Keychain, never to `UserDefaults`.
+    @Published private(set) var secrets: [SecretStore.Kind: String] = [:]
+
+    /// Whether the advanced fields are showing.
+    @Published var showsAdvancedConnectFields = false
     /// Why the microphone is not capturing, if it is not. Published because the
     /// permission answer arrives on a system callback, long after the session
     /// started, and the toolbar has to redraw when it does.
@@ -107,6 +117,11 @@ final class SessionModel: ObservableObject {
 
         if preview {
             phase = .session
+        } else {
+            // The form is the first thing on screen, so the stored passwords
+            // have to be in place before it is drawn — otherwise the fields
+            // come up empty and the user retypes what they already saved.
+            loadSecrets(for: preferences.address)
         }
 
         dismissObserver = NotificationCenter.default.addObserver(
@@ -487,7 +502,19 @@ final class SessionModel: ObservableObject {
             return
         }
 
-        let config = BridgeConfig(address: address, nickname: nickname, identity: identity)
+        // The password unlocks the server, the channel password unlocks the
+        // channel inside it. They are separate fields because a server can
+        // require either, both or neither — and because one of them is the
+        // reason a connection fails, so they cannot be guessed from each other.
+        let config = BridgeConfig(
+            address: address,
+            nickname: nickname,
+            identity: identity,
+            password: trimmed(secrets[.serverPassword]),
+            channel: trimmed(preferences.channel),
+            channelPassword: trimmed(secrets[.channelPassword]),
+            token: trimmed(secrets[.privilegeKey])
+        )
         do {
             bridge = try Bridge(config: config)
         } catch {
@@ -499,6 +526,17 @@ final class SessionModel: ObservableObject {
         preferences.address = address
         preferences.nickname = nickname
         preferences.rememberRecent(address: address, nickname: nickname)
+
+        // The secrets are stored per address, so switching servers brings its
+        // own password with it rather than leaking one server's password to
+        // another.
+        for (kind, value) in secrets {
+            guard let text = trimmed(value) else {
+                SecretStore.delete(kind: kind, address: address)
+                continue
+            }
+            SecretStore.save(text, kind: kind, address: address)
+        }
 
         snapshot = Snapshot()
         messages = []
@@ -871,6 +909,45 @@ final class SessionModel: ObservableObject {
         draft = ""
         connectionState = isError ? .failed(reason) : .offline
         show(Banner(text: reason, isError: isError))
+    }
+
+    /// Trims a form value, treating an empty result as absent.
+    ///
+    /// The core treats an empty password as a password, not as "no password":
+    /// `session_config` filters empty strings out, but only for the fields it
+    /// knows. Trimming here keeps an untouched field out of the config entirely.
+    private func trimmed(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+
+    /// Loads the secrets stored for an address.
+    ///
+    /// Called when the address changes, so switching servers swaps the whole
+    /// set of credentials rather than leaving the previous server's password in
+    /// the form. The read is off the main thread and has a deadline, so a
+    /// locked Keychain cannot freeze the window.
+    func loadSecrets(for address: String) {
+        let target = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else {
+            secrets = [:]
+            return
+        }
+        Task { [weak self] in
+            let found = await SecretStore.load(for: target)
+            guard let self else { return }
+            // The address may have changed again while the Keychain was
+            // answering; a late answer for the wrong server must not win.
+            guard self.preferences.address.trimmingCharacters(in: .whitespacesAndNewlines) == target
+            else { return }
+            self.secrets = found
+        }
+    }
+
+    /// Records a secret the user typed.
+    func setSecret(_ value: String, for kind: SecretStore.Kind) {
+        secrets[kind] = value
     }
 
     private func show(_ banner: Banner) {
