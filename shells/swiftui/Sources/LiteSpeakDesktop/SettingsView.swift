@@ -49,9 +49,6 @@ private struct AudioSettings: View {
                 .onChange(of: model.preferences.micGain) { _, gain in
                     model.setMicGain(gain)
                 }
-                Text("Applied by the core before the voice gate. Audio device capture is not implemented in this shell.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
