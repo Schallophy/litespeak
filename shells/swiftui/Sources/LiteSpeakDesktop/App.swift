@@ -45,9 +45,10 @@ struct LiteSpeakApp: App {
                 .frame(minWidth: 900, minHeight: 560)
         }
         .defaultSize(width: 1120, height: 720)
-        // A hidden title bar is what lets the columns run up under the top of
-        // the window. The traffic lights are drawn by the system over that
-        // area, so the sidebar's header leaves room for them.
+        // The title bar is hidden so the window's content can be laid out from
+        // the very top. `SessionView` draws the strip itself: one bar across the
+        // whole width, with the columns starting below it. The system still
+        // draws the traffic lights over that strip.
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {}
@@ -97,24 +98,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // this the window opens behind everything and the menu bar is unusable.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+
+        // The window does not exist yet when this callback runs — SwiftUI
+        // creates it a little later — so the configuration waits for the next
+        // turn of the run loop, by which time it is there.
+        DispatchQueue.main.async { [weak self] in
+            self?.configureWindow()
+        }
     }
 
-    /// The window is configured here rather than through SwiftUI's scene
-    /// modifiers, because two of them are macOS 15 and the app runs on macOS 14.
+    /// The window's content is laid out from the very top, so the strip at the
+    /// top of the window is `SessionView`'s own, not the system's title bar.
     ///
-    /// **The title bar is transparent on macOS 26.** The three columns then run
-    /// up under it, so the top of the window reads as one strip with the
-    /// server's name in it, rather than as three columns each with a header of
-    /// its own. On macOS 26 the system draws that strip in Liquid Glass.
-    ///
-    /// On an older system the title bar keeps its own background: a transparent
-    /// one has no material behind it there, and the title would float over the
-    /// content with nothing to separate them.
+    /// **The title bar is made transparent** so nothing of the system's own is
+    /// drawn behind that strip: the traffic lights stay, but the title text and
+    /// the bar's material do not, and the strip's background is ours to paint.
     private func configureWindow() {
         guard let window = NSApp.windows.first else { return }
-        if #available(macOS 26, *) {
-            window.titlebarAppearsTransparent = true
-        }
+        window.titlebarAppearsTransparent = true
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
