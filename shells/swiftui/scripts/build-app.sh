@@ -28,9 +28,12 @@ swift build -c release
 BINARY=".build/release/LiteSpeakDesktop"
 APP=".build/LiteSpeak.app"
 DYLIB="$(find "$FRAMEWORK" -name liblitespeak.dylib -print -quit)"
-# SwiftPM builds the resource bundle next to the executable, and `Bundle.module`
-# looks for it beside the *executable*, not inside Resources. Without this copy
-# every pack icon silently draws nothing in the .app while `swift run` looks fine.
+# SwiftPM builds the resource bundle beside the executable, and `Bundle.module`
+# looks for it in `Bundle.main.resourceURL` (Contents/Resources for a .app) or in
+# `Bundle.main.bundleURL` (the .app itself) — *not* beside the executable. Putting
+# it in Contents/MacOS made every pack icon crash the app with "unable to find
+# bundle" the moment a session started; `swift run` looked fine because there the
+# executable's own directory *is* `Bundle.main.bundleURL`.
 # `.build/release` is a symlink into `.build/out/Products/Release`, and plain
 # `find` does not descend into it — hence `-L`.
 RESOURCES="$(find -L .build/release -maxdepth 1 -name '*.bundle' -print -quit)"
@@ -48,7 +51,7 @@ cp "$DYLIB" "$APP/Contents/Frameworks/liblitespeak.dylib"
 cp Support/Info.plist "$APP/Contents/Info.plist"
 
 if [[ -n "$RESOURCES" ]]; then
-    cp -R "$RESOURCES" "$APP/Contents/MacOS/"
+    cp -R "$RESOURCES" "$APP/Contents/Resources/"
 else
     echo "no SwiftPM resource bundle found; the icon pack will be missing" >&2
     exit 1
@@ -65,7 +68,7 @@ fi
 # as part of the app afterwards.
 codesign --force --sign - "$APP/Contents/Frameworks/liblitespeak.dylib"
 if [[ -n "$RESOURCES" ]]; then
-    codesign --force --sign - "$APP/Contents/MacOS/$(basename "$RESOURCES")"
+    codesign --force --sign - "$APP/Contents/Resources/$(basename "$RESOURCES")"
 fi
 codesign --force --sign - "$APP"
 
