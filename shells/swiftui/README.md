@@ -78,14 +78,24 @@ the API it calls:
 
 ```
 otool -l .build/LiteSpeak.app/Contents/MacOS/LiteSpeak | grep -A5 LC_BUILD_VERSION
-    minos 26.0
+    minos 14.0
       sdk 26.0      ← this is the field that decides
 ```
 
 A binary with `sdk 14.0` keeps the old design no matter what it does, and
-SwiftPM sets that field from the package's deployment target. So the package
-targets macOS 26 to get the system design, and `LSMinimumSystemVersion` says
-the same.
+SwiftPM fills that field from the package's deployment target — so the two
+normally come as a pair, and targeting macOS 26 to get the design would also
+drop every machine older than it.
+
+They do not have to come as a pair. The linker takes the two separately:
+
+```
+-platform_version macos 14.0 26.0
+```
+
+which is what `Package.swift` passes, so the app runs on macOS 14 and is
+linked against the 26 SDK. Plain `swiftc` does this on its own; SwiftPM passes
+a target triple instead, and the linker follows it.
 
 ## Files
 
