@@ -52,6 +52,12 @@ enum SmokeTest {
             channel = arguments[index + 1]
         }
 
+        // `--files` exercises the file path: list the files of the channel,
+        // upload one and download it back. It is the only way to check the
+        // whole path against a real server, because a file list that never
+        // arrives looks exactly like a channel with no files.
+        let exerciseFiles = arguments.contains("--files")
+
         let result = run(
             address: address,
             nickname: nickname,
@@ -59,7 +65,8 @@ enum SmokeTest {
             pokePeers: pokePeers,
             exerciseAdmin: exerciseAdmin,
             password: password,
-            channel: channel
+            channel: channel,
+            exerciseFiles: exerciseFiles
         )
         exit(result ? 0 : 1)
     }
@@ -71,7 +78,8 @@ enum SmokeTest {
         pokePeers: Bool,
         exerciseAdmin: Bool = false,
         password: String? = nil,
-        channel: String? = nil
+        channel: String? = nil,
+        exerciseFiles: Bool = false
     ) -> Bool {
         let config = BridgeConfig(
             address: address,
@@ -173,6 +181,10 @@ enum SmokeTest {
             exerciseAdminCommands(bridge: bridge, snapshot: snapshot)
         }
 
+        if exerciseFiles {
+            exerciseFileCommands(bridge: bridge, snapshot: snapshot)
+        }
+
         print("connected: \(sawConnected)")
         print("server: \(snapshot.server.name) \(snapshot.server.version)")
         print("channels: \(snapshot.channels.map(\.name).joined(separator: ", "))")
@@ -208,6 +220,143 @@ enum SmokeTest {
     /// Only the commands that need a *peer* are skipped when nobody else is
     /// connected: the ones that act on a channel are still worth running, and a
     /// silent skip would look like a pass.
+    /// Exercises the file path against the server.
+    ///
+    /// Uploads a file, waits for it to arrive, lists the channel and finds it.
+    /// A file list that never arrives looks exactly like a channel with no
+    /// files, so the only way to tell the two apart is to put a file there and
+    /// see whether it comes back.
+    private static func exerciseFileCommands(bridge: Bridge, snapshot: Snapshot) {
+        guard let channelID = snapshot.ownChannelId else {
+            print("files: no own channel")
+            return
+        }
+
+        let name = "litespeak-smoke-\(Int(Date().timeIntervalSince1970)).txt"
+        let body = "litespeak file smoke test\n"
+        let local = FileManager.default.temporaryDirectory
+            .appendingPathComponent(name)
+        do {
+            try body.write(to: local, atomically: true, encoding: .utf8)
+        } catch {
+            print("files: cannot write \(local.path): \(error)")
+            return
+        }
+        defer { try? FileManager.default.removeItem(at: local) }
+
+        // The list first: it is what tells us the file arrived, and the
+        // server answers a listing with the files that are there.
+        do {
+            try bridge.exec("list_files", ["channelId": channelID])
+        } catch {
+            print("files: list failed: \(error)")
+            return
+        }
+        Thread.sleep(forTimeInterval: 0.5)
+
+        do {
+            try bridge.exec(
+                "upload",
+                ["channelId": channelID, "path": "/" + name, "local": local.path]
+            )
+            print("files: uploaded \(name)")
+        } catch {
+            print("files: upload failed: \(error)")
+            return
+        }
+
+        // Wait for the upload to finish, then list again: the first listing
+        // was asked for before the file existed.
+        let uploadDeadline = Date().addingTimeInterval(10)
+        var uploaded = false
+        while Date() < uploadDeadline, !uploaded {
+            for fields in bridge.pollEvents() {
+                let event = CoreEvent(fields: fields)
+                if event.type == "transfer_done", event.string("name") == name {
+                    uploaded = true
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if uploaded {
+            try? bridge.exec("list_files", ["channelId": channelID])
+        }
+
+        var listed = false
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if let raw = bridge.snapshotJSON(),
+               let decoded = try? JSONDecoder().decode(Snapshot.self, from: Data(raw.utf8)) {
+                let match = decoded.files.first {
+                    $0.channelId == channelID && $0.name == name
+                }
+                if let match {
+                    print("files: \(match.name) \(match.sizeText) bytes")
+                    listed = true
+                    break
+                }
+            }
+            for _ in bridge.pollEvents() {}
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+
+        if !listed {
+            print("files: the uploaded file never appeared in the list")
+            return
+        }
+
+        // A subdirectory: create one, upload into it and list it. The
+        // entries of a subdirectory carry the directory in their path, which
+        // is what makes the path of an entry different from its name.
+        try? bridge.exec("create_directory", ["channelId": channelID, "path": "/sub/"])
+        let nested = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nested-" + name)
+        try? body.write(to: nested, atomically: true, encoding: .utf8)
+        try? bridge.exec(
+            "upload",
+            ["channelId": channelID, "path": "/sub/" + name, "local": nested.path]
+        )
+        Thread.sleep(forTimeInterval: 1.0)
+        // Both forms of the path, to see which one the server answers.
+        for path in ["/sub", "/sub/"] {
+            try? bridge.exec("list_files", ["channelId": channelID, "path": path])
+            Thread.sleep(forTimeInterval: 0.8)
+            if let raw = bridge.snapshotJSON(),
+               let data = raw.data(using: .utf8),
+               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let files = object["files"] as? [[String: Any]] {
+                let paths = files.compactMap { $0["path"] as? String }
+                print("files: listing \(path) -> \(paths.count) entries: \(paths.prefix(2))")
+            }
+        }
+        Thread.sleep(forTimeInterval: 0.5)
+        // The way back: download it and check it arrived whole.
+        let back = FileManager.default.temporaryDirectory
+            .appendingPathComponent("back-" + name)
+        defer { try? FileManager.default.removeItem(at: back) }
+        do {
+            try bridge.exec(
+                "download",
+                ["channelId": channelID, "path": "/" + name, "local": back.path]
+            )
+        } catch {
+            print("files: download failed: \(error)")
+            return
+        }
+
+        let deadline2 = Date().addingTimeInterval(10)
+        while Date() < deadline2 {
+            for _ in bridge.pollEvents() {}
+            if let text = try? String(contentsOf: back, encoding: .utf8), text == body {
+                print("files: downloaded and intact")
+                print("files: ok")
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        print("files: the download never arrived")
+    }
+
     private static func exerciseAdminCommands(bridge: Bridge, snapshot: Snapshot) {
         guard let ownId = snapshot.ownClientId else {
             print("admin: no own client id, skipping")

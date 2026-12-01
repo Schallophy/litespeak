@@ -39,6 +39,7 @@ swift run LiteSpeakDesktop 127.0.0.1:9987 your-name
 | **Members** | people sit under their channel, with the desktop client's status marks and the speaking ball |
 | **Passwords** | a locked channel asks for its password instead of failing quietly |
 | **Connect form** | server address, nickname, server password, and — behind "More options" — the channel to land in, its password and a privilege key |
+| **Files** | browse a channel's files, download, upload, new folder, rename, delete, with the transfers in flight shown in place |
 | **Details** | the right column shows the selected person: UID, groups, audio state, volume, poke, direct message |
 | **Chat** | channel messages in and out, day separators, pokes marked, text selection |
 | **Direct messages** | a private transcript per person, kept out of the channel log |
@@ -67,6 +68,26 @@ secrets apart:
 The core asks for the channel list on every connection. Without it the tree
 holds the channel the client landed in and nothing else, so the sidebar shows a
 server with a single channel in it.
+
+## Files
+
+The file panel sits under the chat rather than in a sheet: a voice client is
+often left open while something transfers, and the progress is the only thing
+worth watching.
+
+Two things about the protocol are worth knowing, because both were wrong here
+first:
+
+- **The server sends the directory that was listed, not the path of each entry
+  in it.** Every entry of a listing of `/` arrives with the path `/`. The path
+  of an entry is therefore the directory plus the name, and the core puts them
+  together.
+- **An empty directory sends nothing at all** — not even a "finished". So the
+  listing is cleared when a new one starts; otherwise the files of the previous
+  directory stay on screen and look like the files of the new one.
+
+`--files-check` walks the same steps the panel does against a real server:
+list, upload, open a directory, download it back.
 
 ## Audio
 

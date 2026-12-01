@@ -6,6 +6,9 @@ struct ChatDetailView: View {
     @EnvironmentObject private var model: SessionModel
     @FocusState private var composerFocused: Bool
 
+    /// Whether the file panel is open.
+    @AppStorage("showFiles") private var showsFiles = false
+
     private var channel: ChannelEntry? {
         model.conversationChannel
     }
@@ -19,6 +22,11 @@ struct ChatDetailView: View {
             channelHeader
             Divider()
             transcript
+            if showsFiles {
+                Divider()
+                FilesPanel()
+                    .frame(height: 260)
+            }
             Divider()
             composer
         }
@@ -26,6 +34,18 @@ struct ChatDetailView: View {
         .onChange(of: model.phase) { _, phase in
             if phase == .session {
                 composerFocused = true
+            }
+        }
+        .onChange(of: showsFiles) { _, isShown in
+            // The list is asked for when the panel opens, not on every tick:
+            // the panel would otherwise re-list the channel forever.
+            if isShown {
+                model.listFiles()
+            }
+        }
+        .onChange(of: model.visibleFilesChannelID) { _, _ in
+            if showsFiles {
+                model.listFiles()
             }
         }
     }
@@ -76,6 +96,15 @@ struct ChatDetailView: View {
                     Button("Join") { model.join(channel) }
                         .controlSize(.small)
                 }
+
+                Button {
+                    showsFiles.toggle()
+                } label: {
+                    Label("Files", systemImage: "folder")
+                        .labelStyle(.iconOnly)
+                }
+                .controlSize(.small)
+                .help("Show the files of this channel")
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
