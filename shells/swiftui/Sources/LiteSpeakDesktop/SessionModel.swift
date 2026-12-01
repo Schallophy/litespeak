@@ -190,6 +190,15 @@ final class SessionModel: ObservableObject {
         return preferences.nickname
     }
 
+    /// Your own entry in the member list.
+    ///
+    /// The bottom-left of the sidebar wears the same status mark as a member
+    /// row, so it needs the same data — and the mark has to come from the same
+    /// entry, or the two can disagree about whether you are muted.
+    var ownUser: UserEntry? {
+        snapshot.user(snapshot.ownClientId)
+    }
+
     var isMicrophoneMuted: Bool {
         snapshot.inputMuted
     }
