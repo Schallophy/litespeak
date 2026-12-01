@@ -7,12 +7,17 @@ import SwiftUI
 /// talking. Rows are dense on purpose so a 30-channel server fits without
 /// endless scrolling.
 ///
-/// A channel with children gets a disclosure chevron that collapses its
-/// descendants; its own members stay visible either way, so a collapsed channel
-/// still answers "is anybody in there".
+/// **Channels do not collapse.** A collapsed channel hides the people in it,
+/// which is the one thing this column exists to answer, and the server's own
+/// order is short enough to scan. A sub-channel is drawn indented instead, so
+/// the hierarchy is still legible without a control that can hide members.
+///
+/// **The highlight is per row, not per section.** A `List(selection:)` marks the
+/// selected channel and every member drawn under it, so the whole block lights
+/// up as if the people were part of the selection. The rows below own their own
+/// background and the channel selection is drawn on the channel row alone.
 struct SidebarView: View {
     @EnvironmentObject private var model: SessionModel
-    @State private var collapsed: Set<Int64> = []
 
     // Which admin sheet is open, if any. One at a time, because they all act on
     // a person or a channel that the user just picked.
@@ -24,69 +29,25 @@ struct SidebarView: View {
     @State private var creatingIn: ChannelEntry?
     @State private var deletingChannel: ChannelEntry?
 
-    /// The tree minus everything below a collapsed channel. `channelTree` is a
-    /// pre-order list, so one pass with a "skip until depth drops" marker is
-    /// enough — no recursion and no rebuilding the parent map.
-    private var visibleRows: [ChannelRow] {
-        let rows = model.snapshot.channelRows
-        var result: [ChannelRow] = []
-        var skipBelowDepth = -1
-        for row in rows {
-            if skipBelowDepth >= 0 && row.depth > skipBelowDepth { continue }
-            skipBelowDepth = -1
-            result.append(row)
-            if collapsed.contains(row.channel.id) {
-                skipBelowDepth = row.depth
-            }
-        }
-        return result
-    }
-
-    private func hasChildren(_ channel: ChannelEntry) -> Bool {
-        model.snapshot.channels.contains { $0.parentId == channel.id }
-    }
-
     var body: some View {
-        List(selection: $model.selectedChannelID) {
-            Section {
-                ForEach(visibleRows) { row in
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                header
+
+                ForEach(model.snapshot.channelRows) { row in
                     let members = model.members(of: row.channel.id)
 
-                    ChannelRowView(
-                        row: row,
-                        memberCount: members.count,
-                        isCurrent: row.channel.id == model.snapshot.ownChannelId,
-                        isPending: row.channel.id == model.pendingChannelID,
-                        hasChildren: hasChildren(row.channel),
-                        isExpanded: !collapsed.contains(row.channel.id),
-                        onToggleExpand: { toggle(row.channel.id) },
-                        onJoin: { model.join(row.channel) },
-                        onNewChannel: { creatingIn = $0 },
-                        onEditChannel: { editingChannel = $0 },
-                        onDeleteChannel: { deletingChannel = $0 }
-                    )
-                    .tag(row.channel.id)
+                    channelRow(row, memberCount: members.count)
 
                     ForEach(members) { member in
                         memberRow(member, depth: row.depth)
                     }
                 }
-            } header: {
-                HStack {
-                    Text("Channels")
-                    Spacer()
-                    Text("\(model.snapshot.channels.count)")
-                        .foregroundStyle(.tertiary)
-                        .monospacedDigit()
-                }
             }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 8)
         }
-        .listStyle(.sidebar)
-        .onChange(of: model.snapshot.ownChannelId) { _, value in
-            // Opening the channel you are in is what makes the tree useful the
-            // moment you land somewhere new.
-            if let value { collapsed.remove(value) }
-        }
+        .background(Color(nsColor: .windowBackgroundColor))
         .safeAreaInset(edge: .bottom, spacing: 0) {
             SidebarFooter()
         }
@@ -130,18 +91,44 @@ struct SidebarView: View {
         }
     }
 
-    private func toggle(_ id: Int64) {
-        if collapsed.contains(id) {
-            collapsed.remove(id)
-        } else {
-            collapsed.insert(id)
+    private var header: some View {
+        HStack {
+            Text("Channels")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text("\(model.snapshot.channels.count)")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .monospacedDigit()
         }
+        .padding(.horizontal, 6)
+        .padding(.top, 10)
+        .padding(.bottom, 4)
     }
 
-    /// One member row with its menu actions attached.
+    /// One channel row with its menu actions attached.
     ///
     /// Pulled out of the `ForEach` because the whole list with four closures
     /// inline is more than the type checker will accept in one expression.
+    private func channelRow(_ row: ChannelRow, memberCount: Int) -> some View {
+        ChannelRowView(
+            row: row,
+            memberCount: memberCount,
+            isCurrent: row.channel.id == model.snapshot.ownChannelId,
+            // Only one thing is ever "selected" for the details column: a person
+            // or a channel. Tinting both at once would say the pane is showing
+            // two things.
+            isSelected: model.selectedUserID == nil && row.channel.id == model.selectedChannelID,
+            isPending: row.channel.id == model.pendingChannelID,
+            onJoin: { model.join(row.channel) },
+            onSelect: { model.selectChannel(row.channel.id) },
+            onNewChannel: { creatingIn = $0 },
+            onEditChannel: { editingChannel = $0 },
+            onDeleteChannel: { deletingChannel = $0 }
+        )
+    }
+
     private func memberRow(_ member: UserEntry, depth: Int) -> some View {
         MemberListRow(
             member: member,
@@ -160,29 +147,24 @@ struct SidebarView: View {
 struct ChannelRowView: View {
     let row: ChannelRow
     let memberCount: Int
+    /// The channel this client is in. Drawn with the accent bar and colour.
     let isCurrent: Bool
+    /// The channel the details column is showing. Drawn with a highlight.
+    let isSelected: Bool
     let isPending: Bool
-    let hasChildren: Bool
-    let isExpanded: Bool
-    let onToggleExpand: () -> Void
     let onJoin: () -> Void
+    let onSelect: () -> Void
+
+    /// The three channel actions are closures rather than model calls so the row
+    /// stays a value: it is drawn once per channel and rebuilding it whenever
+    /// the model changes would defeat the point of a cheap row.
+    var onNewChannel: (ChannelEntry) -> Void = { _ in }
+    var onEditChannel: (ChannelEntry) -> Void = { _ in }
+    var onDeleteChannel: (ChannelEntry) -> Void = { _ in }
 
     var body: some View {
         HStack(spacing: 6) {
             Color.clear.frame(width: CGFloat(max(row.depth, 0)) * 14, height: 1)
-
-            if hasChildren {
-                Button(action: onToggleExpand) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .bold))
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 10)
-                }
-                .buttonStyle(.plain)
-            } else {
-                Color.clear.frame(width: 10)
-            }
 
             // A bar marks the channel you are actually in; colour alone would
             // disappear against the selection highlight.
@@ -218,8 +200,21 @@ struct ChannelRowView: View {
                     .background(Capsule().fill(Color.secondary.opacity(0.15)))
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
+        .padding(.horizontal, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(isSelected ? Color.litespeakAccent.opacity(0.18) : .clear)
+        )
         .contentShape(Rectangle())
+        // Double click joins, single click selects. Order matters: the
+        // double-tap gesture has to be attached first so SwiftUI delays the
+        // single tap instead of firing it immediately. Composing them with
+        // `exclusively(before:)` does *not* work — the single tap cannot begin
+        // until the double-tap has failed, which is after the touch is over, so
+        // the row looked inert.
+        .onTapGesture(count: 2, perform: onJoin)
+        .onTapGesture(perform: onSelect)
         .contextMenu {
             Button("Join channel", action: onJoin)
             if row.channel.hasPassword {
@@ -238,16 +233,8 @@ struct ChannelRowView: View {
             }
             .disabled(row.channel.isDefault)
         }
-        .onTapGesture(count: 2, perform: onJoin)
         .help(row.channel.topic.isEmpty ? "" : row.channel.topic)
     }
-
-    /// The three channel actions are closures rather than model calls so the row
-    /// stays a value: it is drawn once per channel and rebuilding it whenever
-    /// the model changes would defeat the point of a cheap row.
-    var onNewChannel: (ChannelEntry) -> Void = { _ in }
-    var onEditChannel: (ChannelEntry) -> Void = { _ in }
-    var onDeleteChannel: (ChannelEntry) -> Void = { _ in }
 }
 
 /// One person under their channel.
@@ -302,9 +289,12 @@ struct MemberListRow: View {
             // that change second to second, not the ones that never move.
         }
         .padding(.vertical, 2)
-        .padding(.leading, 4)
+        .padding(.horizontal, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(isSelected ? Color.litespeakAccent.opacity(0.18) : .clear)
+        )
         .contentShape(Rectangle())
-        .listRowBackground(isSelected ? Color.litespeakAccent.opacity(0.14) : Color.clear)
         .onTapGesture(perform: onSelect)
         .contextMenu {
             // Your own row gets the self actions, not the moderation ones: the
