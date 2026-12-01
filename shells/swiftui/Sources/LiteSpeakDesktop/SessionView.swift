@@ -63,7 +63,14 @@ struct SessionView: View {
         // one in the toolbar, and the sidebar's header already carries it. A
         // hidden toolbar background would let the columns run up under the
         // traffic lights instead, which is a different arrangement.
-        .toolbarBackground(.bar, for: .windowToolbar)
+        //
+        // The band is an explicit colour rather than the `.bar` material: the
+        // material is translucent, so on a flat window it renders the colour of
+        // whatever is behind it, and the band disappears into the columns. The
+        // columns below use three different backgrounds, and the band has to
+        // be a fourth thing that reads as "above them".
+        .toolbarBackground(ToolbarBand.color, for: .windowToolbar)
+        .toolbarColorScheme(.dark, for: .windowToolbar)
         .sheet(item: $model.passwordPrompt) { channel in
             PasswordSheet(channel: channel) { password in
                 model.join(channel, password: password)

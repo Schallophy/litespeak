@@ -10,6 +10,20 @@ struct LiteSpeakApp: App {
         // Each diagnostic owns its own flag. They cannot be chained: the
         // smoke test reads the positional arguments, and a diagnostic that
         // claimed them first would leave it connecting to a nickname.
+        if CommandLine.arguments.contains("--shoot") {
+            // Capture the screen from inside the GUI session. The agent's
+            // shell has no window-server connection, so it cannot take a
+            // picture of the window even with the permission granted; a
+            // process running in the GUI session can.
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 6) {
+                let task = Process()
+                task.launchPath = "/usr/sbin/screencapture"
+                task.arguments = ["-x", "-o", "\(NSHomeDirectory())/litespeak_shot.png"]
+                try? task.run()
+                task.waitUntilExit()
+                exit(0)
+            }
+        }
         if CommandLine.arguments.contains("--files-check") {
             let ok = FilesCheck.run()
             exit(ok ? 0 : 1)
