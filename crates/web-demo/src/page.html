@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>litespeak · session layout</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #131315; --fg: #e8e8ea; --muted: #9a9aa1; --line: #2c2c31;
+    --col: #1c1c1f; --sel: #3a3a3e; --accent: #5a9bff; --bad: #ff7a6e;
+    --own: #6f9fd8;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #fbfbfd; --fg: #1c1c1e; --muted: #6b6b70; --line: #e3e3e8;
+      --col: #fff; --sel: #d8d8dd; --accent: #0a66ff; --own: #2f6fbf;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--fg);
+    font: 13px/1.45 -apple-system, system-ui, sans-serif;
+    overflow: hidden;
+  }
+
+  /* The window's chrome is drawn by macOS and is not in the page, so the page
+     starts at the content. The strip at the top is a stand-in with the height
+     the system gives the title bar, so the proportions below are honest. */
+  .titlebar {
+    height: 28px; display: flex; align-items: center; gap: 8px;
+    padding: 0 12px; border-bottom: 1px solid var(--line);
+    background: var(--col);
+  }
+  .lights { display: flex; gap: 8px; }
+  .light { width: 12px; height: 12px; border-radius: 50%; }
+  .light.r { background: #ff5f57; } .light.y { background: #febc2e; } .light.g { background: #28c840; }
+  .title { font-weight: 600; font-size: 13px; }
+  .subtitle { color: var(--muted); font-size: 11px; }
+
+  .window { display: grid; grid-template-columns: 280px 1fr 300px; height: calc(100% - 28px); }
+  .col { min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line); }
+  .col:last-child { border-right: 0; }
+  .col.side { background: var(--col); }
+  .col.mid { background: var(--bg); }
+  .col.right { background: var(--col); }
+
+  .scroll { flex: 1; overflow-y: auto; }
+
+  /* The channel tree. */
+  .tree { padding: 8px; }
+  .chan {
+    display: flex; align-items: center; gap: 8px; padding: 4px 8px;
+    border-radius: 6px; cursor: default;
+  }
+  .chan:hover { background: color-mix(in srgb, var(--fg) 6%, transparent); }
+  .chan.sel { background: var(--sel); }
+  .chan .name { flex: 1; font-weight: 600; font-size: 12.5px; }
+  .chan .count {
+    color: var(--muted); font-size: 11px; background: color-mix(in srgb, var(--fg) 9%, transparent);
+    border-radius: 99px; padding: 0 7px;
+  }
+
+  /* A member row. */
+  .member {
+    display: flex; align-items: center; gap: 7px; padding: 3px 8px;
+    border-radius: 6px; cursor: default;
+  }
+  .member:hover { background: color-mix(in srgb, var(--fg) 6%, transparent); }
+  .member.sel { background: var(--sel); }
+  .member .nick { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .member.away .nick { color: var(--muted); }
+  .member .you { color: var(--muted); font-size: 10.5px; }
+  .member .spacer { flex: 1; }
+  .mark { width: 18px; height: 18px; flex: 0 0 18px; }
+
+  /* The status ball: the same picture the member row wears. */
+  .ball { width: 14px; height: 14px; border-radius: 50%; background: var(--own); }
+  .ball.talking { box-shadow: 0 0 0 2px color-mix(in srgb, var(--own) 55%, transparent); }
+  .ball.muted { background: color-mix(in srgb, var(--own) 45%, var(--col)); }
+  .ball.muted::after {
+    content: ""; position: absolute; inset: 6px 0 auto 0; height: 2px;
+    background: #ff5f57; transform: rotate(-45deg);
+  }
+  .ball { position: relative; }
+
+  /* The middle column: the channel header and the transcript. */
+  .head { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  .head .title { font-size: 16px; font-weight: 600; }
+  .head .topic { color: var(--muted); font-size: 12px; }
+  .transcript { padding: 10px 16px; display: flex; flex-direction: column; gap: 4px; }
+  .day { color: var(--muted); font-size: 11px; text-align: center; margin: 10px 0 6px; }
+  .line { display: flex; gap: 8px; }
+  .line .who { color: var(--muted); font-size: 11.5px; min-width: 70px; }
+  .line .what { flex: 1; }
+  .line.mine .what { color: #d8b46a; }
+  .composer {
+    border-top: 1px solid var(--line); padding: 10px 16px;
+    display: flex; gap: 8px; align-items: center;
+  }
+  .composer input { flex: 1; background: transparent; border: 0; color: var(--fg); font: inherit; outline: none; }
+  .composer button {
+    width: 26px; height: 26px; border-radius: 50%; border: 0;
+    background: color-mix(in srgb, var(--fg) 12%, transparent); color: var(--fg);
+    cursor: pointer;
+  }
+
+  /* The right column. */
+  .panel { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  .panel h2 {
+    margin: 0 0 8px; font-size: 11px; font-weight: 600; color: var(--muted);
+    text-transform: uppercase; letter-spacing: .6px;
+  }
+  .kv { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; font-size: 12px; }
+  .kv dt { color: var(--muted); }
+  .kv dd { margin: 0; text-align: right; word-break: break-all; }
+
+  /* The footer of the left column: your own status and the two switches. */
+  .foot {
+    border-top: 1px solid var(--line); padding: 8px 10px;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .foot .nick { font-weight: 500; }
+  .foot .spacer { flex: 1; }
+  .foot button {
+    width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent;
+    color: var(--fg); cursor: pointer; display: grid; place-items: center;
+  }
+  .foot button:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+  .foot button svg { width: 16px; height: 16px; }
+
+  .empty { color: var(--muted); text-align: center; padding: 40px 20px; }
+  .hint { color: var(--muted); font-size: 11.5px; }
+  .row { display: flex; align-items: center; gap: 6px; }
+</style>
+<body>
+
+<!-- The title bar is drawn by macOS; this strip is only a stand-in with the
+     height the system gives it, so that the proportions below are honest. -->
+<div class="titlebar">
+  <div class="lights">
+    <div class="light r"></div><div class="light y"></div><div class="light g"></div>
+  </div>
+  <div class="title" id="server-name">—</div>
+  <div class="subtitle" id="server-state"></div>
+</div>
+
+<div class="window">
+  <div class="col side">
+    <div class="scroll"><div class="tree" id="tree"></div></div>
+    <div class="foot">
+      <div class="mark" id="own-mark"></div>
+      <div class="nick" id="own-nick"></div>
+      <div class="spacer"></div>
+      <button id="mic" title="Mute the microphone"></button>
+      <button id="speaker" title="Mute the speaker"></button>
+    </div>
+  </div>
+
+  <div class="col mid">
+    <div class="head">
+      <div class="title" id="chan-name">—</div>
+      <div class="topic" id="chan-topic"></div>
+    </div>
+    <div class="scroll"><div class="transcript" id="transcript"></div></div>
+    <div class="composer">
+      <input id="draft" placeholder="Message">
+      <button id="send">↑</button>
+    </div>
+  </div>
+
+  <div class="col right">
+    <div class="scroll">
+      <div class="panel"><h2>Channel</h2>
+        <dl class="kv" id="chan-info"></dl>
+      </div>
+      <div class="panel"><h2>Person</h2>
+        <dl class="kv" id="who-info"></dl>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+let snapshot = { channels: [], channelTree: [], users: [], server: {} };
+let selectedChannel = null;
+let selectedUser = null;
+const messages = [];
+
+async function poll() {
+  try {
+    const snap = await fetch("/api/snapshot").then((r) => r.json());
+    if (snap && snap.rev !== undefined) snapshot = snap;
+    const events = await fetch("/api/events").then((r) => r.json());
+    for (const event of events || []) handleEvent(event);
+  } catch (e) { /* the server is gone; the page keeps the last state */ }
+  render();
+}
+
+function handleEvent(event) {
+  if (event.type === "text_message") {
+    messages.push({
+      from: event.from_name || "Unknown",
+      mine: !!event.from_self,
+      text: event.message || "",
+      target: event.target,
+      to: event.to_id,
+    });
+  }
+}
+
+/* The member list of a channel, the way the app draws it: the server's
+   `users` carry the channel, and the app filters out the server queries. */
+function membersOf(channelId) {
+  return (snapshot.users || []).filter(
+    (u) => u.channelId === channelId && u.clientType === 0
+  );
+}
+
+function channels() {
+  const byId = new Map((snapshot.channels || []).map((c) => [c.id, c]));
+  return (snapshot.channelTree || []).map((node) => {
+    const channel = byId.get(node.id);
+    return channel ? { channel, depth: node.depth } : null;
+  }).filter(Boolean);
+}
+
+function statusBall(user) {
+  // The same precedence the app uses: away, then the device, then the mute,
+  // then speaking.
+  if (user.away) return "ball muted";
+  if (user.outputMuted || !user.outputHardwareEnabled) return "ball muted";
+  if (user.inputMuted || !user.inputHardwareEnabled) return "ball muted";
+  if (user.talking) return "ball talking";
+  return "ball";
+}
+
+function render() {
+  const server = snapshot.server || {};
+  $("server-name").textContent = server.name || "—";
+  $("server-state").textContent = snapshot.connected ? "Connected" : "Not connected";
+
+  renderTree();
+  renderMiddle();
+  renderRight();
+  renderFoot();
+}
+
+function renderTree() {
+  const tree = $("tree");
+  const rows = channels();
+  let html = "";
+  for (const { channel, depth } of rows) {
+    const members = membersOf(channel.id);
+    const selected = selectedChannel === channel.id ? " sel" : "";
+    html += `<div class="chan${selected}" data-channel="${channel.id}" style="margin-left:${depth * 14}px">`
+      + `<span class="name">${esc(channel.name)}</span>`
+      + `<span class="count">${members.length}</span></div>`;
+    for (const member of members) {
+      const isSel = selectedUser === member.id ? " sel" : "";
+      const away = member.away ? " away" : "";
+      const you = member.id === snapshot.ownClientId ? `<span class="you">you</span>` : "";
+      html += `<div class="member${isSel}${away}" data-user="${member.id}" style="margin-left:${depth * 14 + 18}px">`
+        + `<span class="mark ${statusBall(member)}"></span>`
+        + `<span class="nick">${esc(member.nickname)}</span>${you}</div>`;
+    }
+  }
+  tree.innerHTML = html || `<div class="empty">No channels</div>`;
+
+  tree.querySelectorAll("[data-channel]").forEach((el) => {
+    el.onclick = () => { selectedChannel = Number(el.dataset.channel); selectedUser = null; render(); };
+  });
+  tree.querySelectorAll("[data-user]").forEach((el) => {
+    el.onclick = () => { selectedUser = Number(el.dataset.user); render(); };
+  });
+}
+
+function renderMiddle() {
+  const channel = (snapshot.channels || []).find((c) => c.id === selectedChannel)
+    || (snapshot.channels || []).find((c) => c.id === snapshot.ownChannelId);
+  $("chan-name").textContent = channel ? channel.name : "No channel";
+  $("chan-topic").textContent = channel
+    ? (channel.topic || "No topic set")
+    : "";
+
+  const transcript = $("transcript");
+  if (!messages.length) {
+    transcript.innerHTML = `<div class="empty">No messages yet`
+      + `<div class="hint">Messages in ${esc(channel?.name || "this channel")} appear here.</div></div>`;
+    return;
+  }
+  let html = "";
+  for (const message of messages) {
+    html += `<div class="line${message.mine ? " mine" : ""}">`
+      + `<span class="who">${esc(message.from)}</span>`
+      + `<span class="what">${esc(message.text)}</span></div>`;
+  }
+  transcript.innerHTML = html;
+}
+
+function renderRight() {
+  const channel = (snapshot.channels || []).find((c) => c.id === selectedChannel)
+    || (snapshot.channels || []).find((c) => c.id === snapshot.ownChannelId);
+  $("chan-info").innerHTML = channel
+    ? `<dt>Name</dt><dd>${esc(channel.name)}</dd>`
+      + `<dt>Topic</dt><dd>${esc(channel.topic || "No topic")}</dd>`
+    : "";
+
+  const user = (snapshot.users || []).find((u) => u.id === selectedUser);
+  $("who-info").innerHTML = user
+    ? `<dt>Name</dt><dd>${esc(user.nickname)}</dd>`
+      + `<dt>UID</dt><dd>${esc(user.uid || "—")}</dd>`
+      + `<dt>Version</dt><dd>${esc(user.version || "—")}</dd>`
+      + `<dt>Platform</dt><dd>${esc(user.platform || "—")}</dd>`
+    : "";
+}
+
+function renderFoot() {
+  const own = (snapshot.users || []).find((u) => u.id === snapshot.ownClientId);
+  $("own-nick").textContent = snapshot.nickname || own?.nickname || "—";
+  $("own-mark").innerHTML = own
+    ? `<span class="${statusBall(own)}"></span>`
+    : `<span class="ball"></span>`;
+}
+
+async function exec(name, args) {
+  await fetch("/api/exec", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, args: args || {} }),
+  });
+  poll();
+}
+
+$("mic").onclick = () => exec("set_input_muted", { muted: !snapshot.inputMuted });
+$("speaker").onclick = () => exec("set_output_muted", { muted: !snapshot.outputMuted });
+$("send").onclick = () => {
+  const draft = $("draft").value.trim();
+  if (!draft) return;
+  $("draft").value = "";
+  exec("send_text", { target: "channel", message: draft });
+};
+
+poll();
+setInterval(poll, 250);
+</script>
+</body>
