@@ -47,10 +47,7 @@ struct SidebarView: View {
                         }
                     }
                     .padding(.horizontal, 8)
-                    // The traffic lights are drawn by the system over the top of
-                    // the content, so the first row has to clear them. The
-                    // official client leaves the same space.
-                    .padding(.top, 28)
+                    .padding(.top, 8)
                     .padding(.bottom, 8)
                     // The blank space below the last row is part of the column, so a
                     // click there clears the selection instead of doing nothing.
