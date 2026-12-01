@@ -1,18 +1,17 @@
 import SwiftUI
 
-/// The main window: sidebar, chat, details.
+/// The main window: one full-width top bar, then the three columns.
 ///
-/// A `NavigationSplitView` gives the sidebar, and the chat and the details pane
-/// sit in an `HSplitView` beside it. The details pane is a plain view rather
-/// than the system inspector on purpose: the inspector is built on a visual
-/// effect material, which makes it the one part of the window that ignores the
-/// rest of the layout when the app is asked to draw in a fixed appearance (an
-/// offscreen render, a screenshot, a print), and it also owns its own collapse
-/// animation. An `HSplitView` is the same resizable column without either.
+/// **Not a `NavigationSplitView`.** That container puts a sidebar-toggle button in
+/// the toolbar and splits the toolbar into per-column sections, so the top bar
+/// changes shape as the columns resize and the window carries a control this
+/// layout does not want. A plain `VStack` with the toolbar attached to the root
+/// view gives one continuous bar across the whole window, and the columns below
+/// are an `HSplitView`, which is the same resizable layout without the container's
+/// own chrome.
 struct SessionView: View {
     @EnvironmentObject private var model: SessionModel
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
-    @State private var showDetails = true
+    @AppStorage("showDetails") private var showDetails = true
     @State private var showConnectionInfo = false
     @State private var showRename = false
 
@@ -31,37 +30,19 @@ struct SessionView: View {
     }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
+        HSplitView {
             SidebarView()
-                .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 380)
-                .onChange(of: model.selectedChannelID) { _, value in
-                    // Picking a channel is also "stop showing that person":
-                    // the details pane answers one question at a time, and a
-                    // channel row that leaves a person's details on screen
-                    // reads as a bug.
-                    if value != nil { model.clearUserSelection() }
-                }
-        } detail: {
-            HSplitView {
-                ChatDetailView()
-                    .frame(minWidth: 420, idealWidth: 620, maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 240, idealWidth: 280, maxWidth: 380, maxHeight: .infinity)
 
-                if showDetails {
-                    DetailsPane()
-                        .frame(minWidth: 250, idealWidth: 300, maxWidth: 420, maxHeight: .infinity)
-                }
+            ChatDetailView()
+                .frame(minWidth: 420, idealWidth: 620, maxWidth: .infinity, maxHeight: .infinity)
+
+            if showDetails {
+                DetailsPane()
+                    .frame(minWidth: 250, idealWidth: 300, maxWidth: 420, maxHeight: .infinity)
             }
         }
         .toolbar {
-            ToolbarItemGroup(placement: .navigation) {
-                Button {
-                    showDetails.toggle()
-                } label: {
-                    Label("Details", systemImage: "sidebar.right")
-                }
-                .help("Show details for the selected person")
-            }
-
             ToolbarItemGroup(placement: .primaryAction) {
                 // The same pack marks the Android shell's mic bar draws, on the
                 // same dark plate: the pack's colours are baked in and it was

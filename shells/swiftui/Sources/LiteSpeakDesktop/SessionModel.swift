@@ -500,6 +500,19 @@ final class SessionModel: ObservableObject {
         openConversationWith = nil
     }
 
+    /// Picking a channel is also "stop showing that person": the details pane
+    /// answers one question at a time, and a channel row that leaves a person's
+    /// details on screen reads as a bug.
+    ///
+    /// This lives here rather than in a view modifier because the sidebar no
+    /// longer has a `List(selection:)` to react to — it draws its own rows so a
+    /// selected channel does not highlight every member under it.
+    func selectChannel(_ id: Int64) {
+        selectedChannelID = id
+        selectedUserID = nil
+        openConversationWith = nil
+    }
+
     func clearUserSelection() {
         selectedUserID = nil
         openConversationWith = nil
