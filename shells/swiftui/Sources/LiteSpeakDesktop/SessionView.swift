@@ -20,9 +20,19 @@ struct SessionView: View {
     @State private var showConnectionInfo = false
     @State private var showRename = false
 
-    /// The strip's height. It is taller than the system's title bar so the
-    /// title has room to breathe, and its contents are centred in it.
+    /// The strip's height.
+    ///
+    /// It is taller than the system's 32pt title bar, and the traffic lights
+    /// stay where the system puts them: their centres are 16pt from the window's
+    /// top edge. So the strip's contents are aligned to that same 16pt centre
+    /// line rather than to the middle of a taller strip — otherwise the lights
+    /// sit high above the title and the bar reads as misaligned.
     private let topBarHeight: CGFloat = 44
+
+    /// The traffic lights' centre line, from the window's top edge. The system
+    /// fixes this: a standard title bar is 32pt tall with the lights' centres
+    /// at 16pt.
+    private let trafficLightCentre: CGFloat = 16
 
     var body: some View {
         VStack(spacing: 0) {
@@ -79,10 +89,11 @@ struct SessionView: View {
             WindowDragArea()
 
             HStack(spacing: 0) {
-                // Room for the traffic lights. The system draws them over the
-                // content at a fixed offset from the window's corner.
+                // Room for the traffic lights. They are drawn by the system at
+                // a fixed offset: the zoom button ends at x=69pt, so the title
+                // starts a little clear of that. The spacing matches the gap
+                // the system leaves in a standard title bar.
                 Spacer().frame(width: 78)
-
                 Text(model.serverTitle)
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
@@ -101,6 +112,10 @@ struct SessionView: View {
                 serverMenu
                     .padding(.trailing, 12)
             }
+            // Centre the row on the traffic lights' line, not on the strip's
+            // own middle, so the title reads level with them.
+            .frame(height: trafficLightCentre * 2, alignment: .center)
+            .frame(height: topBarHeight, alignment: .top)
         }
         .frame(height: topBarHeight)
         .frame(maxWidth: .infinity)
