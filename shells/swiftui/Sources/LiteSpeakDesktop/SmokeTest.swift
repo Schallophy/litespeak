@@ -38,12 +38,28 @@ enum SmokeTest {
         // it needs a server with admin rights to be meaningful.
         let exerciseAdmin = arguments.contains("--admin")
 
+        // `--password <value>` and `--channel <name>` exercise the connect
+        // form's fields against a real server. They exist because a password
+        // that never reaches the server looks exactly like a wrong password,
+        // and a channel that is never joined looks exactly like a wrong channel
+        // name.
+        var password: String?
+        var channel: String?
+        if let index = arguments.firstIndex(of: "--password"), index + 1 < arguments.endIndex {
+            password = arguments[index + 1]
+        }
+        if let index = arguments.firstIndex(of: "--channel"), index + 1 < arguments.endIndex {
+            channel = arguments[index + 1]
+        }
+
         let result = run(
             address: address,
             nickname: nickname,
             seconds: seconds,
             pokePeers: pokePeers,
-            exerciseAdmin: exerciseAdmin
+            exerciseAdmin: exerciseAdmin,
+            password: password,
+            channel: channel
         )
         exit(result ? 0 : 1)
     }
@@ -53,9 +69,16 @@ enum SmokeTest {
         nickname: String,
         seconds: Double,
         pokePeers: Bool,
-        exerciseAdmin: Bool = false
+        exerciseAdmin: Bool = false,
+        password: String? = nil,
+        channel: String? = nil
     ) -> Bool {
-        let config = BridgeConfig(address: address, nickname: nickname)
+        let config = BridgeConfig(
+            address: address,
+            nickname: nickname,
+            password: password,
+            channel: channel
+        )
         guard let bridge = try? Bridge(config: config) else {
             FileHandle.standardError.write(Data("could not open a session\n".utf8))
             return false

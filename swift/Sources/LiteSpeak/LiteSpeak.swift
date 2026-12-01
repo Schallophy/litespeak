@@ -347,3 +347,60 @@ public final class AccountBridge {
         try exec("sync_backup")
     }
 }
+
+
+/// The core's log lines, delivered to a Swift closure.
+///
+/// The core logs the things a shell cannot see from the outside: whether a
+/// password reached it, which channel it joined, why a connection failed. That
+/// last group is the interesting one — a rejected password arrives as a plain
+/// "not connected", which is indistinguishable from a server that is down.
+///
+/// The callback is installed once per process, so the sink is kept alive for
+/// the lifetime of the app rather than being torn down with the session.
+/// The C entry point. It cannot capture anything, so it forwards to the
+/// process-wide box.
+private let litespeak_set_logCallbackTrampoline: LiteSpeakLogCallback = { level, target, message in
+    guard let target, let message else { return }
+    CoreLog.forward(Int(level), String(cString: target), String(cString: message))
+}
+
+public enum CoreLog {
+    /// Called with every log line: severity (1 = error … 5 = trace), the
+    /// target and the message.
+    public typealias Sink = @Sendable (Int, String, String) -> Void
+
+    private static let sink: SinkBox = SinkBox()
+
+    private final class SinkBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var handler: Sink?
+
+        func set(_ handler: Sink?) {
+            lock.lock()
+            self.handler = handler
+            lock.unlock()
+        }
+
+        func call(_ level: Int, _ target: String, _ message: String) {
+            lock.lock()
+            let handler = self.handler
+            lock.unlock()
+            handler?(level, target, message)
+        }
+    }
+
+    /// Forwards one line to the installed handler.
+    fileprivate static func forward(_ level: Int, _ target: String, _ message: String) {
+        sink.call(level, target, message)
+    }
+
+    /// Installs the log sink. Call before opening a session to see the
+    /// connection log; the core registers its logger on the first call.
+    public static func install(_ handler: Sink?) {
+        sink.set(handler)
+        // A C function pointer cannot capture context, so the closure reads
+        // the process-wide box instead of the handler directly.
+        litespeak_set_log_callback(litespeak_set_logCallbackTrampoline)
+    }
+}

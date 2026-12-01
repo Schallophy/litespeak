@@ -38,6 +38,18 @@ enum SnapshotRenderer {
             size: CGSize(width: 900, height: 620),
             to: directory.appendingPathComponent("connect.png")
         )
+
+        // The form with the advanced fields open: the channel, the channel
+        // password and the privilege key. They are hidden by default, so this
+        // is the only shot that shows them.
+        let advanced = SessionModel(preview: true)
+        advanced.showsAdvancedConnectFields = true
+        advanced.setSecret("secret", for: .channelPassword)
+        render(
+            ConnectView().environmentObject(advanced),
+            size: CGSize(width: 900, height: 620),
+            to: directory.appendingPathComponent("connect-advanced.png")
+        )
         render(
             SessionView().environmentObject(session),
             size: CGSize(width: 1180, height: 720),

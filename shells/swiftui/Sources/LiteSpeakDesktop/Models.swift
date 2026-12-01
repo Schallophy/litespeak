@@ -534,9 +534,14 @@ struct RecentServer: Codable, Identifiable, Hashable {
 }
 
 /// The preferences a shell owns: an address and a nickname are not core state.
+///
+/// The passwords are **not** here: they are credentials, and `UserDefaults` is
+/// a plist in the user's home directory. They live in `SecretStore`.
 struct Preferences {
     var address: String
     var nickname: String
+    /// The channel to land in on connect. Empty means the server's default.
+    var channel: String
     var micGain: Double
     var sortMembersByName: Bool
 
@@ -545,6 +550,7 @@ struct Preferences {
     init() {
         address = Self.defaults.string(forKey: "lastAddress") ?? ""
         nickname = Self.defaults.string(forKey: "lastNickname") ?? ""
+        channel = Self.defaults.string(forKey: "lastChannel") ?? ""
         micGain = Self.defaults.object(forKey: "micGain") as? Double ?? 1.0
         sortMembersByName = Self.defaults.object(forKey: "sortMembersByName") as? Bool ?? false
     }
@@ -552,6 +558,7 @@ struct Preferences {
     func save() {
         Self.defaults.set(address, forKey: "lastAddress")
         Self.defaults.set(nickname, forKey: "lastNickname")
+        Self.defaults.set(channel, forKey: "lastChannel")
         Self.defaults.set(micGain, forKey: "micGain")
         Self.defaults.set(sortMembersByName, forKey: "sortMembersByName")
     }
