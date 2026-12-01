@@ -95,11 +95,11 @@ struct SessionView: View {
             WindowDragArea()
 
             HStack(spacing: 0) {
-                // Room for the traffic lights. They are drawn by the system at
-                // a fixed offset: the zoom button ends at x=69pt, so the title
-                // starts a little clear of that. The spacing matches the gap
-                // the system leaves in a standard title bar.
-                Spacer().frame(width: 78)
+                // Room for the traffic lights. With a unified title bar they
+                // are 19pt in and 14pt across, 13pt apart, so the zoom button's
+                // right edge is at 19 + 14*3 + 13*2 = 87pt. The title starts
+                // clear of that, with the gap a title bar leaves.
+                Spacer().frame(width: 99)
                 Text(model.serverTitle)
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
