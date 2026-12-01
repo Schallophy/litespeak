@@ -53,6 +53,11 @@ struct SessionView: View {
                 } label: {
                     Label("Server", systemImage: "ellipsis.circle")
                 }
+                // The glass button style is macOS 26, and the app runs on
+                // macOS 14, so it is applied only where it exists. On an
+                // older system the toolbar item keeps the ordinary look,
+                // which is what the system draws for every app there anyway.
+                .modifier(GlassButtonStyleIfAvailable())
             }
         }
         // The title bar is a band of its own across the top, and the title
@@ -64,13 +69,11 @@ struct SessionView: View {
         // hidden toolbar background would let the columns run up under the
         // traffic lights instead, which is a different arrangement.
         //
-        // The band is an explicit colour rather than the `.bar` material: the
-        // material is translucent, so on a flat window it renders the colour of
-        // whatever is behind it, and the band disappears into the columns. The
-        // columns below use three different backgrounds, and the band has to
-        // be a fourth thing that reads as "above them".
-        .toolbarBackground(ToolbarBand.color, for: .windowToolbar)
-        .toolbarColorScheme(.dark, for: .windowToolbar)
+        // The toolbar's background is left to the system. On macOS 26 the
+        // system draws the title bar in Liquid Glass for an app linked against
+        // the 26 SDK, and a background of our own would cover it. The band is
+        // therefore whatever the system draws, which is also the band the
+        // official client gets for free.
         .sheet(item: $model.passwordPrompt) { channel in
             PasswordSheet(channel: channel) { password in
                 model.join(channel, password: password)
