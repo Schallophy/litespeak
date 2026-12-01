@@ -33,8 +33,6 @@ struct SidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            sidebarHeader
-
             GeometryReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -49,7 +47,11 @@ struct SidebarView: View {
                         }
                     }
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 8)
+                    // The traffic lights are drawn by the system over the top of
+                    // the content, so the first row has to clear them. The
+                    // official client leaves the same space.
+                    .padding(.top, 28)
+                    .padding(.bottom, 8)
                     // The blank space below the last row is part of the column, so a
                     // click there clears the selection instead of doing nothing.
                     // Rows attach their own tap gestures, and a child gesture wins
@@ -102,30 +104,6 @@ struct SidebarView: View {
         } message: { _ in
             Text("A channel with people in it needs the second option.")
         }
-    }
-
-    /// The head of the sidebar: the server's name and the connection state.
-    ///
-    /// The official client puts the title here rather than in the title bar,
-    /// next to the traffic lights, and the top of the window reads as one
-    /// continuous strip instead of a band of its own above the columns. The
-    /// left inset leaves room for the traffic lights, which are drawn by the
-    /// system over this area.
-    private var sidebarHeader: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(model.serverTitle)
-                .font(.title3.weight(.semibold))
-                .lineLimit(1)
-            Text(model.connectionState.label)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.leading, 78)
-        .padding(.trailing, 12)
-        .padding(.top, 14)
-        .padding(.bottom, 14)
     }
 
     /// One channel row with its menu actions attached.
