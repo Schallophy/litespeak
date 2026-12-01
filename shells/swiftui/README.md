@@ -38,6 +38,7 @@ swift run LiteSpeakDesktop 127.0.0.1:9987 your-name
 | **Channels** | the server's channel tree in its own order, nesting, member counts, collapsible, double-click to join |
 | **Members** | people sit under their channel, with the desktop client's status marks and the speaking ball |
 | **Passwords** | a locked channel asks for its password instead of failing quietly |
+| **Connect form** | server address, nickname, server password, and — behind "More options" — the channel to land in, its password and a privilege key |
 | **Details** | the right column shows the selected person: UID, groups, audio state, volume, poke, direct message |
 | **Chat** | channel messages in and out, day separators, pokes marked, text selection |
 | **Direct messages** | a private transcript per person, kept out of the channel log |
@@ -48,6 +49,24 @@ swift run LiteSpeakDesktop 127.0.0.1:9987 your-name
 | **Channel admin** | create a channel or sub-channel, rename it, change topic/description/slots, delete it (with an explicit "move everyone out" path) |
 | **Connection info** | round trip, packet loss, server version, client ids, unhandled event kinds |
 | **Leave** | sends the core's goodbye before dropping the session |
+
+## Connecting
+
+The form collects what a server can ask for, and the shell keeps each server's
+secrets apart:
+
+- **Server address, nickname** — plain fields, kept in `UserDefaults`.
+- **Server password** — a credential, so it goes to the Keychain, keyed by
+  address. Switching servers swaps the whole set rather than leaving the
+  previous server's password in the form.
+- **Channel** — the name, a path (`Parent/Child`) or an id (`/12`). The core
+  resolves it and moves the client there, because the server does not honour
+  the channel in `clientinit` on its own.
+- **Channel password, privilege key** — credentials, and so in the Keychain too.
+
+The core asks for the channel list on every connection. Without it the tree
+holds the channel the client landed in and nothing else, so the sidebar shows a
+server with a single channel in it.
 
 ## Audio
 

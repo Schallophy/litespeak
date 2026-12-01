@@ -11,6 +11,7 @@ struct ConnectView: View {
     private enum Field {
         case address
         case nickname
+        case password
     }
 
     private var canConnect: Bool {
@@ -57,6 +58,12 @@ struct ConnectView: View {
                         .textFieldStyle(.roundedBorder)
                         .focused($focusedField, equals: .address)
                         .onSubmit { focusedField = .nickname }
+                        .onChange(of: model.preferences.address) { _, address in
+                            // Each server has its own passwords, so switching
+                            // the address swaps the whole set rather than
+                            // leaving the previous server's password behind.
+                            model.loadSecrets(for: address)
+                        }
 
                     if !recentServers.isEmpty {
                         Menu {
@@ -87,6 +94,43 @@ struct ConnectView: View {
                     }
             }
 
+            LabeledContent("Password") {
+                SecureField("server password", text: secretBinding(.serverPassword))
+                    .textFieldStyle(.roundedBorder)
+                    .focused($focusedField, equals: .password)
+            }
+
+            if model.showsAdvancedConnectFields {
+                LabeledContent("Channel") {
+                    TextField("default channel", text: $model.preferences.channel)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                LabeledContent("Channel password") {
+                    SecureField("channel password", text: secretBinding(.channelPassword))
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                LabeledContent("Privilege key") {
+                    SecureField("privilege key", text: secretBinding(.privilegeKey))
+                        .textFieldStyle(.roundedBorder)
+                }
+            }
+
+            Button {
+                model.showsAdvancedConnectFields.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.right")
+                        .rotationEffect(.degrees(model.showsAdvancedConnectFields ? 90 : 0))
+                        .foregroundStyle(.secondary)
+                    Text("More options")
+                }
+                .font(.callout)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
             HStack {
                 Spacer()
                 Button("Connect") {
@@ -96,6 +140,18 @@ struct ConnectView: View {
                 .disabled(!canConnect)
             }
         }
+    }
+
+    /// Binds a secret field to the model's secret dictionary.
+    ///
+    /// The model owns the value so the Keychain can fill it in after the form is
+    /// already on screen; the field itself cannot own it, or that write would
+    /// be lost.
+    private func secretBinding(_ kind: SecretStore.Kind) -> Binding<String> {
+        Binding(
+            get: { model.secrets[kind] ?? "" },
+            set: { model.setSecret($0, for: kind) }
+        )
     }
 
     private var recentServers: [RecentServer] {
