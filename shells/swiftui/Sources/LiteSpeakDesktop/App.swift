@@ -10,6 +10,10 @@ struct LiteSpeakApp: App {
         // Each diagnostic owns its own flag. They cannot be chained: the
         // smoke test reads the positional arguments, and a diagnostic that
         // claimed them first would leave it connecting to a nickname.
+        if CommandLine.arguments.contains("--files-check") {
+            let ok = FilesCheck.run()
+            exit(ok ? 0 : 1)
+        }
         if CommandLine.arguments.contains("--connect-probe") {
             let ok = ConnectProbe.run()
             exit(ok ? 0 : 1)

@@ -56,6 +56,14 @@ enum SnapshotRenderer {
             to: directory.appendingPathComponent("session.png")
         )
 
+        // The file panel on its own: it has the most layout of its own, and
+        // the empty state is the one a user sees first.
+        render(
+            FilesPanel().environmentObject(session),
+            size: CGSize(width: 620, height: 320),
+            to: directory.appendingPathComponent("files.png")
+        )
+
         // The details pane with a person selected: it is the state the window
         // is in most of the time, and the one with the most layout to get wrong.
         let details = SessionModel(preview: true)
@@ -229,6 +237,16 @@ private enum SampleData {
           "connectedSince": __SINCE__, "created": 1690000000 },
         { "id": 8, "nickname": "Kestrel", "channelId": 14, "uid": "TruMeirJ/19Nm2QY5US5H/9/Mtg=",
           "outputHardwareEnabled": false, "channelGroup": 10 }
+      ],
+      "files": [
+        { "channelId": 12, "path": "/raid-night.log", "name": "raid-night.log",
+          "size": 4821134, "isFile": true, "dateTime": 1690000000 },
+        { "channelId": 12, "path": "/loot-table.csv", "name": "loot-table.csv",
+          "size": 18422, "isFile": true, "dateTime": 1690000100 },
+        { "channelId": 12, "path": "/old/", "name": "old",
+          "size": 0, "isFile": false, "dateTime": 0 },
+        { "channelId": 12, "path": "/screenshot.png", "name": "screenshot.png",
+          "size": 812004, "isFile": true, "dateTime": 1690000200 }
       ],
       "serverGroups": [
         { "id": 6, "name": "Normal", "groupType": "regular", "iconId": 0 },
