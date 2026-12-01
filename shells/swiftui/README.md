@@ -19,15 +19,19 @@ Then run from SwiftPM, or build a bundle:
 
 ```sh
 cd shells/swiftui
-swift run
+./scripts/run.sh
 ./scripts/build-app.sh && open .build/LiteSpeak.app
 ```
+
+`scripts/run.sh` rather than `swift run`: the window chrome comes from the
+binary, and the binary `swift run` builds is missing one stamp that the
+shipped app has. See "The window and the system design" below.
 
 Pass an address and a nickname to connect immediately — a development
 convenience, not saved state:
 
 ```sh
-swift run LiteSpeakDesktop 127.0.0.1:9987 your-name
+./scripts/run.sh 127.0.0.1:9987 your-name
 ```
 
 ## What works
@@ -93,9 +97,18 @@ They do not have to come as a pair. The linker takes the two separately:
 -platform_version macos 14.0 26.0
 ```
 
-which is what `Package.swift` passes, so the app runs on macOS 14 and is
-linked against the 26 SDK. Plain `swiftc` does this on its own; SwiftPM passes
-a target triple instead, and the linker follows it.
+Plain `swiftc` does this on its own; SwiftPM passes a target triple instead,
+and the linker follows the triple for both fields. SwiftPM has no setting for
+it, so `scripts/apply-design-sdk.sh` sets the load command after the link,
+with `vtool` — Apple's own tool for it:
+
+```
+./scripts/apply-design-sdk.sh <binary> [min-os]
+```
+
+`scripts/build-app.sh` calls it for the bundled app, and `scripts/run.sh`
+builds and runs the shell the same way, so the development binary and the
+shipped one have the same chrome.
 
 ## Files
 
