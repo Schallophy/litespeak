@@ -99,23 +99,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
 
-        // The window does not exist yet when this callback runs — SwiftUI
-        // creates it a little later — so the configuration waits for the next
-        // turn of the run loop, by which time it is there.
-        DispatchQueue.main.async { [weak self] in
-            self?.configureWindow()
+        // SwiftUI creates the window after this callback, and a view's
+        // `onAppear` can run before it is laid out. The window's own
+        // "became key" notification is the first moment it is there.
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            WindowConfigurator.applyToKeyWindow()
         }
-    }
-
-    /// The window's content is laid out from the very top, so the strip at the
-    /// top of the window is `SessionView`'s own, not the system's title bar.
-    ///
-    /// **The title bar is made transparent** so nothing of the system's own is
-    /// drawn behind that strip: the traffic lights stay, but the title text and
-    /// the bar's material do not, and the strip's background is ours to paint.
-    private func configureWindow() {
-        guard let window = NSApp.windows.first else { return }
-        window.titlebarAppearsTransparent = true
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -136,6 +129,7 @@ private struct RootView: View {
             }
         }
         .tint(.litespeakAccent)
+
         .overlay(alignment: .top) {
             if let banner = model.banner {
                 BannerView(banner: banner)
