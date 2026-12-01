@@ -60,20 +60,15 @@ struct SessionView: View {
                 .modifier(GlassButtonStyleIfAvailable())
             }
         }
-        // The title bar is a band of its own across the top, and the title
-        // sits below it in the head of the left column — the arrangement the
-        // official client uses.
-        //
-        // The title is therefore *not* a navigation title: SwiftUI would put
-        // one in the toolbar, and the sidebar's header already carries it. A
-        // hidden toolbar background would let the columns run up under the
-        // traffic lights instead, which is a different arrangement.
-        //
+        // The server's name is a navigation title, so it sits in the title bar
+        // next to the traffic lights. The sidebar has no header of its own:
+        // with the title bar transparent the columns run up under it, and a
+        // second copy of the name below would be a duplicate.
+        .navigationTitle(model.serverTitle)
+        .navigationSubtitle(model.connectionState.label)
         // The toolbar's background is left to the system. On macOS 26 the
         // system draws the title bar in Liquid Glass for an app linked against
-        // the 26 SDK, and a background of our own would cover it. The band is
-        // therefore whatever the system draws, which is also the band the
-        // official client gets for free.
+        // the 26 SDK, and a background of our own would cover it.
         .sheet(item: $model.passwordPrompt) { channel in
             PasswordSheet(channel: channel) { password in
                 model.join(channel, password: password)

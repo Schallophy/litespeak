@@ -102,32 +102,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The window is configured here rather than through SwiftUI's scene
     /// modifiers, because two of them are macOS 15 and the app runs on macOS 14.
     ///
-    /// **The title bar is transparent and the title is hidden.** The three
-    /// columns are drawn by the app and the title bar by the system, so by
-    /// default the top of the window is a band of its own with a separator
-    /// under it. Letting the columns run up under it — with the sidebar's own
-    /// header carrying the server's name next to the traffic lights — makes the
-    /// top read as one continuous strip, which is what the official client
-    /// shows.
-    func applicationDidBecomeActive(_ notification: Notification) {
-        configureWindow()
-    }
-
-    /// The window is configured here rather than through SwiftUI's scene
-    /// modifiers, because two of them are macOS 15 and the app runs on macOS 14.
+    /// **The title bar is transparent on macOS 26.** The three columns then run
+    /// up under it, so the top of the window reads as one strip with the
+    /// server's name in it, rather than as three columns each with a header of
+    /// its own. On macOS 26 the system draws that strip in Liquid Glass.
     ///
-    /// **The title bar is a strip of its own.** The official client draws the
-    /// traffic lights and the toolbar on a band across the top of the window,
-    /// and puts the title *below* it, in the head of the left column. Making
-    /// the title bar transparent instead would put the title next to the
-    /// traffic lights, which is a different arrangement — and it leaves the
-    /// columns running up under the lights.
+    /// On an older system the title bar keeps its own background: a transparent
+    /// one has no material behind it there, and the title would float over the
+    /// content with nothing to separate them.
     private func configureWindow() {
         guard let window = NSApp.windows.first else { return }
-        // The title itself is drawn by the sidebar's header, so the system's
-        // title area only carries the traffic lights and the toolbar.
-        window.titleVisibility = .hidden
-        window.title = ""
+        if #available(macOS 26, *) {
+            window.titlebarAppearsTransparent = true
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
