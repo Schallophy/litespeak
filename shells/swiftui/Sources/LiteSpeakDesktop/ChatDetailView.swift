@@ -7,7 +7,7 @@ struct ChatDetailView: View {
     @FocusState private var composerFocused: Bool
 
     private var channel: ChannelEntry? {
-        model.focusedChannel
+        model.conversationChannel
     }
 
     private var privatePeer: UserEntry? {
@@ -198,7 +198,7 @@ struct EmptyTranscript: View {
                 Text("Messages with \(peer.name) appear here.")
                     .font(.callout)
                     .foregroundStyle(.tertiary)
-            } else if let channel = model.focusedChannel {
+            } else if let channel = model.conversationChannel {
                 Text("Messages in \(channel.displayName) appear here.")
                     .font(.callout)
                     .foregroundStyle(.tertiary)

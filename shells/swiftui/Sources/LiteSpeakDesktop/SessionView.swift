@@ -127,9 +127,9 @@ struct DetailsPane: View {
                 ChannelDetails(channel: channel)
             } else {
                 ContentUnavailableView(
-                    "Nobody selected",
+                    "Nothing selected",
                     systemImage: "person.crop.circle",
-                    description: Text("Pick a person in the channel list.")
+                    description: Text("Pick a person or a channel.")
                 )
             }
         }

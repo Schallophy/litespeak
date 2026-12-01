@@ -4,7 +4,7 @@ import SwiftUI
 
 /// The channel tree with the people inside each channel, which is the screen a
 /// voice client is actually used from: who is where, who is muted, who is
-/// talking. Rows are dense on purpose so a 30-channel server fits without
+/// talking. Rows are dense on purpose so a 30-server channel list fits without
 /// endless scrolling.
 ///
 /// **Channels do not collapse.** A collapsed channel hides the people in it,
@@ -15,7 +15,9 @@ import SwiftUI
 /// **The highlight is per row, not per section.** A `List(selection:)` marks the
 /// selected channel and every member drawn under it, so the whole block lights
 /// up as if the people were part of the selection. The rows below own their own
-/// background and the channel selection is drawn on the channel row alone.
+/// background, and the selection is a neutral grey rather than the accent: it
+/// says "this is what the right column is showing", which is a different fact
+/// from "you are in this channel" — that one is the checkmark.
 struct SidebarView: View {
     @EnvironmentObject private var model: SessionModel
 
@@ -30,22 +32,31 @@ struct SidebarView: View {
     @State private var deletingChannel: ChannelEntry?
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                header
+        GeometryReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    header
 
-                ForEach(model.snapshot.channelRows) { row in
-                    let members = model.members(of: row.channel.id)
+                    ForEach(model.snapshot.channelRows) { row in
+                        let members = model.members(of: row.channel.id)
 
-                    channelRow(row, memberCount: members.count)
+                        channelRow(row, memberCount: members.count)
 
-                    ForEach(members) { member in
-                        memberRow(member, depth: row.depth)
+                        ForEach(members) { member in
+                            memberRow(member, depth: row.depth)
+                        }
                     }
                 }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 8)
+                // The blank space below the last row is part of the column, so a
+                // click there clears the selection instead of doing nothing.
+                // Rows attach their own tap gestures, and a child gesture wins
+                // over this one, so clicking a row still selects it.
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height, alignment: .top)
+                .contentShape(Rectangle())
+                .onTapGesture { model.clearSelection() }
             }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 8)
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -135,6 +146,8 @@ struct SidebarView: View {
             depth: depth,
             isSelected: member.id == model.selectedUserID,
             isOwn: member.id == model.snapshot.ownClientId,
+            badges: member.signedBadges.filter { BadgeCatalog.hasArtwork($0) },
+            groupIcon: groupIcon(of: member),
             onSelect: { model.selectUser(member.id) },
             onModerate: { moderating = $0 },
             onMove: { moving = $0 },
@@ -142,14 +155,23 @@ struct SidebarView: View {
             onDescription: { describing = $0 }
         )
     }
+
+    /// The one mark the official client puts after a member's badges: the group
+    /// they wear. The channel group is the more specific of the two, so it wins
+    /// when both have an icon.
+    private func groupIcon(of member: UserEntry) -> PackIcon? {
+        model.snapshot.channelGroup(of: member)?.packIcon
+            ?? model.snapshot.serverGroups(of: member).compactMap(\.packIcon).first
+    }
 }
 
 struct ChannelRowView: View {
     let row: ChannelRow
     let memberCount: Int
-    /// The channel this client is in. Drawn with the accent bar and colour.
+    /// The channel this client is in. Drawn with the checkmark, the way the
+    /// official client marks the channel you are sitting in.
     let isCurrent: Bool
-    /// The channel the details column is showing. Drawn with a highlight.
+    /// The channel the details column is showing. Drawn with a grey highlight.
     let isSelected: Bool
     let isPending: Bool
     let onJoin: () -> Void
@@ -166,22 +188,19 @@ struct ChannelRowView: View {
         HStack(spacing: 6) {
             Color.clear.frame(width: CGFloat(max(row.depth, 0)) * 14, height: 1)
 
-            // A bar marks the channel you are actually in; colour alone would
-            // disappear against the selection highlight.
-            RoundedRectangle(cornerRadius: 1)
-                .fill(isCurrent ? Color.litespeakAccent : .clear)
-                .frame(width: 2, height: 14)
-
             if row.channel.hasPassword {
                 Image(systemName: "lock.fill")
                     .font(.system(size: 9))
                     .foregroundStyle(.secondary)
             }
 
+            // Channels are bold the way the official client draws them: the tree
+            // is read by scanning for a channel name, and the weight is what
+            // separates one from the member rows underneath.
             Text(row.channel.displayName)
                 .lineLimit(1)
-                .fontWeight(isCurrent ? .semibold : .regular)
-                .foregroundStyle(isCurrent ? Color.litespeakAccent : .primary)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(.primary)
 
             if isPending {
                 ProgressView()
@@ -190,7 +209,12 @@ struct ChannelRowView: View {
 
             Spacer(minLength: 4)
 
-            if memberCount > 0 {
+            if isCurrent {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.litespeakAccent)
+                    .help("You are in this channel")
+            } else if memberCount > 0 {
                 Text("\(memberCount)")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -200,12 +224,9 @@ struct ChannelRowView: View {
                     .background(Capsule().fill(Color.secondary.opacity(0.15)))
             }
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 4)
         .padding(.horizontal, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(isSelected ? Color.litespeakAccent.opacity(0.18) : .clear)
-        )
+        .background(RowSelection(isSelected: isSelected))
         .contentShape(Rectangle())
         // Double click joins, single click selects. Order matters: the
         // double-tap gesture has to be attached first so SwiftUI delays the
@@ -237,6 +258,20 @@ struct ChannelRowView: View {
     }
 }
 
+/// The grey fill a selected row wears.
+///
+/// Neutral rather than the accent, because the accent already means "you are
+/// here" on the channel row. A selection is "the right column is showing this",
+/// which is a different statement and should not look like the same one.
+private struct RowSelection: View {
+    let isSelected: Bool
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 5, style: .continuous)
+            .fill(isSelected ? Color.secondary.opacity(0.22) : Color.clear)
+    }
+}
+
 /// One person under their channel.
 ///
 /// The left slot is the status badge, not an avatar: the list is scanned for
@@ -248,6 +283,10 @@ struct MemberListRow: View {
     let depth: Int
     let isSelected: Bool
     let isOwn: Bool
+    /// The myTeamSpeak badges this build has artwork for.
+    let badges: [String]
+    /// The group mark the official client draws after the badges.
+    let groupIcon: PackIcon?
     let onSelect: () -> Void
 
     /// The actions the official client's member menu offers. They are closures
@@ -283,17 +322,21 @@ struct MemberListRow: View {
                     .help("Priority speaker")
             }
 
-            // Group titles are not repeated here. A 280 px rail has no room for
-            // "Channel Admin" and "Server Admin" beside a name, and the details
-            // pane is where a user goes to read them — the row keeps the marks
-            // that change second to second, not the ones that never move.
+            // The official client ends a member row with the badges the person
+            // signed and then one group mark. They are drawn here, not in the
+            // details pane alone, because "who is this" is read off the row.
+            ForEach(badges, id: \.self) { uuid in
+                BadgeIcon(uuid: uuid, size: 15)
+            }
+
+            if let groupIcon {
+                PackIconView(icon: groupIcon, size: 15)
+                    .help("Group")
+            }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
         .padding(.horizontal, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(isSelected ? Color.litespeakAccent.opacity(0.18) : .clear)
-        )
+        .background(RowSelection(isSelected: isSelected))
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
         .contextMenu {
