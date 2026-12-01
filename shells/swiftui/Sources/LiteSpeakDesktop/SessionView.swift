@@ -20,41 +20,47 @@ struct SessionView: View {
     @State private var showConnectionInfo = false
     @State private var showRename = false
 
-    /// The strip's height.
+    /// The strip's height, and it is the window's title bar height.
     ///
-    /// It is taller than the system's 32pt title bar, and the traffic lights
-    /// stay where the system puts them: their centres are 16pt from the window's
-    /// top edge. So the strip's contents are aligned to that same 16pt centre
-    /// line rather than to the middle of a taller strip — otherwise the lights
-    /// sit high above the title and the bar reads as misaligned.
-    private let topBarHeight: CGFloat = 44
+    /// The window is given a unified title bar (see `WindowConfigurator`),
+    /// because that is what moves the traffic lights off the cramped default
+    /// placement. A unified bar is 52pt tall and insets the content by exactly
+    /// that much, so the strip is 52pt too: it covers the inset exactly, and
+    /// the strip and the system's bar are the same strip.
+    private let topBarHeight: CGFloat = 52
 
-    /// The traffic lights' centre line, from the window's top edge. The system
-    /// fixes this: a standard title bar is 32pt tall with the lights' centres
-    /// at 16pt.
-    private let trafficLightCentre: CGFloat = 16
+    /// The traffic lights' centre line, from the window's top edge — the middle
+    /// of a unified title bar. The system draws the lights there, so the strip's
+    /// contents are aligned to it rather than to the middle of the strip.
+    private let trafficLightCentre: CGFloat = 26
 
     var body: some View {
-        VStack(spacing: 0) {
-            topBar
+        HSplitView {
+            SidebarView()
+                .frame(minWidth: 240, idealWidth: 280, maxWidth: 380, maxHeight: .infinity)
 
-            HSplitView {
-                SidebarView()
-                    .frame(minWidth: 240, idealWidth: 280, maxWidth: 380, maxHeight: .infinity)
+            ChatDetailView()
+                .frame(minWidth: 420, idealWidth: 620, maxWidth: .infinity, maxHeight: .infinity)
 
-                ChatDetailView()
-                    .frame(minWidth: 420, idealWidth: 620, maxWidth: .infinity, maxHeight: .infinity)
-
-                if showDetails {
-                    DetailsPane()
-                        .frame(minWidth: 250, idealWidth: 300, maxWidth: 420, maxHeight: .infinity)
-                }
+            if showDetails {
+                DetailsPane()
+                    .frame(minWidth: 250, idealWidth: 300, maxWidth: 420, maxHeight: .infinity)
             }
+        }
+        // `safeAreaInset` rather than a `VStack`: `HSplitView` is an AppKit
+        // control and lays itself out across the whole of whatever it is given,
+        // so inside a stack it simply covers the strip instead of sitting below
+        // it. An inset is what actually reserves the height — the columns are
+        // laid out in the space that is left, and the strip is drawn above them.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            topBar
         }
         // The window keeps a title bar's safe area even with the bar hidden,
         // which would push the strip down and leave a gap above it. The strip
         // is the top of the window, so the whole stack starts at y=0 and the
         // system's traffic lights are drawn over the strip's left end.
+        // The strip is the window's top: it covers the unified bar's inset
+        // rather than sitting below it.
         .ignoresSafeArea(edges: .top)
         .navigationTitle(model.serverTitle)
         .sheet(item: $model.passwordPrompt) { channel in
@@ -119,6 +125,9 @@ struct SessionView: View {
         }
         .frame(height: topBarHeight)
         .frame(maxWidth: .infinity)
+        // The strip is the window's own bar, so it is painted rather than left
+        // to the title bar's material: the title bar is transparent here.
+        .background(Color(nsColor: .windowBackgroundColor))
         // A separator under the strip, which is what makes it read as a bar of
         // its own rather than as the top of the three columns.
         .overlay(alignment: .bottom) {
