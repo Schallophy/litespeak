@@ -114,18 +114,18 @@ struct SidebarView: View {
     private var sidebarHeader: some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(model.serverTitle)
-                .font(.callout.weight(.semibold))
+                .font(.title3.weight(.semibold))
                 .lineLimit(1)
             Text(model.connectionState.label)
-                .font(.caption)
+                .font(.callout)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.leading, 78)
         .padding(.trailing, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
+        .padding(.top, 10)
+        .padding(.bottom, 12)
     }
 
     /// One channel row with its menu actions attached.
