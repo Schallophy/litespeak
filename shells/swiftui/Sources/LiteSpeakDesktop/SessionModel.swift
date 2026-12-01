@@ -172,7 +172,17 @@ final class SessionModel: ObservableObject {
 
     /// The channel currently selected for display: the user's choice, else the
     /// one they are in.
+    ///
+    /// A cleared selection is *not* the same as "the channel I am in": clicking
+    /// blank space is a request to see nothing, and falling back to the current
+    /// channel would make that click look like it did nothing.
     var focusedChannel: ChannelEntry? {
+        snapshot.channel(selectedChannelID)
+    }
+
+    /// The channel the chat column is about, which *does* fall back to the one
+    /// you are in — an empty transcript has to say where messages would appear.
+    var conversationChannel: ChannelEntry? {
         snapshot.channel(selectedChannelID ?? snapshot.ownChannelId)
     }
 
@@ -509,6 +519,14 @@ final class SessionModel: ObservableObject {
     /// selected channel does not highlight every member under it.
     func selectChannel(_ id: Int64) {
         selectedChannelID = id
+        selectedUserID = nil
+        openConversationWith = nil
+    }
+
+    /// Clears both selections, so the details column falls back to the empty
+    /// state. Bound to a click on the sidebar's blank area.
+    func clearSelection() {
+        selectedChannelID = nil
         selectedUserID = nil
         openConversationWith = nil
     }

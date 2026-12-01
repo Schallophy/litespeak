@@ -58,6 +58,18 @@ enum SnapshotRenderer {
             to: directory.appendingPathComponent("user-details.png")
         )
 
+        // Nothing selected: the state a click on the sidebar's blank area leaves
+        // behind. It is easy to get wrong (the details column falling back to
+        // the current channel makes the click look inert), so it is rendered.
+        let cleared = SessionModel(preview: true)
+        cleared.loadPreview(snapshot: SampleData.session, messages: SampleData.messages)
+        cleared.clearSelection()
+        render(
+            SessionView().environmentObject(cleared),
+            size: CGSize(width: 1180, height: 720),
+            to: directory.appendingPathComponent("nothing-selected.png")
+        )
+
         let own = SessionModel(preview: true)
         own.loadPreview(
             snapshot: SampleData.session,
