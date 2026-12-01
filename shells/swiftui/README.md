@@ -34,6 +34,24 @@ convenience, not saved state:
 ./scripts/run.sh 127.0.0.1:9987 your-name
 ```
 
+## The window
+
+The top of the window is one strip: the title bar is transparent, the title
+itself is hidden, and the sidebar's header carries the server's name next to
+the traffic lights. The three columns then run up under it, so the top reads
+as one continuous surface instead of a band of its own above the columns.
+
+The microphone and the speaker are in the bottom-left of the sidebar, where
+the official client puts them: they are the two controls that get pressed
+during a call, and the title bar is the one place on screen that should not
+need touching. Your own status wears the member row's badge, from the same
+entry, so the two cannot disagree about whether you are muted.
+
+`./scripts/shot.sh` builds the app, opens it and captures the screen into the
+home directory. Run it from a terminal in the GUI session: an agent's shell
+has no window-server connection and cannot capture a screen even with the
+permission granted.
+
 ## What works
 
 | | |
