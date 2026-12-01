@@ -47,11 +47,6 @@ during a call, and the title bar is the one place on screen that should not
 need touching. Your own status wears the member row's badge, from the same
 entry, so the two cannot disagree about whether you are muted.
 
-`./scripts/shot.sh` builds the app, opens it and captures the screen into the
-home directory. Run it from a terminal in the GUI session: an agent's shell
-has no window-server connection and cannot capture a screen even with the
-permission granted.
-
 ## What works
 
 | | |
