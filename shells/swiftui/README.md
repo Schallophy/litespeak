@@ -69,6 +69,24 @@ The core asks for the channel list on every connection. Without it the tree
 holds the channel the client landed in and nothing else, so the sidebar shows a
 server with a single channel in it.
 
+## The window and the system design
+
+macOS draws the window chrome — the title bar, the traffic lights, the
+toolbar — from the app's own binary. On macOS 26 that is Liquid Glass, and
+whether an app gets it depends on the SDK it was **linked** against, not on
+the API it calls:
+
+```
+otool -l .build/LiteSpeak.app/Contents/MacOS/LiteSpeak | grep -A5 LC_BUILD_VERSION
+    minos 26.0
+      sdk 26.0      ← this is the field that decides
+```
+
+A binary with `sdk 14.0` keeps the old design no matter what it does, and
+SwiftPM sets that field from the package's deployment target. So the package
+targets macOS 26 to get the system design, and `LSMinimumSystemVersion` says
+the same.
+
 ## Files
 
 The file panel sits under the chat rather than in a sheet: a voice client is

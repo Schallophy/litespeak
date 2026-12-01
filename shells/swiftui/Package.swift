@@ -9,7 +9,7 @@ import PackageDescription
 // package.
 let package = Package(
     name: "LiteSpeakDesktop",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS("26.0")],
     dependencies: [
         .package(path: "../../swift"),
     ],
