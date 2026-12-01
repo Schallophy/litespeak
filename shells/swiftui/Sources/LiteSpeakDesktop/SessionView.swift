@@ -55,12 +55,15 @@ struct SessionView: View {
                 }
             }
         }
-        .navigationTitle(model.serverTitle)
-        .navigationSubtitle(model.connectionState.label)
-        // The toolbar's own background is hidden so the columns show through
-        // it: the top of the window is then one strip rather than a band of
-        // its own above the three columns.
-        .toolbarBackground(.hidden, for: .windowToolbar)
+        // The title bar is a band of its own across the top, and the title
+        // sits below it in the head of the left column — the arrangement the
+        // official client uses.
+        //
+        // The title is therefore *not* a navigation title: SwiftUI would put
+        // one in the toolbar, and the sidebar's header already carries it. A
+        // hidden toolbar background would let the columns run up under the
+        // traffic lights instead, which is a different arrangement.
+        .toolbarBackground(.bar, for: .windowToolbar)
         .sheet(item: $model.passwordPrompt) { channel in
             PasswordSheet(channel: channel) { password in
                 model.join(channel, password: password)
