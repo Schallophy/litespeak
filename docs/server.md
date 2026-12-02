@@ -248,13 +248,26 @@ named clients, or the channel's subscribers) with the invoker's identity, and
 each client's own plugin decides what to do. There is no plugin *host* to run,
 and the transport does not need one.
 
-## What is deliberately not here
+## Many virtual servers
 
-- **Multiple virtual servers.** `servercreate`/`serverdelete`/`serverstart`/
-  `serverstop` answer `not implemented`. This server runs one; pretending to
-  create a second would be worse than saying so. This is an architecture choice,
-  not a gap: the world, the store and the query port are all shaped around one
-  server.
+A TeamSpeak *instance* hosts any number of virtual servers behind one UDP, file
+and query port. `registry.rs` is the table: each server has its own identity,
+name, channels, clients and groups, and two clients on different servers never
+see each other.
+
+- `servercreate virtualserver_name=X` adds one and answers its `sid`.
+- `serverdelete sid=N` removes one. The server you are connected to, and the last
+  remaining server, are refused with `invalid serverID`.
+- `serverstart` / `serverstop sid=N` flip whether it accepts new joins.
+- `serverlist` reports every server with its name, counts and UID.
+
+A client lands on the first running server, because `Init0` carries no server id.
+ServerQuery picks one with `use sid=N`, and every command after that runs against
+that server's world.
+
+The state file's own fields describe the first server, unchanged, so a build that
+only knows one server can still read a file this one wrote; the others live in
+`virtual_servers`. A created server survives a restart with its identity intact.
 
 ## Tests
 
@@ -275,7 +288,8 @@ and the transport does not need one.
 | `tests/error_contract.rs` | Every error code matches `Errors.csv` |
 | `tests/kick_live.rs` | A kicked session ends and its owner is told |
 | `tests/direct_message_live.rs` | A direct message reaches its target only |
-| `tests/voice.rs` | Voice reaches the channel and nothing else |
+| `tests/voice.rs` | Voice, whisper targeting, and the whisper permission check |
+| `tests/multi_server_live.rs` | A second virtual server is created, listed and deleted |
 
 The live tests run the real `litespeak-core` client against the server. A mock
 would encode the same assumptions as the server and agree with it; the real
