@@ -37,6 +37,15 @@ use crate::state::{
 /// How long the speaking indicator stays lit after the last transmitted frame.
 const OWN_TALK_HOLD: Duration = Duration::from_millis(300);
 
+/// How long a command may wait for an answer before the caller is told.
+///
+/// A successful command is acknowledged within a round trip, so this is only
+/// reached when the server dropped the request or the connection is unhealthy.
+/// The command is not retried — the server may still act on it — and the
+/// connection is left alone: unlike a serialised client, nothing here depends
+/// on the reply arriving before the next command can be sent.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
+
 /// A transfer that was requested but whose TCP stream has not arrived yet.
 struct Pending {
     name: String,
@@ -376,6 +385,29 @@ pub async fn run(
                     seconds: session.audio.recording_seconds(),
                 };
                 inner.with_state(|snapshot| snapshot.set_recording(recording));
+
+                // A command the server never answers produces neither
+                // `command_ok` nor `command_error`, so the caller waits forever
+                // and the only clue is a spinner. Report it here instead, on the
+                // clock the loop already runs, rather than leaving the shell to
+                // guess.
+                for (id, name) in inner.take_expired_commands(COMMAND_TIMEOUT) {
+                    log::warn!("Command {id} ({name}) was not answered in time");
+                    inner.push_event(
+                        QueuedEvent::new("command_error")
+                            .int("code", 0)
+                            .str(
+                                "message",
+                                format!(
+                                    "`{name}` was not answered within {}s",
+                                    COMMAND_TIMEOUT.as_secs()
+                                ),
+                            )
+                            .str("missing_permission", "")
+                            .int("command_id", i32::from(id)),
+                    );
+                }
+
                 // The counters move whether or not the server says anything, so
                 // the ping is sampled from the tick rather than from a book
                 // event. `get_network_stats` is cheap: it borrows the resender's
