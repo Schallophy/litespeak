@@ -30,9 +30,7 @@ use crate::audio::{AudioEngine, WhisperTargets};
 use crate::events::QueuedEvent;
 use crate::handle::{Command, ConnectParams, Inner, TextTarget};
 use crate::state::badges_from_property;
-use crate::state::{
-    compute_file_permission_hints, FileEntry, GroupEntry, WhisperGroupEntry,
-};
+use crate::state::{compute_file_permission_hints, FileEntry, GroupEntry, WhisperGroupEntry};
 
 /// How long the speaking indicator stays lit after the last transmitted frame.
 const OWN_TALK_HOLD: Duration = Duration::from_millis(300);
@@ -445,8 +443,7 @@ pub async fn run(
                     inner.with_state(|snapshot| {
                         let mut network = snapshot.network.clone();
                         network.rtt_ms = stats.rtt.as_millis().min(i32::MAX as u128) as i32;
-                        network.rtt_dev_ms =
-                            stats.rtt_dev.as_millis().min(i32::MAX as u128) as i32;
+                        network.rtt_dev_ms = stats.rtt_dev.as_millis().min(i32::MAX as u128) as i32;
                         network.bytes_sent = sent;
                         network.bytes_received = received;
                         network.packet_loss_in = loss_in;
