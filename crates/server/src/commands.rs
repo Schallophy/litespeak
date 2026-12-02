@@ -72,6 +72,12 @@ pub struct Dispatcher {
     /// session — so it raises a flag the binary watches. A test dispatcher leaves
     /// it unset and ignores it.
     pub shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// The virtual server this dispatcher serves, and every other server on the
+    /// instance. A dispatcher without a registry serves one world and cannot
+    /// create or delete servers — the tests and a single-server embedder use it.
+    pub registry: Option<Arc<crate::registry::Registry>>,
+    /// This server's id, when it came from a registry.
+    pub server_id: u64,
 }
 
 /// A command body, split into its name and its arguments.
@@ -146,6 +152,28 @@ impl Dispatcher {
             files_dir,
             transfers,
             shutdown: None,
+            registry: None,
+            server_id: 1,
+        }
+    }
+
+    /// A dispatcher for one server in a registry.
+    pub fn for_server(
+        registry: Arc<crate::registry::Registry>,
+        server_id: u64,
+        world: Arc<World>,
+        config: ServerConfig,
+        files_dir: std::path::PathBuf,
+        transfers: Arc<crate::transfer::Transfers>,
+    ) -> Self {
+        Self {
+            world,
+            config,
+            files_dir,
+            transfers,
+            shutdown: None,
+            registry: Some(registry),
+            server_id,
         }
     }
 
@@ -162,7 +190,37 @@ impl Dispatcher {
             files_dir,
             transfers,
             shutdown: None,
+            registry: None,
+            server_id: 1,
         }
+    }
+
+    /// A dispatcher bound to one virtual server, or `None` when this instance
+    /// has no registry or no such server.
+    ///
+    /// A query connection selects a server with `use sid=`; every command after
+    /// that has to run against *that* server's world, not the first one. Cloning
+    /// the shared parts and swapping the world is how a single dispatcher serves
+    /// any server on the instance.
+    pub fn select(&self, server_id: u64) -> Option<Dispatcher> {
+        let registry = self.registry.as_ref()?;
+        let server = registry.get(server_id)?;
+        let mut selected = Dispatcher::for_server(
+            registry.clone(),
+            server.id,
+            server.world.clone(),
+            ServerConfig {
+                name: server.stored.name.clone(),
+                welcome_message: server.stored.welcome_message.clone(),
+                port: self.config.port,
+                max_clients: server.stored.max_clients,
+                identity: server.stored.identity_key(),
+            },
+            self.files_dir.clone(),
+            self.transfers.clone(),
+        );
+        selected.shutdown = self.shutdown.clone();
+        Some(selected)
     }
 
     /// Asks the process to stop, if this dispatcher has a shutdown flag.
@@ -396,9 +454,10 @@ impl Dispatcher {
             b"servergroupautodelperm" => self.auto_group_del_perm(command),
             b"serversnapshotcreate" => self.snapshot_create(out),
             b"login" | b"logout" | b"use" | b"quit" | b"clientinitiv" => 0,
-            b"servercreate" | b"serverdelete" | b"serverstart" | b"serverstop" => {
-                ERROR_NOT_IMPLEMENTED
-            }
+            b"servercreate" => self.server_create(command, out),
+            b"serverdelete" => self.server_delete(command),
+            b"serverstart" => self.server_start(command, true),
+            b"serverstop" => self.server_start(command, false),
             b"plugincmd" => self.plugin_command(client_id, command),
             b"clientsetserverquerylogin" => self.set_query_login(client_id, command, out),
             b"clientchatclosed" => 0,
@@ -426,7 +485,7 @@ impl Dispatcher {
         cmd.arg("client_database_id", client.database_id);
         cmd.arg("client_login_name", "");
         cmd.arg("client_origin_server_id", 0);
-        cmd.arg("virtualserver_id", 1);
+        cmd.arg("virtualserver_id", self.server_id);
         cmd.arg(
             "virtualserver_unique_identifier",
             self.config.identity.to_pub().get_uid(),
@@ -607,7 +666,7 @@ impl Dispatcher {
             "virtualserver_priority_speaker_dimm_modificator",
             "-18.0000",
         );
-        cmd.arg("virtualserver_id", 1);
+        cmd.arg("virtualserver_id", self.server_id);
         cmd.arg("virtualserver_antiflood_points_tick_reduce", 5);
         cmd.arg("virtualserver_antiflood_points_needed_command_block", 150);
         cmd.arg("virtualserver_antiflood_points_needed_ip_block", 250);
@@ -1176,11 +1235,103 @@ impl Dispatcher {
     /// `id`, `port` and `status`. The client asks for it with `-short` on
     /// connect, so the optional counters are left out rather than faked.
     fn server_list(&self, out: &mut Vec<OutPacket>) -> u32 {
+        let servers = match &self.registry {
+            Some(registry) => registry.list(),
+            None => Vec::new(),
+        };
+        if servers.is_empty() {
+            // No registry: this dispatcher serves one world, so report that one.
+            let mut cmd = nameless();
+            cmd.arg("virtualserver_id", self.server_id);
+            cmd.arg("virtualserver_port", self.config.port);
+            cmd.arg("virtualserver_status", "online");
+            out.push(cmd.into_packet());
+            return 0;
+        }
         let mut cmd = nameless();
-        cmd.arg("virtualserver_id", 1);
-        cmd.arg("virtualserver_port", self.config.port);
-        cmd.arg("virtualserver_status", "online");
+        for (i, server) in servers.iter().enumerate() {
+            if i > 0 {
+                cmd.start_new_part();
+            }
+            cmd.arg("virtualserver_id", server.id);
+            cmd.arg("virtualserver_port", self.config.port);
+            cmd.arg(
+                "virtualserver_status",
+                if server.running { "online" } else { "offline" },
+            );
+            // Optional in the declaration, but a shell's server picker reads
+            // the name and the counts; sending them costs one line each.
+            let (clients, channels, max_clients) = server
+                .world
+                .with_state(|state| (state.clients.len(), state.channels.len(), state.max_clients));
+            let _ = channels;
+            cmd.arg("virtualserver_clientsonline", clients);
+            cmd.arg("virtualserver_maxclients", max_clients);
+            cmd.arg("virtualserver_name", &server.stored.name);
+            cmd.arg(
+                "virtualserver_unique_identifier",
+                server.stored.identity_key().to_pub().get_uid(),
+            );
+        }
         out.push(cmd.into_packet());
+        0
+    }
+
+    /// `servercreate` — add a virtual server to the instance.
+    ///
+    /// The new server gets a fresh identity and one default channel, so it is a
+    /// real server from the moment it exists. The reply names its id, which is
+    /// what the query and later `serverdelete`/`serverstart` address.
+    fn server_create(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(registry) = &self.registry else {
+            // A dispatcher with no registry is one world; there is nothing to
+            // add a server to.
+            return ERROR_NOT_IMPLEMENTED;
+        };
+        let name = command.text("virtualserver_name");
+        if name.is_empty() {
+            return ERROR_PARAMETER_MISSING;
+        }
+        let server = registry.create(&name, self.config.port);
+        let mut cmd = nameless();
+        cmd.arg("sid", server.id);
+        cmd.arg("virtualserver_port", self.config.port);
+        out.push(cmd.into_packet());
+        0
+    }
+
+    /// `serverdelete` — remove a virtual server.
+    fn server_delete(&self, command: &Command) -> u32 {
+        let Some(registry) = &self.registry else {
+            return ERROR_NOT_IMPLEMENTED;
+        };
+        let Some(id) = command.number::<u64>("sid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        if id == self.server_id {
+            // Deleting the server you are connected to would pull the ground out
+            // from under the session. A real server refuses it the same way.
+            return ERROR_SERVER_INVALID_ID;
+        }
+        if registry.delete(id).is_none() {
+            // Either no such server, or it is the last one — both are "invalid
+            // id" from the caller's side, and there is nothing to distinguish.
+            return ERROR_SERVER_INVALID_ID;
+        }
+        0
+    }
+
+    /// `serverstart` / `serverstop` — flip whether a server accepts joins.
+    fn server_start(&self, command: &Command, running: bool) -> u32 {
+        let Some(registry) = &self.registry else {
+            return ERROR_NOT_IMPLEMENTED;
+        };
+        let Some(id) = command.number::<u64>("sid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        if !registry.set_running(id, running) {
+            return ERROR_SERVER_INVALID_ID;
+        }
         0
     }
 
@@ -2978,7 +3129,7 @@ impl Dispatcher {
 
     fn server_id_by_port(&self, out: &mut Vec<OutPacket>) -> u32 {
         let mut cmd = nameless();
-        cmd.arg("server_id", 1);
+        cmd.arg("server_id", self.server_id);
         out.push(cmd.into_packet());
         0
     }
@@ -3611,6 +3762,8 @@ pub const ERROR_FILE_NO_FILES: u32 = 0x0807;
 pub const ERROR_GROUP_IS_DEFAULT: u32 = 0x0a04;
 pub const ERROR_INVALID_GROUP_ID: u32 = 0x0a00;
 pub const ERROR_NOT_IMPLEMENTED: u32 = 0x0002;
+/// No virtual server has that id.
+pub const ERROR_SERVER_INVALID_ID: u32 = 0x0400;
 pub const ERROR_INSUFFICIENT_PERMISSIONS: u32 = 0x0a08;
 
 /// The `error` packet for a refused command, carrying the permission.
@@ -3641,6 +3794,7 @@ fn error_packet(code: u32, return_code: &str) -> OutPacket {
             ERROR_CHANNEL_MAX_CLIENTS => "channel maxclient reached",
             ERROR_CHANNEL_INSUFFICIENT_TALK_POWER => "insufficient client permissions",
             ERROR_INVALID_GROUP_ID => "invalid group ID",
+            ERROR_SERVER_INVALID_ID => "invalid serverID",
             ERROR_PARAMETER_MISSING => "missing required parameter",
             _ => "invalid id",
         },
@@ -4106,6 +4260,49 @@ mod tests {
         let moved = String::from_utf8_lossy(packets[0].content()).into_owned();
         assert!(moved.starts_with("notifyclientmoved "), "got {moved}");
         assert!(moved.contains("ctid=2"), "got {moved}");
+    }
+
+    /// The multi-server commands create, stop, start and delete real servers.
+    #[test]
+    fn the_virtual_server_commands_manage_the_registry() {
+        let stored = crate::store::Stored::fresh(9987);
+        let registry = crate::registry::Registry::with_initial(stored);
+        let default = registry.default_server().expect("one server");
+        let dispatcher = Dispatcher::for_server(
+            registry.clone(),
+            default.id,
+            default.world.clone(),
+            ServerConfig::default(),
+            std::path::PathBuf::from("files"),
+            crate::transfer::Transfers::new(30033, std::path::PathBuf::from("files")),
+        );
+
+        // Create a second server; the reply names its id.
+        let packets = dispatcher.handle(1, b"servercreate virtualserver_name=Second");
+        let body = String::from_utf8_lossy(packets[0].content()).into_owned();
+        assert!(body.contains("sid=2"), "got {body}");
+        assert_eq!(registry.len(), 2);
+
+        // Stop it, then start it.
+        let ok = |packets: Vec<OutPacket>| {
+            let last = packets.last().expect("an error packet");
+            String::from_utf8_lossy(last.content()).starts_with("error id=0")
+        };
+        assert!(ok(dispatcher.handle(1, b"serverstop sid=2")));
+        assert!(!registry.get(2).expect("server").running);
+        assert!(ok(dispatcher.handle(1, b"serverstart sid=2")));
+        assert!(registry.get(2).expect("server").running);
+
+        // Deleting the server this dispatcher serves is refused.
+        let refused = dispatcher.handle(1, b"serverdelete sid=1");
+        let body = String::from_utf8_lossy(refused[0].content()).into_owned();
+        // The wire escapes the space in the message.
+        assert!(body.contains("invalid\\sserverID"), "got {body}");
+        assert_eq!(registry.len(), 2);
+
+        // Deleting another server removes it.
+        assert!(ok(dispatcher.handle(1, b"serverdelete sid=2")));
+        assert_eq!(registry.len(), 1);
     }
 
     /// A plugin command reaches the clients it names, with the invoker's identity.

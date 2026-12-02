@@ -161,31 +161,32 @@ fn dispatch(
             ("error id=0 msg=ok\n\r".to_string(), true)
         }
         "use" => {
-            // `use sid=1` or `use port=9987`.
-            let id = rest
+            // `use sid=1` or `use port=9987`. With a registry, any server it
+            // knows can be selected; without one, only the single server.
+            let requested = rest
                 .split_whitespace()
                 .find_map(|part| part.strip_prefix("sid="))
-                .and_then(|id| id.parse::<u64>().ok())
-                .unwrap_or(1);
-            if id == 1 {
-                session.server = Some(id);
+                .and_then(|id| id.parse::<u64>().ok());
+            let known = match (&dispatcher.registry, requested) {
+                (Some(registry), Some(id)) => registry.get(id).is_some(),
+                (Some(_), None) => true,
+                (None, Some(id)) => id == dispatcher.server_id,
+                (None, None) => true,
+            };
+            if known {
+                session.server = requested.or(Some(dispatcher.server_id));
                 ("error id=0 msg=ok\n\r".to_string(), true)
             } else {
-                (
-                    "error id=768 msg=invalid\\sserverID\n\r".to_string(),
-                    true,
-                )
+                ("error id=768 msg=invalid\\sserverID\n\r".to_string(), true)
             }
         }
-        "serverlist" => (
-            "virtualserver_id=1 virtualserver_port=9987 virtualserver_status=online\n\rerror id=0 msg=ok\n\r"
-                .to_string(),
-            true,
-        ),
-        "help" => (
-            "error id=0 msg=ok\n\r".to_string(),
-            true,
-        ),
+        "serverlist" => {
+            // The same answer the dispatcher produces, so a script sees every
+            // virtual server rather than a hard-coded one.
+            let body = run_through_dispatcher(dispatcher, "serverlist");
+            (body, true)
+        }
+        "help" => ("error id=0 msg=ok\n\r".to_string(), true),
         _ => {
             // Everything else goes through the same dispatcher the UDP clients
             // use, with the query's own client id. A read-only command works
@@ -196,7 +197,16 @@ fn dispatch(
                     true,
                 );
             }
-            let reply = run_through_dispatcher(dispatcher, line);
+            // Run against the server this connection selected with `use sid=`.
+            // A connection that never selected one runs against the default.
+            let selected = match session.server {
+                Some(id) => dispatcher.select(id),
+                None => None,
+            };
+            let reply = match selected.as_ref() {
+                Some(selected) => run_through_dispatcher(selected, line),
+                None => run_through_dispatcher(dispatcher, line),
+            };
             (reply, true)
         }
     }

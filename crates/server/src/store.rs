@@ -249,6 +249,20 @@ pub struct Stored {
     pub next_database_id: i64,
     #[serde(default = "two")]
     pub next_channel_id: u64,
+    /// The other virtual servers on the instance.
+    ///
+    /// The file's own fields describe the *first* server, unchanged, so a build
+    /// that only knows one server can still read a file this one wrote. The rest
+    /// live here, each a complete server in the same shape.
+    #[serde(default)]
+    pub virtual_servers: Vec<StoredServer>,
+}
+
+/// One additional virtual server in a multi-server state file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredServer {
+    pub id: u64,
+    pub server: Stored,
 }
 
 fn default_max_clients() -> u16 {
@@ -371,6 +385,7 @@ impl Stored {
             next_client_id: 1,
             next_database_id: 1,
             next_channel_id: 2,
+            virtual_servers: Vec::new(),
         }
         .with_port(port)
     }
