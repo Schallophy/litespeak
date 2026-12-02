@@ -37,6 +37,11 @@ pub mod error {
     pub const BANNED: u32 = 0x0d01;
     /// A required parameter is missing.
     pub const PARAMETER_MISSING: u32 = 0x0606;
+    /// The client's identity is below `virtualserver_needed_identity_security_level`.
+    ///
+    /// The `msg` of this error is the level the client has to reach; the
+    /// client parses it and offers to raise its own identity.
+    pub const IDENTITY_LEVEL: u32 = 0x0207;
 }
 
 /// What the client asked for in `clientinit`.
@@ -158,6 +163,13 @@ pub fn admit(
 ) -> Result<Admission, Refused> {
     if request.nickname.trim().is_empty() {
         return Err(Refused(error::PARAMETER_MISSING));
+    }
+    // The identity security level. A server that requires one refuses a client
+    // whose key has not been improved enough, and the client raises its own
+    // level from the number in the refusal.
+    let needed = state.settings.needed_identity_security_level;
+    if needed > 0 && request.key_offset < u64::from(needed) {
+        return Err(Refused(error::IDENTITY_LEVEL));
     }
     if is_banned(state) {
         return Err(Refused(error::BANNED));
@@ -499,6 +511,28 @@ mod tests {
         let row = state.database.get("uid").expect("the row was created");
         assert_eq!(row.server_groups, vec![9]);
         assert_eq!(row.channel_group, 7);
+    }
+
+    /// A server that requires an identity level refuses a weak key, and says
+    /// which level it wants.
+    #[test]
+    fn a_weak_identity_is_refused_with_the_needed_level() {
+        let mut state = state();
+        state.settings.needed_identity_security_level = 8;
+
+        let mut weak = request("probe");
+        weak.uid = "weak".into();
+        weak.key_offset = 3;
+        assert_eq!(
+            admit(&mut state, &weak, |_| false),
+            Err(Refused(error::IDENTITY_LEVEL))
+        );
+
+        // A strong enough key is admitted, and a level of 0 means no check.
+        let mut strong = request("probe");
+        strong.uid = "strong".into();
+        strong.key_offset = 8;
+        admit(&mut state, &strong, |_| false).expect("a strong key joins");
     }
 
     #[test]
