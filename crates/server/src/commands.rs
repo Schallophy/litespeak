@@ -3147,6 +3147,10 @@ impl Dispatcher {
             for row in state.database.values_mut() {
                 row.server_groups.retain(|g| *g != id);
             }
+            // Live connections carry their own copy too.
+            for client in state.clients.values_mut() {
+                client.server_groups.retain(|g| *g != id);
+            }
             true
         });
         if !found {
@@ -3226,13 +3230,19 @@ impl Dispatcher {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
-        let found = self.world.with_state(|state| {
+        let outcome = self.world.with_state(|state| {
+            // A group id that names nothing would add a client to a group that
+            // does not exist: the row then carries a dangling id, and the
+            // permission resolver silently ignores it. Refuse it instead.
+            if !state.server_groups.iter().any(|g| g.id == group) {
+                return Err(ERROR_INVALID_GROUP_ID);
+            }
             let Some(row) = state
                 .database
                 .values_mut()
                 .find(|c| c.database_id == database_id)
             else {
-                return false;
+                return Err(ERROR_DATABASE_EMPTY_RESULT);
             };
             if !row.server_groups.contains(&group) {
                 row.server_groups.push(group);
@@ -3242,12 +3252,11 @@ impl Dispatcher {
                     client.server_groups.push(group);
                 }
             }
-            true
+            Ok(())
         });
-        if found {
-            0
-        } else {
-            ERROR_DATABASE_EMPTY_RESULT
+        match outcome {
+            Ok(()) => 0,
+            Err(code) => code,
         }
     }
 
@@ -3378,6 +3387,13 @@ impl Dispatcher {
             for row in state.database.values_mut() {
                 if row.channel_group == id {
                     row.channel_group = crate::world::GUEST_CHANNEL_GROUP;
+                }
+            }
+            // Live connections carry their own copy; leaving them on a deleted
+            // group id resolves to no permissions at all.
+            for client in state.clients.values_mut() {
+                if client.channel_group == id {
+                    client.channel_group = crate::world::GUEST_CHANNEL_GROUP;
                 }
             }
             true
@@ -3826,7 +3842,16 @@ impl Dispatcher {
             state
                 .database
                 .retain(|_, row| row.database_id != database_id);
-            state.database.len() != before
+            if state.database.len() == before {
+                return false;
+            }
+            // Everything keyed by the database id goes with it: a stale
+            // channel-client grant would apply to whatever client gets that id
+            // next.
+            state
+                .channel_client_permissions
+                .retain(|(_, id), _| *id != database_id);
+            true
         });
         if found {
             0
@@ -4834,6 +4859,52 @@ mod tests {
         // Deleting another server removes it.
         assert!(ok(dispatcher.handle(1, b"serverdelete sid=2")));
         assert_eq!(registry.len(), 1);
+    }
+
+    /// Adding a client to a group that does not exist is refused.
+    ///
+    /// Accepting it would leave a dangling id on the row that the permission
+    /// resolver silently ignores — the client looks like a member and holds
+    /// nothing.
+    #[test]
+    fn servergroupaddclient_refuses_an_unknown_group() {
+        let world = World::new();
+        world.with_state(|state| {
+            state.database.insert(
+                "uid".into(),
+                crate::store::StoredClient {
+                    database_id: 1,
+                    uid: "uid".into(),
+                    nickname: "probe".into(),
+                    description: String::new(),
+                    server_groups: vec![crate::world::GUEST_SERVER_GROUP],
+                    channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                    first_connected: 0,
+                    last_connected: 0,
+                    total_connections: 1,
+                    permissions: Vec::new(),
+                },
+            );
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        let reply = dispatcher.handle(0, b"servergroupaddclient sgid=4242 cldbid=1");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("invalid\\sgroup\\sID"),
+            "the unknown group was accepted: {body}"
+        );
+        let groups = world.with_state(|state| {
+            state
+                .database
+                .values()
+                .next()
+                .map(|row| row.server_groups.clone())
+                .unwrap_or_default()
+        });
+        assert!(
+            !groups.contains(&4242),
+            "a dangling group id was written to the row"
+        );
     }
 
     /// `servergroupcopy` honours `type` and `tsgid`.
