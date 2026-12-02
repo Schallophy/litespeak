@@ -701,6 +701,22 @@ impl Dispatcher {
             if channel.has_password && channel.password != password {
                 return Some(Err(ERROR_CHANNEL_INVALID_PASSWORD));
             }
+            // A channel's own limit counts the clients already in it. `-1` and
+            // `-2` mean unlimited and inherited; both are treated as open.
+            let occupants = state
+                .clients
+                .values()
+                .filter(|c| c.channel == target)
+                .count();
+            if channel.max_clients >= 0 && occupants as i64 >= channel.max_clients {
+                return Some(Err(ERROR_CHANNEL_MAX_CLIENTS));
+            }
+            // Talk power gates joining, not speaking: a client that cannot talk
+            // there must not be able to sit there and listen either.
+            let client = state.clients.get(&target_client)?;
+            if client.talk_power < channel.needed_talk_power {
+                return Some(Err(ERROR_CHANNEL_INSUFFICIENT_TALK_POWER));
+            }
             let client = state.clients.get_mut(&target_client)?;
             let from = client.channel;
             client.channel = target;
@@ -714,12 +730,15 @@ impl Dispatcher {
             Err(code) => return code,
         };
 
+        let (invoker_name, invoker_uid) = self.invoker(client_id);
         let mut cmd = new_command("notifyclientmoved");
         cmd.arg("clid", client.id);
         cmd.arg("reasonid", 1);
         cmd.arg("cfid", from);
         cmd.arg("ctid", target);
         cmd.arg("invokerid", client_id);
+        cmd.arg("invokername", &invoker_name);
+        cmd.arg("invokeruid", &invoker_uid);
         let packet = cmd.into_packet();
 
         out.push(packet.clone());
@@ -737,6 +756,13 @@ impl Dispatcher {
         let description = command.text("channel_description");
         let is_permanent = command.flag("channel_flag_permanent").unwrap_or(true);
         let password = command.text("channel_password");
+        let max_clients = command.number::<i64>("channel_maxclients").unwrap_or(-1);
+        let max_family_clients = command
+            .number::<i64>("channel_maxfamilyclients")
+            .unwrap_or(-1);
+        let needed_talk_power = command
+            .number::<i32>("channel_needed_talk_power")
+            .unwrap_or(0);
 
         let created = self.world.with_state(|state| {
             if parent != 0 && !state.channels.contains_key(&parent) {
@@ -760,9 +786,9 @@ impl Dispatcher {
                 order,
                 codec: 5,
                 codec_quality: 10,
-                max_clients: -1,
-                max_family_clients: -1,
-                needed_talk_power: 0,
+                max_clients,
+                max_family_clients,
+                needed_talk_power,
                 is_default: false,
                 is_permanent,
                 has_password: !password.is_empty(),
@@ -816,6 +842,11 @@ impl Dispatcher {
             .get("channel_password")
             .map(|v| String::from_utf8_lossy(v).into_owned());
         let flag_password = command.flag("channel_flag_password");
+        let max_clients = command.number::<i64>("channel_maxclients");
+        let max_family_clients = command.number::<i64>("channel_maxfamilyclients");
+        let needed_talk_power = command.number::<i32>("channel_needed_talk_power");
+        let codec = command.number::<u32>("channel_codec");
+        let codec_quality = command.number::<u32>("channel_codec_quality");
 
         let edited = self.world.with_state(|state| {
             let channel = state.channels.get_mut(&channel_id)?;
@@ -848,6 +879,21 @@ impl Dispatcher {
                 }
                 channel.has_password = flag && !channel.password.is_empty();
             }
+            if let Some(limit) = max_clients {
+                channel.max_clients = limit;
+            }
+            if let Some(limit) = max_family_clients {
+                channel.max_family_clients = limit;
+            }
+            if let Some(power) = needed_talk_power {
+                channel.needed_talk_power = power;
+            }
+            if let Some(codec) = codec {
+                channel.codec = codec;
+            }
+            if let Some(quality) = codec_quality {
+                channel.codec_quality = quality;
+            }
             Some(channel.clone())
         });
         let Some(channel) = edited else {
@@ -862,6 +908,11 @@ impl Dispatcher {
         cmd.arg("channel_description", &channel.description);
         cmd.arg("channel_order", channel.order);
         cmd.arg("channel_flag_password", bool_int(channel.has_password));
+        cmd.arg("channel_maxclients", channel.max_clients);
+        cmd.arg("channel_maxfamilyclients", channel.max_family_clients);
+        cmd.arg("channel_needed_talk_power", channel.needed_talk_power);
+        cmd.arg("channel_codec", channel.codec);
+        cmd.arg("channel_codec_quality", channel.codec_quality);
         cmd.arg("invokerid", client_id);
         let packet = cmd.into_packet();
 
@@ -1098,6 +1149,9 @@ impl Dispatcher {
         }
         // `targetmode` 1 is a direct message, 2 the channel, 3 the server.
         let target_mode = command.number::<u32>("targetmode").unwrap_or(2);
+        // A direct message names its recipient. Without the id the message has
+        // nowhere to go, which is exactly what "not relayed yet" looked like.
+        let target = command.number::<u16>("target");
 
         let sender = self
             .world
@@ -1109,6 +1163,9 @@ impl Dispatcher {
         let mut cmd = new_command("notifytextmessage");
         cmd.arg("targetmode", target_mode);
         cmd.arg("msg", &message);
+        if let Some(target) = target {
+            cmd.arg("target", target);
+        }
         cmd.arg("invokerid", sender.id);
         cmd.arg("invokername", &sender.nickname);
         cmd.arg("invokeruid", &sender.uid);
@@ -1137,8 +1194,23 @@ impl Dispatcher {
             }
             // Server chat reaches everyone.
             3 => self.world.broadcast(Some(client_id), &packet),
-            // Direct messages are not relayed yet; the sender still gets its own
-            // echo, which is what a shell renders.
+            // A direct message reaches only its recipient. A missing or unknown
+            // target is refused rather than echoed: the sender would otherwise
+            // believe it was delivered.
+            1 => {
+                let Some(target) = target else {
+                    return ERROR_PARAMETER_MISSING;
+                };
+                let exists = self
+                    .world
+                    .with_state(|state| state.clients.contains_key(&target));
+                if !exists {
+                    return ERROR_CLIENT_INVALID_ID;
+                }
+                if target != sender.id {
+                    self.world.send_to(target, &packet);
+                }
+            }
             _ => {}
         }
         0
@@ -3195,6 +3267,13 @@ pub const ERROR_COMMAND_NOT_FOUND: u32 = 0x0100;
 pub const ERROR_CLIENT_INVALID_ID: u32 = 0x0200;
 pub const ERROR_CHANNEL_INVALID_ID: u32 = 0x0300;
 pub const ERROR_CHANNEL_INVALID_PASSWORD: u32 = 0x030d;
+pub const ERROR_CHANNEL_MAX_CLIENTS: u32 = 0x0309;
+/// The client's talk power is below the channel's requirement.
+///
+/// The error table has no dedicated talk-power code; talk power *is* a
+/// permission, so "insufficient client permissions" is the honest answer and the
+/// one a shell already knows how to show.
+pub const ERROR_CHANNEL_INSUFFICIENT_TALK_POWER: u32 = 0x0a08;
 pub const ERROR_PARAMETER_QUOTE: u32 = 0x0600;
 pub const ERROR_PARAMETER_MISSING: u32 = 0x0606;
 pub const ERROR_DATABASE_EMPTY_RESULT: u32 = 0x0501;
@@ -3243,6 +3322,8 @@ fn error_packet(code: u32, return_code: &str) -> OutPacket {
             ERROR_CLIENT_INVALID_ID => "invalid clientID",
             ERROR_CHANNEL_INVALID_ID => "invalid channelID",
             ERROR_CHANNEL_INVALID_PASSWORD => "invalid channel password",
+            ERROR_CHANNEL_MAX_CLIENTS => "channel maxclient reached",
+            ERROR_CHANNEL_INSUFFICIENT_TALK_POWER => "insufficient client permissions",
             ERROR_PARAMETER_MISSING => "missing required parameter",
             _ => "invalid id",
         },

@@ -477,6 +477,7 @@ fn refusal_message(code: u32) -> &'static str {
         error::INVALID_PRIVILEGE_KEY => "invalid privilege key",
         error::CHANNEL_INVALID => "invalid channelID",
         error::INVALID_CHANNEL_PASSWORD => "invalid channel password",
+        error::CHANNEL_FULL => "channel maxclient reached",
         error::BANNED => "you are banned",
         error::PARAMETER_MISSING => "missing required parameter",
         _ => "rejected",
