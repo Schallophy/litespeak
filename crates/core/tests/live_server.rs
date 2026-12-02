@@ -6,8 +6,10 @@
 //! the newer list options exist on the server in front of you. The byte-level
 //! tests pin what is sent; only a server can say whether it is understood.
 //!
-//! There is no round-trip check: `serversnapshotdeploy` is a ServerQuery command
-//! and a client connection is refused with `invalid client type`.
+//! The deploy half is not exercised here: `serversnapshotdeploy` is a
+//! ServerQuery command and a client connection is refused with `invalid client
+//! type`. The round trip lives in `crates/server/tests/query_live.rs`, over the
+//! transport that can actually run it.
 //!
 //! ## Keep the fixture small
 //!

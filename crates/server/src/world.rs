@@ -1015,6 +1015,155 @@ impl State {
         out
     }
 
+    /// Replaces this server's name, settings and channels with a snapshot.
+    ///
+    /// `snapshot_text` writes the same line format this reads, so a create
+    /// followed by a deploy is the round trip the protocol promises. The input
+    /// is the `data` argument of `serversnapshotdeploy`, which the query parser
+    /// has already unescaped.
+    ///
+    /// Returns the `(old, new)` channel-id pairs, which is what `-mapping`
+    /// reports: a deploy may renumber channels, and a caller that held the old
+    /// ids needs to know what they became.
+    ///
+    /// Clients, bans, tokens and the database are untouched. A snapshot is the
+    /// *server layout* — what an operator built — and deploying one must not
+    /// disconnect the people standing in it or restore keys that were already
+    /// redeemed.
+    pub fn deploy_snapshot(
+        &mut self,
+        data: &str,
+        config: &crate::commands::ServerConfig,
+    ) -> Vec<(u64, u64)> {
+        // Split on `|`, then on spaces, then on the first `=`. Values were
+        // escaped on the way out; this reads them back the way `CommandParser`
+        // would.
+        let rows: Vec<Vec<(&str, &str)>> = data
+            .split('|')
+            .map(|row| {
+                row.split_whitespace()
+                    .filter_map(|pair| pair.split_once('='))
+                    .collect()
+            })
+            .filter(|row: &Vec<(&str, &str)>| !row.is_empty())
+            .collect();
+        let Some(header) = rows.first() else {
+            return Vec::new();
+        };
+        let get = |row: &[(&str, &str)], key: &str| -> Option<String> {
+            row.iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| unescape_snapshot(value))
+        };
+
+        if let Some(name) = get(header, "virtualserver_name") {
+            if !name.is_empty() {
+                self.name = name;
+            }
+        }
+        if let Some(limit) = get(header, "virtualserver_maxclients").and_then(|v| v.parse().ok()) {
+            self.max_clients = limit;
+        }
+        // The port is informational here: the process owns the socket, and a
+        // snapshot cannot move it. Keep the live one so the reply and
+        // `serverinfo` stay truthful.
+        let _ = config;
+
+        // Build the new channel set from the snapshot rows. The first row is
+        // the server header, so a channel row is any later row with a name.
+        let mut channels = BTreeMap::new();
+        let mut mapping = Vec::new();
+        let mut next_id = 2u64;
+        for row in rows.iter().skip(1) {
+            let Some(name) = get(row, "channel_name") else {
+                continue;
+            };
+            let old_id = get(row, "cid").and_then(|v| v.parse().ok()).unwrap_or(0);
+            // Keep the snapshot's own id when it is free. Deploying a snapshot
+            // back onto the server it came from must not renumber anything: a
+            // client holding `cid=1` would otherwise be pointing at nothing.
+            // A new id is allocated only for a missing or already-taken one,
+            // which is what `-mapping` exists to report.
+            let new_id = if old_id != 0 && !channels.contains_key(&old_id) && old_id != 0 {
+                old_id
+            } else {
+                while channels.contains_key(&next_id) {
+                    next_id += 1;
+                }
+                let id = next_id;
+                next_id += 1;
+                id
+            };
+            next_id = next_id.max(new_id + 1);
+            if old_id != 0 && old_id != new_id {
+                mapping.push((old_id, new_id));
+            }
+            let parent_old = get(row, "cpid").and_then(|v| v.parse().ok()).unwrap_or(0);
+            // A parent that has not been seen yet keeps its old id for now and
+            // is remapped in a second pass; ids in a snapshot are written in
+            // creation order, so this is rare but not impossible.
+            let channel = Channel {
+                id: new_id,
+                permissions: BTreeMap::new(),
+                parent: parent_old,
+                name,
+                topic: String::new(),
+                description: String::new(),
+                order: get(row, "channel_order")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0),
+                codec: get(row, "channel_codec")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(5),
+                codec_quality: get(row, "channel_codec_quality")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(10),
+                max_clients: -1,
+                max_family_clients: -1,
+                needed_talk_power: 0,
+                is_default: false,
+                is_permanent: get(row, "channel_flag_permanent")
+                    .map(|v| v != "0")
+                    .unwrap_or(true),
+                has_password: false,
+                password: String::new(),
+                created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
+                delete_delay: 0,
+                name_phonetic: String::new(),
+                forced_silence: false,
+            };
+            channels.insert(new_id, channel);
+        }
+
+        // Second pass: rewrite parents through the mapping, and give the
+        // default channel its flag. A snapshot always has at least one channel;
+        // if it does not, keep the live default rather than leaving the server
+        // with none.
+        if !channels.is_empty() {
+            let remap = |old: u64| -> u64 {
+                if old == 0 {
+                    return 0;
+                }
+                mapping
+                    .iter()
+                    .find(|(from, _)| *from == old)
+                    .map(|(_, to)| *to)
+                    .unwrap_or(old)
+            };
+            for channel in channels.values_mut() {
+                channel.parent = remap(channel.parent);
+            }
+            if let Some(first) = channels.values_mut().next() {
+                first.is_default = true;
+            }
+            self.channels = channels;
+            self.next_channel_id = next_id;
+            // Channel-scoped grants point at ids that no longer exist.
+            self.channel_client_permissions.clear();
+        }
+        mapping
+    }
+
     /// Adds a client and returns the id and database id it was given.
     pub fn add_client(
         &mut self,
@@ -1041,6 +1190,33 @@ impl State {
         self.next_channel_id += 1;
         id
     }
+}
+
+/// Reverses the escaping `snapshot_text` applies.
+fn unescape_snapshot(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('s') => out.push(' '),
+            Some('p') => out.push('|'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('/') => out.push('/'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 /// Who a peer is in the broadcast table.

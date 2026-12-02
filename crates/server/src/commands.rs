@@ -97,6 +97,7 @@ pub struct Dispatcher {
 /// exact bytes.
 pub struct Command<'a> {
     pub name: &'a [u8],
+    /// Unescaped `(name, value)` pairs, for every handler that wants the value.
     pub args: Vec<(&'a [u8], Vec<u8>)>,
 }
 
@@ -337,6 +338,8 @@ impl Dispatcher {
             b"privilegekeyadd" | b"tokenadd" => known::b_virtualserver_token_add(),
             b"setclientchannelgroup" => known::i_client_permission_modify_power(),
             b"instanceedit" => known::b_serverinstance_modify_settings(),
+            b"serversnapshotcreate" => known::b_virtualserver_snapshot_create(),
+            b"serversnapshotdeploy" => known::b_virtualserver_snapshot_deploy(),
             b"permreset" => known::b_serverinstance_modify_settings(),
             _ => return None,
         })
@@ -486,6 +489,7 @@ impl Dispatcher {
             b"servergroupautoaddperm" => self.auto_group_add_perm(command),
             b"servergroupautodelperm" => self.auto_group_del_perm(command),
             b"serversnapshotcreate" => self.snapshot_create(out),
+            b"serversnapshotdeploy" => self.snapshot_deploy(command, out),
             // ServerQuery session commands, answered by `query.rs` before the
             // dispatcher is consulted; `quit` closes the socket.
             b"login" | b"logout" | b"use" | b"quit" => 0,
@@ -5247,6 +5251,50 @@ impl Dispatcher {
         0
     }
 
+    /// `serversnapshotdeploy` — restore a snapshot `serversnapshotcreate` wrote.
+    ///
+    /// The body is `data=<snapshot>`; `-mapping` asks for the channel-id pairs
+    /// the deploy produced, because a restore renumbers channels and a caller
+    /// holding the old ids needs the new ones.
+    ///
+    /// This is the one command the docs warn can be abused to gain privileges,
+    /// because the official server does not check permissions while deploying.
+    /// This one still goes through the normal permission check — the caller
+    /// needs `b_virtualserver_snapshot_deploy` — so a guest cannot redeploy a
+    /// snapshot that hands them admin.
+    fn snapshot_deploy(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let data = command.text("data");
+        if data.is_empty() {
+            return ERROR_PARAMETER_MISSING;
+        }
+        let mapping = self
+            .world
+            .with_state(|state| state.deploy_snapshot(&data, &self.config));
+        self.log.record(
+            crate::log::Category::Server,
+            "server snapshot deployed".to_string(),
+        );
+        // A `-mapping` option arrives with the dash in the name; the parser only
+        // strips it for flags the protocol declares as bare options. Accept
+        // both spellings so a client that writes `mapping=1` works too.
+        let wants_mapping =
+            command.flag("-mapping") == Some(true) || command.flag("mapping") == Some(true);
+        if wants_mapping {
+            let mut cmd = nameless();
+            let body = mapping
+                .iter()
+                .map(|(old, new)| format!("ocid={old} ncid={new}"))
+                .collect::<Vec<_>>()
+                .join("|");
+            if !body.is_empty() {
+                cmd.arg("mapping", &body);
+            }
+            out.push(cmd.into_packet());
+        }
+        let _ = out;
+        0
+    }
+
     /// The nickname and uid of a client, for invoker fields.
     fn invoker(&self, client_id: u16) -> (String, String) {
         self.world.with_state(|state| {
@@ -6243,6 +6291,178 @@ mod tests {
         assert!(
             body.contains("id=512"),
             "an unknown target was accepted: {body}"
+        );
+    }
+
+    /// `serversnapshotcreate` then `serversnapshotdeploy` restores the layout.
+    ///
+    /// The two commands are one contract: the `data` a create writes is what a
+    /// deploy reads. This builds a server with several channels, snapshots it,
+    /// wrecks the layout, deploys, and checks the channels came back — including
+    /// names with a space, which exercises the escaping.
+    #[test]
+    fn a_snapshot_round_trips_through_deploy() {
+        let world = World::new();
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        dispatcher.handle(0, b"serveredit virtualserver_name=Before");
+        dispatcher.handle(0, b"channelcreate channel_name=Alpha channel_codec=4");
+        dispatcher.handle(0, b"channelcreate channel_name=Two\\sWords");
+
+        let before = world.with_state(|state| {
+            state
+                .channels
+                .values()
+                .map(|c| c.name.clone())
+                .collect::<Vec<_>>()
+        });
+        assert!(before.iter().any(|n| n == "Two Words"), "setup: {before:?}");
+
+        let reply = dispatcher.handle(0, b"serversnapshotcreate");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        let data = body
+            .split("data=")
+            .nth(1)
+            .expect("the snapshot is in the reply")
+            .trim()
+            .to_string();
+
+        // Wreck the layout: delete every non-default channel.
+        let ids: Vec<u64> = world.with_state(|state| {
+            state
+                .channels
+                .values()
+                .filter(|c| !c.is_default)
+                .map(|c| c.id)
+                .collect()
+        });
+        for id in ids {
+            dispatcher.handle(0, format!("channeldelete cid={id} force=1").as_bytes());
+        }
+        assert_eq!(world.with_state(|state| state.channels.len()), 1);
+
+        let reply = dispatcher.handle(0, format!("serversnapshotdeploy data={data}").as_bytes());
+        let body = String::from_utf8_lossy(reply.last().expect("an answer").content()).into_owned();
+        assert!(body.contains("id=0"), "the deploy was refused: {body}");
+
+        let after = world.with_state(|state| {
+            state
+                .channels
+                .values()
+                .map(|c| c.name.clone())
+                .collect::<Vec<_>>()
+        });
+        assert!(
+            after.iter().any(|n| n == "Alpha"),
+            "Alpha did not return: {after:?}"
+        );
+        assert!(
+            after.iter().any(|n| n == "Two Words"),
+            "the escaped name did not return: {after:?}"
+        );
+        assert_eq!(
+            world.with_state(|state| state.name.clone()),
+            "Before",
+            "the server name was not restored"
+        );
+    }
+
+    /// Deploying a snapshot onto its own server keeps every channel id.
+    ///
+    /// Renumbering a channel silently breaks a client holding the old `cid`, so
+    /// a restore that does not have to move anything must not move anything —
+    /// and must not report a mapping that says it did.
+    #[test]
+    fn a_snapshot_deploy_keeps_the_ids_when_it_can() {
+        let world = World::new();
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        dispatcher.handle(0, b"channelcreate channel_name=Kept");
+        let before = world.with_state(|state| {
+            state
+                .channels
+                .values()
+                .map(|c| (c.name.clone(), c.id))
+                .collect::<Vec<_>>()
+        });
+
+        let reply = dispatcher.handle(0, b"serversnapshotcreate");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        let data =
+            crate::query::to_command_body(body.split("data=").nth(1).expect("the snapshot").trim());
+
+        let reply = dispatcher.handle(
+            0,
+            format!("serversnapshotdeploy -mapping data={data}").as_bytes(),
+        );
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            !body.contains("ocid="),
+            "an unchanged deploy reported a mapping: {body}"
+        );
+
+        let after = world.with_state(|state| {
+            state
+                .channels
+                .values()
+                .map(|c| (c.name.clone(), c.id))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(after, before, "a restore changed channel ids");
+    }
+
+    /// Two rows claiming the same id must both survive, with the second moved.
+    #[test]
+    fn a_snapshot_with_duplicate_ids_keeps_both_channels() {
+        let world = World::new();
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        // A snapshot travels as one escaped value: `\s` for the spaces and
+        // `\p` for the row separators, because a literal `|` ends an argument.
+        let data = "virtualserver_name=Snap\\svirtualserver_maxclients=32\\svirtualserver_port=9987\\pchannel_name=First\\scid=1\\scpid=0\\schannel_order=0\\schannel_codec=5\\schannel_codec_quality=10\\schannel_flag_permanent=1\\pchannel_name=Second\\scid=1\\scpid=0\\schannel_order=1\\schannel_codec=5\\schannel_codec_quality=10\\schannel_flag_permanent=1";
+        dispatcher.handle(0, format!("serversnapshotdeploy data={data}").as_bytes());
+        let names = world.with_state(|state| {
+            state
+                .channels
+                .values()
+                .map(|c| c.name.clone())
+                .collect::<Vec<_>>()
+        });
+        assert!(names.iter().any(|n| n == "First"), "{names:?}");
+        assert!(
+            names.iter().any(|n| n == "Second"),
+            "the duplicate id dropped a channel: {names:?}"
+        );
+    }
+
+    /// A guest may not deploy a snapshot, because the docs warn it can be used
+    /// to gain privileges.
+    #[test]
+    fn a_snapshot_deploy_needs_permission() {
+        let world = World::new();
+        let guest = world.with_state(|state| {
+            let (id, _) =
+                state.add_client("guest".into(), "guest".into(), String::new(), String::new());
+            id
+        });
+        let dispatcher = Dispatcher::new(world, ServerConfig::default());
+        let reply = dispatcher.handle(guest, b"serversnapshotdeploy data=x");
+        let body = String::from_utf8_lossy(reply.last().expect("an answer").content()).into_owned();
+        assert!(
+            body.contains("id=256"),
+            "a guest was allowed to deploy a snapshot: {body}"
+        );
+    }
+
+    /// A deploy without data is refused rather than clearing the server.
+    #[test]
+    fn a_snapshot_deploy_without_data_is_refused() {
+        let world = World::new();
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        let reply = dispatcher.handle(0, b"serversnapshotdeploy");
+        let body = String::from_utf8_lossy(reply.last().expect("an answer").content()).into_owned();
+        assert!(body.contains("id=1542"), "got {body}");
+        assert_eq!(
+            world.with_state(|state| state.channels.len()),
+            1,
+            "a refused deploy changed the layout"
         );
     }
 
