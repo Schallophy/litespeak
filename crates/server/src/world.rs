@@ -414,6 +414,8 @@ pub struct State {
     pub password: String,
     /// The client limit; 0 means unlimited.
     pub max_clients: u32,
+    /// Everything else `serveredit` can change and `serverinfo` reports.
+    pub settings: crate::settings::ServerSettings,
     /// Where the next client id comes from. Ids are reused only after a
     /// reconnect, and never while the old connection is still registered.
     pub next_client_id: u16,
@@ -481,6 +483,7 @@ impl State {
             welcome_message: stored.welcome_message.clone(),
             password: stored.password.clone(),
             max_clients: u32::from(stored.max_clients),
+            settings: stored.settings.clone(),
             // 0 is reserved for the server itself in TeamSpeak's id space.
             next_client_id: stored.next_client_id.max(1),
             next_database_id: stored.next_database_id.max(1),
@@ -595,6 +598,18 @@ impl State {
         self.effective_permission(client_id, permid)
             .map(|value| value >= 1)
             .unwrap_or(false)
+    }
+
+    /// Whether the database client with this uid passes a permission.
+    ///
+    /// Used during admission, before there is a connection to ask about: a
+    /// returning client is already in the database with its groups, and that is
+    /// enough to decide whether it may use a reserved slot.
+    pub fn uid_allows(&self, uid: &str, permid: u32) -> bool {
+        let Some(row) = self.database.get(uid) else {
+            return false;
+        };
+        self.permission(row.database_id, DEFAULT_CHANNEL, permid) >= 1
     }
 
     /// Every permission with a non-zero value for a client in a channel, with the
@@ -817,6 +832,7 @@ impl State {
         stored.welcome_message = self.welcome_message.clone();
         stored.password = self.password.clone();
         stored.max_clients = self.max_clients.min(u32::from(u16::MAX)) as u16;
+        stored.settings = self.settings.clone();
         stored.next_client_id = self.next_client_id;
         stored.next_database_id = self.next_database_id;
         stored.next_channel_id = self.next_channel_id;

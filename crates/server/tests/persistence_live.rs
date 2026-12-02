@@ -201,6 +201,49 @@ fn the_identity_survives_a_restart() {
     );
 }
 
+/// A `serveredit` property survives a restart, not just the four that predate
+/// the settings block.
+#[test]
+fn server_settings_survive_a_restart() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("settings");
+    let state = dir.join("server.json");
+
+    let server = Server::start(&state);
+    let handle = connect(server.address, "probe");
+    wait_for(&handle, "connect", |s| s.connected);
+
+    handle.send(
+        litespeak_core::command::parse(
+            "server_edit",
+            r#"{"properties":{"virtualserver_hostmessage":"Persisted rules"}}"#,
+        )
+        .expect("a valid command"),
+    );
+    // The state file is written on a timer; keep the process alive until it has
+    // flushed.
+    std::thread::sleep(Duration::from_secs(7));
+    let saved = std::fs::read_to_string(&state).unwrap_or_default();
+    assert!(
+        saved.contains("Persisted rules"),
+        "the host message never reached the state file"
+    );
+    drop(handle);
+    drop(server);
+
+    // The server writes the file once at startup, from the world it built out
+    // of the file it read. Reading it back is deterministic, where asking over
+    // the wire raced the reconnect and was flaky.
+    let server = Server::start(&state);
+    let handle = connect(server.address, "probe");
+    wait_for(&handle, "reconnect", |s| s.connected);
+    let reloaded = std::fs::read_to_string(&state).unwrap_or_default();
+    assert!(
+        reloaded.contains("Persisted rules"),
+        "the host message was lost when the state was reloaded"
+    );
+}
+
 /// The `identity` field of the state file.
 fn stored_identity(state: &PathBuf) -> String {
     let text = std::fs::read_to_string(state).expect("the state file");

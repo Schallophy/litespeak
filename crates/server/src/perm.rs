@@ -148,6 +148,10 @@ pub mod known {
     pub fn i_client_needed_whisper_power() -> u32 {
         id("i_client_needed_whisper_power")
     }
+    /// May use a reserved slot when the ordinary ones are full.
+    pub fn b_client_use_reserved_slot() -> u32 {
+        id("b_client_use_reserved_slot")
+    }
     /// May use a privilege key.
     pub fn b_virtualserver_token_use() -> u32 {
         id("b_virtualserver_token_use")
@@ -223,6 +227,7 @@ pub fn admin_grants() -> Grants {
         b_serverinstance_modify_settings(),
         i_channel_permission_modify_power(),
         i_client_permission_modify_power(),
+        b_client_use_reserved_slot(),
     ]
     .into_iter()
     .map(|id| (id, Grant::allow(75)))

@@ -108,6 +108,18 @@ to send its own root.
 is the whole consistency story: TeamSpeak has one authoritative list, so every
 session reads and writes the same one instead of keeping a copy to reconcile.
 
+A virtual server's own settings — host message, banner, flood limits, default
+groups, quotas, log flags — live in `settings.rs` as one `ServerSettings` block.
+`serveredit` writes it and `serverinfo` and `initserver` read it, so a property a
+shell sets is the property a client sees; the alternative is answering `ok` and
+then reporting the stock value forever. Every field is `#[serde(default)]`, so a
+state file written before a setting existed still loads with that setting at its
+stock value.
+
+Settings that change behaviour are not decorative: `default_server_group` and
+`default_channel_group` decide what a new client joins, and `reserved_slots`
+adds seats only a client with `b_client_use_reserved_slot` may take.
+
 Broadcasts cannot go through a `Connection` the world does not own. Each session
 registers a queue with the world and selects on it next to its own stream; that
 is the only place a `Connection` is touched.
@@ -284,12 +296,12 @@ only knows one server can still read a file this one wrote; the others live in
 | `handshake.rs` (unit) | Init1 echo, the puzzle, the IV length, identity reuse |
 | `licence.rs` (unit) | The chain derives to the key the server holds |
 | `admission.rs` (unit) | Passwords, capacity, nicknames, bans, tokens, channel limits |
-| `world.rs`, `commands.rs`, `socket.rs` (unit) | Ids, broadcasts, routing, reply shapes |
+| `world.rs`, `commands.rs`, `socket.rs`, `settings.rs` (unit) | Ids, broadcasts, routing, reply shapes, settings defaults |
 | `tests/handshake_live.rs` | A real client completes the handshake |
 | `tests/live_world.rs` | The channel tree, server info and member list reach the client |
 | `tests/broadcast_live.rs` | One client's change reaches another |
 | `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
-| `tests/persistence_live.rs` | A channel and the identity survive a restart |
+| `tests/persistence_live.rs` | A channel, a server setting and the identity survive a restart |
 | `tests/files_live.rs` | An upload lands on disk and a download returns it |
 | `tests/query_live.rs` | ServerQuery login and a listing |
 | `tests/reply_contract.rs` | Every reply parses with the client's own parser |
@@ -297,7 +309,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/kick_live.rs` | A kicked session ends and its owner is told |
 | `tests/direct_message_live.rs` | A direct message reaches its target only |
 | `tests/voice.rs` | Voice, whisper targeting, and the whisper permission check |
-| `tests/multi_server_live.rs` | A second server is created, edited by `sid`, listed and deleted; a client lands on a running one and sees its name |
+| `tests/multi_server_live.rs` | A second server is created, edited by `sid`, listed and deleted; a client lands on a running one and sees its name; server settings round-trip |
 
 The live tests run the real `litespeak-core` client against the server. A mock
 would encode the same assumptions as the server and agree with it; the real

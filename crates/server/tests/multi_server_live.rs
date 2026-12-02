@@ -277,6 +277,66 @@ async fn a_client_lands_on_a_running_server_and_sees_its_name() {
     );
 }
 
+/// `serveredit`'s non-name properties are stored, not dropped.
+///
+/// The command accepts about forty fields; before this, only name, welcome
+/// message, limit and password survived, so a shell that set the host message
+/// got `ok` and then saw the stock value in `serverinfo` forever. This drives a
+/// few of them through the real client and reads them back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn server_settings_round_trip_through_serverinfo() {
+    let _ = env_logger::builder().is_test(true).try_init();
+
+    let addr = spawn_server().await;
+    let admin = connect(addr, "admin");
+    wait_connected(&admin);
+    std::thread::sleep(Duration::from_millis(400));
+    for _ in admin.drain_events() {}
+
+    admin.send(
+        litespeak_core::command::parse(
+            "server_edit",
+            r#"{"properties":{
+                "virtualserver_hostmessage":"Be nice",
+                "virtualserver_hostmessage_mode":2,
+                "virtualserver_reserved_slots":7,
+                "virtualserver_complain_autoban_count":9,
+                "virtualserver_antiflood_points_needed_command_block":200,
+                "virtualserver_hostbanner_url":"https://example.test/banner.png",
+                "virtualserver_log_server":1
+            }}"#,
+        )
+        .expect("a valid command"),
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    for _ in admin.drain_events() {}
+
+    admin.send(litespeak_core::command::parse("server_info", "").expect("valid"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut info = None;
+    while std::time::Instant::now() < deadline && info.is_none() {
+        for event in admin.drain_events() {
+            if event.kind == "server_info" {
+                info = Some(event.data.clone());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let info = info.expect("serverinfo answered");
+    let field = |key: &str| info.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+    assert_eq!(
+        field("hostmessage"),
+        Some(Value::Str("Be nice".into())),
+        "the host message was not stored"
+    );
+    assert_eq!(field("hostmessage_mode"), Some(Value::Int(2)));
+    assert_eq!(field("reserved_slots"), Some(Value::Int(7)));
+    assert_eq!(
+        field("hostbanner_url"),
+        Some(Value::Str("https://example.test/banner.png".into()))
+    );
+}
+
 /// A created server appears in `serverlist` and can be deleted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_virtual_server_is_created_listed_and_deleted() {

@@ -249,6 +249,11 @@ pub struct Stored {
     pub next_database_id: i64,
     #[serde(default = "two")]
     pub next_channel_id: u64,
+    /// The rest of `serveredit`'s properties: host message, banner, flood
+    /// limits, default groups. Kept as one object so a file written before a
+    /// setting existed still loads, with that setting at its stock value.
+    #[serde(default)]
+    pub settings: crate::settings::ServerSettings,
     /// The other virtual servers on the instance.
     ///
     /// The file's own fields describe the *first* server, unchanged, so a build
@@ -385,6 +390,7 @@ impl Stored {
             next_client_id: 1,
             next_database_id: 1,
             next_channel_id: 2,
+            settings: crate::settings::ServerSettings::default(),
             virtual_servers: Vec::new(),
         }
         .with_port(port)
