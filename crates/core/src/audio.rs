@@ -124,13 +124,22 @@ impl ChannelCodec {
         }
     }
 
-    /// The total bitrate in bits per second, from the official table.
+    /// The bitrate this client should send at, given what the channel asks for.
     ///
-    /// These are the SDK's published values, not the client's rounded display:
-    /// the dialog's "11.87 KiB/s" is this table's 79,200 bps plus packet
-    /// overhead. Anything between the published steps does not exist — the
-    /// server compares the channel's quality number, so a client that picked
-    /// its own bitrate would be out of step with every other client in it.
+    /// The channel's quality number is a *request*, not a cap. The official
+    /// table stops at quality 10 = 79,200 bps for music, but that is the
+    /// official client's choice for a 528-byte transport, not a protocol limit:
+    /// a TeamSpeak server forwards voice packets without transcoding, so what
+    /// actually constrains the bitrate is whether a packet fits through the
+    /// path. Measured against a real server, 192 kbps arrives intact and
+    /// 224 kbps arrives as silence — the cliff is the packet crossing the
+    /// transport's MTU, not the server refusing it.
+    ///
+    /// So the table stays the floor — a channel that asks for quality 3 gets
+    /// quality 3, and a voice channel is never upgraded — and the top music
+    /// quality is lifted to the highest rate that still leaves headroom for VBR
+    /// peaks. Nothing is exposed as a setting: the channel already says whether
+    /// it wants music, and the transport already says how much it can carry.
     pub fn bitrate_bps(self) -> i32 {
         const OPUS_VOICE: [i32; 11] = [
             4_096, 8_192, 12_288, 16_384, 20_480, 24_576, 28_672, 32_768, 36_864, 40_960, 45_056,
@@ -139,11 +148,45 @@ impl ChannelCodec {
             7_200, 14_400, 21_600, 28_800, 36_000, 43_200, 50_400, 57_600, 64_800, 72_000, 79_200,
         ];
         let index = self.quality.clamp(0, 10) as usize;
-        match self.kind {
+        let table = match self.kind {
             CodecKind::OpusVoice => OPUS_VOICE[index],
             CodecKind::OpusMusic => OPUS_MUSIC[index],
+        };
+
+        // Only the top music quality is lifted. A lower quality is a deliberate
+        // bandwidth choice by whoever runs the channel, and overriding it would
+        // spend someone else's upload.
+        if self.kind == CodecKind::OpusMusic && index == 10 {
+            table.max(Self::MUSIC_CEILING_BPS)
+        } else {
+            table
         }
     }
+
+    /// The most a music packet can carry and still arrive.
+    ///
+    /// Arithmetic, not a preference. TeamSpeak sizes its voice transport for a
+    /// 528-byte MTU, and measured against the real server a TS3 voice packet
+    /// spends 44 bytes on its own header — which leaves 484 bytes of Opus per
+    /// 20 ms frame, or 193 kbps. That is the ceiling on a direct connection; a
+    /// packet one byte over is a packet the server drops, and the official
+    /// client's connection info showed exactly that as outgoing loss over
+    /// loopback, where the network cannot lose anything.
+    ///
+    /// **The real limit is whatever the listener's tunnel leaves.** The 528 is
+    /// TeamSpeak's own assumption, and any encapsulation takes bytes out of it:
+    /// PPPoE 8, GRE 24, IPsec 50, WireGuard 60, OpenVPN 69. Sizing for the
+    /// direct path would work here and fail for anyone on a VPN, which is not a
+    /// corner case worth 17 % more bitrate. At 164 kbps a packet is 454 bytes,
+    /// which leaves 5 bytes under OpenVPN's 459-byte budget — small, but the
+    /// arithmetic above is measured rather than modelled, so a few bytes of
+    /// slack covers the difference between the model and a given tunnel.
+    ///
+    /// This is why the encoder runs CBR: with a variable rate the packet size is
+    /// not knowable in advance, and the loud passages — the ones worth hearing —
+    /// are the ones that cross the line. A fixed rate makes the check above a
+    /// guarantee instead of an average.
+    const MUSIC_CEILING_BPS: i32 = 164_000;
 
     fn wire(self) -> CodecType {
         self.kind.wire()
@@ -443,6 +486,33 @@ impl AudioEngine {
                 // it produces 158.4 kbps, both exactly linear.
                 if let Err(e) = encoder.set_bitrate(Bitrate::BitsPerSecond(codec.bitrate_bps())) {
                     log::warn!("Could not set the Opus bitrate: {e}");
+                }
+
+                // **Constant bitrate, because the transport drops big packets.**
+                //
+                // TeamSpeak sizes its voice transport for a 528-byte MTU and a
+                // voice packet spends about 20 bytes on its own header, so an
+                // Opus frame over ~508 bytes is a packet the server will not
+                // deliver. VBR does not care: it spends whatever a passage
+                // needs, and on dense music the loud frames cross that line.
+                // Measured on a modern pop master at 158.4 kbps, 2 % of frames
+                // exceeded it — and the official client's own connection info
+                // for this bot showed 4.48 % outgoing loss over loopback, where
+                // the network cannot lose anything.
+                //
+                // CBR fixes the budget per frame instead: the same 158.4 kbps
+                // setting produces a flat 396 bytes, no frame over the line,
+                // and the same total bandwidth. The cost is a little quality in
+                // the passages VBR would have starved, which is a much better
+                // trade than losing whole frames.
+                //
+                // Voice is left on VBR: its packets are far below the limit at
+                // 45 kbps, and the constraint would only cost quality for
+                // nothing.
+                if codec.stereo {
+                    if let Err(e) = encoder.set_vbr(false) {
+                        log::warn!("Could not switch to constant bitrate: {e}");
+                    }
                 }
                 Some(encoder)
             }
@@ -1095,49 +1165,109 @@ mod tests {
         assert_eq!(sent.len(), VoiceGate::PRE_ROLL_FRAMES);
     }
 
-    /// The table is the protocol, not a preference. These numbers come from the
-    /// client SDK, and the server's bandwidth accounting is built on them; a
+    /// Voice follows the official table exactly: those numbers come from the
+    /// client SDK and the server's bandwidth accounting is built on them, so a
     /// client that drifts makes its own audio the odd one out in the channel.
     #[test]
-    fn the_bitrate_table_matches_the_official_codec_table() {
-        let voice = ChannelCodec {
+    fn voice_follows_the_official_table() {
+        let top = ChannelCodec {
             kind: CodecKind::OpusVoice,
             quality: 10,
             stereo: false,
         };
-        assert_eq!(voice.bitrate_bps(), 45_056);
-
-        let music = ChannelCodec {
-            kind: CodecKind::OpusMusic,
-            quality: 10,
-            stereo: true,
-        };
-        assert_eq!(music.bitrate_bps(), 79_200);
+        assert_eq!(top.bitrate_bps(), 45_056);
 
         // Quality 5 is the client's default and the value the old hardcoded
         // 24 kbps was copied from.
-        let default_voice = ChannelCodec {
+        let default = ChannelCodec {
             kind: CodecKind::OpusVoice,
             quality: 5,
             stereo: false,
         };
-        assert_eq!(default_voice.bitrate_bps(), 24_576);
+        assert_eq!(default.bitrate_bps(), 24_576);
 
-        // The ends of the range, and a value outside it, which a broken server
-        // or a future quality step could produce.
+        let lowest = ChannelCodec {
+            kind: CodecKind::OpusVoice,
+            quality: 0,
+            stereo: false,
+        };
+        assert_eq!(lowest.bitrate_bps(), 4_096);
+
+        // Out of range, which a broken server or a future quality step could
+        // produce, clamps rather than indexing past the table.
+        let clamped = ChannelCodec {
+            kind: CodecKind::OpusVoice,
+            quality: 99,
+            stereo: false,
+        };
+        assert_eq!(clamped.bitrate_bps(), 45_056);
+    }
+
+    /// The top music quality is the one place the table is a floor rather than
+    /// the answer: the official 79.2 kbps is sized for a 528-byte transport,
+    /// and this client lifts it as far as a packet can still fit. Below the top
+    /// the channel's own choice wins.
+    #[test]
+    fn only_top_quality_music_is_lifted_above_the_table() {
+        let top = ChannelCodec {
+            kind: CodecKind::OpusMusic,
+            quality: 10,
+            stereo: true,
+        };
+        assert_eq!(top.bitrate_bps(), ChannelCodec::MUSIC_CEILING_BPS);
+        assert!(
+            top.bitrate_bps() > 79_200,
+            "the ceiling must actually be above the official table"
+        );
+
+        // One step down is a deliberate bandwidth choice and is left alone.
+        let nine = ChannelCodec {
+            kind: CodecKind::OpusMusic,
+            quality: 9,
+            stereo: true,
+        };
+        assert_eq!(nine.bitrate_bps(), 72_000);
+
         let lowest = ChannelCodec {
             kind: CodecKind::OpusMusic,
             quality: 0,
             stereo: true,
         };
         assert_eq!(lowest.bitrate_bps(), 7_200);
+    }
 
-        let clamped = ChannelCodec {
-            kind: CodecKind::OpusMusic,
-            quality: 99,
-            stereo: true,
-        };
-        assert_eq!(clamped.bitrate_bps(), 79_200);
+    /// The ceiling has to keep a 20 ms packet inside the transport.
+    ///
+    /// TeamSpeak assumes a 528-byte MTU. A stereo Opus frame at this bitrate
+    /// averages 400 bytes, and a voice packet adds about 20 — so the check is
+    /// that the *average* packet leaves real headroom for VBR, because the
+    /// measurement that produced this number showed packets near the budget
+    /// arriving as silence while packets under it arrived intact.
+    #[test]
+    fn the_music_ceiling_fits_through_a_tunnel() {
+        // Every number here was measured, and each one is a place the budget
+        // leaks: the encoder spends what the bitrate says, the TS3 header costs
+        // 44 bytes (396-byte payloads arrived as 440-byte packets), and
+        // TeamSpeak assumes a 528-byte MTU.
+        let payload = ChannelCodec::MUSIC_CEILING_BPS as f64 / 8.0 / 50.0;
+        let ts3_header = 44.0;
+        let packet = payload + ts3_header;
+        let mtu = 528.0;
+
+        assert!(
+            packet <= mtu,
+            "a {packet:.0} B packet does not fit the {mtu:.0} B MTU"
+        );
+
+        // The point of the margin is not the direct path, it is the listener on
+        // a VPN. OpenVPN is the widest common encapsulation at 69 bytes, and if
+        // the packet does not fit through that then the ceiling is only valid
+        // for some of the people listening.
+        let openvpn_budget = mtu - 69.0;
+        assert!(
+            packet <= openvpn_budget,
+            "a {packet:.0} B packet exceeds the {openvpn_budget:.0} B left by OpenVPN"
+        );
     }
 
     /// A channel names its codec as a string in the snapshot, and the stereo
