@@ -106,6 +106,12 @@ Rules that came out of using them:
   fragments, and one lost fragment makes the command time out — which reads as a
   broken declaration and is not one. `tools/live-server-clean.py` resets it.
 
+  The same growth makes the *reply* flaky before it makes it fail: `banlist`
+  with a few dozen accumulated bans is several fragments, and a case that reads
+  "acknowledged but its reply never arrived" on a reused server passes on a fresh
+  one. Run the reset before a suite, not after a failure — otherwise the flake
+  looks like a server bug and the real answer is "the fixture is dirty".
+
 ## What is verified, and what is not
 
 Being explicit about the gaps is part of the method, not an admission. The current
