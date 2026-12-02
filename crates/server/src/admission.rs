@@ -137,6 +137,10 @@ pub struct Admission {
     pub nickname: String,
     /// The token that was redeemed, if any, so the caller can drop it.
     pub redeemed_token: Option<String>,
+    /// A connection of the same identity this join replaced, so the caller can
+    /// drop its session. A reconnect changes the UDP source port, so the old
+    /// peer is still registered under the same name.
+    pub replaced: Option<u16>,
 }
 
 /// The refusal, with the code the client turns into a message.
@@ -180,11 +184,28 @@ pub fn admit(
     // The nickname has to be unique among *live* connections. Two clients may
     // share a uid (the same identity on two machines), but not a name: the
     // member list would be ambiguous.
-    if state
+    //
+    // A reconnect is the exception: the same identity asking for the same
+    // nickname it already holds is the old connection coming back — its UDP
+    // source port changed, so the server sees a new peer while the old session
+    // is still registered. Refusing it would lock the client out of its own
+    // name until the old session times out.
+    let mut replaced = None;
+    if let Some(stale) = state
         .clients
         .values()
-        .any(|c| c.nickname.eq_ignore_ascii_case(&request.nickname))
+        .find(|c| c.uid == request.uid && c.nickname.eq_ignore_ascii_case(&request.nickname))
     {
+        let stale = stale.id;
+        state.clients.remove(&stale);
+        replaced = Some(stale);
+    }
+    if let Some(other) = state
+        .clients
+        .values()
+        .find(|c| c.nickname.eq_ignore_ascii_case(&request.nickname))
+    {
+        let _ = other;
         return Err(Refused(error::NICKNAME_IN_USE));
     }
 
@@ -239,11 +260,15 @@ pub fn admit(
                 row.channel_group = grant.channel_group;
             }
         }
-        // Single-use keys disappear; a key with uses left is decremented.
-        if state.tokens[entry].uses_left <= 1 {
-            state.tokens.remove(entry);
-        } else {
-            state.tokens[entry].uses_left -= 1;
+        // Single-use keys disappear; a key with uses left is decremented, and
+        // `0` is unlimited. A recovery key has to be unlimited, or the operator
+        // burns it on the first connection and is locked out again.
+        match state.tokens[entry].uses_left {
+            0 => {}
+            1 => {
+                state.tokens.remove(entry);
+            }
+            _ => state.tokens[entry].uses_left -= 1,
         }
         redeemed = Some(grant.token);
     }
@@ -296,6 +321,7 @@ pub fn admit(
         channel_group,
         nickname: request.nickname.clone(),
         redeemed_token: redeemed,
+        replaced,
     })
 }
 

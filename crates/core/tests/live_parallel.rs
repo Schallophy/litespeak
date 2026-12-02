@@ -301,11 +301,10 @@ fn every_read_command_is_understood_in_parallel() {
         ("client_list", "{}", Some("client_list_done")),
         ("client_db_list", "{}", Some("client_db_list_done")),
         ("who_am_i", "{}", Some("who_am_i")),
-        (
-            "server_connection_info",
-            "{}",
-            Some("server_connection_info"),
-        ),
+        // Folded into the book: the connection figures update the book's server
+        // data, so the reply never reaches the message handler and no event of
+        // its own is emitted. The channel list above is the same shape.
+        ("server_connection_info", "{}", None),
         // Folded into the book.
         ("channel_list", "{}", None),
         (
@@ -336,7 +335,9 @@ fn every_read_command_is_understood_in_parallel() {
         // `logview` answers with `notifyserverlog`, which has a name and parses;
         // an empty log sends nothing at all, so there is no event to require.
         ("log_view", "{}", None),
-        ("filetransfer_list", "{}", Some("filetransfer_list_done")),
+        // With nothing transferring, `ftlist` answers `ok` with no rows: the
+        // message's own fields are required, so an empty list cannot be sent.
+        ("filetransfer_list", "{}", None),
         (
             "custom_search",
             r#"{"ident":"*","pattern":"*"}"#,
