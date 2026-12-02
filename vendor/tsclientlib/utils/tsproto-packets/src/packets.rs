@@ -968,6 +968,12 @@ impl io::Write for EscapedWriter<'_> {
 		self.0.reserve(buf.len());
 		for c in buf {
 			match c {
+				// **Local change (litespeak):** the full ServerQuery escape table.
+				// `\a` (bell) and `\b` (backspace) were missing, so a nickname
+				// carrying one was written as a raw control byte that the server
+				// then read as a token boundary.
+				b'\x07' => self.0.extend_from_slice(b"\\a"),
+				b'\x08' => self.0.extend_from_slice(b"\\b"),
 				b'\x0b' => self.0.extend_from_slice(b"\\v"),
 				b'\x0c' => self.0.extend_from_slice(b"\\f"),
 				b'\\' => self.0.extend_from_slice(b"\\\\"),

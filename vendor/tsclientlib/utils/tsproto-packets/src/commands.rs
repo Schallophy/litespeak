@@ -129,6 +129,12 @@ impl<'a> CommandArgumentValue<'a> {
 					return res;
 				}
 				res.push(match self.raw[i] {
+					// **Local change (litespeak):** `\a` and `\b` are part of the
+					// ServerQuery escape table. Without them a bell or backspace
+					// the server escaped came back as the literal letter, which
+					// corrupts a nickname silently instead of failing.
+					b'a' => b'\x07',
+					b'b' => b'\x08',
 					b'v' => b'\x0b',
 					b'f' => b'\x0c',
 					b't' => b'\t',
@@ -289,5 +295,16 @@ mod tests {
 		let out_cmd = "clientinitiv alpha=giGMvmfHzbY3ig== omega=MEsDAgcAAgEgAiAIXJBlj1hQbaH0Eq0DuLlCmH8bl+veTAO2+k9EQjEYSgIgNnImcmKo7ls5mExb6skfK2Tw+u54aeDr0OP1ITsC\\/50= ot=1 ip";
 
 		test_loop_with_result(in_cmd.as_bytes(), out_cmd.as_bytes());
+	}
+
+	/// **Local change (litespeak):** the bell and backspace escapes.
+	///
+	/// Both directions matter and they failed differently: a value written raw
+	/// carried a control byte the server reads as a token boundary, and a value
+	/// read back turned `\a` into the letter `a`. The second is the quiet one —
+	/// nothing errors, the name just changes.
+	#[test]
+	fn bell_and_backspace_survive_a_round_trip() {
+		test_loop(b"cmd a=ring\\ahere b=back\\bspace");
 	}
 }
