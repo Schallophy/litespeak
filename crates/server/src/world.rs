@@ -379,6 +379,15 @@ impl World {
         });
     }
 
+    /// Sends `packet` to one session, if it is registered.
+    pub fn send_to(&self, client_id: u16, packet: &OutPacket) {
+        self.with_peers(|peers| {
+            if let Some(peer) = peers.iter().find(|p| p.client_id == client_id) {
+                let _ = peer.sender.send(packet.clone());
+            }
+        });
+    }
+
     fn with_peers<R>(&self, f: impl FnOnce(&mut Vec<Peer>) -> R) -> R {
         let mut guard = match self.state.lock() {
             Ok(guard) => guard,

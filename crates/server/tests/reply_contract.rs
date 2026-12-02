@@ -159,6 +159,7 @@ fn the_lists_a_client_asks_for_on_connect_parse() {
     check(&d, &format!("clientgetdbidfromuid client_uid={uid}"), None);
     check(&d, &format!("clientgetids cluid={uid}"), None);
     check(&d, "clientgetnamefromdbid cldbid=1", None);
+    check(&d, "serverlist", Some("ServerListResponse"));
 }
 
 /// The replies a client asks for by name but that arrive without one.
@@ -172,6 +173,32 @@ fn the_nameless_replies_parse() {
     let d = dispatcher();
     check(&d, "serverinfo", Some("ServerInfoResponse"));
     check(&d, "whoami", Some("WhoAmI"));
+}
+
+/// A chat line is echoed to the sender and reaches the channel.
+#[test]
+fn a_channel_message_is_echoed_and_relayed() {
+    let world = World::new();
+    world.with_state(|state| {
+        let (a, _) = state.add_client("a".into(), "alice".into(), String::new(), String::new());
+        let (b, _) = state.add_client("b".into(), "bob".into(), String::new(), String::new());
+        // Both in the default channel.
+        assert_eq!(state.clients[&a].channel, state.clients[&b].channel);
+    });
+    let d = Dispatcher::new(world.clone(), ServerConfig::default());
+
+    let (tx_b, mut rx_b) = tokio::sync::mpsc::unbounded_channel();
+    world.register(2, tx_b);
+
+    let packets = d.handle(1, b"sendtextmessage targetmode=2 msg=hello");
+    let echo = String::from_utf8_lossy(packets[0].content()).into_owned();
+    assert!(echo.starts_with("notifytextmessage "), "got {echo}");
+    assert!(echo.contains("msg=hello"), "got {echo}");
+    assert!(echo.contains("invokername=alice"), "got {echo}");
+
+    let relayed = rx_b.try_recv().expect("bob receives the message");
+    let body = String::from_utf8_lossy(relayed.content()).into_owned();
+    assert!(body.contains("msg=hello"), "got {body}");
 }
 
 /// A command the server does not implement is still answered.
