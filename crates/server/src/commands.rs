@@ -345,7 +345,12 @@ impl Dispatcher {
     /// Returns the error code the command ended with, `0` meaning success.
     fn dispatch(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         match command.name {
-            b"clientinit" => 0, // answered during the handshake
+            // `clientinit` and `clientinitiv` are consumed by the handshake in
+            // `session.rs`, which has the client's key and answers with
+            // `initserver` or a refusal. A dispatcher only ever sees them if
+            // something routed a handshake packet here, which would be a bug —
+            // so treat them as handled rather than "command not found".
+            b"clientinit" | b"clientinitiv" => 0,
             b"whoami" => self.whoami(client_id, out),
             b"clientlist" => self.client_list(out),
             b"channellist" => self.channel_list(out),
@@ -481,14 +486,16 @@ impl Dispatcher {
             b"servergroupautoaddperm" => self.auto_group_add_perm(command),
             b"servergroupautodelperm" => self.auto_group_del_perm(command),
             b"serversnapshotcreate" => self.snapshot_create(out),
-            b"login" | b"logout" | b"use" | b"quit" | b"clientinitiv" => 0,
+            // ServerQuery session commands, answered by `query.rs` before the
+            // dispatcher is consulted; `quit` closes the socket.
+            b"login" | b"logout" | b"use" | b"quit" => 0,
             b"servercreate" => self.server_create(command, out),
             b"serverdelete" => self.server_delete(command),
             b"serverstart" => self.server_start(command, true),
             b"serverstop" => self.server_start(command, false),
             b"plugincmd" => self.plugin_command(client_id, command),
             b"clientsetserverquerylogin" => self.set_query_login(client_id, command, out),
-            b"clientchatclosed" => 0,
+            b"clientchatclosed" => self.client_chat_closed(client_id, command),
             b"clientfind" => self.client_find(command, out),
             b"channelfind" => self.channel_find(command, out),
             b"bindinglist" => self.binding_list(out),
@@ -3033,6 +3040,45 @@ impl Dispatcher {
         cmd.arg("msg", &message);
         self.world.send_to(id, &cmd.into_packet());
         let _ = out;
+        0
+    }
+
+    /// `clientchatclosed` — tell a peer the sender stopped typing.
+    ///
+    /// The client sends this when its chat composer closes so the other side can
+    /// clear the "is typing" indicator. It is a relay, not a state change: the
+    /// server has nothing to store, but dropping it leaves the indicator on
+    /// forever. `cluid` identifies the peer when `clid` does not.
+    fn client_chat_closed(&self, invoker: u16, command: &Command) -> u32 {
+        let sender = self
+            .world
+            .with_state(|state| state.clients.get(&invoker).cloned());
+        let Some(sender) = sender else {
+            return ERROR_CLIENT_INVALID_ID;
+        };
+        let target = command.number::<u16>("clid").or_else(|| {
+            // A client may name the peer by uid instead of connection id.
+            let uid = command.text("cluid");
+            if uid.is_empty() {
+                return None;
+            }
+            self.world
+                .with_state(|state| state.clients.values().find(|c| c.uid == uid).map(|c| c.id))
+        });
+        let Some(target) = target else {
+            return ERROR_CLIENT_INVALID_ID;
+        };
+        let exists = self
+            .world
+            .with_state(|state| state.clients.contains_key(&target));
+        if !exists {
+            return ERROR_CLIENT_INVALID_ID;
+        }
+
+        let mut cmd = new_command("notifyclientchatclosed");
+        cmd.arg("clid", sender.id);
+        cmd.arg("cluid", &sender.uid);
+        self.world.send_to(target, &cmd.into_packet());
         0
     }
 
@@ -6161,6 +6207,45 @@ mod tests {
         );
     }
 
+    /// `clientchatclosed` reaches the peer it names, by id or by uid, and a
+    /// missing or unknown target is refused rather than silently dropped.
+    #[test]
+    fn clientchatclosed_is_relayed_to_the_peer() {
+        let world = World::new();
+        let (sender, peer) = world.with_state(|state| {
+            let (a, _) = state.add_client("ua".into(), "a".into(), String::new(), String::new());
+            let (b, _) = state.add_client("ub".into(), "b".into(), String::new(), String::new());
+            (a, b)
+        });
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        world.register(peer, tx);
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+
+        let reply = dispatcher.handle(sender, format!("clientchatclosed clid={peer}").as_bytes());
+        let body = String::from_utf8_lossy(reply.last().expect("an answer").content()).into_owned();
+        assert!(body.contains("id=0"), "the relay was refused: {body}");
+
+        let packet = rx.try_recv().expect("the peer receives it");
+        let body = String::from_utf8_lossy(packet.content()).into_owned();
+        assert!(body.starts_with("notifyclientchatclosed"), "got {body}");
+        assert!(body.contains(&format!("clid={sender}")), "got {body}");
+        assert!(body.contains("cluid=ua"), "got {body}");
+
+        // Naming the peer by uid works too.
+        let reply = dispatcher.handle(sender, b"clientchatclosed cluid=ub");
+        let body = String::from_utf8_lossy(reply.last().expect("an answer").content()).into_owned();
+        assert!(body.contains("id=0"), "the uid form was refused: {body}");
+        assert!(rx.try_recv().is_ok(), "the uid form delivered nothing");
+
+        // An unknown target is an error, not a quiet success.
+        let reply = dispatcher.handle(sender, b"clientchatclosed clid=999");
+        let body = String::from_utf8_lossy(reply.last().expect("an answer").content()).into_owned();
+        assert!(
+            body.contains("id=512"),
+            "an unknown target was accepted: {body}"
+        );
+    }
+
     /// `ftstop` cancels a key, and a second cancel reports the key is gone.
     #[test]
     fn ftstop_cancels_a_pending_transfer() {
@@ -6193,6 +6278,47 @@ mod tests {
         let body = String::from_utf8_lossy(reply[0].content()).into_owned();
         assert!(body.starts_with("notifychannelunsubscribed"), "got {body}");
         assert!(body.contains("cid=1"), "got {body}");
+    }
+
+    /// `priority_speaker_dimm_modificator` is stored and reported, and the
+    /// priority-speaker flag it applies to is relayed.
+    ///
+    /// The server relays encoded audio, so it cannot scale a speaker's volume —
+    /// the *client* applies this factor. What the server owes the client is the
+    /// value and the flag; this pins both, so "informational" means "the client
+    /// acts on it", not "nobody reads it".
+    #[test]
+    fn the_priority_speaker_dimm_factor_round_trips() {
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, _) =
+                state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            id
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+
+        let reply = dispatcher.handle(
+            0,
+            b"serveredit virtualserver_priority_speaker_dimm_modificator=-12.5",
+        );
+        let body = String::from_utf8_lossy(reply.last().expect("an answer").content()).into_owned();
+        assert!(body.contains("id=0"), "the edit was refused: {body}");
+
+        let reply = dispatcher.handle(0, b"serverinfo");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("virtualserver_priority_speaker_dimm_modificator=-12.5000"),
+            "the factor did not come back: {body}"
+        );
+
+        // The flag the factor applies to is relayed to the other clients.
+        dispatcher.handle(id, b"clientupdate clid=1 client_is_priority_speaker=1");
+        let reply = dispatcher.handle(0, b"clientinfo clid=1");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("client_is_priority_speaker=1"),
+            "the priority-speaker flag was not reported: {body}"
+        );
     }
 
     /// Every presentation field `serveredit` accepts comes back in
