@@ -252,6 +252,9 @@ fn the_change_notifications_parse() {
         None,
     );
     check(&d, "channeldelete cid=2 force=1", None);
+    // A password change has its own notification, which is easy to forget.
+    check(&d, "channeledit cid=1 channel_password=secret", None);
+    check(&d, "channeledit cid=1 channel_flag_password=0", None);
 }
 
 /// The group, permission and instance replies parse.
