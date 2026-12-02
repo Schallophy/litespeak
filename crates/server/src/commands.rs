@@ -2808,6 +2808,10 @@ impl Dispatcher {
         let nickname = command
             .get("client_nickname")
             .map(|v| String::from_utf8_lossy(v).into_owned());
+        // The other two fields `clientdbedit` declares. They were accepted and
+        // dropped, so a shell's "icon" and "phonetic name" fields never stuck.
+        let icon_id = command.number::<i64>("client_icon_id");
+        let name_phonetic = Self::optional_text(command, "client_nickname_phonetic");
 
         // Editing the database row of a client that is online must also change
         // what that connection shows. A row that says "alice" while the live
@@ -2826,6 +2830,12 @@ impl Dispatcher {
                     row.nickname = nickname;
                 }
             }
+            if let Some(icon) = icon_id {
+                row.icon_id = icon;
+            }
+            if let Some(phonetic) = name_phonetic.clone() {
+                row.name_phonetic = phonetic;
+            }
             let live = state
                 .clients
                 .values_mut()
@@ -2838,6 +2848,12 @@ impl Dispatcher {
                     if !nickname.is_empty() {
                         client.nickname = nickname;
                     }
+                }
+                if let Some(icon) = icon_id {
+                    client.icon_id = icon;
+                }
+                if let Some(phonetic) = name_phonetic {
+                    client.name_phonetic = phonetic;
                 }
                 return Some(client.clone());
             }
@@ -2866,7 +2882,13 @@ impl Dispatcher {
         cmd.arg("invokeruid", &invoker_uid);
         cmd.arg("client_nickname", &client.nickname);
         cmd.arg("client_description", &client.description);
+        cmd.arg("client_icon_id", client.icon_id);
+        cmd.arg("client_nickname_phonetic", &client.name_phonetic);
         let packet = cmd.into_packet();
+        // The target is told too: a database edit renames the live connection,
+        // and a client that is not told keeps drawing its old nickname until it
+        // reconnects.
+        self.world.send_to(client.id, &packet);
         out.push(packet.clone());
         self.world.broadcast(Some(client_id), &packet);
         0
@@ -4781,7 +4803,7 @@ fn write_client_info_part(cmd: &mut OutCommand, client: &Client) {
         bool_int(client.is_priority_speaker),
     );
     cmd.arg("client_unread_messages", client.unread_messages);
-    cmd.arg("client_nickname_phonetic", "");
+    cmd.arg("client_nickname_phonetic", &client.name_phonetic);
     cmd.arg(
         "client_needed_serverquery_view_power",
         client.needed_view_power,
@@ -4802,7 +4824,7 @@ fn write_client_info_part(cmd: &mut OutCommand, client: &Client) {
     cmd.arg("client_base64HashClientUID", "");
     cmd.arg("client_flag_avatar", "");
     cmd.arg("client_description", &client.description);
-    cmd.arg("client_icon_id", 0);
+    cmd.arg("client_icon_id", client.icon_id);
 }
 
 /// `notifycliententerview` for a client that just joined.
@@ -4822,7 +4844,7 @@ pub fn client_enter_view(client: &Client) -> OutPacket {
     cmd.arg("client_unique_identifier", &client.uid);
     cmd.arg("client_flag_avatar", "");
     cmd.arg("client_description", &client.description);
-    cmd.arg("client_icon_id", 0);
+    cmd.arg("client_icon_id", client.icon_id);
     cmd.arg("client_input_muted", bool_int(client.input_muted));
     cmd.arg("client_output_muted", bool_int(client.output_muted));
     cmd.arg(
@@ -4847,7 +4869,7 @@ pub fn client_enter_view(client: &Client) -> OutPacket {
         bool_int(client.is_priority_speaker),
     );
     cmd.arg("client_unread_messages", client.unread_messages);
-    cmd.arg("client_nickname_phonetic", "");
+    cmd.arg("client_nickname_phonetic", &client.name_phonetic);
     cmd.arg(
         "client_needed_serverquery_view_power",
         client.needed_view_power,
@@ -5095,6 +5117,8 @@ mod tests {
                     uid: "uid".into(),
                     nickname: "probe".into(),
                     description: String::new(),
+                    icon_id: 0,
+                    name_phonetic: String::new(),
                     server_groups: vec![crate::world::GUEST_SERVER_GROUP],
                     channel_group: crate::world::GUEST_CHANNEL_GROUP,
                     first_connected: 0,
@@ -5149,6 +5173,8 @@ mod tests {
                     uid: "uid".into(),
                     nickname: "probe".into(),
                     description: String::new(),
+                    icon_id: 0,
+                    name_phonetic: String::new(),
                     server_groups: vec![crate::world::GUEST_SERVER_GROUP],
                     channel_group: crate::world::GUEST_CHANNEL_GROUP,
                     first_connected: 0,
@@ -5192,6 +5218,42 @@ mod tests {
         });
     }
 
+    /// `clientdbedit` stores the icon and phonetic name it declares.
+    #[test]
+    fn clientdbedit_stores_icon_and_phonetic_name() {
+        let world = World::new();
+        world.with_state(|state| {
+            state.database.insert(
+                "uid".into(),
+                crate::store::StoredClient {
+                    database_id: 1,
+                    uid: "uid".into(),
+                    nickname: "probe".into(),
+                    description: String::new(),
+                    icon_id: 0,
+                    name_phonetic: String::new(),
+                    server_groups: vec![crate::world::GUEST_SERVER_GROUP],
+                    channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                    first_connected: 0,
+                    last_connected: 0,
+                    total_connections: 1,
+                    permissions: Vec::new(),
+                },
+            );
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        dispatcher.handle(
+            0,
+            b"clientdbedit cldbid=1 client_icon_id=1234 client_nickname_phonetic=probeh",
+        );
+
+        let row = world
+            .with_state(|state| state.database.get("uid").cloned())
+            .expect("row");
+        assert_eq!(row.icon_id, 1234, "the icon id was dropped");
+        assert_eq!(row.name_phonetic, "probeh", "the phonetic name was dropped");
+    }
+
     /// Adding a client to a group tells that client.
     #[test]
     fn servergroupaddclient_tells_the_client() {
@@ -5206,6 +5268,8 @@ mod tests {
                     uid: "uid".into(),
                     nickname: "probe".into(),
                     description: String::new(),
+                    icon_id: 0,
+                    name_phonetic: String::new(),
                     server_groups: vec![crate::world::GUEST_SERVER_GROUP],
                     channel_group: crate::world::GUEST_CHANNEL_GROUP,
                     first_connected: 0,
@@ -5248,6 +5312,8 @@ mod tests {
                     uid: "uid".into(),
                     nickname: "probe".into(),
                     description: String::new(),
+                    icon_id: 0,
+                    name_phonetic: String::new(),
                     server_groups: vec![crate::world::GUEST_SERVER_GROUP],
                     channel_group: crate::world::GUEST_CHANNEL_GROUP,
                     first_connected: 0,
@@ -5406,6 +5472,8 @@ mod tests {
                     uid: "uid".into(),
                     nickname: "probe".into(),
                     description: String::new(),
+                    icon_id: 0,
+                    name_phonetic: String::new(),
                     server_groups: vec![crate::world::GUEST_SERVER_GROUP],
                     channel_group: crate::world::GUEST_CHANNEL_GROUP,
                     first_connected: 0,
@@ -5464,6 +5532,8 @@ mod tests {
                     uid: "uid".into(),
                     nickname: "probe".into(),
                     description: String::new(),
+                    icon_id: 0,
+                    name_phonetic: String::new(),
                     server_groups: vec![crate::world::GUEST_SERVER_GROUP],
                     channel_group: crate::world::GUEST_CHANNEL_GROUP,
                     first_connected: 0,
@@ -5564,6 +5634,8 @@ mod tests {
                     uid: "admin".into(),
                     nickname: "admin".into(),
                     description: String::new(),
+                    icon_id: 0,
+                    name_phonetic: String::new(),
                     server_groups: vec![crate::world::SERVER_ADMIN_GROUP],
                     channel_group: crate::world::GUEST_CHANNEL_GROUP,
                     first_connected: 0,
@@ -5612,6 +5684,8 @@ mod tests {
                     uid: "admin-uid".into(),
                     nickname: "admin".into(),
                     description: String::new(),
+                    icon_id: 0,
+                    name_phonetic: String::new(),
                     server_groups: vec![crate::world::GUEST_SERVER_GROUP],
                     channel_group: crate::world::GUEST_CHANNEL_GROUP,
                     first_connected: 0,
