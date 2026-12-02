@@ -1,0 +1,157 @@
+//! A real client gets a usable server, not just a completed handshake.
+//!
+//! The handshake test proves the keys agree. This one proves the *world* is
+//! wired: the lists a client asks for on connect must arrive and fill the book,
+//! because a shell that connects to a server with no channels and no members has
+//! nothing to draw.
+//!
+//! Everything here goes through the real `litespeak-core` client, so a reply that
+//! parses nowhere fails this test even if the bytes look right in a unit test.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::net::UdpSocket;
+
+use litespeak_server::commands::ServerConfig;
+use litespeak_server::world::World;
+
+/// Starts a server on an ephemeral port.
+async fn spawn_server() -> SocketAddr {
+    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
+    let addr = socket.local_addr().expect("local addr");
+    let world = World::new();
+    let config = ServerConfig::default();
+
+    let udp = socket.clone();
+    tokio::spawn(async move {
+        let _ = litespeak_server::socket::dispatch(udp, |peer, incoming| {
+            let udp = socket.clone();
+            let world = world.clone();
+            let config = config.clone();
+            tokio::spawn(async move {
+                if let Err(e) =
+                    litespeak_server::session::serve(udp, peer, addr, incoming, world, config).await
+                {
+                    log::info!("session for {peer} ended: {e}");
+                }
+            });
+        })
+        .await;
+    });
+
+    addr
+}
+
+/// Connects a client and drives it until `done` is true or the deadline passes.
+async fn connect_until(
+    addr: SocketAddr,
+    nickname: &str,
+    done: impl Fn(&litespeak_core::Snapshot) -> bool,
+) -> (litespeak_core::Handle, litespeak_core::Snapshot) {
+    let handle = litespeak_core::Handle::create(litespeak_core::ConnectParams {
+        address: addr.to_string(),
+        identity: String::new(),
+        nickname: nickname.to_string(),
+        ..Default::default()
+    })
+    .expect("the handle starts");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        for _ in handle.drain_events() {}
+        let snapshot = handle.snapshot();
+        if done(&snapshot) || std::time::Instant::now() >= deadline {
+            return (handle, snapshot);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The channel list reaches the client's book.
+///
+/// A server with no channels is the failure this catches: the reply may parse,
+/// but if `cpid`/`pid` or any other required attribute is wrong the client drops
+/// it and the channel tree stays empty.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_client_sees_the_channel_tree() {
+    let _ = env_logger::builder().is_test(true).try_init();
+
+    let addr = spawn_server().await;
+    let (_handle, snapshot) =
+        connect_until(addr, "probe", |s| s.connected && !s.channels.is_empty()).await;
+
+    assert!(
+        !snapshot.channels.is_empty(),
+        "the channel list never reached the client"
+    );
+    assert!(
+        snapshot
+            .channels
+            .iter()
+            .any(|c| c.name == "Default Channel"),
+        "the default channel is missing: {:?}",
+        snapshot
+            .channels
+            .iter()
+            .map(|c| &c.name)
+            .collect::<Vec<_>>()
+    );
+}
+
+/// The server info reaches the client, with the fields it declares.
+///
+/// `serverinfo` is a nameless reply with 73 required attributes. One missing or
+/// unparsable value drops the whole answer, and the client's server panel stays
+/// blank — which is exactly what happened before the fields were completed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_client_sees_the_server_info() {
+    let _ = env_logger::builder().is_test(true).try_init();
+
+    let addr = spawn_server().await;
+    let (handle, snapshot) = connect_until(addr, "probe", |s| s.connected).await;
+
+    // The client asks for `serverinfo` itself once connected; wait for its
+    // answer rather than sending a second request.
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let mut server = snapshot.server.clone();
+    while std::time::Instant::now() < deadline {
+        for _ in handle.drain_events() {}
+        server = handle.snapshot().server;
+        if !server.name.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert_eq!(server.name, "litespeak", "the server name never arrived");
+    assert!(
+        server.max_clients > 0,
+        "server_info parsed without a max_clients: {server:?}"
+    );
+}
+
+/// The member list fills in, including the client's own entry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_client_sees_the_member_list() {
+    let _ = env_logger::builder().is_test(true).try_init();
+
+    let addr = spawn_server().await;
+    let (_handle, snapshot) =
+        connect_until(addr, "probe", |s| s.connected && !s.users.is_empty()).await;
+
+    assert!(
+        snapshot.users.iter().any(|u| u.nickname == "probe"),
+        "the client's own member entry is missing: {:?}",
+        snapshot
+            .users
+            .iter()
+            .map(|u| &u.nickname)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        snapshot.own_client_id.is_some(),
+        "the client never learned its own id"
+    );
+}
