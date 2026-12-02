@@ -14,11 +14,13 @@ use std::path::Path;
 
 use litespeak_server::admission::error as admission;
 use litespeak_server::commands::{
-    ERROR_CHANNEL_INVALID_ID, ERROR_CLIENT_INVALID_ID, ERROR_COMMAND_NOT_FOUND,
-    ERROR_DATABASE_EMPTY_RESULT, ERROR_FILE_ALREADY_EXISTS, ERROR_FILE_INVALID_NAME,
-    ERROR_FILE_INVALID_TRANSFER_ID, ERROR_FILE_NOT_EMPTY, ERROR_FILE_NOT_FOUND,
-    ERROR_FILE_NO_FILES, ERROR_GROUP_IS_DEFAULT, ERROR_INSUFFICIENT_PERMISSIONS,
-    ERROR_NOT_IMPLEMENTED, ERROR_OK, ERROR_PARAMETER_MISSING, ERROR_PARAMETER_QUOTE,
+    ERROR_CHANNEL_INSUFFICIENT_TALK_POWER, ERROR_CHANNEL_INVALID_ID,
+    ERROR_CHANNEL_INVALID_PASSWORD, ERROR_CHANNEL_MAX_CLIENTS, ERROR_CLIENT_INVALID_ID,
+    ERROR_COMMAND_NOT_FOUND, ERROR_DATABASE_EMPTY_RESULT, ERROR_FILE_ALREADY_EXISTS,
+    ERROR_FILE_INVALID_NAME, ERROR_FILE_INVALID_TRANSFER_ID, ERROR_FILE_NOT_EMPTY,
+    ERROR_FILE_NOT_FOUND, ERROR_FILE_NO_FILES, ERROR_GROUP_IS_DEFAULT,
+    ERROR_INSUFFICIENT_PERMISSIONS, ERROR_NOT_IMPLEMENTED, ERROR_OK, ERROR_PARAMETER_MISSING,
+    ERROR_PARAMETER_QUOTE,
 };
 
 /// `name -> code` from the vendored declarations.
@@ -82,6 +84,21 @@ fn the_command_errors_match_the_declarations() {
         "permissions_client_insufficient",
         ERROR_INSUFFICIENT_PERMISSIONS,
     );
+    pin(
+        &codes,
+        "channel_maxclients_reached",
+        ERROR_CHANNEL_MAX_CLIENTS,
+    );
+    pin(
+        &codes,
+        "channel_invalid_password",
+        ERROR_CHANNEL_INVALID_PASSWORD,
+    );
+    pin(
+        &codes,
+        "permissions_client_insufficient",
+        ERROR_CHANNEL_INSUFFICIENT_TALK_POWER,
+    );
 }
 
 /// The refusal codes are the ones a client turns into a sentence.
@@ -105,6 +122,11 @@ fn the_admission_errors_match_the_declarations() {
         &codes,
         "channel_invalid_password",
         admission::INVALID_CHANNEL_PASSWORD,
+    );
+    pin(
+        &codes,
+        "channel_maxclients_reached",
+        admission::CHANNEL_FULL,
     );
     pin(&codes, "connect_failed_banned", admission::BANNED);
     pin(&codes, "parameter_missing", admission::PARAMETER_MISSING);
