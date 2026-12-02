@@ -19,6 +19,7 @@ use tokio::net::UdpSocket;
 
 use litespeak_server::commands::ServerConfig;
 use litespeak_server::store::{Store, Stored};
+use litespeak_server::transfer::Transfers;
 use litespeak_server::world::World;
 
 #[tokio::main]
@@ -49,6 +50,29 @@ async fn main() -> std::io::Result<()> {
     let socket = Arc::new(UdpSocket::bind(&address).await?);
     let local = socket.local_addr()?;
     log::info!("listening on {local}");
+
+    // The file-transfer port. It is advertised in every `ftinit*` reply, so it
+    // has to be known before the first command; a fixed default keeps a client's
+    // bookmark working across restarts.
+    let transfer_port: u16 = std::env::var("LITESPEAK_FT_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(30033);
+    let files_dir = std::env::var("LITESPEAK_FILES_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("files"));
+    let transfers = Transfers::new(transfer_port, files_dir.clone());
+    let transfer_listener = tokio::net::TcpListener::bind(("0.0.0.0", transfer_port)).await?;
+    log::info!(
+        "file transfer on port {transfer_port}, files in {}",
+        files_dir.display()
+    );
+    let transfer_table = transfers.clone();
+    tokio::spawn(async move {
+        if let Err(e) = litespeak_server::transfer::serve(transfer_listener, transfer_table).await {
+            log::error!("file transfer listener stopped: {e}");
+        }
+    });
 
     let config = ServerConfig {
         name: stored.name.clone(),
@@ -81,9 +105,13 @@ async fn main() -> std::io::Result<()> {
         let udp = accept_udp.clone();
         let world = world.clone();
         let config = config.clone();
+        let files_dir = files_dir.clone();
+        let transfers = transfers.clone();
         tokio::spawn(async move {
-            if let Err(e) =
-                litespeak_server::session::serve(udp, peer, local, incoming, world, config).await
+            if let Err(e) = litespeak_server::session::serve_with_files(
+                udp, peer, local, incoming, world, config, files_dir, transfers,
+            )
+            .await
             {
                 log::info!("session for {peer} ended: {e}");
             }
