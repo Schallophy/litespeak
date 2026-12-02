@@ -32,7 +32,12 @@ struct SidebarFooter: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        // The bar's height is fixed, not left to its contents. The chat column
+        // has a bar at its bottom too, and the two are read together: their top
+        // edges have to be one line across the window, or the layout looks
+        // broken. A fixed height is the only way to keep them equal when what is
+        // inside them differs.
+        .frame(height: Theme.footerHeight)
         .background(.bar)
         .contentShape(Rectangle())
         .onTapGesture { model.selectUser(model.snapshot.ownClientId) }
