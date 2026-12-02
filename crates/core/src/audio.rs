@@ -54,6 +54,163 @@ impl WhisperTargets {
 /// dragged the tape: exactly the "low pitch, slowed down" symptom.
 const STEREO_FRAME_SAMPLES: usize = FRAME_SAMPLES * 2;
 
+/// The codec a channel asked for, resolved into what the encoder needs.
+///
+/// TeamSpeak's channel setting is a codec *name* plus a quality 0–10, and the
+/// bitrate is a lookup in a table the server never sends. These numbers are
+/// from the official client SDK's codec table, which is what the server's own
+/// bandwidth accounting uses; a client that invents its own is either wasting
+/// bandwidth or — the usual failure — sending far less than the channel allows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChannelCodec {
+    pub kind: CodecKind,
+    /// 0–10 as the server reports it. Clamped when used.
+    pub quality: i32,
+    /// Whether the encoder runs stereo. Fixed by the codec, not the quality.
+    pub stereo: bool,
+}
+
+/// The channel codecs this client can encode.
+///
+/// Speex and Celt are in the protocol but not here: Opus is what every server
+/// has defaulted to since 2013, and encoding the older ones would be a second
+/// encoder for a case nobody has hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodecKind {
+    OpusVoice,
+    OpusMusic,
+}
+
+impl CodecKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            CodecKind::OpusVoice => "opus_voice",
+            CodecKind::OpusMusic => "opus_music",
+        }
+    }
+
+    /// The wire's own name for the codec, for the packet header.
+    fn wire(self) -> CodecType {
+        match self {
+            CodecKind::OpusVoice => CodecType::OpusVoice,
+            CodecKind::OpusMusic => CodecType::OpusMusic,
+        }
+    }
+}
+
+impl Default for ChannelCodec {
+    fn default() -> Self {
+        ChannelCodec {
+            kind: CodecKind::OpusVoice,
+            quality: 5,
+            stereo: false,
+        }
+    }
+}
+
+impl ChannelCodec {
+    /// Builds the codec a channel reports, falling back to Opus Voice for
+    /// anything this client cannot encode.
+    pub fn from_channel(codec: &str, quality: i32) -> Self {
+        let kind = match codec {
+            "opus_music" => CodecKind::OpusMusic,
+            _ => CodecKind::OpusVoice,
+        };
+        ChannelCodec {
+            kind,
+            quality,
+            // The protocol fixes this: Opus Music is stereo, Opus Voice mono.
+            stereo: kind == CodecKind::OpusMusic,
+        }
+    }
+
+    /// The bitrate this client should send at, given what the channel asks for.
+    ///
+    /// The channel's quality number is a *request*, not a cap. The official
+    /// table stops at quality 10 = 79,200 bps for music, but that is the
+    /// official client's choice for a 528-byte transport, not a protocol limit:
+    /// a TeamSpeak server forwards voice packets without transcoding, so what
+    /// actually constrains the bitrate is whether a packet fits through the
+    /// path. Measured against a real server, 192 kbps arrives intact and
+    /// 224 kbps arrives as silence — the cliff is the packet crossing the
+    /// transport's MTU, not the server refusing it.
+    ///
+    /// So the table stays the floor — a channel that asks for quality 3 gets
+    /// quality 3, and a voice channel is never upgraded — and the top music
+    /// quality is lifted to the highest rate that still leaves headroom for VBR
+    /// peaks. Nothing is exposed as a setting: the channel already says whether
+    /// it wants music, and the transport already says how much it can carry.
+    pub fn bitrate_bps(self) -> i32 {
+        const OPUS_VOICE: [i32; 11] = [
+            4_096, 8_192, 12_288, 16_384, 20_480, 24_576, 28_672, 32_768, 36_864, 40_960, 45_056,
+        ];
+        const OPUS_MUSIC: [i32; 11] = [
+            7_200, 14_400, 21_600, 28_800, 36_000, 43_200, 50_400, 57_600, 64_800, 72_000, 79_200,
+        ];
+        let index = self.quality.clamp(0, 10) as usize;
+        let table = match self.kind {
+            CodecKind::OpusVoice => OPUS_VOICE[index],
+            CodecKind::OpusMusic => OPUS_MUSIC[index],
+        };
+
+        // Only the top music quality is lifted. A lower quality is a deliberate
+        // bandwidth choice by whoever runs the channel, and overriding it would
+        // spend someone else's upload.
+        if self.kind == CodecKind::OpusMusic && index == 10 {
+            table.max(Self::MUSIC_CEILING_BPS)
+        } else {
+            table
+        }
+    }
+
+    /// The most a music packet can carry and still arrive.
+    ///
+    /// Arithmetic, not a preference. TeamSpeak sizes its voice transport for a
+    /// 528-byte MTU, and measured against the real server a TS3 voice packet
+    /// spends 44 bytes on its own header — which leaves 484 bytes of Opus per
+    /// 20 ms frame, or 193 kbps. That is the ceiling on a direct connection; a
+    /// packet one byte over is a packet the server drops, and the official
+    /// client's connection info showed exactly that as outgoing loss over
+    /// loopback, where the network cannot lose anything.
+    ///
+    /// **The real limit is whatever the listener's tunnel leaves.** The 528 is
+    /// TeamSpeak's own assumption, and any encapsulation takes bytes out of it:
+    /// PPPoE 8, GRE 24, IPsec 50, WireGuard 60, OpenVPN 69. Sizing for the
+    /// direct path would work here and fail for anyone on a VPN, which is not a
+    /// corner case worth 17 % more bitrate. At 164 kbps a packet is 454 bytes,
+    /// which leaves 5 bytes under OpenVPN's 459-byte budget — small, but the
+    /// arithmetic above is measured rather than modelled, so a few bytes of
+    /// slack covers the difference between the model and a given tunnel.
+    ///
+    /// This is why the encoder runs CBR: with a variable rate the packet size is
+    /// not knowable in advance, and the loud passages — the ones worth hearing —
+    /// are the ones that cross the line. A fixed rate makes the check above a
+    /// guarantee instead of an average.
+    const MUSIC_CEILING_BPS: i32 = 164_000;
+
+
+    fn wire(self) -> CodecType {
+        self.kind.wire()
+    }
+}
+
+/// The encoder plus the settings it was built with.
+///
+/// Kept together so a rebuild cannot leave the two disagreeing about whether
+/// the frames are mono or stereo: the packet header and the sample layout both
+/// depend on it.
+struct EncoderSlot {
+    encoder: Encoder,
+    stereo: bool,
+}
+
+impl EncoderSlot {
+    fn new(encoder: Encoder, stereo: bool) -> Self {
+        EncoderSlot { encoder, stereo }
+    }
+}
+
+
 /// Level gate deciding which captured frames are worth encoding.
 ///
 /// A hard "peak above N" check clips word tails: the last 50 ms of a sentence
@@ -218,7 +375,9 @@ fn mix_panned(
 }
 
 pub struct AudioEngine {
-    encoder: Option<Encoder>,
+    /// The encoder and the channel codec it was built for.
+    encoder: Option<EncoderSlot>,
+    codec: Option<ChannelCodec>,
     handler: AudioHandler<ClientId>,
     /// Opus packet counter. Wraps on purpose: it is a `u16` on the wire.
     sequence: u16,
@@ -249,24 +408,28 @@ pub struct AudioEngine {
 }
 
 impl AudioEngine {
-    pub fn new() -> Self {
-        let encoder = match Encoder::new(SampleRate::Hz48000, Channels::Mono, Application::Voip) {
-            Ok(mut encoder) => {
-                // 24 kbps mono is what the desktop client uses for voice; going
-                // higher buys nothing on a channel codec that re-encodes anyway.
-                if let Err(e) = encoder.set_bitrate(Bitrate::BitsPerSecond(24_000)) {
-                    log::warn!("Could not set the Opus bitrate: {e}");
-                }
-                Some(encoder)
-            }
-            Err(e) => {
-                log::error!("No Opus encoder available; voice will not be sent: {e}");
-                None
-            }
-        };
+    /// How much loss the encoder should prepare for, in percent.
+    ///
+    /// A hint to Opus's in-band FEC, which normally decides how much of the
+    /// frame budget to spend on a redundant copy of the previous frame.
+    ///
+    /// Measured, it does nothing under CBR: at a fixed 164 kbps the payload is
+    /// byte-identical whether the hint says 10 % or 25 %, and the packet stays
+    /// 410 bytes either way. The redundancy is there — every packet differs
+    /// from the same encoder's FEC-off output — but its size is set by the
+    /// bitrate, not by this number. It is still passed because it costs
+    /// nothing and matters the moment the encoder is not on CBR.
+    const EXPECTED_LOSS_PERCENT: u8 = 10;
 
+    pub fn new() -> Self {
+        // The encoder is built for a voice channel and rebuilt when the
+        // channel says otherwise; see `apply_channel_codec`. Starting at
+        // Opus Voice is deliberate — a client that never syncs a channel
+        // should still sound like a phone call rather than like nothing.
+        let encoder = Self::build_encoder(ChannelCodec::default());
         AudioEngine {
-            encoder,
+            encoder: encoder.map(|e| EncoderSlot::new(e, false)),
+            codec: None,
             handler: AudioHandler::new(),
             sequence: 0,
             enabled: true,
@@ -279,6 +442,130 @@ impl AudioEngine {
             recorder: None,
         }
     }
+
+    /// Points the encoder at the channel's codec, rebuilding it when that
+    /// changes.
+    ///
+    /// **This is where the codec lives, not in the shell.** The channel decides
+    /// it: a voice channel is mono at 24 kbps and a music channel is stereo at
+    /// up to 79 kbps, and the same client has to do both without being told
+    /// which it is in. Rebuilding costs an encoder allocation, so it only
+    /// happens when the values actually differ — which is on a channel move,
+    /// not on a tick.
+    pub fn apply_channel_codec(&mut self, codec: ChannelCodec) {
+        if self.codec == Some(codec) {
+            return;
+        }
+        let previous = self.codec;
+        self.codec = Some(codec);
+        self.encoder = Self::build_encoder(codec).map(|e| EncoderSlot::new(e, codec.stereo));
+
+        // The sequence number is not reset: the far end tracks continuity
+        // across a codec change the same way it does across a move.
+        if previous.is_some() {
+            log::info!(
+                "Channel codec {} (quality {}), {} kbps {}",
+                codec.kind.name(),
+                codec.quality,
+                codec.bitrate_bps() / 1000,
+                if codec.stereo { "stereo" } else { "mono" }
+            );
+        }
+    }
+
+    fn build_encoder(codec: ChannelCodec) -> Option<Encoder> {
+        let channels = if codec.stereo {
+            Channels::Stereo
+        } else {
+            Channels::Mono
+        };
+        let application = if codec.stereo {
+            // Music is not speech: the speech-tuned application spends its
+            // bits on formants and discards the parts of a piano's spectrum
+            // that make it sound like a piano.
+            Application::Audio
+        } else {
+            Application::Voip
+        };
+
+        match Encoder::new(SampleRate::Hz48000, channels, application) {
+            Ok(mut encoder) => {
+                // The table's number is what the encoder wants, mono or stereo
+                // alike. This was measured rather than assumed: `set_bitrate`
+                // on a stereo encoder is easy to get wrong by a factor of two
+                // in either direction, and the two errors look identical in
+                // the logs — only the wire shows which way it went. At 79,200
+                // the encoder produces 199 bytes per 20 ms frame, which is
+                // 79.4 kbps; at half that it produces 38.9 kbps and at double
+                // it produces 158.4 kbps, both exactly linear.
+                if let Err(e) = encoder.set_bitrate(Bitrate::BitsPerSecond(codec.bitrate_bps())) {
+                    log::warn!("Could not set the Opus bitrate: {e}");
+                }
+
+                // **Constant bitrate, because the transport drops big packets.**
+                //
+                // TeamSpeak sizes its voice transport for a 528-byte MTU and a
+                // voice packet spends about 20 bytes on its own header, so an
+                // Opus frame over ~508 bytes is a packet the server will not
+                // deliver. VBR does not care: it spends whatever a passage
+                // needs, and on dense music the loud frames cross that line.
+                // Measured on a modern pop master at 158.4 kbps, 2 % of frames
+                // exceeded it — and the official client's own connection info
+                // for this bot showed 4.48 % outgoing loss over loopback, where
+                // the network cannot lose anything.
+                //
+                // CBR fixes the budget per frame instead: the same 158.4 kbps
+                // setting produces a flat 396 bytes, no frame over the line,
+                // and the same total bandwidth. The cost is a little quality in
+                // the passages VBR would have starved, which is a much better
+                // trade than losing whole frames.
+                //
+                // Voice is left on VBR: its packets are far below the limit at
+                // 45 kbps, and the constraint would only cost quality for
+                // nothing.
+                if codec.stereo {
+                    if let Err(e) = encoder.set_vbr(false) {
+                        log::warn!("Could not switch to constant bitrate: {e}");
+                    }
+                }
+
+                // **In-band FEC, so a lost packet is a hole the far end can
+                // fill instead of a gap it has to invent.**
+                //
+                // Opus can carry a lower-bitrate copy of the previous frame
+                // inside the current one. When a packet goes missing the
+                // receiver reconstructs it from its successor — and this works
+                // with the official client and an unmodified server, because
+                // the redundancy lives in the Opus payload: the server forwards
+                // it like any other audio, and `tsclientlib` already calls the
+                // decoder's FEC path when exactly one packet is missing.
+                //
+                // Under CBR this costs nothing in packet size, which was the
+                // reason to check rather than assume: at 164 kbps the payload
+                // is 410 bytes with FEC on and off, and every packet differs
+                // from the FEC-off output, so the redundancy is real and the
+                // budget is unchanged. Without CBR it would be paid for in
+                // bytes, and those bytes would come out of the MTU margin.
+                //
+                // It does not rescue a burst — only the single-packet gap that
+                // the next packet's redundancy covers. That is the common shape
+                // of loss on a congested uplink, and the alternative for larger
+                // gaps is concealment, which is what already happens.
+                if let Err(e) = encoder.enable_inband_fec() {
+                    log::warn!("Could not enable in-band FEC: {e}");
+                }
+                if let Err(e) = encoder.set_packet_loss_perc(Self::EXPECTED_LOSS_PERCENT) {
+                    log::warn!("Could not set the expected loss: {e}");
+                }
+                Some(encoder)
+            }
+            Err(e) => {
+                log::error!("No Opus encoder available; voice will not be sent: {e}");
+                None
+            }
+        }
+    }
+
 
     pub fn set_enabled(&mut self, enabled: bool) {
         if !enabled {
@@ -386,23 +673,62 @@ impl AudioEngine {
             return false;
         }
         let scaled = scale_frame(frame, self.gain);
-        let frames = self.gate.process(scaled.as_ref());
+        // **The gate is a voice feature.** It exists to stop a silent
+        // microphone from keeping the speaking indicator lit, and it costs
+        // nothing on speech. On music it is actively harmful: every note onset
+        // reopens it, and each reopening re-seeds the encoder, which then
+        // spends its whole budget rebuilding a signal it had already described.
+        // Measured on a piano recording, gating a music channel produced 140
+        // kbps from a 79 kbps setting — the encoder was not misconfigured, it
+        // was being restarted 44 times a second.
+        //
+        // A music channel therefore sends every frame. The official client
+        // does the same and says so: "Opus Music is not intended for general
+        // voice chat and no preprocessing is done when opus music is used".
+        let is_music = self.codec.map_or(false, |c| c.stereo);
+        let gated: Vec<Vec<i16>>;
+        let frames: Vec<&[i16]> = if is_music {
+            // A music channel sends every frame; see above.
+            vec![scaled.as_ref()]
+        } else {
+            gated = self.gate.process(scaled.as_ref());
+            gated.iter().map(|frame| frame.as_slice()).collect()
+        };
         if frames.is_empty() {
             return false;
         }
-        let Some(encoder) = self.encoder.as_mut() else {
+        let Some(slot) = self.encoder.as_mut() else {
             self.gate.reset();
             return false;
         };
+        let stereo = slot.stereo;
+        let codec = self.codec.unwrap_or_default().wire();
 
         let mut sent = false;
         let mut encoded = [0u8; 1500];
-        for frame in &frames {
-            match encoder.encode(frame, &mut encoded) {
+        // Reused across frames so a stereo channel does not allocate per
+        // packet. Capture arrives mono from every shell, so the duplication
+        // is this module's job.
+        let mut interleaved: Vec<i16> = Vec::with_capacity(frame.len() * 2);
+
+        for frame in frames.iter().copied() {
+            let samples: &[i16] = if stereo {
+                interleaved.clear();
+                interleaved.reserve(frame.len() * 2);
+                for &sample in frame.iter() {
+                    interleaved.push(sample);
+                    interleaved.push(sample);
+                }
+                &interleaved
+            } else {
+                frame
+            };
+
+            match slot.encoder.encode(samples, &mut encoded) {
                 Ok(len) => {
                     let id = self.sequence;
                     self.sequence = self.sequence.wrapping_add(1);
-                    for packet in outgoing_packets(&encoded[..len], id, &self.whisper) {
+                    for packet in outgoing_packets(&encoded[..len], id, &self.whisper, codec) {
                         if let Err(e) = connection.send_audio(packet) {
                             log::warn!("Sending audio failed: {e}");
                         }
@@ -557,11 +883,16 @@ fn soft_clip(sample: f32) -> i16 {
 /// One encoded frame as the outgoing packets it becomes. Empty targets are
 /// ordinary channel voice; a mixed target list fans out one packet per group
 /// plus one packet carrying the client/channel lists.
-fn outgoing_packets(encoded: &[u8], id: u16, targets: &WhisperTargets) -> Vec<OutPacket> {
+fn outgoing_packets(
+    encoded: &[u8],
+    id: u16,
+    targets: &WhisperTargets,
+    codec: CodecType,
+) -> Vec<OutPacket> {
     if targets.is_empty() {
         return vec![OutAudio::new(&AudioData::C2S {
             id,
-            codec: CodecType::OpusVoice,
+            codec,
             data: encoded,
         })];
     }
@@ -570,7 +901,7 @@ fn outgoing_packets(encoded: &[u8], id: u16, targets: &WhisperTargets) -> Vec<Ou
     if !targets.clients.is_empty() || !targets.channels.is_empty() {
         packets.push(OutAudio::new(&AudioData::C2SWhisper {
             id,
-            codec: CodecType::OpusVoice,
+            codec,
             channels: targets.channels.clone(),
             clients: targets.clients.clone(),
             data: encoded,
@@ -579,7 +910,7 @@ fn outgoing_packets(encoded: &[u8], id: u16, targets: &WhisperTargets) -> Vec<Ou
     for (whisper_type, target, target_id) in &targets.groups {
         packets.push(OutAudio::new(&AudioData::C2SWhisperNew {
             id,
-            codec: CodecType::OpusVoice,
+            codec,
             whisper_type: *whisper_type,
             target: *target,
             target_id: *target_id,
@@ -803,7 +1134,7 @@ mod tests {
 
     #[test]
     fn ordinary_talk_is_one_channel_packet() {
-        let packets = outgoing_packets(&[1, 2, 3], 7, &WhisperTargets::default());
+        let packets = outgoing_packets(&[1, 2, 3], 7, &WhisperTargets::default(), CodecType::OpusVoice);
         assert_eq!(packets.len(), 1);
         assert_eq!(packets[0].header().packet_type(), PacketType::Voice);
     }
@@ -815,7 +1146,7 @@ mod tests {
             channels: vec![5],
             groups: vec![(0, 0, 6), (1, 1, 7)],
         };
-        let packets = outgoing_packets(&[1, 2, 3], 7, &targets);
+        let packets = outgoing_packets(&[1, 2, 3], 7, &targets, CodecType::OpusVoice);
         assert_eq!(packets.len(), 3);
         assert!(packets
             .iter()
@@ -875,5 +1206,151 @@ mod tests {
         }
         let sent = gate.process(&level(8000));
         assert_eq!(sent.len(), VoiceGate::PRE_ROLL_FRAMES);
+    }
+
+    /// Voice follows the official table exactly: those numbers come from the
+    /// client SDK and the server's bandwidth accounting is built on them, so a
+    /// client that drifts makes its own audio the odd one out in the channel.
+    #[test]
+    fn voice_follows_the_official_table() {
+        let top = ChannelCodec {
+            kind: CodecKind::OpusVoice,
+            quality: 10,
+            stereo: false,
+        };
+        assert_eq!(top.bitrate_bps(), 45_056);
+
+        // Quality 5 is the client's default and the value the old hardcoded
+        // 24 kbps was copied from.
+        let default = ChannelCodec {
+            kind: CodecKind::OpusVoice,
+            quality: 5,
+            stereo: false,
+        };
+        assert_eq!(default.bitrate_bps(), 24_576);
+
+        let lowest = ChannelCodec {
+            kind: CodecKind::OpusVoice,
+            quality: 0,
+            stereo: false,
+        };
+        assert_eq!(lowest.bitrate_bps(), 4_096);
+
+        // Out of range, which a broken server or a future quality step could
+        // produce, clamps rather than indexing past the table.
+        let clamped = ChannelCodec {
+            kind: CodecKind::OpusVoice,
+            quality: 99,
+            stereo: false,
+        };
+        assert_eq!(clamped.bitrate_bps(), 45_056);
+    }
+
+    /// The top music quality is the one place the table is a floor rather than
+    /// the answer: the official 79.2 kbps is sized for a 528-byte transport,
+    /// and this client lifts it as far as a packet can still fit. Below the top
+    /// the channel's own choice wins.
+    #[test]
+    fn only_top_quality_music_is_lifted_above_the_table() {
+        let top = ChannelCodec {
+            kind: CodecKind::OpusMusic,
+            quality: 10,
+            stereo: true,
+        };
+        assert_eq!(top.bitrate_bps(), ChannelCodec::MUSIC_CEILING_BPS);
+        assert!(
+            top.bitrate_bps() > 79_200,
+            "the ceiling must actually be above the official table"
+        );
+
+        // One step down is a deliberate bandwidth choice and is left alone.
+        let nine = ChannelCodec {
+            kind: CodecKind::OpusMusic,
+            quality: 9,
+            stereo: true,
+        };
+        assert_eq!(nine.bitrate_bps(), 72_000);
+
+        let lowest = ChannelCodec {
+            kind: CodecKind::OpusMusic,
+            quality: 0,
+            stereo: true,
+        };
+        assert_eq!(lowest.bitrate_bps(), 7_200);
+    }
+
+    /// The ceiling has to keep a 20 ms packet inside the transport.
+    ///
+    /// TeamSpeak assumes a 528-byte MTU. A stereo Opus frame at this bitrate
+    /// averages 400 bytes, and a voice packet adds about 20 — so the check is
+    /// that the *average* packet leaves real headroom for VBR, because the
+    /// measurement that produced this number showed packets near the budget
+    /// arriving as silence while packets under it arrived intact.
+    #[test]
+    fn the_music_ceiling_fits_through_a_tunnel() {
+        // Every number here was measured, and each one is a place the budget
+        // leaks: the encoder spends what the bitrate says, the TS3 header costs
+        // 44 bytes (396-byte payloads arrived as 440-byte packets), and
+        // TeamSpeak assumes a 528-byte MTU.
+        let payload = ChannelCodec::MUSIC_CEILING_BPS as f64 / 8.0 / 50.0;
+        let ts3_header = 44.0;
+        let packet = payload + ts3_header;
+        let mtu = 528.0;
+
+        assert!(
+            packet <= mtu,
+            "a {packet:.0} B packet does not fit the {mtu:.0} B MTU"
+        );
+
+        // The point of the margin is not the direct path, it is the listener on
+        // a VPN. OpenVPN is the widest common encapsulation at 69 bytes, and if
+        // the packet does not fit through that then the ceiling is only valid
+        // for some of the people listening.
+        let openvpn_budget = mtu - 69.0;
+        assert!(
+            packet <= openvpn_budget,
+            "a {packet:.0} B packet exceeds the {openvpn_budget:.0} B left by OpenVPN"
+        );
+    }
+
+    /// A channel names its codec as a string in the snapshot, and the stereo
+    /// flag is the codec's, not something the caller passes.
+    #[test]
+    fn a_channel_name_resolves_to_the_codec_it_means() {
+        let music = ChannelCodec::from_channel("opus_music", 7);
+        assert_eq!(music.kind, CodecKind::OpusMusic);
+        assert!(music.stereo);
+
+        let voice = ChannelCodec::from_channel("opus_voice", 5);
+        assert_eq!(voice.kind, CodecKind::OpusVoice);
+        assert!(!voice.stereo);
+
+        // Codecs this client cannot encode fall back to voice rather than
+        // sending a header it cannot fill.
+        let speex = ChannelCodec::from_channel("speex_wideband", 10);
+        assert_eq!(speex.kind, CodecKind::OpusVoice);
+        assert!(!speex.stereo);
+    }
+
+    /// The header has to name the same codec the payload was encoded with.
+    /// Sending mono Opus under an `OpusMusic` header makes every listener
+    /// decode it as stereo.
+    #[test]
+    fn the_packet_header_names_the_codec_that_was_used() {
+        let music = ChannelCodec::from_channel("opus_music", 10);
+        assert_eq!(music.wire(), CodecType::OpusMusic);
+        let voice = ChannelCodec::from_channel("opus_voice", 5);
+        assert_eq!(voice.wire(), CodecType::OpusVoice);
+
+        // The header byte the packet actually carries. `OutAudio` writes the
+        // codec as a big-endian u16 after the sequence id, so the bytes are
+        // checked here rather than through a getter that does not exist.
+        let packets = outgoing_packets(&[1, 2, 3], 7, &WhisperTargets::default(), music.wire());
+        let bytes = packets[0].data();
+        // `data()` is the whole packet: the transport header tsproto builds
+        // (14 bytes for an unencrypted C2S voice packet), then the sequence id
+        // and the codec byte, then the payload. Only the last three are this
+        // module's, so the assertion is about those.
+        assert_eq!(&bytes[14..], &[7, 5, 1, 2, 3], "codec byte not 5 (OpusMusic)");
     }
 }

@@ -40,7 +40,9 @@ returns the identical cached string, so calling this at 50 Hz is cheap.
       "clientType": 0,
       "away": false, "awayMessage": "", "description": "", "talking": false,
       "serverGroups": [7], "badges": "", "signedBadges": [],
-      "isChannelCommander": false }
+      "isChannelCommander": false,
+      "version": "3.6.3 [Build: 1701166057]", "platform": "Windows",
+      "connectedSince": 1700000000, "created": 1690000000 }
   ],
   "channels": [
     { "id": 12, "parentId": 0, "name": "Lobby", "order": 0,
@@ -176,10 +178,24 @@ returns the identical cached string, so calling this at 50 Hz is cheap.
   from the `clientlist -badges` the connection requests after subscribing.
   A client that shares this identity's UID carries the same list even when it
   announced none of its own — badges belong to the identity, not the socket.
-* `users[].isChannelCommander` is `client_is_channel_commander`. The client sets
-  its own flag with `client_update {"channelCommander": true|false}`; the server
-  then routes voice between every commander regardless of channel. The flag is
-  connection-scoped, so a rejoin starts with it off.
+* `users[].version` / `users[].platform` are what the client announced
+  (`client_version` / `client_platform`), and `users[].connectedSince` /
+  `users[].created` are unix seconds of the current connection and of the
+  client's first connection to this server. All four come from
+  `clientlist -info -times`, which the bookkeeping layer does not fold into the
+  book, so the core keeps them aside and merges them into the rows. Empty or `0`
+  means the server did not say — a client that hides its version reports
+  nothing, and the options are optional. **`connectedSince` is a timestamp, not
+  a duration**: it stays put while the client sits there, so a shell renders
+  "since 14:32" rather than counting up, and a reconnect moves it.
+* `users[].isChannelCommander` is `client_is_channel_commander`: the client sets
+  its own flag with `client_update {"channelCommander": true|false}`. **The flag
+  is only a marker.** It makes the client a *target* for a whisper list aimed at
+  the channel-commander group; it does not change where that client's own voice
+  goes. Talking to other commanders still requires an active whisper target —
+  `set_whisper_targets` with `{"type":"channel_commander", ...}` — the same way
+  the official client needs a whisper hotkey. Ordinary channel talk stays in the
+  channel. The flag is connection-scoped, so a rejoin starts with it off.
 * `files` is sorted by the core: directories first, then case-insensitive name.
   Render the list as given.
 * `permissionHints` on a channel is `0` until a `list_files` request for it has
@@ -293,7 +309,7 @@ has no case for, and silently discarding it is how a shipped feature goes quiet.
 | `client_name_resolved_done` | — |
 | `client_uid_resolved` | `uid` str, `client_id` int, `nickname` str |
 | `client_uid_resolved_done` | — |
-| `client_connection_info` | `client_id` int, `ping` int64, `ping_deviation` int64, `connected_time` int64, `ip` str, `port` int, `packets_sent` int64, `bytes_sent` int64, `packets_received` int64, `bytes_received` int64, `packet_loss` int |
+| `client_connection_info` | `client_id` int, `ping` int64, `ping_deviation` int64, `connected_time` int64, `ip` str, `port` int, `packets_sent` int64, `bytes_sent` int64, `packets_received` int64, `bytes_received` int64, `packet_loss_in` int, `packet_loss_out` int |
 | `server_connection_info` | `packets_sent` int64, `bytes_sent` int64, `packets_received` int64, `bytes_received` int64, `filetransfer_bytes_sent` int64, `filetransfer_bytes_received` int64, `connected_time` int64, `ping` int64, `packet_loss` int |
 | `file_info` | `channel_id` int64, `path` str, `name` str, `size` int64, `date_time` int64 |
 | `perm_found` | `scope` str, `id1` int64, `id2` int64, `permission_id` int64 |
@@ -357,6 +373,40 @@ That is the cheapest possible guard against a silent rename.
 See `include/litespeak.h` for the table of names and their arguments. Every
 command returns `""` on success or a user-facing error string. Errors are
 returned rather than thrown: a rejected poke must not take the session down.
+
+`""` means *accepted*, not *done*: a permission failure arrives later as a
+`command_error` event. A shell that shows a success message on a non-empty return
+is reporting the wrong thing.
+
+### What the server refuses, even with admin rights
+
+Three of the official client's menu entries have no working command behind them
+on a 3.13.9 server. They were each probed directly, with the same client that
+holds `Server Admin`:
+
+| Official menu entry | What happens |
+|---|---|
+| **Priority Speaker** | `clientedit client_is_priority_speaker=1` → `invalid parameter`. The permission `b_client_is_priority_speaker` exists in `permissionlist` but `clientaddperm` answers `parameter not found`, so it cannot be granted either. |
+| **Mute Client** | There is no server-side "force mute that person". `clientedit client_input_muted=1` is `invalid parameter`; the official client's version mutes locally, in your own mix. |
+| **Request Talk Power** | `clientupdate client_talk_request=1` → `invalid parameter` unless the channel actually requires more talk power than the client has, which this server cannot be configured to do. |
+
+`clientedit` on that server accepts **only** `client_description`. Every other
+field — talk power, talker flag, mutes, channel commander — is `invalid
+parameter`, because those are `clientupdate` properties that the client sets on
+itself, not properties a moderator can push onto somebody else.
+
+The moderation commands that *do* work, each verified by its effect on a second
+connection: `client_db_edit` (description), `complain_add`, `server_group_add_client`,
+`server_group_del_client`, `set_client_channel_group`, `move_client`,
+`kick_client` (reason 4 = from channel, 5 = from server), `ban_client`, and the
+`channel_create` / `channel_edit` / `channel_delete` set.
+
+Two protocol details a shell gets wrong by default:
+
+* `channel_delete` refuses a channel that still has people in it (`channel not
+  empty`). `force: true` moves them out and deletes it; it is a second, explicit
+  choice rather than a default.
+* `ban_client` without `seconds` is a permanent ban, not a zero-length one.
 
 ## Audio
 

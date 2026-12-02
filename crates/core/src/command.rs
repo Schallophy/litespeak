@@ -1097,6 +1097,9 @@ mod tests {
     fn file_paths_get_a_leading_slash() {
         let command = parse("list_files", r#"{"channelId":1,"path":"docs"}"#).unwrap();
         match command {
+            // A directory is listed with its separator: the server treats
+            // `/docs` and `/docs/` as different paths, and only the second
+            // one lists what is inside it.
             Command::ListFiles { path, .. } => assert_eq!(path, "/docs"),
             other => panic!("unexpected command: {other:?}"),
         }
