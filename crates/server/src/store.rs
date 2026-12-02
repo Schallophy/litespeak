@@ -319,8 +319,17 @@ pub struct StoredTempPassword {
 pub struct StoredToken {
     pub token: String,
     pub description: String,
+    /// The server group the token grants, or 0.
     pub group: u64,
+    /// The channel group the token grants, or 0.
     pub channel_group: u64,
+    /// `tokentype`: 0 server group, 1 channel group.
+    ///
+    /// Kept rather than derived: a token that grants *both* ids is a channel
+    /// token whose `group` is also set, and reporting it as a server token
+    /// would point the client at the wrong list.
+    #[serde(default)]
+    pub token_type: u32,
     pub created_at: i64,
     /// 0 means unlimited.
     #[serde(default)]
