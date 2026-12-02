@@ -27,6 +27,9 @@ struct LiteSpeakApp: App {
         if PlaybackProbe.runIfRequested() {
             exit(0)
         }
+        if RecordProbe.runIfRequested() {
+            exit(0)
+        }
         if CommandLine.arguments.contains("--audio-check") {
             // A diagnostic must never fall through into the GUI: the app would
             // sit there with a window open and the caller would wait forever.
