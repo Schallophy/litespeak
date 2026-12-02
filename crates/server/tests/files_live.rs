@@ -153,11 +153,7 @@ async fn a_download_returns_the_file() {
 
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while std::time::Instant::now() < deadline {
-        for event in handle.drain_events() {
-            if event.kind == "file_list" {
-                eprintln!("LIST EV {} {:?}", event.kind, event.data);
-            }
-        }
+        for _ in handle.drain_events() {}
         let snapshot = handle.snapshot();
         if snapshot.files.iter().any(|f| f.name == "greeting.txt") {
             return;

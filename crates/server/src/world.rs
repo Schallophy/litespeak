@@ -952,6 +952,8 @@ impl World {
     pub fn send_to(&self, client_id: u16, packet: &OutPacket) {
         self.with_peers(|peers| {
             if let Some(peer) = peers.iter().find(|p| p.client_id == client_id) {
+                // A closed channel means the session ended between the lookup
+                // and this send; `remove` will clean it up.
                 let _ = peer.sender.send(packet.clone());
             }
         });

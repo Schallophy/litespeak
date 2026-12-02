@@ -276,6 +276,23 @@ impl QueryServer {
         let listener = TcpListener::bind(address).await?;
         serve(listener, self.dispatcher, self.account).await
     }
+
+    /// Binds `address` and returns the port actually bound, then serves.
+    ///
+    /// With port `0` the OS chooses; a caller that printed the requested port
+    /// would tell its supervisor to connect to nothing.
+    pub async fn run_on(self, address: SocketAddr) -> std::io::Result<u16> {
+        let listener = TcpListener::bind(address).await?;
+        let port = listener.local_addr()?.port();
+        let dispatcher = self.dispatcher;
+        let account = self.account;
+        tokio::spawn(async move {
+            if let Err(e) = serve(listener, dispatcher, account).await {
+                log::error!("ServerQuery listener stopped: {e}");
+            }
+        });
+        Ok(port)
+    }
 }
 
 /// Escapes a query argument the way the protocol does.
