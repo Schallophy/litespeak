@@ -26,14 +26,16 @@ async fn spawn_server() -> SocketAddr {
 
     let udp = socket.clone();
     tokio::spawn(async move {
-        let _ = litespeak_server::socket::dispatch(udp, |peer, incoming| {
+        let _ = litespeak_server::socket::dispatch(udp, |peer, incoming, finished| {
             let udp = socket.clone();
             let world = world.clone();
             let config = config.clone();
             tokio::spawn(async move {
-                if let Err(e) =
-                    litespeak_server::session::serve(udp, peer, addr, incoming, world, config).await
-                {
+                let result =
+                    litespeak_server::session::serve(udp, peer, addr, incoming, world, config)
+                        .await;
+                let _ = finished.send(true);
+                if let Err(e) = result {
                     log::info!("session for {peer} ended: {e}");
                 }
             });

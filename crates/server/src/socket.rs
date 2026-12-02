@@ -107,17 +107,41 @@ impl Socket for ClientSocket {
     }
 }
 
+/// A peer's live session, and the signal that it has ended.
+///
+/// The signal matters: a session can end without its queue being closed, because
+/// the receiver lives inside the session future and a refusal returns from that
+/// future while the dispatcher still holds the sender. Without the signal the
+/// peer's retries would be routed into a queue nobody reads, which looks exactly
+/// like a server that stopped answering.
+struct Route {
+    packets: mpsc::UnboundedSender<Vec<u8>>,
+    finished: tokio::sync::watch::Receiver<bool>,
+}
+
+impl Route {
+    /// Whether the session that reads this queue has ended.
+    fn ended(&self) -> bool {
+        *self.finished.borrow()
+    }
+}
+
 /// Routes datagrams from the shared socket to the connection that owns the peer.
 ///
 /// A peer that has not been seen before is handed to `spawn`, which is expected
 /// to start a session and return the queue that session reads from. The first
 /// packet is delivered through that queue like any other, so a session sees
 /// `Init0` and nothing is lost between "unknown peer" and "session running".
+///
+/// `spawn` also gets a sender to report that its session ended. A refusal (a
+/// nickname already in use, a wrong password) ends the session while the client
+/// immediately retries from the same UDP port; the next packet has to start a
+/// fresh session, not vanish into the finished one's queue.
 pub async fn dispatch<F>(udp: Arc<UdpSocket>, mut spawn: F) -> io::Result<()>
 where
-    F: FnMut(SocketAddr, mpsc::UnboundedReceiver<Vec<u8>>),
+    F: FnMut(SocketAddr, mpsc::UnboundedReceiver<Vec<u8>>, tokio::sync::watch::Sender<bool>),
 {
-    let mut routes: HashMap<SocketAddr, mpsc::UnboundedSender<Vec<u8>>> = HashMap::new();
+    let mut routes: HashMap<SocketAddr, Route> = HashMap::new();
     let mut buf = vec![0u8; MAX_PACKET];
 
     loop {
@@ -134,27 +158,36 @@ where
 
         let packet = buf[..len].to_vec();
         let mut packet = Some(packet);
-        if let Some(tx) = routes.get(&peer) {
+        if let Some(route) = routes.get(&peer) {
             let data = packet.take().expect("just set");
-            match tx.send(data) {
-                Ok(()) => continue,
-                // The session for this peer has ended. A client that reconnects
-                // from the same port sends `Init0` again, and that packet is the
-                // one in hand — so it starts the new session instead of being
-                // dropped, which would cost a retransmit.
-                Err(returned) => {
-                    routes.remove(&peer);
-                    packet = Some(returned.0);
+            // A finished session must not swallow the retry. A client that
+            // reconnects from the same port sends `Init0` again, and that packet
+            // is the one in hand — so it starts a new session instead of being
+            // queued for a task that has returned.
+            if !route.ended() {
+                match route.packets.send(data) {
+                    Ok(()) => continue,
+                    Err(returned) => packet = Some(returned.0),
                 }
+            } else {
+                packet = Some(data);
             }
+            routes.remove(&peer);
         }
 
         let (tx, rx) = mpsc::unbounded_channel();
+        let (finished_tx, finished_rx) = tokio::sync::watch::channel(false);
         // A send on this queue cannot fail before the receiver is moved into the
         // session: it exists right here.
         let _ = tx.send(packet.expect("only taken when a route existed"));
-        routes.insert(peer, tx);
-        spawn(peer, rx);
+        routes.insert(
+            peer,
+            Route {
+                packets: tx,
+                finished: finished_rx,
+            },
+        );
+        spawn(peer, rx, finished_tx);
     }
 }
 
@@ -162,6 +195,72 @@ where
 mod tests {
     use super::*;
     use std::future::poll_fn;
+
+    /// A peer whose session has ended gets a fresh session on its next packet.
+    ///
+    /// This is the retry-after-refusal path: the session returns (a taken
+    /// nickname, a wrong password), the client immediately sends `Init0` again
+    /// from the same port, and the dispatcher must not hand it to the finished
+    /// session's queue. Before this, the retry was routed into a queue nobody
+    /// read and the client failed with a MAC error, which looks like a broken key.
+    #[tokio::test]
+    async fn a_finished_session_does_not_swallow_the_next_packet() {
+        let server = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
+        let addr = server.local_addr().expect("addr");
+        let client = UdpSocket::bind("127.0.0.1:0").await.expect("client");
+        let client_addr = client.local_addr().expect("client addr");
+
+        let spawns = Arc::new(Mutex::new(Vec::<(
+            SocketAddr,
+            tokio::sync::watch::Sender<bool>,
+        )>::new()));
+        let recorded = spawns.clone();
+        let dispatch = tokio::spawn(async move {
+            dispatch(server, move |peer, _incoming, finished| {
+                recorded.lock().expect("lock").push((peer, finished));
+            })
+            .await
+        });
+
+        client.send_to(b"first", addr).await.expect("send");
+        wait_for(|| spawns.lock().expect("lock").len() == 1).await;
+        assert_eq!(
+            spawns.lock().expect("lock")[0].0,
+            client_addr,
+            "the session was started for the wrong peer"
+        );
+
+        // The session ends, as a refusal does.
+        spawns.lock().expect("lock")[0]
+            .1
+            .send(true)
+            .expect("the session is still listening");
+        // Give the dispatcher a moment to observe the change before the retry.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        client.send_to(b"retry", addr).await.expect("send");
+        wait_for(|| spawns.lock().expect("lock").len() == 2).await;
+        assert_eq!(
+            spawns.lock().expect("lock")[1].0,
+            client_addr,
+            "the retry started a session for the wrong peer"
+        );
+
+        dispatch.abort();
+    }
+
+    /// Waits for `done`, with a bound so a broken dispatcher fails instead of
+    /// hanging the suite.
+    async fn wait_for(done: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !done() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the dispatcher never started the expected session"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
 
     /// Packets reach the peer they were sent from, and only that peer.
     ///
