@@ -308,3 +308,122 @@ fn newer_list_options_are_accepted() {
     );
     println!("channellist: {channels} channels in the snapshot");
 }
+
+/// A channel message reaches this client.
+///
+/// tsclientlib folds text messages into the book, so they arrive as
+/// `StreamItem::BookEvents` rather than `MessageEvent`. For a while the core
+/// ignored the folded payload and no shell ever saw a chat line: the send path
+/// worked, the server relayed it, and the event simply never appeared. Only a
+/// real server produces the reply this is checking, so it lives here rather than
+/// with the offline contract tests.
+#[test]
+#[ignore = "needs LITESPEAK_TEST_SERVER"]
+fn a_channel_message_arrives() {
+    let Some(handle) = connect() else {
+        panic!("LITESPEAK_TEST_SERVER is not set");
+    };
+
+    // Drain what the handshake produced; the queue is destructive and a stale
+    // `text_message` would make this pass without the server.
+    handle.drain_events();
+
+    let sent = run(
+        &handle,
+        "send_text",
+        r#"{"target":"channel","message":"live-server-chat"}"#,
+        &[],
+    );
+    if let Some(refused) = sent.iter().find(|event| event.kind == "command_error") {
+        panic!("the server refused the message: {:?}", refused.data);
+    }
+
+    // The server echoes the message back to the channel, so the client that sent
+    // it receives its own line. That is the whole point: a shell renders what
+    // came back, not what it sent.
+    //
+    // `run` already drained for a few seconds, so the echo is usually in `sent`
+    // — checking only the live queue made this test fail against a working
+    // server.
+    let mut pending = sent;
+    let deadline = Instant::now() + REPLY_TIMEOUT;
+    while Instant::now() < deadline {
+        pending.extend(handle.drain_events());
+        for event in pending.drain(..) {
+            if event.kind != "text_message" {
+                continue;
+            }
+            let message = match field(&event, "message") {
+                Some(litespeak_core::Value::Str(text)) => text.clone(),
+                _ => String::new(),
+            };
+            if message != "live-server-chat" {
+                continue;
+            }
+            assert!(
+                field(&event, "from_name").is_some(),
+                "text_message has no sender: {:?}",
+                event.data
+            );
+            println!("text_message: {:?}", event.data);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the server did not deliver the message back within {REPLY_TIMEOUT:?}");
+}
+
+/// `clientlist -info -times` reports a client's version, platform and the
+/// timestamp its current connection started.
+///
+/// Those four fields are not in the book: the bookkeeping layer discards the
+/// reply, so the core has to keep them aside and merge them into the snapshot.
+/// When it did not, a details pane could only say "unknown", which is what this
+/// checks against.
+#[test]
+#[ignore = "needs LITESPEAK_TEST_SERVER"]
+fn a_client_reports_its_version_and_start_time() {
+    let Some(handle) = connect() else {
+        panic!("LITESPEAK_TEST_SERVER is not set");
+    };
+
+    // The reply arrives shortly after the handshake; the snapshot is rebuilt
+    // when it does, so waiting for the fields is the wait for the reply.
+    let deadline = Instant::now() + REPLY_TIMEOUT;
+    while Instant::now() < deadline {
+        let snapshot = handle.snapshot();
+        if let Some(own) = snapshot.own_client_id {
+            if let Some(user) = snapshot.users.iter().find(|user| user.id == own) {
+                if !user.version.is_empty() {
+                    assert!(
+                        !user.platform.is_empty(),
+                        "a version arrived without a platform: {user:?}"
+                    );
+                    assert!(
+                        user.connected_since > 0,
+                        "the connection start time is missing: {user:?}"
+                    );
+                    // The start time has to be in the past, and not older than
+                    // the reply could plausibly be. A server that reported a
+                    // duration here instead of a timestamp would be far off.
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .expect("clock")
+                        .as_secs() as i64;
+                    assert!(
+                        user.connected_since <= now && user.connected_since > now - 600,
+                        "the start time is not a recent timestamp: {} vs now {now}",
+                        user.connected_since
+                    );
+                    println!(
+                        "client details: version={} platform={} since={}",
+                        user.version, user.platform, user.connected_since
+                    );
+                    return;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("the client's version never reached the snapshot");
+}
