@@ -116,9 +116,20 @@ then reporting the stock value forever. Every field is `#[serde(default)]`, so a
 state file written before a setting existed still loads with that setting at its
 stock value.
 
-Settings that change behaviour are not decorative: `default_server_group` and
-`default_channel_group` decide what a new client joins, and `reserved_slots`
-adds seats only a client with `b_client_use_reserved_slot` may take.
+Settings that change behaviour are not decorative:
+
+- `default_server_group` / `default_channel_group` decide what a new client
+  joins.
+- `reserved_slots` adds seats only a client with `b_client_use_reserved_slot`
+  may take.
+- `needed_identity_security_level` refuses a weak key with
+  `client could not validate identity`, carrying the level in `msg` so the
+  client can raise its own.
+- `complain_autoban_count` / `complain_autoban_time` / `complain_remove_time`
+  turn standing complaints into a time-limited ban.
+- `upload_quota` refuses an upload that would exceed it with
+  `file transfer server quota exceeded`, and the byte totals it is checked
+  against are reported by `serverinfo`.
 
 `serveredit` answers with `notifyserveredited` for the name and welcome message
 and a `notifyserverupdated` for the settings half, both broadcast to the edited
@@ -304,11 +315,11 @@ only knows one server can still read a file this one wrote; the others live in
 | `admission.rs` (unit) | Passwords, capacity, nicknames, bans, tokens, channel limits |
 | `world.rs`, `commands.rs`, `socket.rs`, `settings.rs` (unit) | Ids, broadcasts, routing, reply shapes, settings defaults |
 | `tests/handshake_live.rs` | A real client completes the handshake |
-| `tests/live_world.rs` | The channel tree, server info and member list reach the client |
+| `tests/live_world.rs` | The channel tree, server info and member list reach the client; a channel keeps its codec; deleting an occupied channel needs `force`; multi-id `clientinfo` answers every id |
 | `tests/broadcast_live.rs` | One client's change reaches another |
 | `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
 | `tests/persistence_live.rs` | A channel, a server setting and the identity survive a restart |
-| `tests/files_live.rs` | An upload lands on disk and a download returns it |
+| `tests/files_live.rs` | An upload lands on disk, a download returns it, and the byte counter moves |
 | `tests/query_live.rs` | ServerQuery login and a listing |
 | `tests/reply_contract.rs` | Every reply parses with the client's own parser |
 | `tests/error_contract.rs` | Every error code matches `Errors.csv` |
