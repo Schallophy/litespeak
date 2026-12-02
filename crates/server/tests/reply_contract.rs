@@ -361,6 +361,27 @@ fn an_unknown_command_gets_an_error_packet() {
     assert!(content.contains("return_code=3"), "got {content}");
 }
 
+/// `servernotifyregister` from a *client* connection is refused with
+/// `invalid client type`, which is what a real server answers: a client
+/// subscribes with `channelsubscribe`, and its book already gets every
+/// broadcast, so accepting the query command there would claim a registration
+/// that does not exist.
+#[test]
+fn a_client_cannot_register_for_query_notifications() {
+    let d = dispatcher();
+    for command in [
+        "servernotifyregister event=server",
+        "servernotifyunregister",
+    ] {
+        let packets = d.handle(1, command.as_bytes());
+        let last = packets.last().expect("an answer");
+        let content = String::from_utf8_lossy(last.content());
+        assert!(content.contains("id=516"), "got {content}");
+        // The wire escapes spaces in `msg`.
+        assert!(content.contains("invalid\\sclient\\stype"), "got {content}");
+    }
+}
+
 /// The error packet itself parses.
 ///
 /// It is the one packet every command produces, so a malformed `error` would

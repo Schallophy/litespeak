@@ -14,13 +14,19 @@
 //! those channels. A session's loop drains its channel and forwards the packets
 //! into its own connection, which is the only place that may touch it.
 //!
+//! # Subscribers
+//!
+//! A connected client is unfiltered: its book needs every change, so it receives
+//! everything. A ServerQuery connection is a subscriber with a list of
+//! [`EventCategory`]s, registered with `servernotifyregister`, and gets only
+//! those. The two share the peer table so a change and the packets it produces
+//! are computed under one lock.
+//!
 //! # What is modelled
 //!
-//! Enough for a real client to be useful: channels, clients, the two group lists,
-//! moves, nickname changes and disconnects. Permissions are not enforced yet —
-//! every client is treated as an administrator — because the permission system is
-//! a separate piece of work and pretending otherwise would mean a server nobody
-//! can configure.
+//! Channels, clients, the two group lists, moves, nickname changes, disconnects,
+//! permissions, bans, tokens and the persisted database. Everything a real client
+//! observes goes through here; there is no second copy.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -1016,11 +1022,72 @@ impl State {
     }
 }
 
+/// Who a peer is in the broadcast table.
+///
+/// A connected client has a connection id and is also a row in `State.clients`.
+/// A ServerQuery connection has neither: it is only a subscriber, so it gets an
+/// id from a separate counter that can never collide with a client id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeerId {
+    Client(u16),
+    Query(u64),
+}
+
+/// What a notification is about, for a subscriber that asked for a subset.
+///
+/// A connected client is not filtered — it gets every broadcast, because the
+/// client's own book needs them all. A ServerQuery connection registers for
+/// categories with `servernotifyregister`, and only matching packets reach it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventCategory {
+    /// A change on the server as a whole, including anything that happens in a
+    /// channel: `event=server` is the superset of `event=channel`.
+    Server,
+    /// A change concerning one channel: created, edited, deleted, moved, or a
+    /// client moving into it.
+    Channel(u64),
+    /// A change in any channel. `event=channel` without an `id` asks for this.
+    Channels,
+    /// A message sent to the whole server.
+    TextServer,
+    /// A message sent to one channel.
+    TextChannel(u64),
+    /// A direct message between two clients.
+    TextPrivate,
+}
+
 /// One session's registration: where to send packets meant for it.
 struct Peer {
-    /// The client id this peer owns, once it has joined.
-    client_id: u16,
+    id: PeerId,
     sender: UnboundedSender<OutPacket>,
+    /// `None` for a connected client (unfiltered); `Some` for a query
+    /// connection, listing the categories it asked for. Empty means it asked
+    /// for nothing yet, which is not the same as asking for everything.
+    subscriptions: Option<Vec<EventCategory>>,
+}
+
+impl Peer {
+    /// Whether this peer wants a notification about `category`.
+    fn wants(&self, category: EventCategory) -> bool {
+        let Some(subscriptions) = &self.subscriptions else {
+            return true;
+        };
+        subscriptions.iter().any(|wanted| match (wanted, category) {
+            // `event=server` covers every non-text change, including the ones
+            // that name a channel.
+            (EventCategory::Server, EventCategory::Server | EventCategory::Channel(_)) => true,
+            // `event=channel id=N` is that channel only; without an id it is
+            // every channel.
+            (EventCategory::Channel(wanted), EventCategory::Channel(actual)) => *wanted == actual,
+            (EventCategory::Channels, EventCategory::Channel(_)) => true,
+            (EventCategory::TextServer, EventCategory::TextServer) => true,
+            (EventCategory::TextChannel(wanted), EventCategory::TextChannel(actual)) => {
+                *wanted == actual
+            }
+            (EventCategory::TextPrivate, EventCategory::TextPrivate) => true,
+            _ => false,
+        })
+    }
 }
 
 /// The shared world and its subscribers.
@@ -1030,6 +1097,9 @@ struct Peer {
 /// move, and no broadcast can be ordered before the change that caused it.
 pub struct World {
     state: Mutex<(State, Vec<Peer>)>,
+    /// Where the next query peer id comes from. Separate from client ids so a
+    /// query can never be mistaken for a connection.
+    next_query_peer: std::sync::atomic::AtomicU64,
 }
 
 impl World {
@@ -1042,6 +1112,7 @@ impl World {
     pub fn from_stored(stored: &Stored) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new((State::from_stored(stored), Vec::new())),
+            next_query_peer: std::sync::atomic::AtomicU64::new(1),
         })
     }
 
@@ -1060,7 +1131,52 @@ impl World {
 
     /// Registers a session so broadcasts reach it.
     pub fn register(&self, client_id: u16, sender: UnboundedSender<OutPacket>) {
-        self.with_peers(|peers| peers.push(Peer { client_id, sender }));
+        self.with_peers(|peers| {
+            peers.push(Peer {
+                id: PeerId::Client(client_id),
+                sender,
+                subscriptions: None,
+            })
+        });
+    }
+
+    /// Registers a ServerQuery connection, which has no client id, and returns
+    /// the handle used to drop it again.
+    pub fn register_query(&self, sender: UnboundedSender<OutPacket>) -> PeerId {
+        let id = self
+            .next_query_peer
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.with_peers(|peers| {
+            peers.push(Peer {
+                id: PeerId::Query(id),
+                sender,
+                // A query connection hears nothing until it registers.
+                subscriptions: Some(Vec::new()),
+            })
+        });
+        PeerId::Query(id)
+    }
+
+    /// Replaces what a query peer is subscribed to.
+    ///
+    /// Returns `false` when the peer is gone, which is what a registration on a
+    /// closed connection looks like.
+    pub fn set_subscriptions(&self, peer: PeerId, events: Vec<EventCategory>) -> bool {
+        self.with_peers(|peers| {
+            let Some(found) = peers.iter_mut().find(|p| p.id == peer) else {
+                return false;
+            };
+            found.subscriptions = Some(events);
+            true
+        })
+    }
+
+    /// Drops a peer without touching the client list.
+    ///
+    /// A query connection has no client to remove, and removing a client is
+    /// `remove`'s job — this only stops broadcasts.
+    pub fn unregister(&self, peer: PeerId) {
+        self.with_peers(|peers| peers.retain(|p| p.id != peer));
     }
 
     /// Every client except `except`, which is who a joining session has missed.
@@ -1086,20 +1202,55 @@ impl World {
     /// `notifyclientleftview`, so this also produces that packet.
     pub fn remove(&self, client_id: u16) -> Option<OutPacket> {
         let client = self.with_state(|state| state.clients.remove(&client_id))?;
-        self.with_peers(|peers| peers.retain(|p| p.client_id != client_id));
+        self.with_peers(|peers| peers.retain(|p| p.id != PeerId::Client(client_id)));
         Some(client_left_view(&client))
     }
 
     /// Sends `packet` to everyone except `except`.
+    ///
+    /// The packet is a server-wide change, which is what most broadcasts are;
+    /// anything that concerns one channel or a text target uses
+    /// [`World::broadcast_event`] so a query that registered for a narrower
+    /// category does not receive it.
     pub fn broadcast(&self, except: Option<u16>, packet: &OutPacket) {
+        self.broadcast_event(except, packet, EventCategory::Server);
+    }
+
+    /// Sends `packet` to everyone who asked for `category`.
+    pub fn broadcast_event(
+        &self,
+        except: Option<u16>,
+        packet: &OutPacket,
+        category: EventCategory,
+    ) {
         self.with_peers(|peers| {
             for peer in peers.iter() {
-                if Some(peer.client_id) == except {
+                if matches!(peer.id, PeerId::Client(id) if Some(id) == except) {
+                    continue;
+                }
+                if !peer.wants(category) {
                     continue;
                 }
                 // A closed channel means that session has ended; `remove` will
                 // drop it on the way out, so a failure here is expected and
                 // harmless.
+                let _ = peer.sender.send(packet.clone());
+            }
+        });
+    }
+
+    /// Sends `packet` only to query subscribers that asked for `category`.
+    ///
+    /// A connected client is not a subscriber: it receives every change through
+    /// [`World::broadcast`]. Sending a channel-scoped message through
+    /// [`World::broadcast_event`] would reach clients in *other* channels too,
+    /// because a client is unfiltered — so the chat paths use this instead.
+    pub fn notify_queries(&self, packet: &OutPacket, category: EventCategory) {
+        self.with_peers(|peers| {
+            for peer in peers.iter() {
+                if peer.subscriptions.is_none() || !peer.wants(category) {
+                    continue;
+                }
                 let _ = peer.sender.send(packet.clone());
             }
         });
@@ -1112,7 +1263,7 @@ impl World {
     /// send or when the socket reports the peer gone. The kick/ban packet has
     /// already been sent by then, which is what the client acts on.
     pub fn disconnect(&self, client_id: u16) {
-        self.with_peers(|peers| peers.retain(|p| p.client_id != client_id));
+        self.with_peers(|peers| peers.retain(|p| p.id != PeerId::Client(client_id)));
         self.with_state(|state| {
             state.clients.remove(&client_id);
         });
@@ -1121,7 +1272,7 @@ impl World {
     /// Sends `packet` to one session, if it is registered.
     pub fn send_to(&self, client_id: u16, packet: &OutPacket) {
         self.with_peers(|peers| {
-            if let Some(peer) = peers.iter().find(|p| p.client_id == client_id) {
+            if let Some(peer) = peers.iter().find(|p| p.id == PeerId::Client(client_id)) {
                 // A closed channel means the session ended between the lookup
                 // and this send; `remove` will clean it up.
                 let _ = peer.sender.send(packet.clone());
@@ -1173,6 +1324,141 @@ mod tests {
             assert_ne!(da, db);
             assert_ne!(a, 0, "id 0 is the server's own id");
         });
+    }
+
+    /// A query peer hears only the categories it registered for.
+    #[test]
+    fn a_query_peer_hears_only_its_categories() {
+        let world = World::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let peer = world.register_query(tx);
+
+        // Registered for channel 1 only: a server-wide change is not for it.
+        world.set_subscriptions(peer, vec![EventCategory::Channel(1)]);
+        world.broadcast(None, &command("notifytest").into_packet());
+        assert!(
+            rx.try_recv().is_err(),
+            "a channel subscriber received a server event"
+        );
+
+        // A change in another channel is not for it either.
+        world.broadcast_event(
+            None,
+            &command("notifytest").into_packet(),
+            EventCategory::Channel(2),
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "a subscriber to channel 1 received channel 2's event"
+        );
+
+        // Its own channel is.
+        world.broadcast_event(
+            None,
+            &command("notifytest").into_packet(),
+            EventCategory::Channel(1),
+        );
+        assert!(rx.try_recv().is_ok(), "its own channel was dropped");
+
+        // A text subscription does not cover structural changes.
+        world.set_subscriptions(peer, vec![EventCategory::TextServer]);
+        world.broadcast_event(
+            None,
+            &command("notifytest").into_packet(),
+            EventCategory::Channel(1),
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "a text subscriber received a channel event"
+        );
+        world.broadcast_event(
+            None,
+            &command("notifytest").into_packet(),
+            EventCategory::TextServer,
+        );
+        assert!(rx.try_recv().is_ok(), "a server text was dropped");
+    }
+
+    /// `event=server` is the superset of `event=channel`.
+    #[test]
+    fn a_server_subscriber_hears_channel_events() {
+        let world = World::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let peer = world.register_query(tx);
+        world.set_subscriptions(peer, vec![EventCategory::Server]);
+
+        world.broadcast_event(
+            None,
+            &command("notifytest").into_packet(),
+            EventCategory::Channel(7),
+        );
+        assert!(rx.try_recv().is_ok(), "event=server missed a channel event");
+
+        // But not a chat message: text categories are registered separately.
+        world.broadcast_event(
+            None,
+            &command("notifytest").into_packet(),
+            EventCategory::TextServer,
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "event=server received a text message"
+        );
+    }
+
+    /// Unregistering stops the stream, and a connected client is never filtered.
+    #[test]
+    fn unregistering_stops_notifications_and_clients_are_unfiltered() {
+        let world = World::new();
+        let (query_tx, mut query_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (client_tx, mut client_rx) = tokio::sync::mpsc::unbounded_channel();
+        let peer = world.register_query(query_tx);
+        world.register(5, client_tx);
+        world.set_subscriptions(peer, vec![EventCategory::TextPrivate]);
+
+        // A client is a client: it hears everything, registration or not.
+        world.broadcast_event(
+            None,
+            &command("notifytest").into_packet(),
+            EventCategory::Server,
+        );
+        assert!(client_rx.try_recv().is_ok(), "a client was filtered");
+
+        world.unregister(peer);
+        world.broadcast_event(
+            None,
+            &command("notifytest").into_packet(),
+            EventCategory::TextPrivate,
+        );
+        assert!(
+            query_rx.try_recv().is_err(),
+            "a dropped query still received"
+        );
+    }
+
+    /// A channel text reaches the queries watching that channel, and no
+    /// connected client in another channel.
+    #[test]
+    fn a_channel_text_is_not_broadcast_to_clients() {
+        let world = World::new();
+        let (query_tx, mut query_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (client_tx, mut client_rx) = tokio::sync::mpsc::unbounded_channel();
+        let peer = world.register_query(query_tx);
+        world.register(5, client_tx);
+        world.set_subscriptions(peer, vec![EventCategory::TextChannel(1)]);
+
+        world.notify_queries(
+            &command("notifytextmessage").into_packet(),
+            EventCategory::TextChannel(1),
+        );
+        assert!(
+            query_rx.try_recv().is_ok(),
+            "the query watching channel 1 missed it"
+        );
+        assert!(
+            client_rx.try_recv().is_err(),
+            "a client received a channel text it was not sent"
+        );
     }
 
     /// A broadcast reaches every other session and never the sender.
