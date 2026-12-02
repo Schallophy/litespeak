@@ -65,6 +65,12 @@ pub struct StoredChannel {
     pub password: String,
     #[serde(default)]
     pub created_at: i64,
+    /// How long a temporary channel survives after its last client leaves.
+    #[serde(default)]
+    pub delete_delay: u32,
+    /// The phonetic spelling of the name, for screen readers.
+    #[serde(default)]
+    pub name_phonetic: String,
     /// `permid -> (value, negated, skip)`.
     #[serde(default)]
     pub permissions: Vec<(u32, i32, bool, bool)>,
@@ -102,6 +108,8 @@ impl From<&Channel> for StoredChannel {
             has_password: channel.has_password,
             password: channel.password.clone(),
             created_at: channel.created_at,
+            delete_delay: channel.delete_delay,
+            name_phonetic: channel.name_phonetic.clone(),
             permissions: channel
                 .permissions
                 .iter()
@@ -130,6 +138,8 @@ impl From<StoredChannel> for Channel {
             has_password: stored.has_password,
             password: stored.password,
             created_at: stored.created_at,
+            delete_delay: stored.delete_delay,
+            name_phonetic: stored.name_phonetic,
             permissions: stored
                 .permissions
                 .iter()
@@ -533,6 +543,8 @@ mod tests {
             has_password: false,
             password: String::new(),
             created_at: 1,
+            delete_delay: 0,
+            name_phonetic: String::new(),
             permissions: Vec::new(),
         });
 
