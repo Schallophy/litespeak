@@ -1056,6 +1056,12 @@ sealed interface ServerEvent {
         override val type = "permission_id_resolved"
     }
 
+    data class BindingListed(
+        val ip: String = "",
+    ) : ServerEvent {
+        override val type = "binding_listed"
+    }
+
     data class ChatClosed(
         val clientId: Int = 0,
         val uid: String = "",
@@ -1207,6 +1213,12 @@ sealed interface ServerEvent {
         is CustomInfoDone -> "custom_info_done"
         is CustomSearchDone -> "custom_search_done"
         is WhoAmI -> "who_am_i " + nickname
+        is ServerVersion -> "server_version " + version
+        is HostInfo -> "host_info " + serversRunning + " servers"
+        is InstanceInfo -> "instance_info port " + filetransferPort
+        is ServerIdResolved -> "server_id_resolved " + serverId
+        is PermissionIdResolved -> "permission_id_resolved " + name
+        is BindingListed -> "binding_listed " + ip
         is ChatClosed -> "chat_closed " + uid
         is Filetransfer -> "filetransfer " + name
         is FiletransferListDone -> "filetransfer_list_done"
@@ -2010,6 +2022,10 @@ sealed interface ServerEvent {
                 "permission_id_resolved" -> PermissionIdResolved(
                     name = str(map, "name"),
                     permissionId = long(map, "permission_id"),
+                )
+
+                "binding_listed" -> BindingListed(
+                    ip = str(map, "ip"),
                 )
 
                 "chat_closed" -> ChatClosed(
