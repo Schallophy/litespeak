@@ -400,7 +400,7 @@ impl Dispatcher {
                 ERROR_NOT_IMPLEMENTED
             }
             b"plugincmd" => ERROR_NOT_IMPLEMENTED,
-            b"clientsetserverquerylogin" => ERROR_NOT_IMPLEMENTED,
+            b"clientsetserverquerylogin" => self.set_query_login(client_id, command, out),
             b"clientchatclosed" => 0,
             b"clientfind" => self.client_find(command, out),
             b"channelfind" => self.channel_find(command, out),
@@ -3377,6 +3377,44 @@ impl Dispatcher {
         cmd.arg("file_size", 0);
         cmd.arg("loglevel", 0);
         cmd.arg("lines", 0);
+        out.push(cmd.into_packet());
+        0
+    }
+
+    /// `clientsetserverquerylogin` — mint a ServerQuery login for a client.
+    ///
+    /// A regular client has no login name, so this creates one and returns the
+    /// generated password. The login is stored in the world, which is what makes
+    /// it work on the query port; answering with a password that authenticates
+    /// nothing would be worse than refusing.
+    fn set_query_login(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let login_name = command.text("client_login_name");
+        if login_name.is_empty() {
+            return ERROR_PARAMETER_MISSING;
+        }
+        let database_id = self
+            .world
+            .with_state(|state| state.clients.get(&client_id).map(|c| c.database_id));
+        let Some(database_id) = database_id else {
+            return ERROR_CLIENT_INVALID_ID;
+        };
+        // A password is generated unless one was supplied; the reply always
+        // carries the one that now works.
+        let password = match command.text("client_login_password") {
+            supplied if !supplied.is_empty() => supplied,
+            _ => random_token(),
+        };
+        self.world.with_state(|state| {
+            state.query_logins.retain(|login| login.name != login_name);
+            state.query_logins.push(crate::store::StoredQueryLogin {
+                name: login_name,
+                password: password.clone(),
+                database_id,
+            });
+        });
+
+        let mut cmd = new_command("notifyclientserverqueryloginpassword");
+        cmd.arg("client_login_password", &password);
         out.push(cmd.into_packet());
         0
     }
