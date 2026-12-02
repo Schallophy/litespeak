@@ -757,6 +757,7 @@ sealed interface ServerEvent {
     }
 
     data class ClientInfo(
+        val clientId: Int = 0,
         val clientDbId: Long = 0L,
         val uid: String = "",
         val nickname: String = "",
@@ -1761,6 +1762,7 @@ sealed interface ServerEvent {
                 )
 
                 "client_info" -> ClientInfo(
+                    clientId = int(map, "client_id"),
                     clientDbId = long(map, "client_db_id"),
                     uid = str(map, "uid"),
                     nickname = str(map, "nickname"),
