@@ -45,6 +45,8 @@ fn dispatcher() -> Dispatcher {
                 uid: "AAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
                 nickname: "probe".into(),
                 description: "hello".into(),
+                icon_id: 0,
+                name_phonetic: String::new(),
                 server_groups: vec![litespeak_server::world::GUEST_SERVER_GROUP],
                 channel_group: litespeak_server::world::GUEST_CHANNEL_GROUP,
                 first_connected: 1,
