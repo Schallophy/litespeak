@@ -259,32 +259,10 @@ pub fn admit(
 
     // A privilege key grants its groups once. An unknown key is refused rather
     // than ignored: silently joining as a Guest looks like the key worked.
-    let mut redeemed = None;
-    if let Some(token) = &request.token {
-        let Some(entry) = state.tokens.iter().position(|t| &t.token == token) else {
-            return Err(Refused(error::INVALID_PRIVILEGE_KEY));
-        };
-        let grant = state.tokens[entry].clone();
-        if let Some(row) = state.database.get_mut(&request.uid) {
-            if !row.server_groups.contains(&grant.group) {
-                row.server_groups.push(grant.group);
-            }
-            if grant.channel_group != 0 {
-                row.channel_group = grant.channel_group;
-            }
-        }
-        // Single-use keys disappear; a key with uses left is decremented, and
-        // `0` is unlimited. A recovery key has to be unlimited, or the operator
-        // burns it on the first connection and is locked out again.
-        match state.tokens[entry].uses_left {
-            0 => {}
-            1 => {
-                state.tokens.remove(entry);
-            }
-            _ => state.tokens[entry].uses_left -= 1,
-        }
-        redeemed = Some(grant.token);
-    }
+    let redeemed = match &request.token {
+        Some(token) => Some(redeem_token(state, &request.uid, token)?),
+        None => None,
+    };
 
     // Where the client lands. A named channel that does not exist falls back to
     // the default one, which is what the official server does — a stale bookmark
@@ -336,6 +314,44 @@ pub fn admit(
         redeemed_token: redeemed,
         replaced,
     })
+}
+
+/// Redeems one privilege key for the client with `uid`.
+///
+/// Shared by the join path (`clientinit` carries a token) and the runtime
+/// `tokenuse` command: a client that is already connected has to be able to
+/// redeem a key too, and doing it through `admit` meant fabricating a join
+/// request — which was refused for a missing nickname before the token was
+/// ever looked at.
+pub fn redeem_token(state: &mut State, uid: &str, token: &str) -> Result<String, Refused> {
+    let Some(entry) = state.tokens.iter().position(|t| t.token == token) else {
+        return Err(Refused(error::INVALID_PRIVILEGE_KEY));
+    };
+    let grant = state.tokens[entry].clone();
+    if let Some(row) = state.database.get_mut(uid) {
+        // A channel token grants a channel group only. Its `group` field holds
+        // the channel id the token was made for, which is not a server group and
+        // must not be added to `server_groups` — doing so left the row with a
+        // dangling group id.
+        if grant.token_type == 1 {
+            if grant.channel_group != 0 {
+                row.channel_group = grant.channel_group;
+            }
+        } else if !row.server_groups.contains(&grant.group) {
+            row.server_groups.push(grant.group);
+        }
+    }
+    // Single-use keys disappear; a key with uses left is decremented, and `0` is
+    // unlimited. A recovery key has to be unlimited, or the operator burns it on
+    // the first connection and is locked out again.
+    match state.tokens[entry].uses_left {
+        0 => {}
+        1 => {
+            state.tokens.remove(entry);
+        }
+        _ => state.tokens[entry].uses_left -= 1,
+    }
+    Ok(grant.token)
 }
 
 #[cfg(test)]
@@ -489,6 +505,7 @@ mod tests {
             description: String::new(),
             group: 9,
             channel_group: 0,
+            token_type: 0,
             created_at: 0,
             uses_left: 1,
         });
