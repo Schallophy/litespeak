@@ -341,6 +341,12 @@ has no case for, and silently discarding it is how a shipped feature goes quiet.
 | `custom_info_done` | — |
 | `custom_search_done` | — |
 | `who_am_i` | `client_id` int, `channel_id` int64, `nickname` str, `client_db_id` int64, `login_name` str, `uid` str, `server_id` int64, `origin_server_id` int64, `server_uid` str, `port` int, `server_status` str |
+| `server_version` | `version` str, `build` int, `platform` str |
+| `host_info` | `uptime` int64, `timestamp` int64, `servers_running` int64, `total_max_clients` int64, `total_clients_online` int64, `total_channels_online` int64 |
+| `instance_info` | `database_version` int64, `filetransfer_port` int, `max_download_bandwidth` int64, `max_upload_bandwidth` int64, `guest_serverquery_group` int64, `serverquery_flood_commands` int64, `serverquery_flood_time` int64, `serverquery_ban_time` int64, `template_serveradmin_group` int64, `template_serverdefault_group` int64, `template_channeladmin_group` int64, `template_channeldefault_group` int64, `permissions_version` int64, `pending_connections_per_ip` int64 |
+| `server_id_resolved` | `server_id` int64 |
+| `permission_id_resolved` | `name` str, `permission_id` int64 |
+| `binding_listed` | `ip` str |
 | `chat_closed` | `client_id` int, `uid` str |
 | `filetransfer` | `client_id` int, `path` str, `name` str, `size` int64, `size_done` int64, `server_id` int, `client_id_transfer` int, `sender` str, `status` int, `speed` int, `runtime` int64 |
 | `filetransfer_list_done` | — |

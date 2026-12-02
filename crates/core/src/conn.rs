@@ -1567,6 +1567,122 @@ fn handle_message(
             }
         }
 
+        // The five nameless replies. Each was sent for and parsed nowhere, so
+        // the answer was dropped with only a warning: the command looked like it
+        // succeeded because its `command_ok` still arrived.
+        InMessage::VersionResponse(version) => {
+            for part in version.iter() {
+                inner.push_event(
+                    QueuedEvent::new("server_version")
+                        .str("version", &part.version)
+                        .int("build", part.build as i32)
+                        .str("platform", &part.platform),
+                );
+            }
+        }
+
+        InMessage::HostInfoResponse(info) => {
+            for part in info.iter() {
+                inner.push_event(
+                    QueuedEvent::new("host_info")
+                        .long("uptime", part.instance_uptime.whole_seconds())
+                        .long("timestamp", part.host_timestamp.unix_timestamp())
+                        .long(
+                            "servers_running",
+                            i64::from(part.virtual_servers_running_total),
+                        )
+                        .long(
+                            "total_max_clients",
+                            i64::from(part.virtual_servers_total_max_clients),
+                        )
+                        .long(
+                            "total_clients_online",
+                            i64::from(part.virtual_servers_total_clients_online),
+                        )
+                        .long(
+                            "total_channels_online",
+                            i64::from(part.virtual_servers_total_channels_online),
+                        ),
+                );
+            }
+        }
+
+        InMessage::InstanceInfoResponse(info) => {
+            for part in info.iter() {
+                inner.push_event(
+                    QueuedEvent::new("instance_info")
+                        .long("database_version", i64::from(part.database_version))
+                        .int("filetransfer_port", i32::from(part.filetransfer_port))
+                        .long(
+                            "max_download_bandwidth",
+                            part.max_download_total_bandwidth as i64,
+                        )
+                        .long(
+                            "max_upload_bandwidth",
+                            part.max_upload_total_bandwidth as i64,
+                        )
+                        .long(
+                            "guest_serverquery_group",
+                            part.guest_serverquery_group.0 as i64,
+                        )
+                        .long(
+                            "serverquery_flood_commands",
+                            i64::from(part.serverquery_flood_commands),
+                        )
+                        .long(
+                            "serverquery_flood_time",
+                            i64::from(part.serverquery_flood_time),
+                        )
+                        .long("serverquery_ban_time", i64::from(part.serverquery_ban_time))
+                        .long(
+                            "template_serveradmin_group",
+                            part.template_serveradmin_group.0 as i64,
+                        )
+                        .long(
+                            "template_serverdefault_group",
+                            part.template_serverdefault_group.0 as i64,
+                        )
+                        .long(
+                            "template_channeladmin_group",
+                            part.template_channeladmin_group.0 as i64,
+                        )
+                        .long(
+                            "template_channeldefault_group",
+                            part.template_channeldefault_group.0 as i64,
+                        )
+                        .long("permissions_version", i64::from(part.permissions_version))
+                        .long(
+                            "pending_connections_per_ip",
+                            i64::from(part.pending_connections_per_ip),
+                        ),
+                );
+            }
+        }
+
+        InMessage::ServerIdGetByPortResponse(found) => {
+            for part in found.iter() {
+                inner.push_event(
+                    QueuedEvent::new("server_id_resolved").long("server_id", part.server_id as i64),
+                );
+            }
+        }
+
+        InMessage::PermIdByNameResponse(found) => {
+            for part in found.iter() {
+                inner.push_event(
+                    QueuedEvent::new("permission_id_resolved")
+                        .str("name", &part.permission_name_id)
+                        .long("permission_id", part.permission_id.0 as i64),
+                );
+            }
+        }
+
+        InMessage::BindingListResponse(bindings) => {
+            for part in bindings.iter() {
+                inner.push_event(QueuedEvent::new("binding_listed").str("ip", part.ip.to_string()));
+            }
+        }
+
         InMessage::ServerGroupClientList(list) => {
             for part in list.iter() {
                 inner.push_event(
@@ -1787,8 +1903,8 @@ fn handle_message(
                 inner.with_state(|snapshot| {
                     let mut network = snapshot.network.clone();
                     network.packet_loss_server = part.packetloss_total;
-                    network.packet_loss_out = (part.packetloss_total - network.packet_loss_in)
-                        .max(0.0);
+                    network.packet_loss_out =
+                        (part.packetloss_total - network.packet_loss_in).max(0.0);
                     snapshot.set_network(network);
                 });
                 inner.push_event(
@@ -3523,31 +3639,50 @@ fn handle_command(
 
         Command::Version => {
             let message = c2s::OutVersionRequestMessage::new();
-            send_packet(inner, connection, message, "version");
+            // Nameless reply: declared, or the answer parses nowhere.
+            send_expecting_packet(inner, connection, message, "VersionResponse", "version");
         }
 
         Command::HostInfo => {
             let message = c2s::OutHostInfoRequestMessage::new();
-            send_packet(inner, connection, message, "hostinfo");
+            send_expecting_packet(inner, connection, message, "HostInfoResponse", "hostinfo");
         }
 
         Command::InstanceInfo => {
             let message = c2s::OutInstanceInfoMessage::new();
-            send_packet(inner, connection, message, "instanceinfo");
+            send_expecting_packet(
+                inner,
+                connection,
+                message,
+                "InstanceInfoResponse",
+                "instanceinfo",
+            );
         }
 
         Command::BindingList { subsystem } => {
             let part = c2s::OutBindingListPart {
                 subsystem: subsystem.map(std::borrow::Cow::Owned),
             };
-            send_message(inner, connection, part, "bindinglist");
+            send_expecting(
+                inner,
+                connection,
+                part,
+                "BindingListResponse",
+                "bindinglist",
+            );
         }
 
         Command::PermIdByName { permission_name } => {
             let part = c2s::OutPermIdByNameRequestPart {
                 permission_name_id: std::borrow::Cow::Owned(permission_name),
             };
-            send_message(inner, connection, part, "permidbyname");
+            send_expecting(
+                inner,
+                connection,
+                part,
+                "PermIdByNameResponse",
+                "permidbyname",
+            );
         }
 
         Command::PermReset => {
@@ -3559,7 +3694,13 @@ fn handle_command(
             let part = c2s::OutServerIdGetByPortPart {
                 port: port.clamp(0, i32::from(u16::MAX)) as u16,
             };
-            send_message(inner, connection, part, "serveridgetbyport");
+            send_expecting(
+                inner,
+                connection,
+                part,
+                "ServerIdGetByPortResponse",
+                "serveridgetbyport",
+            );
         }
 
         Command::ChannelMove {
@@ -4223,9 +4364,7 @@ fn resolve_channel_in(channels: &[(i64, String, i64)], requested: &str) -> Optio
             .collect();
         // Several channels can share a name under different parents; the first
         // match is as good a guess as the tree allows.
-        let Some((id, _, _)) = candidates.first() else {
-            return None;
-        };
+        let (id, _, _) = candidates.first()?;
         parent = Some(*id);
         found = Some(*id);
     }
@@ -4639,13 +4778,6 @@ where
     send_packet(inner, connection, packet, name);
 }
 
-/// The event a permission list emits when the server says it has no rows.
-/// The `*_done` event a list emits when the server answers "no rows".
-///
-/// TS reports an empty list as `error 1281`, so without this a member with no
-/// client permissions, or a server with no bans, looks like a failed command
-/// and the list's `*_done` never arrives. Commands that need a row — a client
-/// lookup, say — are not in the table and keep their error.
 fn empty_result_event(name: &str) -> Option<QueuedEvent> {
     Some(match name {
         "banlist" => QueuedEvent::new("ban_list_done"),
@@ -5344,4 +5476,5 @@ mod tests {
         .expect("utf-8");
         assert_eq!(body, "servergroupclientlist sgid=6 -names");
     }
+
 }

@@ -149,6 +149,12 @@ fn every_emitted_event_is_in_the_documented_contract() {
         "virtual_server_listed",
         "virtual_server_list_done",
         "who_am_i",
+        "server_version",
+        "host_info",
+        "instance_info",
+        "server_id_resolved",
+        "permission_id_resolved",
+        "binding_listed",
         "channel_edited",
         "client_db_id_resolved",
         "client_db_id_resolved_done",
@@ -190,7 +196,7 @@ fn every_emitted_event_is_in_the_documented_contract() {
 
     // The count is pinned so adding an event without updating this test and
     // docs/events.md fails here rather than drifting silently.
-    assert_eq!(emitted.len(), 116, "event count drifted: {emitted:?}");
+    assert_eq!(emitted.len(), 122, "event count drifted: {emitted:?}");
 }
 
 #[test]
