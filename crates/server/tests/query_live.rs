@@ -194,3 +194,163 @@ async fn a_client_created_query_login_works() {
     let reply = ask(&mut stream, &format!("login alice {password}"));
     assert!(reply.contains("error id=0"), "login was refused: {reply}");
 }
+
+/// Reads whatever has arrived within `timeout`, returning an empty string if
+/// nothing did.
+///
+/// A notification is not an answer to a line, so the test cannot use `ask`: it
+/// has to wait for bytes the server sends unprompted, and "nothing arrived" is a
+/// legitimate result that must not block.
+fn read_for(stream: &mut BufReader<TcpStream>, timeout: Duration) -> String {
+    stream
+        .get_mut()
+        .set_read_timeout(Some(timeout))
+        .expect("timeout");
+    let mut out = String::new();
+    loop {
+        let mut line = String::new();
+        match stream.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => out.push_str(&line),
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+/// `servernotifyregister event=server` delivers server changes to the query.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_query_receives_the_events_it_registers_for() {
+    let (address, dispatcher) = spawn_query(Some("secret")).await;
+    let mut stream = connect(address);
+    let mut line = String::new();
+    stream.read_line(&mut line).expect("greeting");
+    stream.read_line(&mut line).expect("greeting");
+
+    let reply = ask(&mut stream, "login admin secret");
+    assert!(reply.contains("error id=0"), "got {reply:?}");
+
+    // Nothing is delivered before a registration.
+    dispatcher.handle(0, b"channelcreate channel_name=BeforeRegister");
+    assert!(
+        read_for(&mut stream, Duration::from_millis(200)).is_empty(),
+        "a query received events before registering"
+    );
+
+    let reply = ask(&mut stream, "servernotifyregister event=server");
+    assert!(reply.contains("error id=0"), "got {reply:?}");
+
+    dispatcher.handle(0, b"channelcreate channel_name=AfterRegister");
+    let notifications = read_for(&mut stream, Duration::from_secs(5));
+    assert!(
+        notifications.contains("notifychannelcreated"),
+        "the registration delivered nothing: {notifications:?}"
+    );
+
+    // `servernotifyunregister` stops the stream again.
+    let reply = ask(&mut stream, "servernotifyunregister");
+    assert!(reply.contains("error id=0"), "got {reply:?}");
+    dispatcher.handle(0, b"channelcreate channel_name=AfterUnregister");
+    assert!(
+        read_for(&mut stream, Duration::from_millis(300)).is_empty(),
+        "an unregistered query still received events"
+    );
+}
+
+/// A registration for one channel does not deliver another channel's events,
+/// and a text registration is separate from a structural one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_channel_registration_is_scoped_to_that_channel() {
+    let (address, dispatcher) = spawn_query(Some("secret")).await;
+    let mut stream = connect(address);
+    let mut line = String::new();
+    stream.read_line(&mut line).expect("greeting");
+    stream.read_line(&mut line).expect("greeting");
+
+    let reply = ask(&mut stream, "login admin secret");
+    assert!(reply.contains("error id=0"), "got {reply:?}");
+
+    let reply = ask(&mut stream, "servernotifyregister event=channel id=1");
+    assert!(reply.contains("error id=0"), "got {reply:?}");
+
+    // A second channel is made and edited: neither is channel 1's business.
+    dispatcher.handle(0, b"channelcreate channel_name=Other");
+    dispatcher.handle(0, b"channeledit cid=2 channel_name=Renamed");
+    assert!(
+        read_for(&mut stream, Duration::from_millis(300)).is_empty(),
+        "a channel 1 subscriber received another channel's events"
+    );
+
+    // Channel 1 is: editing it is delivered.
+    dispatcher.handle(0, b"channeledit cid=1 channel_name=StillDefault");
+    let notifications = read_for(&mut stream, Duration::from_secs(5));
+    assert!(
+        notifications.contains("notifychanneledited"),
+        "the channel's own edit was dropped: {notifications:?}"
+    );
+}
+
+/// An unknown event name is refused instead of silently registering nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_event_name_is_refused() {
+    let (address, _) = spawn_query(Some("secret")).await;
+    let mut stream = connect(address);
+    let mut line = String::new();
+    stream.read_line(&mut line).expect("greeting");
+    stream.read_line(&mut line).expect("greeting");
+
+    let reply = ask(&mut stream, "login admin secret");
+    assert!(reply.contains("error id=0"), "got {reply:?}");
+
+    let reply = ask(&mut stream, "servernotifyregister event=nonsense");
+    assert!(reply.contains("error id=1538"), "got {reply:?}");
+
+    let reply = ask(&mut stream, "servernotifyregister");
+    assert!(reply.contains("error id=1538"), "got {reply:?}");
+
+    let reply = ask(&mut stream, "servernotifyregister event=textchannel");
+    assert!(reply.contains("error id=1538"), "got {reply:?}");
+}
+
+/// A query connection cannot register before logging in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unauthenticated_registration_is_refused() {
+    let (address, _) = spawn_query(Some("secret")).await;
+    let mut stream = connect(address);
+    let mut line = String::new();
+    stream.read_line(&mut line).expect("greeting");
+    stream.read_line(&mut line).expect("greeting");
+
+    let reply = ask(&mut stream, "servernotifyregister event=server");
+    assert!(reply.contains("error id=2568"), "got {reply:?}");
+}
+
+/// Registrations accumulate, and a channel that does not exist is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn registrations_accumulate_and_unknown_channels_are_refused() {
+    let (address, dispatcher) = spawn_query(Some("secret")).await;
+    let mut stream = connect(address);
+    let mut line = String::new();
+    stream.read_line(&mut line).expect("greeting");
+    stream.read_line(&mut line).expect("greeting");
+
+    let reply = ask(&mut stream, "login admin secret");
+    assert!(reply.contains("error id=0"), "got {reply:?}");
+
+    let reply = ask(&mut stream, "servernotifyregister event=server");
+    assert!(reply.contains("error id=0"), "got {reply:?}");
+    let reply = ask(&mut stream, "servernotifyregister event=textserver");
+    assert!(reply.contains("error id=0"), "got {reply:?}");
+
+    // A structural change still arrives after the second registration: the
+    // second one added a category rather than replacing the first.
+    dispatcher.handle(0, b"channelcreate channel_name=StillWatched");
+    let notifications = read_for(&mut stream, Duration::from_secs(5));
+    assert!(
+        notifications.contains("notifychannelcreated"),
+        "the second registration replaced the first: {notifications:?}"
+    );
+
+    let reply = ask(&mut stream, "servernotifyregister event=channel id=999");
+    assert!(reply.contains("error id=768"), "got {reply:?}");
+}

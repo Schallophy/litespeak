@@ -150,11 +150,28 @@ this list is enforced somewhere.
 | `weblist_enabled`, `hostmessage`, `hostbanner_*`, `hostbutton_*`, `icon_id`, `nickname`, `name_phonetic` | Presentation fields: the client renders them, the server has nothing to enforce. |
 | `channel_temp_delete_delay_default` | A default copied into new temporary channels; deletion itself is not timed because a session's end is what removes a client, not a timer. |
 
-`servernotifyregister` / `servernotifyunregister` and `setconnectioninfo` are
-handled rather than ignored: the first two are accepted (a connected client
-already receives every broadcast, which is the superset any registration asks
-for), and the third stores the client's own connection measurements so
-`getconnectioninfo` reports them.
+`servernotifyregister` / `servernotifyunregister` are enforced on the query
+transport. A query connection starts with no subscriptions, registers a
+category (`server`, `channel` with an optional `id`, `textserver`,
+`textchannel`, `textprivate`) and from then on receives only matching
+notifications, written to its socket between command answers.
+`event=server` is the superset of `event=channel`, and `event=channel` without
+an `id` is every channel. An unknown event name, `textchannel` without an `id`,
+or a registration before `login` is refused rather than accepted-and-ignored.
+A *client* connection is still refused with `invalid client type`, which is what
+a real server does: a client subscribes with `channelsubscribe` and its book
+already receives every broadcast, so accepting the query command there would
+claim a registration that does not exist.
+
+Text messages need one more distinction. A connected client is never filtered —
+that is what makes its book correct — so a channel chat sent with
+`broadcast_event` would reach clients in *other* channels. Channel and private
+chat therefore go to the recipients by id (as before) plus
+`World::notify_queries`, which delivers only to query subscribers of that
+category.
+
+`setconnectioninfo` stores the client's own connection measurements, so
+`getconnectioninfo` reports them instead of zeros.
 
 ## Replies
 
@@ -347,7 +364,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
 | `tests/persistence_live.rs` | A channel, a server setting and the identity survive a restart |
 | `tests/files_live.rs` | An upload lands on disk, a download returns it, and the byte counter moves |
-| `tests/query_live.rs` | ServerQuery login and a listing |
+| `tests/query_live.rs` | ServerQuery login and a listing; `servernotifyregister` delivers only the registered categories, and unregistering stops them |
 | `tests/reply_contract.rs` | Every reply parses with the client's own parser |
 | `tests/error_contract.rs` | Every error code matches `Errors.csv` |
 | `tests/kick_live.rs` | A kicked session ends and its owner is told |
