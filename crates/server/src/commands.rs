@@ -377,7 +377,7 @@ impl Dispatcher {
             b"privilegekeyadd" | b"tokenadd" => self.token_add(command, out),
             b"privilegekeylist" | b"tokenlist" => self.token_list(out),
             b"privilegekeydelete" | b"tokendelete" => self.token_delete(command),
-            b"privilegekeyuse" | b"tokenuse" => self.token_use(client_id, command),
+            b"privilegekeyuse" | b"tokenuse" => self.token_use(client_id, command, out),
             b"clientkick" => self.client_kick(client_id, command, out),
             b"clientpoke" => self.client_poke(client_id, command, out),
             b"setclientchannelgroup" => self.set_channel_group(command, out),
@@ -2372,7 +2372,7 @@ impl Dispatcher {
         }
     }
 
-    fn token_use(&self, client_id: u16, command: &Command) -> u32 {
+    fn token_use(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let token = command.text("token");
         if token.is_empty() {
             return ERROR_PARAMETER_MISSING;
@@ -2383,8 +2383,9 @@ impl Dispatcher {
         let Some(uid) = uid else {
             return ERROR_CLIENT_INVALID_ID;
         };
-        let result = self.world.with_state(|state| {
+        let (result, groups) = self.world.with_state(|state| {
             let redeemed = crate::admission::redeem_token(state, &uid, &token);
+            let mut groups = None;
             if redeemed.is_ok() {
                 // The live connection carries its own copy of the groups;
                 // without this the client holds the new group only after a
@@ -2393,19 +2394,46 @@ impl Dispatcher {
                     .database
                     .get(&uid)
                     .map(|row| (row.server_groups.clone(), row.channel_group));
-                if let (Some((groups, channel_group)), Some(client)) =
+                if let (Some((server_groups, channel_group)), Some(client)) =
                     (row, state.clients.get_mut(&client_id))
                 {
-                    client.server_groups = groups;
+                    client.server_groups = server_groups.clone();
                     client.channel_group = channel_group;
+                    groups = Some((server_groups, channel_group));
                 }
             }
-            redeemed
+            (redeemed, groups)
         });
-        match result {
-            Ok(_) => 0,
-            Err(refused) => refused.0,
+        let Ok(token) = result else {
+            return result.err().map(|r| r.0).unwrap_or(ERROR_OK);
+        };
+        if let Some((server_groups, channel_group)) = groups {
+            // A connected client has to learn its new groups: the book was built
+            // from the `clientlist` sent at connect, and nothing else updates
+            // `client_servergroups`. Without this the group is granted on the
+            // server and the client still shows the old list.
+            let mut cmd = new_command("notifyclientupdated");
+            cmd.arg("clid", client_id);
+            cmd.arg("client_servergroups", join_ids(&server_groups));
+            cmd.arg("client_channel_group_id", channel_group);
+            self.world.send_to(client_id, &cmd.into_packet());
         }
+        // `notifytokenused` is what a real server answers, and it names the
+        // client the key was redeemed for.
+        let mut used = new_command("notifytokenused");
+        used.arg("token", &token);
+        used.arg("tokencustomset", "");
+        used.arg("token1", "");
+        used.arg("token2", "");
+        used.arg("clid", client_id);
+        used.arg("cldbid", {
+            self.world
+                .with_state(|state| state.clients.get(&client_id).map(|c| c.database_id))
+                .unwrap_or(0)
+        });
+        used.arg("cluid", &uid);
+        out.push(used.into_packet());
+        0
     }
 
     /// `clientkick` — remove a client from the server.
@@ -5048,8 +5076,14 @@ mod tests {
         let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
 
         let reply = dispatcher.handle(id, b"tokenuse token=key");
-        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
-        assert!(body.contains("id=0"), "the token was refused: {body}");
+        let bodies: Vec<String> = reply
+            .iter()
+            .map(|p| String::from_utf8_lossy(p.content()).into_owned())
+            .collect();
+        assert!(
+            bodies.iter().any(|b| b.starts_with("notifytokenused")),
+            "the token was refused: {bodies:?}"
+        );
 
         let groups = world.with_state(|state| state.clients[&id].server_groups.clone());
         assert!(
@@ -5114,6 +5148,55 @@ mod tests {
                 row.server_groups
             );
         });
+    }
+
+    /// Redeeming a token announces the new groups to the connected client.
+    #[test]
+    fn tokenuse_tells_the_client_about_its_new_groups() {
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, database_id) =
+                state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            state.database.insert(
+                "uid".into(),
+                crate::store::StoredClient {
+                    database_id,
+                    uid: "uid".into(),
+                    nickname: "probe".into(),
+                    description: String::new(),
+                    server_groups: vec![crate::world::GUEST_SERVER_GROUP],
+                    channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                    first_connected: 0,
+                    last_connected: 0,
+                    total_connections: 1,
+                    permissions: Vec::new(),
+                },
+            );
+            state.clients.get_mut(&id).expect("client").database_id = database_id;
+            state.tokens.push(crate::store::StoredToken {
+                token: "key".into(),
+                description: String::new(),
+                group: 10,
+                channel_group: 0,
+                token_type: 0,
+                created_at: 0,
+                uses_left: 1,
+            });
+            id
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        let packets = dispatcher.handle(id, b"tokenuse token=key");
+        let bodies: Vec<String> = packets
+            .iter()
+            .map(|p| String::from_utf8_lossy(p.content()).into_owned())
+            .collect();
+        assert!(
+            bodies.iter().any(|b| b.starts_with("notifytokenused")),
+            "no `notifytokenused`: {bodies:?}"
+        );
+        // The client's own view of its groups is updated too.
+        let updated = world.with_state(|state| state.clients[&id].server_groups.clone());
+        assert!(updated.contains(&10));
     }
 
     /// `complaindel` removes one complaint and `complaindelall` removes them
