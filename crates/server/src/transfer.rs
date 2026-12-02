@@ -58,6 +58,9 @@ enum Direction {
     Download,
 }
 
+/// The per-direction bandwidth cap in bytes per second, `0` for unlimited.
+pub type Bandwidth = Arc<dyn Fn(bool) -> u64 + Send + Sync>;
+
 /// Called when a transfer has moved `bytes` in `upload` direction.
 ///
 /// The table has no reference to the world (it is created before the world in
@@ -69,9 +72,26 @@ pub type OnTransfer = Arc<dyn Fn(bool, u64) + Send + Sync>;
 /// The shared transfer table and the port clients connect to.
 pub struct Transfers {
     slots: Mutex<HashMap<String, Slot>>,
-    port: u16,
+    /// The port currently advertised. Behind a mutex rather than a plain field
+    /// because `instanceedit` can move it while sessions are reading it.
+    port: std::sync::atomic::AtomicU16,
     base: std::path::PathBuf,
     on_transfer: Mutex<Option<OnTransfer>>,
+    /// Reads the live cap, so `serveredit` takes effect on the next chunk
+    /// instead of at the next transfer.
+    bandwidth: Mutex<Option<Bandwidth>>,
+    /// The socket the listener task should accept on next. A move replaces it;
+    /// the serving loop takes it out, accepts, and puts it back, so the swap
+    /// never needs the accept future to be cancelled.
+    ///
+    /// A `std` socket, not a `tokio` one: the move happens in a command handler
+    /// that has no reactor to build a `tokio::net::TcpListener` with, and the
+    /// serving loop converts it once per accept.
+    listener: Mutex<Option<std::net::TcpListener>>,
+    /// Bumped on every move so the serving loop knows to pick up the new socket.
+    generation: std::sync::atomic::AtomicU64,
+    /// Wakes the serving loop when the generation changes.
+    moved: tokio::sync::Notify,
 }
 
 impl std::fmt::Debug for Transfers {
@@ -88,15 +108,67 @@ impl Transfers {
     pub fn new(port: u16, base: impl Into<std::path::PathBuf>) -> Arc<Self> {
         Arc::new(Self {
             slots: Mutex::new(HashMap::new()),
-            port,
+            port: std::sync::atomic::AtomicU16::new(port),
             base: base.into(),
             on_transfer: Mutex::new(None),
+            bandwidth: Mutex::new(None),
+            listener: Mutex::new(None),
+            generation: std::sync::atomic::AtomicU64::new(0),
+            moved: tokio::sync::Notify::new(),
         })
     }
 
     /// The port a client is told to connect to.
     pub fn port(&self) -> u16 {
-        self.port
+        self.port.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Starts serving on `listener`, remembering it so a later move can replace
+    /// it.
+    ///
+    /// The caller passes a bound listener rather than a port so the port that is
+    /// advertised is always the one actually bound, including when the OS chose
+    /// it.
+    pub fn install_listener(&self, listener: std::net::TcpListener) {
+        if let Ok(mut slot) = self.listener.lock() {
+            *slot = Some(listener);
+        }
+    }
+
+    /// Moves the file-transfer port, returning the port now in use.
+    ///
+    /// The new port is bound before the old listener is replaced, so a port that
+    /// is already taken returns an error and leaves the server serving on the old
+    /// one — a failed move must not silently stop file transfers. The bind is
+    /// synchronous because a command handler cannot await; it is a single
+    /// `bind(2)` on an address that is almost always free.
+    pub fn rebind(&self, port: u16) -> std::io::Result<u16> {
+        let listener = std::net::TcpListener::bind(("0.0.0.0", port))?;
+        listener.set_nonblocking(true)?;
+        let bound = listener.local_addr()?.port();
+        self.port.store(bound, std::sync::atomic::Ordering::Relaxed);
+        self.install_listener(listener);
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        self.moved.notify_one();
+        Ok(bound)
+    }
+
+    /// Takes the listener the loop should accept on, if one is installed.
+    fn take_listener(&self) -> Option<std::net::TcpListener> {
+        self.listener.lock().ok().and_then(|mut slot| slot.take())
+    }
+
+    /// Puts a listener back after a single accept, unless a move replaced it.
+    fn return_listener(&self, listener: std::net::TcpListener, generation: u64) {
+        if self.generation.load(std::sync::atomic::Ordering::Acquire) != generation {
+            // A move happened while this accept was pending; the new listener is
+            // already installed, and putting the old one back would undo it.
+            return;
+        }
+        if let Ok(mut slot) = self.listener.lock() {
+            *slot = Some(listener);
+        }
     }
 
     /// Installs the counter a finished transfer reports to.
@@ -104,6 +176,23 @@ impl Transfers {
         if let Ok(mut slot) = self.on_transfer.lock() {
             *slot = Some(hook);
         }
+    }
+
+    /// Installs the reader for the per-direction bandwidth caps.
+    pub fn set_bandwidth(&self, bandwidth: Bandwidth) {
+        if let Ok(mut slot) = self.bandwidth.lock() {
+            *slot = Some(bandwidth);
+        }
+    }
+
+    /// The current cap for a direction, in bytes per second.
+    fn cap(&self, upload: bool) -> u64 {
+        self.bandwidth
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+            .map(|read| read(upload))
+            .unwrap_or(0)
     }
 
     /// Reports a finished transfer to the installed counter, if any.
@@ -158,7 +247,7 @@ impl Transfers {
                 created: std::time::Instant::now(),
             },
         );
-        Some((key, self.port))
+        Some((key, self.port()))
     }
 
     /// Takes a slot by key, removing it so a key cannot be reused.
@@ -220,6 +309,57 @@ pub async fn serve(listener: TcpListener, transfers: Arc<Transfers>) -> std::io:
     }
 }
 
+/// Serves file transfers on whatever listener is currently installed, following
+/// `instanceedit` moves.
+///
+/// One accept at a time: the listener is taken out of the table, awaited, and put
+/// back. A move installs a new listener and bumps the generation, which this loop
+/// notices after the pending accept returns or is interrupted by `moved`.
+pub async fn serve_current(transfers: Arc<Transfers>) {
+    loop {
+        let Some(listener) = transfers.take_listener() else {
+            // Nothing installed: wait for a move rather than spinning.
+            transfers.moved.notified().await;
+            continue;
+        };
+        let generation = transfers
+            .generation
+            .load(std::sync::atomic::Ordering::Acquire);
+        let listener = match TcpListener::from_std(listener) {
+            Ok(listener) => listener,
+            Err(e) => {
+                log::error!("file transfer listener is unusable: {e}");
+                return;
+            }
+        };
+        tokio::select! {
+            accepted = listener.accept() => {
+                match accepted {
+                    Ok((stream, peer)) => {
+                        transfers.return_listener(listener.into_std().expect("a live socket"), generation);
+                        let transfers = transfers.clone();
+                        tokio::spawn(async move {
+                            if let Err(e) = handle(stream, &transfers).await {
+                                log::info!("file transfer with {peer} ended: {e}");
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        log::warn!("file transfer accept failed: {e}");
+                        transfers.return_listener(listener.into_std().expect("a live socket"), generation);
+                        // A failed accept on a healthy socket is transient; a
+                        // tight loop on a broken one would spin, so back off.
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                }
+            }
+            _ = transfers.moved.notified() => {
+                // The listener was replaced; drop this one and take the new.
+            }
+        }
+    }
+}
+
 /// Runs one transfer: read the key, then move the bytes.
 async fn handle(mut stream: TcpStream, transfers: &Transfers) -> std::io::Result<()> {
     // The key is the first line; the protocol sends it as a short ASCII string
@@ -241,7 +381,8 @@ async fn handle(mut stream: TcpStream, transfers: &Transfers) -> std::io::Result
             let mut file = file;
             // Cap the write at the declared size: a client that keeps sending
             // must not be able to fill the disk.
-            let copied = tokio::io::copy(&mut (&mut stream).take(slot.size), &mut file).await?;
+            let cap = transfers.cap(true);
+            let copied = copy_limited(&mut (&mut stream).take(slot.size), &mut file, cap).await?;
             file.flush().await?;
             transfers.report(true, copied);
             log::info!(
@@ -257,12 +398,55 @@ async fn handle(mut stream: TcpStream, transfers: &Transfers) -> std::io::Result
                 Err(_) => return Ok(()),
             };
             let mut file = file;
-            let copied = tokio::io::copy(&mut file, &mut stream).await?;
+            let cap = transfers.cap(false);
+            let copied = copy_limited(&mut file, &mut stream, cap).await?;
             transfers.report(false, copied);
             stream.shutdown().await?;
         }
     }
     Ok(())
+}
+
+/// Copies `reader` into `writer`, pacing the read side to `cap` bytes per second.
+///
+/// A cap of `0` is unlimited and uses `tokio::io::copy`. Otherwise the copy is
+/// done in chunks and each chunk is paid for before the next read: after moving
+/// `n` bytes, the transfer sleeps until `n / cap` seconds have elapsed since it
+/// started. That keeps the long-run rate at the cap without needing a timer per
+/// byte, and it is honest about the burst a single chunk allows — a client
+/// receives one chunk immediately, then waits.
+///
+/// Pacing the *reader* rather than the writer means a capped upload stops
+/// pulling from the socket, which pushes back through TCP instead of buffering
+/// the whole file in memory.
+async fn copy_limited<R, W>(reader: &mut R, writer: &mut W, cap: u64) -> std::io::Result<u64>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    if cap == 0 {
+        return tokio::io::copy(reader, writer).await;
+    }
+    // 16 KiB per read: small enough that a cap is followed closely, large enough
+    // that the syscall count stays reasonable.
+    const CHUNK: usize = 16 * 1024;
+    let start = std::time::Instant::now();
+    let mut buffer = vec![0u8; CHUNK];
+    let mut moved: u64 = 0;
+    loop {
+        let read = reader.read(&mut buffer).await?;
+        if read == 0 {
+            return Ok(moved);
+        }
+        writer.write_all(&buffer[..read]).await?;
+        moved += read as u64;
+        // How long `moved` bytes should have taken at this cap.
+        let due = std::time::Duration::from_secs_f64(moved as f64 / cap as f64);
+        let elapsed = start.elapsed();
+        if due > elapsed {
+            tokio::time::sleep(due - elapsed).await;
+        }
+    }
 }
 
 /// Reads the transfer key.
@@ -323,6 +507,38 @@ mod tests {
     }
 
     /// A download returns exactly the file's bytes.
+    /// A capped copy moves the bytes but takes at least the time the cap
+    /// implies, and a cap of `0` does not slow it down.
+    #[tokio::test]
+    async fn a_capped_copy_is_paced() {
+        // 32 KiB at 64 KiB/s: at least half a second, whatever the machine.
+        let data = vec![7u8; 32 * 1024];
+        let mut reader = std::io::Cursor::new(data.clone());
+        let mut out = Vec::new();
+        let started = std::time::Instant::now();
+        let moved = copy_limited(&mut reader, &mut out, 64 * 1024)
+            .await
+            .expect("the copy runs");
+        let elapsed = started.elapsed();
+        assert_eq!(moved, data.len() as u64);
+        assert_eq!(out, data, "pacing corrupted the bytes");
+        assert!(
+            elapsed >= std::time::Duration::from_millis(400),
+            "the cap was not applied: {elapsed:?} for 32 KiB at 64 KiB/s"
+        );
+
+        // Unlimited: no artificial delay.
+        let mut reader = std::io::Cursor::new(vec![0u8; 1024 * 1024]);
+        let mut out = Vec::new();
+        let started = std::time::Instant::now();
+        copy_limited(&mut reader, &mut out, 0).await.expect("copy");
+        assert_eq!(out.len(), 1024 * 1024);
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(400),
+            "an unlimited copy was slowed down"
+        );
+    }
+
     #[tokio::test]
     async fn a_download_sends_the_file() {
         const TEST_NAME: &str = "download";

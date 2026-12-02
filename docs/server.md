@@ -132,6 +132,10 @@ Settings that change behaviour are not decorative:
   against are reported by `serverinfo`.
 - `download_quota` refuses a download the same way, checked against the download
   total.
+- `max_download_bandwidth_total` / `max_upload_bandwidth_total` pace the
+  file-transfer loop: the copy is done in chunks and each chunk waits until the
+  running byte count divided by the cap has elapsed. The value is read per
+  transfer, so `serveredit` changes it live. `0` is unlimited.
 
 ## Settings that are reported but not enforced
 
@@ -145,7 +149,6 @@ this list is enforced somewhere.
 | --- | --- |
 | `priority_speaker_dimm_modificator` | The server relays audio packets without decoding them, so it cannot scale one speaker's volume relative to another's. A mixer would have to decode and re-encode every codec. |
 | `min_clients_in_channel_before_forced_silence` | A stock server reports 100 and still carries voice in a two-person channel, so it is not a plain "below this, silence" threshold — that reading muted every normal channel. Its real semantics are undocumented, so guessing would be worse than reporting the value. `channel_forced_silence` is reported as 0 for the same reason. |
-| `max_download_bandwidth_total` / `max_upload_bandwidth_total` | Throttling needs the TCP file-transfer loop to pace itself, which it does not do; the values are per-second caps, and a transfer that ignores them is honest about not applying them. |
 | `log_client` / `log_query` / `log_channel` / `log_permissions` / `log_server` / `log_filetransfer` | This server logs through `env_logger` with no per-category file backend to switch on. `logview` answers from that log. |
 | `weblist_enabled`, `hostmessage`, `hostbanner_*`, `hostbutton_*`, `icon_id`, `nickname`, `name_phonetic` | Presentation fields: the client renders them, the server has nothing to enforce. |
 | `channel_temp_delete_delay_default` | A default copied into new temporary channels; deletion itself is not timed because a session's end is what removes a client, not a timer. |
@@ -268,6 +271,15 @@ upload capped at the declared size. The key is **fixed length** on purpose — t
 client sends it with no terminator and follows immediately with file data, so
 reading until a newline eats the first bytes of the file.
 
+The listening socket lives in the transfer table rather than in the accept loop,
+so `instanceedit serverinstance_filetransfer_port=…` can move it while the server
+runs. The move binds the new port first: a port that is already taken is answered
+`unable to bind network port` (0x0101) and the old port keeps serving, so a typo
+in a script cannot silently switch file transfers off. The accept loop takes the
+socket out, accepts once, and puts it back; a move installs the replacement and
+bumps a generation, which the loop notices after the pending accept returns or is
+woken by it.
+
 ## Getting in
 
 The first client ever to join is promoted to Server Admin. After that, the
@@ -363,7 +375,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/broadcast_live.rs` | One client's change reaches another |
 | `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
 | `tests/persistence_live.rs` | A channel, a server setting and the identity survive a restart |
-| `tests/files_live.rs` | An upload lands on disk, a download returns it, and the byte counter moves |
+| `tests/files_live.rs` | An upload lands on disk, a download returns it, the byte counter moves, the download quota refuses an over-quota transfer, and a moved file port serves the next upload |
 | `tests/query_live.rs` | ServerQuery login and a listing; `servernotifyregister` delivers only the registered categories, and unregistering stops them |
 | `tests/reply_contract.rs` | Every reply parses with the client's own parser |
 | `tests/error_contract.rs` | Every error code matches `Errors.csv` |
