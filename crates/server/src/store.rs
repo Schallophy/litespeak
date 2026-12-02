@@ -55,6 +55,14 @@ pub struct StoredChannel {
     pub is_permanent: bool,
     #[serde(default)]
     pub has_password: bool,
+    /// The channel password, when one is set.
+    ///
+    /// Stored in the clear, like the server password: a TeamSpeak server has to
+    /// compare what the client sends, and the protocol has no challenge for a
+    /// channel. Keeping it here rather than in the live channel means a restart
+    /// does not silently unlock every protected channel.
+    #[serde(default)]
+    pub password: String,
     #[serde(default)]
     pub created_at: i64,
     /// `permid -> (value, negated, skip)`.
@@ -92,6 +100,7 @@ impl From<&Channel> for StoredChannel {
             is_default: channel.is_default,
             is_permanent: channel.is_permanent,
             has_password: channel.has_password,
+            password: channel.password.clone(),
             created_at: channel.created_at,
             permissions: channel
                 .permissions
@@ -119,6 +128,7 @@ impl From<StoredChannel> for Channel {
             is_default: stored.is_default,
             is_permanent: stored.is_permanent,
             has_password: stored.has_password,
+            password: stored.password,
             created_at: stored.created_at,
             permissions: stored
                 .permissions
@@ -483,6 +493,7 @@ mod tests {
             is_default: false,
             is_permanent: true,
             has_password: false,
+            password: String::new(),
             created_at: 1,
             permissions: Vec::new(),
         });

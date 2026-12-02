@@ -694,18 +694,24 @@ impl Dispatcher {
             return ERROR_CHANNEL_INVALID_ID;
         };
         let target_client = command.number::<u16>("clid").unwrap_or(client_id);
+        let password = command.text("cpw");
 
         let moved = self.world.with_state(|state| {
-            if !state.channels.contains_key(&target) {
-                return None;
+            let channel = state.channels.get(&target)?;
+            if channel.has_password && channel.password != password {
+                return Some(Err(ERROR_CHANNEL_INVALID_PASSWORD));
             }
             let client = state.clients.get_mut(&target_client)?;
             let from = client.channel;
             client.channel = target;
-            Some((client.clone(), from))
+            Some(Ok((client.clone(), from)))
         });
-        let Some((client, from)) = moved else {
+        let Some(moved) = moved else {
             return ERROR_CHANNEL_INVALID_ID;
+        };
+        let (client, from) = match moved {
+            Ok(moved) => moved,
+            Err(code) => return code,
         };
 
         let mut cmd = new_command("notifyclientmoved");
@@ -730,6 +736,7 @@ impl Dispatcher {
         let topic = command.text("channel_topic");
         let description = command.text("channel_description");
         let is_permanent = command.flag("channel_flag_permanent").unwrap_or(true);
+        let password = command.text("channel_password");
 
         let created = self.world.with_state(|state| {
             if parent != 0 && !state.channels.contains_key(&parent) {
@@ -758,7 +765,8 @@ impl Dispatcher {
                 needed_talk_power: 0,
                 is_default: false,
                 is_permanent,
-                has_password: false,
+                has_password: !password.is_empty(),
+                password,
                 created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
             };
             state.channels.insert(id, channel.clone());
@@ -802,6 +810,12 @@ impl Dispatcher {
             .map(|v| String::from_utf8_lossy(v).into_owned());
         let order = command.number::<u64>("channel_order");
         let parent = command.number::<u64>("cpid");
+        // A password set here replaces the old one; an empty one clears it, which
+        // is how a channel is unlocked.
+        let password = command
+            .get("channel_password")
+            .map(|v| String::from_utf8_lossy(v).into_owned());
+        let flag_password = command.flag("channel_flag_password");
 
         let edited = self.world.with_state(|state| {
             let channel = state.channels.get_mut(&channel_id)?;
@@ -822,6 +836,18 @@ impl Dispatcher {
             if let Some(parent) = parent {
                 channel.parent = parent;
             }
+            if let Some(password) = password {
+                channel.password = password;
+                channel.has_password = !channel.password.is_empty();
+            }
+            if let Some(flag) = flag_password {
+                // `channel_flag_password=0` clears the password even when none
+                // was sent, which is what a shell's "remove password" does.
+                if !flag {
+                    channel.password.clear();
+                }
+                channel.has_password = flag && !channel.password.is_empty();
+            }
             Some(channel.clone())
         });
         let Some(channel) = edited else {
@@ -835,6 +861,7 @@ impl Dispatcher {
         cmd.arg("channel_topic", &channel.topic);
         cmd.arg("channel_description", &channel.description);
         cmd.arg("channel_order", channel.order);
+        cmd.arg("channel_flag_password", bool_int(channel.has_password));
         cmd.arg("invokerid", client_id);
         let packet = cmd.into_packet();
 
@@ -1499,7 +1526,13 @@ impl Dispatcher {
 
     /// `banlist` — every active ban.
     fn ban_list(&self, out: &mut Vec<OutPacket>) -> u32 {
-        let bans = self.world.with_state(|state| state.bans.clone());
+        let bans = self.world.with_state(|state| {
+            // A ban whose time has run out is not a ban; drop it before listing
+            // so the operator does not have to delete entries the server is
+            // already ignoring.
+            state.purge_expired_bans();
+            state.bans.clone()
+        });
         if bans.is_empty() {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
@@ -3149,6 +3182,7 @@ pub const ERROR_OK: u32 = 0;
 pub const ERROR_COMMAND_NOT_FOUND: u32 = 0x0100;
 pub const ERROR_CLIENT_INVALID_ID: u32 = 0x0200;
 pub const ERROR_CHANNEL_INVALID_ID: u32 = 0x0300;
+pub const ERROR_CHANNEL_INVALID_PASSWORD: u32 = 0x030d;
 pub const ERROR_PARAMETER_QUOTE: u32 = 0x0600;
 pub const ERROR_PARAMETER_MISSING: u32 = 0x0606;
 pub const ERROR_DATABASE_EMPTY_RESULT: u32 = 0x0501;
@@ -3156,9 +3190,19 @@ pub const ERROR_FILE_INVALID_NAME: u32 = 0x0800;
 pub const ERROR_FILE_ALREADY_EXISTS: u32 = 0x0802;
 pub const ERROR_FILE_NOT_FOUND: u32 = 0x0803;
 pub const ERROR_FILE_INVALID_TRANSFER_ID: u32 = 0x0805;
-pub const ERROR_FILE_NOT_EMPTY: u32 = 0x0804;
+/// A directory still has entries, so it cannot be removed.
+///
+/// `Errors.csv` has no "file not empty" code; the closest is
+/// `file_already_in_use`, and a client shows that string either way. Inventing a
+/// code outside the table is worse than reusing the nearest one: an unknown id is
+/// printed as a number, not a sentence.
+pub const ERROR_FILE_NOT_EMPTY: u32 = 0x080a;
 pub const ERROR_FILE_NO_FILES: u32 = 0x0807;
-pub const ERROR_GROUP_IS_DEFAULT: u32 = 0x0a0d;
+/// The group is one of the templates and cannot be removed.
+///
+/// This is `permission_default_group_forbidden`; there is no separate
+/// "group is default" code in the table.
+pub const ERROR_GROUP_IS_DEFAULT: u32 = 0x0a04;
 pub const ERROR_NOT_IMPLEMENTED: u32 = 0x0002;
 pub const ERROR_INSUFFICIENT_PERMISSIONS: u32 = 0x0a08;
 
@@ -3186,6 +3230,7 @@ fn error_packet(code: u32, return_code: &str) -> OutPacket {
             ERROR_DATABASE_EMPTY_RESULT => "database empty result set",
             ERROR_CLIENT_INVALID_ID => "invalid clientID",
             ERROR_CHANNEL_INVALID_ID => "invalid channelID",
+            ERROR_CHANNEL_INVALID_PASSWORD => "invalid channel password",
             ERROR_PARAMETER_MISSING => "missing required parameter",
             _ => "invalid id",
         },
@@ -3310,7 +3355,10 @@ fn write_channel_info_part(cmd: &mut OutCommand, channel: &Channel) {
     cmd.arg("channel_name", &channel.name);
     cmd.arg("channel_topic", &channel.topic);
     cmd.arg("channel_description", &channel.description);
-    cmd.arg("channel_password", "");
+    // A real server sends the password to a client that may edit the channel;
+    // sending it empty would make the shell show "no password" and then clear it
+    // on the next save. Only reachable behind the edit permission.
+    cmd.arg("channel_password", &channel.password);
     cmd.arg("channel_codec", channel.codec);
     cmd.arg("channel_codec_quality", channel.codec_quality);
     cmd.arg("channel_maxclients", channel.max_clients);
