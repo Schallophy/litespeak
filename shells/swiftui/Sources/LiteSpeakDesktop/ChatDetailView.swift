@@ -183,6 +183,14 @@ struct ChatDetailView: View {
         // bottom of their columns, and their top edges have to line up.
         .frame(height: Theme.footerHeight)
         .background(.bar)
+        // Drawn for the same reason as the sidebar's: the material's own edge is
+        // not reliable against a different background, and the two bars have to
+        // read as one line.
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(.separator)
+                .frame(height: 1)
+        }
     }
 
     private var canSend: Bool {
