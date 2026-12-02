@@ -13,20 +13,23 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use litespeak_server::commands::ServerConfig;
+use litespeak_server::commands::{Dispatcher, ServerConfig};
 use litespeak_server::transfer::Transfers;
 use litespeak_server::world::World;
 
 /// Starts a UDP server plus the file-transfer TCP listener, sharing one table.
 async fn spawn_server(files: std::path::PathBuf) -> SocketAddr {
-    spawn_server_with(files, |_| {}).await
+    spawn_server_with(files, |_| {}).await.0
 }
 
 /// The same server with a chance to change the settings first.
+///
+/// Returns the dispatcher too, so a test can drive `instanceedit` through the
+/// same table the sessions use.
 async fn spawn_server_with(
     files: std::path::PathBuf,
     configure: impl FnOnce(&World),
-) -> SocketAddr {
+) -> (SocketAddr, Arc<Dispatcher>) {
     let socket = Arc::new(
         tokio::net::UdpSocket::bind("127.0.0.1:0")
             .await
@@ -52,12 +55,30 @@ async fn spawn_server_with(
         });
     }));
 
+    transfers.install_listener(listener.into_std().expect("a std listener"));
+    // The caps are read live, the way the binary wires them.
+    let bandwidth_world = world.clone();
+    transfers.set_bandwidth(Arc::new(move |upload| {
+        bandwidth_world.with_state(|state| {
+            if upload {
+                state.settings.max_upload_bandwidth_total
+            } else {
+                state.settings.max_download_bandwidth_total
+            }
+        })
+    }));
     let served = transfers.clone();
     tokio::spawn(async move {
-        let _ = litespeak_server::transfer::serve(listener, served).await;
+        litespeak_server::transfer::serve_current(served).await;
     });
 
     let config = ServerConfig::default();
+    let dispatcher = Arc::new(Dispatcher::with_files(
+        world.clone(),
+        config.clone(),
+        files.clone(),
+        transfers.clone(),
+    ));
     let udp = socket.clone();
     tokio::spawn(async move {
         let _ = litespeak_server::socket::dispatch(udp, |peer, incoming| {
@@ -76,7 +97,7 @@ async fn spawn_server_with(
         .await;
     });
 
-    address
+    (address, dispatcher)
 }
 
 fn temp_files(name: &str) -> std::path::PathBuf {
@@ -297,7 +318,7 @@ async fn an_over_quota_download_is_refused() {
     std::fs::create_dir_all(&channel_dir).expect("dir");
     std::fs::write(channel_dir.join("large.bin"), vec![0u8; 64]).expect("write");
 
-    let address = spawn_server_with(files, |world| {
+    let (address, _) = spawn_server_with(files, |world| {
         world.with_state(|state| {
             state.settings.download_quota = 16;
         });
@@ -332,4 +353,148 @@ async fn an_over_quota_download_is_refused() {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// `instanceedit` moves the file port, and a transfer after the move uses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_port_move_takes_effect_for_the_next_transfer() {
+    let _ = env_logger::builder().is_test(true).try_init();
+    let files = temp_files("ftmove");
+    let (address, dispatcher) = spawn_server_with(files.clone(), |_| {}).await;
+    let old_port = dispatcher.transfers.port();
+
+    let handle = connect(address, "probe");
+    wait_connected(&handle);
+
+    // A port the OS picked, so the test does not race another process.
+    let probe = std::net::TcpListener::bind(("0.0.0.0", 0)).expect("probe");
+    let new_port = probe.local_addr().expect("addr").port();
+    drop(probe);
+
+    let reply = dispatcher.handle(
+        0,
+        format!("instanceedit serverinstance_filetransfer_port={new_port}").as_bytes(),
+    );
+    let body = String::from_utf8_lossy(reply.last().expect("an answer").content()).into_owned();
+    assert!(body.contains("id=0"), "the move was refused: {body}");
+    assert_ne!(old_port, new_port, "the probe reused the current port");
+    assert_eq!(dispatcher.transfers.port(), new_port);
+
+    // The client asks over UDP and is told the new port; the upload must land.
+    let local = files.join("source.txt");
+    std::fs::write(&local, b"moved").expect("source");
+    handle.send(
+        litespeak_core::command::parse(
+            "upload",
+            &format!(
+                r#"{{"channelId":1,"path":"/moved.txt","local":"{}"}}"#,
+                local.display()
+            ),
+        )
+        .expect("a valid command"),
+    );
+
+    let target = files
+        .join("virtualserver_1")
+        .join("channel_1")
+        .join("moved.txt");
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        for _ in handle.drain_events() {}
+        if target.exists() {
+            assert_eq!(std::fs::read(&target).expect("read"), b"moved");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the upload after the port move never arrived on port {new_port}");
+}
+
+/// `virtualserver_max_download_bandwidth_total` paces a real download, and
+/// `serveredit` changing it takes effect without a restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_download_is_paced_by_the_bandwidth_cap() {
+    let _ = env_logger::builder().is_test(true).try_init();
+    let files = temp_files("bandwidth");
+    let channel_dir = files.join("virtualserver_1").join("channel_1");
+    std::fs::create_dir_all(&channel_dir).expect("dir");
+    // 64 KiB at 64 KiB/s is about a second.
+    std::fs::write(channel_dir.join("paced.bin"), vec![3u8; 64 * 1024]).expect("write");
+
+    let (address, dispatcher) = spawn_server_with(files.clone(), |_| {}).await;
+    let handle = connect(address, "probe");
+    wait_connected(&handle);
+
+    // Uncapped first: the same file arrives quickly.
+    let started = std::time::Instant::now();
+    download(&handle, "/paced.bin", files.join("fast.bin"), 64 * 1024);
+    let fast = started.elapsed();
+
+    // Now cap it. `serveredit` is what an operator runs; the reader is live, so
+    // no restart and no rebuilt table.
+    let reply = dispatcher.handle(
+        0,
+        b"serveredit virtualserver_max_download_total_bandwidth=65536",
+    );
+    let body = String::from_utf8_lossy(reply.last().expect("an answer").content()).into_owned();
+    assert!(body.contains("id=0"), "the cap was refused: {body}");
+    assert_eq!(
+        dispatcher
+            .world
+            .with_state(|state| state.settings.max_download_bandwidth_total),
+        65536,
+        "the cap was not stored"
+    );
+
+    let started = std::time::Instant::now();
+    download(&handle, "/paced.bin", files.join("slow.bin"), 64 * 1024);
+    let slow = started.elapsed();
+
+    let got = std::fs::read(files.join("slow.bin")).expect("the capped download");
+    assert_eq!(
+        got.len(),
+        64 * 1024,
+        "the capped download was {} bytes, not 65536",
+        got.len()
+    );
+    assert!(
+        got.iter().all(|byte| *byte == 3),
+        "pacing corrupted the download"
+    );
+    assert!(
+        slow > std::time::Duration::from_millis(700),
+        "the cap did not slow the download: {slow:?} (uncapped was {fast:?})"
+    );
+    assert!(
+        slow > fast * 2,
+        "the capped download ({slow:?}) was not meaningfully slower than the uncapped one ({fast:?})"
+    );
+}
+
+/// Asks for a download and waits until the local file is complete.
+///
+/// The client writes the file as the bytes arrive, so "the path exists" is true
+/// after the first chunk. Waiting for the expected size is what makes the
+/// timing below the transfer's, not the first write's.
+fn download(handle: &litespeak_core::Handle, path: &str, local: std::path::PathBuf, size: u64) {
+    let _ = std::fs::remove_file(&local);
+    handle.send(
+        litespeak_core::command::parse(
+            "download",
+            &format!(
+                r#"{{"channelId":1,"path":"{path}","local":"{}"}}"#,
+                local.display()
+            ),
+        )
+        .expect("a valid command"),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        for _ in handle.drain_events() {}
+        if std::fs::metadata(&local).map(|m| m.len()).ok() == Some(size) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("the download of {path} never completed");
 }
