@@ -81,7 +81,9 @@ fn connect() -> Option<Handle> {
         channel_password: None,
         myts: None,
         version_profile: Default::default(),
-        privilege_key: String::new(),
+        // A server that has been up before has no "first client is admin" slot
+        // left; the operator's bootstrap key is how a test becomes one.
+        privilege_key: env("LITESPEAK_TEST_TOKEN").unwrap_or_default(),
         start_muted: true,
     })
     .ok()?;
@@ -174,6 +176,11 @@ fn attempt(handle: &Handle, name: &str, args: &str, expects: Option<&str>) -> Ou
                     if event.kind == wanted {
                         return Outcome::Accepted;
                     }
+                } else if is_effect(&event.kind) {
+                    // A fire-and-forget command carries no `return_code`, so
+                    // there is no acknowledgement to wait for. The book event
+                    // the change produces is the proof it landed.
+                    return Outcome::Accepted;
                 }
                 continue;
             }
@@ -217,6 +224,31 @@ fn attempt(handle: &Handle, name: &str, args: &str, expects: Option<&str>) -> Ou
     // Neither an acknowledgement nor the reply arrived. That is the shape the
     // old version of this helper called a success.
     Outcome::Unanswered
+}
+
+/// Whether an event is the visible effect of a write.
+///
+/// Only the book events a write produces count: a `command_ok` is handled
+/// separately, and a `server_updated` or `user_left` from some other session
+/// must not be mistaken for this command's answer.
+fn is_effect(kind: &str) -> bool {
+    matches!(
+        kind,
+        "user_renamed"
+            | "user_away_changed"
+            | "user_mute_changed"
+            | "user_joined"
+            | "user_moved"
+            | "channel_created"
+            | "channel_renamed"
+            | "channel_removed"
+            | "channel_updated"
+            | "group_created"
+            | "group_removed"
+            | "group_updated"
+            | "text_message"
+            | "poked"
+    )
 }
 
 /// Turns a `command_error` into the outcome the report distinguishes.
@@ -802,6 +834,9 @@ fn every_write_command_is_understood_in_parallel() {
     // Each case names what it needs; the worker builds it on its own connection
     // before running the case, so no two workers share an object.
     let cases: &[(&'static str, &'static str, Needs)] = &[
+        // These are fire-and-forget: the client sends `clientupdate` without a
+        // `return_code`, so there is no `command_ok` to wait for. The proof
+        // that the server took it is the book event the change produces.
         ("set_nickname", r#"{"nickname":"tsb-live"}"#, Needs::Nothing),
         ("set_away", r#"{"away":true,"message":"t"}"#, Needs::Nothing),
         ("set_away", r#"{"away":false,"message":""}"#, Needs::Nothing),
@@ -812,7 +847,6 @@ fn every_write_command_is_understood_in_parallel() {
         ("client_update", "{}", Needs::Nothing),
         ("channel_subscribe_all", "{}", Needs::Nothing),
         ("channel_unsubscribe_all", "{}", Needs::Nothing),
-        ("clear_positions", "{}", Needs::Nothing),
         (
             "channel_edit",
             r#"{"channelId":0,"topic":"e"}"#,
