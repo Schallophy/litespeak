@@ -81,7 +81,7 @@ async fn spawn_server_with(
     ));
     let udp = socket.clone();
     tokio::spawn(async move {
-        let _ = litespeak_server::socket::dispatch(udp, |peer, incoming| {
+        let _ = litespeak_server::socket::dispatch(udp, |peer, incoming, finished| {
             let udp = socket.clone();
             let world = world.clone();
             let config = config.clone();
@@ -92,6 +92,7 @@ async fn spawn_server_with(
                     udp, peer, address, incoming, world, config, files, transfers, None, None, 1,
                 )
                 .await;
+                let _ = finished.send(true);
             });
         })
         .await;
