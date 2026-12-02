@@ -271,6 +271,22 @@ impl Dispatcher {
             // the trailing `error` would be a second, emptier answer.
             return out;
         }
+        // A nameless reply (`response=true`, no `notify`) is matched to its
+        // request by the `return_code` the request wrote. Without echoing it on
+        // the body, a multi-part answer like `clientinfo` cannot be tied to the
+        // ids that were asked for, and the client drops the correlation.
+        if !return_code.is_empty() {
+            for packet in &mut out {
+                let is_nameless = !packet.content().starts_with(b"notify")
+                    && !packet.content().starts_with(b"error");
+                if is_nameless && !packet.content().windows(12).any(|w| w == b"return_code=") {
+                    let mut patched = packet.clone();
+                    patched.data_mut().extend_from_slice(b" return_code=");
+                    patched.data_mut().extend_from_slice(return_code.as_bytes());
+                    *packet = patched;
+                }
+            }
+        }
         out.push(error_packet(result, &return_code));
         out
     }
@@ -581,25 +597,101 @@ impl Dispatcher {
         let Some(client) = client else {
             return ERROR_CLIENT_INVALID_ID;
         };
-        let mut cmd = nameless();
-        write_client_info_part(&mut cmd, &client);
+        // `getconnectioninfo` answers `notifyconnectioninfo`, whose field set is
+        // the connection counters, not the client profile. A `clientinfo` body
+        // here parses as the wrong message and the client drops it.
+        let mut cmd = new_command("notifyconnectioninfo");
+        cmd.arg("clid", client.id);
+        cmd.arg("connection_ping", "0.0000");
+        cmd.arg("connection_ping_deviation", "0.0000");
+        cmd.arg("connection_connected_time", {
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+            ((now - client.connected_at).max(0) * 1000) as u64
+        });
+        cmd.arg("connection_client_ip", &client.ip);
+        cmd.arg("connection_client_port", 0);
+        for field in [
+            "connection_packets_sent_speech",
+            "connection_packets_sent_keepalive",
+            "connection_packets_sent_control",
+            "connection_bytes_sent_speech",
+            "connection_bytes_sent_keepalive",
+            "connection_bytes_sent_control",
+            "connection_packets_received_speech",
+            "connection_packets_received_keepalive",
+            "connection_packets_received_control",
+            "connection_bytes_received_speech",
+            "connection_bytes_received_keepalive",
+            "connection_bytes_received_control",
+        ] {
+            cmd.arg(field, 0);
+        }
+        for field in [
+            "connection_server2client_packetloss_speech",
+            "connection_server2client_packetloss_keepalive",
+            "connection_server2client_packetloss_control",
+            "connection_server2client_packetloss_total",
+            "connection_client2server_packetloss_speech",
+            "connection_client2server_packetloss_keepalive",
+            "connection_client2server_packetloss_control",
+            "connection_client2server_packetloss_total",
+        ] {
+            cmd.arg(field, "0.0000");
+        }
+        for field in [
+            "connection_bandwidth_sent_last_second_speech",
+            "connection_bandwidth_sent_last_second_keepalive",
+            "connection_bandwidth_sent_last_second_control",
+            "connection_bandwidth_sent_last_minute_speech",
+            "connection_bandwidth_sent_last_minute_keepalive",
+            "connection_bandwidth_sent_last_minute_control",
+            "connection_bandwidth_received_last_second_speech",
+            "connection_bandwidth_received_last_second_keepalive",
+            "connection_bandwidth_received_last_second_control",
+            "connection_bandwidth_received_last_minute_speech",
+            "connection_bandwidth_received_last_minute_keepalive",
+            "connection_bandwidth_received_last_minute_control",
+        ] {
+            cmd.arg(field, 0);
+        }
+        cmd.arg("connection_filetransfer_bandwidth_sent", 0);
+        cmd.arg("connection_filetransfer_bandwidth_received", 0);
+        cmd.arg("connection_idle_time", 0);
         out.push(cmd.into_packet());
         0
     }
 
     fn client_info(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
-        let Some(client_id) = command.number::<u16>("clid") else {
+        // `clientinfo` accepts one id or several, and answers one part per id in
+        // the same message. Answering only the first made a multi-id request
+        // look like the others did not exist.
+        // One part per `clid`: the wire repeats the argument, so `get` (which
+        // finds the first) is not enough.
+        let ids: Vec<u16> = command
+            .args
+            .iter()
+            .filter(|(name, _)| *name == b"clid")
+            .filter_map(|(_, value)| std::str::from_utf8(value).ok()?.parse().ok())
+            .collect();
+        if ids.is_empty() {
             return ERROR_CLIENT_INVALID_ID;
-        };
-        let client = self
-            .world
-            .with_state(|state| state.clients.get(&client_id).cloned());
-        let Some(client) = client else {
+        }
+        let clients = self.world.with_state(|state| {
+            ids.iter()
+                .filter_map(|id| state.clients.get(id).cloned())
+                .collect::<Vec<_>>()
+        });
+        if clients.is_empty() {
             return ERROR_CLIENT_INVALID_ID;
-        };
+        }
 
         let mut cmd = nameless();
-        write_client_info_part(&mut cmd, &client);
+        for (i, client) in clients.iter().enumerate() {
+            if i > 0 {
+                cmd.start_new_part();
+            }
+            write_client_info_part(&mut cmd, client);
+        }
         out.push(cmd.into_packet());
         0
     }
@@ -4439,6 +4531,9 @@ impl Dispatcher {
         let sender = self
             .world
             .with_state(|state| state.clients.get(&invoker).cloned());
+        if message.is_empty() {
+            return ERROR_PARAMETER_MISSING;
+        }
         let mut cmd = new_command("notifytextmessage");
         cmd.arg("targetmode", 3);
         cmd.arg("msg", &message);
@@ -4453,6 +4548,10 @@ impl Dispatcher {
         cmd.arg(
             "invokeruid",
             sender.as_ref().map(|c| c.uid.as_str()).unwrap_or(""),
+        );
+        cmd.arg(
+            "timestamp",
+            time::OffsetDateTime::now_utc().unix_timestamp(),
         );
         let packet = cmd.into_packet();
         out.push(packet.clone());

@@ -284,3 +284,51 @@ async fn deleting_an_occupied_channel_needs_force() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+
+/// `clientinfo` with several ids answers every one, not just the first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn clientinfo_answers_every_requested_id() {
+    let _ = env_logger::builder().is_test(true).try_init();
+
+    let addr = spawn_server().await;
+    let (first, _) = connect_until(addr, "first", |s| s.connected && !s.users.is_empty()).await;
+    let (second, snapshot) =
+        connect_until(addr, "second", |s| s.connected && s.users.len() >= 2).await;
+    let ids: Vec<i32> = snapshot.users.iter().map(|u| u.id).collect();
+    assert!(ids.len() >= 2, "need two clients, got {ids:?}");
+
+    second.send(
+        litespeak_core::command::parse(
+            "client_info",
+            &format!(r#"{{"clientIds":[{},{}]}}"#, ids[0], ids[1]),
+        )
+        .expect("a valid command"),
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut seen = std::collections::BTreeSet::new();
+    while std::time::Instant::now() < deadline {
+        for event in second.drain_events() {
+            if event.kind == "client_info" {
+                for (k, v) in &event.data {
+                    if k == "client_id" {
+                        if let litespeak_core::Value::Int(id) = v {
+                            seen.insert(*id);
+                        }
+                    }
+                }
+            }
+        }
+        if seen.len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        seen.len(),
+        2,
+        "only {} of two requested clients were described: {seen:?}",
+        seen.len()
+    );
+    drop(first);
+}
