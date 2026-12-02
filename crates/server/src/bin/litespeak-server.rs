@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use tokio::net::UdpSocket;
 
-use litespeak_server::commands::{Dispatcher, ServerConfig};
+use litespeak_server::commands::Dispatcher;
 use litespeak_server::query::{QueryAccount, QueryServer};
 use litespeak_server::registry::Registry;
 use litespeak_server::store::{Store, Stored};
@@ -108,14 +108,6 @@ async fn main() -> std::io::Result<()> {
         }
     });
 
-    let config = ServerConfig {
-        name: stored.name.clone(),
-        welcome_message: stored.welcome_message.clone(),
-        port: local.port(),
-        max_clients: stored.max_clients,
-        identity: stored.identity_key(),
-    };
-
     // Write once at startup so a first run leaves a file the next run reads.
     save(&store, &registry);
 
@@ -152,14 +144,14 @@ async fn main() -> std::io::Result<()> {
             query_account.name
         );
     }
+    let default_server = registry
+        .default_server()
+        .expect("a registry starts with one server");
     let query_dispatcher = Arc::new(Dispatcher::for_server(
         registry.clone(),
-        registry
-            .default_server()
-            .expect("a registry starts with one server")
-            .id,
+        default_server.id,
         world.clone(),
-        config.clone(),
+        default_server.config(local.port()),
         files_dir.clone(),
         transfers.clone(),
     ));
@@ -185,24 +177,23 @@ async fn main() -> std::io::Result<()> {
         socket,
         move |peer, incoming| {
             let udp = accept_udp.clone();
-            let config = config.clone();
             let files_dir = files_dir.clone();
             let transfers = transfers.clone();
             let shutdown = accept_shutdown.clone();
             let registry = accept_registry.clone();
-            // A client lands on the first running server. The handshake carries
-            // no server id, so this is the default; the query picks with
-            // `use sid=`.
-            let Some(server) = registry
-                .list()
-                .into_iter()
-                .find(|server| server.running)
-                .or_else(|| registry.default_server())
-            else {
+            // A client lands on the first server that accepts joins. The
+            // handshake carries no server id, so the instance chooses; the query
+            // picks with `use sid=`.
+            let Some(server) = registry.first_running() else {
                 return;
             };
             let server_id = server.id;
             let world = server.world.clone();
+            // The session's `initserver`, `whoami` and `clientdbinfo` describe
+            // the server the client landed on. Its config comes from that
+            // server's live world, not the process-wide one, or a client on the
+            // second virtual server would be told it joined the first.
+            let config = server.config(local.port());
             tokio::spawn(async move {
                 if let Err(e) = litespeak_server::session::serve_with_files(
                     udp,

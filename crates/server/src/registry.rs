@@ -36,7 +36,12 @@ pub struct VirtualServer {
     /// than re-deriving it means a save does not need the config.
     pub stored: Stored,
     /// Whether the server accepts new connections.
-    pub running: bool,
+    ///
+    /// Atomic rather than plain so `serverstop` can flip it through the shared
+    /// `Arc` without rebuilding the server: a rebuild from `stored` would throw
+    /// away the live world — channels made since the last save, connected
+    /// clients, a name changed by `serveredit`.
+    running: std::sync::atomic::AtomicBool,
     pub world: Arc<World>,
 }
 
@@ -47,14 +52,47 @@ impl VirtualServer {
         Self {
             id,
             stored,
-            running: true,
+            running: std::sync::atomic::AtomicBool::new(true),
             world,
         }
+    }
+
+    /// Whether this server accepts new joins.
+    pub fn is_running(&self) -> bool {
+        self.running.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Marks the server started or stopped.
+    fn set_running(&self, running: bool) {
+        self.running
+            .store(running, std::sync::atomic::Ordering::Release);
     }
 
     /// The stored shape with the live world folded in.
     pub fn snapshot(&self) -> Stored {
         self.world.with_state(|state| state.to_stored(&self.stored))
+    }
+
+    /// The config a session or dispatcher on this server needs.
+    ///
+    /// The name, welcome message and limit are read from the *live* world: a
+    /// `serveredit` changes them, and a session that used the stored template
+    /// would hand the next client a name the server no longer has.
+    pub fn config(&self, port: u16) -> crate::commands::ServerConfig {
+        let (name, welcome_message, max_clients) = self.world.with_state(|state| {
+            (
+                state.name.clone(),
+                state.welcome_message.clone(),
+                state.max_clients.min(u32::from(u16::MAX)) as u16,
+            )
+        });
+        crate::commands::ServerConfig {
+            name,
+            welcome_message,
+            port,
+            max_clients,
+            identity: self.stored.identity_key(),
+        }
     }
 }
 
@@ -117,6 +155,21 @@ impl Registry {
         self.lock().values().next().cloned()
     }
 
+    /// The first server that accepts joins, falling back to the first one.
+    ///
+    /// This is where a client lands: the handshake carries no server id, so the
+    /// instance picks. A stopped server is skipped — that is what `serverstop`
+    /// means — and an instance whose servers are all stopped still answers with
+    /// the first, which will refuse the join rather than the socket going silent.
+    pub fn first_running(&self) -> Option<Arc<VirtualServer>> {
+        let servers = self.lock();
+        servers
+            .values()
+            .find(|server| server.is_running())
+            .or_else(|| servers.values().next())
+            .cloned()
+    }
+
     /// One server by id.
     pub fn get(&self, id: u64) -> Option<Arc<VirtualServer>> {
         self.lock().get(&id).cloned()
@@ -165,21 +218,14 @@ impl Registry {
 
     /// Marks a server stopped or started.
     pub fn set_running(&self, id: u64, running: bool) -> bool {
-        // The running flag lives on the `VirtualServer`, which is shared by
-        // `Arc`; it is behind the same mutex as the map so a reader that cloned
-        // the `Arc` sees a consistent value with the map it came from.
+        // The flag is atomic, so the shared `Arc` is updated in place. The live
+        // world stays with it: replacing the entry would drop every channel and
+        // client that was not in the last saved copy.
         let servers = self.lock();
         let Some(server) = servers.get(&id) else {
             return false;
         };
-        // `running` is not interior-mutable, so replace the entry with a new
-        // `Arc` carrying the flag. A session holding the old `Arc` keeps serving
-        // until it next checks; a stopped server refuses *new* joins, which is
-        // what "stop" means for a server other clients are still on.
-        let mut updated = VirtualServer::new(server.id, server.stored.clone());
-        updated.running = running;
-        drop(servers);
-        self.lock().insert(id, Arc::new(updated));
+        server.set_running(running);
         true
     }
 
@@ -249,9 +295,70 @@ mod tests {
         let registry = registry();
         let server = registry.create("second", 9987);
         assert!(registry.set_running(server.id, false));
-        assert!(!registry.get(server.id).expect("server").running);
+        assert!(!registry.get(server.id).expect("server").is_running());
         assert!(registry.set_running(server.id, true));
-        assert!(registry.get(server.id).expect("server").running);
+        assert!(registry.get(server.id).expect("server").is_running());
+    }
+
+    /// Stopping and starting must not rebuild the server from its last saved
+    /// copy: everything created since that save — a channel, a renamed server, a
+    /// connected client — lives only in the world.
+    #[test]
+    fn stop_and_start_keep_the_live_world() {
+        let registry = registry();
+        let server = registry.create("second", 9987);
+        server.world.with_state(|state| {
+            state.name = "Renamed".to_string();
+            state
+                .channels
+                .insert(42, crate::world::Channel::default_channel());
+        });
+
+        assert!(registry.set_running(server.id, false));
+        assert!(registry.set_running(server.id, true));
+
+        let after = registry.get(server.id).expect("server");
+        assert!(
+            after.world.with_state(|state| state.name.clone()) == "Renamed",
+            "a rename was lost when the server was stopped"
+        );
+        assert!(
+            after
+                .world
+                .with_state(|state| state.channels.contains_key(&42)),
+            "a channel was lost when the server was stopped"
+        );
+    }
+
+    /// The config a session reads comes from the live world, so a client joining
+    /// after a rename is told the new name.
+    #[test]
+    fn the_config_follows_the_live_world() {
+        let registry = registry();
+        let server = registry.create("second", 9987);
+        server.world.with_state(|state| {
+            state.name = "Renamed".to_string();
+            state.max_clients = 64;
+        });
+        let config = server.config(9987);
+        assert_eq!(config.name, "Renamed");
+        assert_eq!(config.max_clients, 64);
+    }
+
+    /// A stopped server is skipped when a client lands, so `serverstop` really
+    /// stops new joins.
+    #[test]
+    fn a_stopped_server_is_not_the_landing_server() {
+        let registry = registry();
+        let second = registry.create("second", 9987);
+        // The first server keeps the landing spot.
+        assert_eq!(registry.first_running().expect("a server").id, 1);
+        assert!(registry.set_running(1, false));
+        assert_eq!(registry.first_running().expect("a server").id, second.id);
+        // With every server stopped there is still one to answer with; it will
+        // refuse the join rather than the socket going silent.
+        assert!(registry.set_running(second.id, false));
+        assert!(registry.first_running().is_some());
     }
 
     #[test]

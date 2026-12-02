@@ -2849,6 +2849,7 @@ fn handle_command(
         }
 
         Command::ServerEdit {
+            server_id,
             name,
             welcome_message,
             max_clients,
@@ -2858,7 +2859,7 @@ fn handle_command(
             // command can set. Written out because the type has no `Default`:
             // a `..` here would hide which fields the protocol has.
             let part = c2s::OutServerEditPart {
-                server_id: None,
+                server_id: server_id.map(|v| v.clamp(0, u32::MAX as i64) as u32),
                 name: name.map(std::borrow::Cow::Owned),
                 welcome_message: welcome_message.map(std::borrow::Cow::Owned),
                 max_clients: max_clients.map(|v| v.clamp(0, u16::MAX as i32) as u16),
