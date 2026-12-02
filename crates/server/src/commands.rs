@@ -2062,6 +2062,7 @@ impl Dispatcher {
         if !found {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
+        self.announce_groups(database_id);
         let _ = out;
         0
     }
@@ -3320,7 +3321,13 @@ impl Dispatcher {
             Ok(())
         });
         match outcome {
-            Ok(()) => 0,
+            Ok(()) => {
+                // A connected client's book was built from the join-time
+                // `clientlist`; tell it its groups changed or it keeps showing
+                // the old list while the server already grants the new one.
+                self.announce_groups(database_id);
+                0
+            }
             Err(code) => code,
         }
     }
@@ -3346,6 +3353,7 @@ impl Dispatcher {
                 }
             }
         });
+        self.announce_groups(database_id);
         0
     }
 
@@ -4157,6 +4165,40 @@ impl Dispatcher {
             self.notify_unread(&uid, unread);
         }
         0
+    }
+
+    /// Tells a connected client its groups changed.
+    ///
+    /// The book keeps `client_servergroups` from the join-time `clientlist`; a
+    /// group added or removed on the server is invisible to the client until it
+    /// reconnects, which looks like the command did nothing.
+    fn announce_groups(&self, database_id: i64) {
+        let target = self.world.with_state(|state| {
+            state
+                .clients
+                .values()
+                .find(|c| c.database_id == database_id)
+                .map(|c| {
+                    (
+                        c.id,
+                        c.server_groups.clone(),
+                        c.channel_group,
+                        c.nickname.clone(),
+                        c.uid.clone(),
+                    )
+                })
+        });
+        let Some((id, server_groups, channel_group, nickname, uid)) = target else {
+            return;
+        };
+        let mut cmd = new_command("notifyclientupdated");
+        cmd.arg("clid", id);
+        cmd.arg("invokerid", id);
+        cmd.arg("invokername", &nickname);
+        cmd.arg("invokeruid", &uid);
+        cmd.arg("client_servergroups", join_ids(&server_groups));
+        cmd.arg("client_channel_group_id", channel_group);
+        self.world.send_to(id, &cmd.into_packet());
     }
 
     /// Tells a connected client how many messages are still unread.
@@ -5148,6 +5190,48 @@ mod tests {
                 row.server_groups
             );
         });
+    }
+
+    /// Adding a client to a group tells that client.
+    #[test]
+    fn servergroupaddclient_tells_the_client() {
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, database_id) =
+                state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            state.database.insert(
+                "uid".into(),
+                crate::store::StoredClient {
+                    database_id,
+                    uid: "uid".into(),
+                    nickname: "probe".into(),
+                    description: String::new(),
+                    server_groups: vec![crate::world::GUEST_SERVER_GROUP],
+                    channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                    first_connected: 0,
+                    last_connected: 0,
+                    total_connections: 1,
+                    permissions: Vec::new(),
+                },
+            );
+            state.clients.get_mut(&id).expect("client").database_id = database_id;
+            id
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        // A registered peer, so `send_to` has somewhere to deliver.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        world.register(id, tx);
+
+        dispatcher.handle(0, b"servergroupaddclient sgid=9 cldbid=1");
+
+        // The notification is delivered through the world, not the reply.
+        let packet = rx.try_recv().expect("the client was told");
+        let body = String::from_utf8_lossy(packet.content()).into_owned();
+        assert!(body.starts_with("notifyclientupdated"), "{body}");
+        assert!(
+            body.contains("client_servergroups=8,9"),
+            "the notification did not carry the new group: {body}"
+        );
     }
 
     /// Redeeming a token announces the new groups to the connected client.
