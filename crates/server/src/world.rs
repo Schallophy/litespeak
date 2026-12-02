@@ -131,6 +131,11 @@ pub struct Client {
     pub version: String,
     pub platform: String,
     pub connected_at: i64,
+    /// How many offline messages this client has not read yet.
+    ///
+    /// Kept on the connection because both `clientinfo` and the join view report
+    /// it, and they only have the `Client` in hand.
+    pub unread_messages: usize,
     /// The peer address this connection came from.
     ///
     /// Kept on the connection because `banclient` has to record an IP to ban,
@@ -177,6 +182,7 @@ impl Client {
             version,
             platform,
             connected_at: time::OffsetDateTime::now_utc().unix_timestamp(),
+            unread_messages: 0,
             ip: String::new(),
         }
     }
@@ -771,6 +777,14 @@ impl State {
                 // which is the only identity it has at join time.
                 || (!ban.nickname.is_empty() && ban.nickname.eq_ignore_ascii_case(nickname)))
         })
+    }
+
+    /// How many unread offline messages this uid has.
+    pub fn unread_for(&self, uid: &str) -> usize {
+        self.messages
+            .iter()
+            .filter(|m| m.uid == uid && !m.read)
+            .count()
     }
 
     /// Drops bans whose time has run out.
