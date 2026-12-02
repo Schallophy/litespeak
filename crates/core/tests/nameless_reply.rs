@@ -557,3 +557,99 @@ fn the_newly_declared_replies_parse() {
         other => panic!("password-protected snapshot did not parse: {other:?}"),
     }
 }
+
+/// The five nameless replies that had no declaration at all.
+///
+/// Each of these was sent for, and its answer parsed nowhere: `InMessage::new`
+/// has no name to match and `new_response` only knew the types that had been
+/// declared. The reply was dropped with a warning while the `command_ok` still
+/// arrived, so the command looked like it worked and produced nothing. These
+/// tests are the check the coverage table cannot make — it only knows about
+/// replies the tables declare, and these were not in the tables.
+#[test]
+fn the_declared_nameless_replies_parse() {
+    let packet = header();
+    let header = packet.header();
+
+    // `version`
+    match InMessage::new_response(
+        &header,
+        b"version=3.13.9 build=1794240694 platform=Linux return_code=1",
+        &["VersionResponse"],
+    ) {
+        Some(InMessage::VersionResponse(v)) => {
+            let part = v.iter().next().expect("one entry");
+            assert_eq!(part.version, "3.13.9");
+            assert_eq!(part.build, 1794240694);
+            assert_eq!(part.platform, "Linux");
+        }
+        other => panic!("VersionResponse did not parse: {other:?}"),
+    }
+
+    // `hostinfo`, with the sample the declaration documents.
+    let sample = documented_reply_sample("HostInfoRequest").expect("hostinfo documents its reply");
+    let body = format!("{sample} return_code=2");
+    match InMessage::new_response(&header, body.as_bytes(), &["HostInfoResponse"]) {
+        Some(InMessage::HostInfoResponse(info)) => {
+            let part = info.iter().next().expect("one entry");
+            assert_eq!(part.instance_uptime.whole_seconds(), 2654);
+            assert_eq!(part.virtual_servers_running_total, 1);
+            assert_eq!(part.virtual_servers_total_max_clients, 32);
+        }
+        other => panic!("HostInfoResponse did not parse `{body}`: {other:?}"),
+    }
+
+    // `instanceinfo`
+    let sample = documented_reply_sample("InstanceInfo").expect("instanceinfo documents its reply");
+    let body = format!("{sample} return_code=3");
+    match InMessage::new_response(&header, body.as_bytes(), &["InstanceInfoResponse"]) {
+        Some(InMessage::InstanceInfoResponse(info)) => {
+            let part = info.iter().next().expect("one entry");
+            assert_eq!(part.database_version, 29);
+            assert_eq!(part.filetransfer_port, 30033);
+            assert_eq!(part.serverquery_flood_commands, 10);
+            assert_eq!(part.permissions_version, 21);
+        }
+        other => panic!("InstanceInfoResponse did not parse `{body}`: {other:?}"),
+    }
+
+    // `serveridgetbyport` answers `server_id`, not `sid`.
+    match InMessage::new_response(
+        &header,
+        b"server_id=1 return_code=4",
+        &["ServerIdGetByPortResponse"],
+    ) {
+        Some(InMessage::ServerIdGetByPortResponse(found)) => {
+            let part = found.iter().next().expect("one entry");
+            assert_eq!(part.server_id, 1);
+        }
+        other => panic!("ServerIdGetByPortResponse did not parse: {other:?}"),
+    }
+
+    // `permidgetbyname`
+    match InMessage::new_response(
+        &header,
+        b"permsid=b_serverinstance_help_view permid=6 return_code=5",
+        &["PermIdByNameResponse"],
+    ) {
+        Some(InMessage::PermIdByNameResponse(found)) => {
+            let part = found.iter().next().expect("one entry");
+            assert_eq!(part.permission_name_id, "b_serverinstance_help_view");
+            assert_eq!(part.permission_id.0, 6);
+        }
+        other => panic!("PermIdByNameResponse did not parse: {other:?}"),
+    }
+
+    // `bindinglist` answers one row per address, separated by `|`.
+    match InMessage::new_response(
+        &header,
+        b"ip=0.0.0.0|ip=:: return_code=6",
+        &["BindingListResponse"],
+    ) {
+        Some(InMessage::BindingListResponse(bindings)) => {
+            let ips: Vec<String> = bindings.iter().map(|b| b.ip.to_string()).collect();
+            assert_eq!(ips, vec!["0.0.0.0".to_string(), "::".to_string()]);
+        }
+        other => panic!("BindingListResponse did not parse: {other:?}"),
+    }
+}
