@@ -8,6 +8,7 @@ members = [
     "crates/account-demo",
     "crates/web-demo",
     "crates/music-bot",
+    "crates/server",
 ]
 # `vendor/tsclientlib` is its own workspace (upstream's layout, unchanged). It is
 # excluded here so cargo does not try to adopt it, and referenced by path from
@@ -54,6 +55,10 @@ serde_json = "1"
 # the session uses. tsclientlib's own nickname lookup goes through the ureq
 # dependency below; there is no reqwest/hyper/tower in this graph.
 tsclientlib = { path = "vendor/tsclientlib/tsclientlib", default-features = false, features = ["unstable", "audio"] }
+# The protocol engine on its own, without `tsclientlib`'s client session on top.
+# It is direction-agnostic: `Connection::new(is_client, ...)` drives both sides, so
+# the server crate reuses the packet codec, resender and licence code unchanged.
+tsproto = { path = "vendor/tsclientlib/tsproto" }
 # Not re-exported by tsclientlib, but needed to build outgoing audio packets.
 tsproto-packets = { path = "vendor/tsclientlib/utils/tsproto-packets" }
 # Needed to tell "wrong server password" apart from every other way a server can
@@ -70,6 +75,7 @@ tsproto-structs = { path = "vendor/tsclientlib/utils/tsproto-structs" }
 audiopus = "0.3.0-rc.0"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "fs", "io-util", "net"] }
 futures = "0.3"
+num-bigint = "0.4"
 
 # Account side (myTeamSpeak login, key chain, sync items).
 #
