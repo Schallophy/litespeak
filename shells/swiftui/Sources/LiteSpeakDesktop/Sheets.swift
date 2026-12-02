@@ -149,6 +149,12 @@ struct ConnectionInfoSheet: View {
                     row("Packet loss", String(format: "%.1f%%", model.snapshot.network.packetLoss * 100))
                 }
 
+                // The server's loss figure is about packets on the wire. This
+                // one is about audio the device asked for and did not get, which
+                // is what a listener actually notices — a packet can arrive and
+                // still be too late to use.
+                row("Playback gaps", String(format: "%.1f%%", model.playbackStarvation * 100))
+
                 row("Your client id", model.snapshot.ownClientId.map(String.init) ?? "—")
                 row("Your channel", model.snapshot.currentChannel?.displayName ?? "—")
                 row("Identity", model.identity == nil ? "Not generated yet" : "Stored")
