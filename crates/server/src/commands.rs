@@ -2239,6 +2239,8 @@ impl Dispatcher {
         let Some(client) = client else {
             return ERROR_CLIENT_INVALID_ID;
         };
+        // `banclient` has a `time` in seconds; 0 is permanent. The reason is
+        // what the ban list shows.
         let seconds = command.number::<i64>("time").unwrap_or(0);
         let reason = command.text("banreason");
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
@@ -2248,10 +2250,11 @@ impl Dispatcher {
             state.next_ban_id += 1;
             state.bans.push(crate::store::StoredBan {
                 id: ban_id,
-                // The ip is not known here (it lives on the connection), so the
-                // uid is the durable part; a reconnect with the same identity is
-                // refused.
-                ip: String::new(),
+                // Both halves: the uid refuses a reconnect from the same
+                // identity, the IP refuses a fresh identity from the same
+                // address. A ban that only names the uid is trivially evaded by
+                // making a new identity.
+                ip: client.ip.clone(),
                 uid: client.uid.clone(),
                 nickname: client.nickname.clone(),
                 reason,
@@ -4779,6 +4782,51 @@ mod tests {
         // Deleting another server removes it.
         assert!(ok(dispatcher.handle(1, b"serverdelete sid=2")));
         assert_eq!(registry.len(), 1);
+    }
+
+    /// `banclient` records the address, so the ban cannot be evaded with a new
+    /// identity.
+    #[test]
+    fn banclient_records_the_address() {
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, database_id) =
+                state.add_client("uid".into(), "victim".into(), String::new(), String::new());
+            state.clients.get_mut(&id).expect("client").database_id = database_id;
+            state.clients.get_mut(&id).expect("client").ip = "10.0.0.7".into();
+            // The caller needs the ban power to reach the handler.
+            state.database.insert(
+                "admin".into(),
+                crate::store::StoredClient {
+                    database_id: 99,
+                    uid: "admin".into(),
+                    nickname: "admin".into(),
+                    description: String::new(),
+                    server_groups: vec![crate::world::SERVER_ADMIN_GROUP],
+                    channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                    first_connected: 0,
+                    last_connected: 0,
+                    total_connections: 1,
+                    permissions: Vec::new(),
+                },
+            );
+            let (admin, _) =
+                state.add_client("admin".into(), "admin".into(), String::new(), String::new());
+            state.clients.get_mut(&admin).expect("client").database_id = 99;
+            id
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        dispatcher.handle(2, format!("banclient clid={id}").as_bytes());
+
+        let ban = world
+            .with_state(|state| state.bans.first().cloned())
+            .expect("a ban was recorded");
+        assert_eq!(ban.ip, "10.0.0.7", "the ban recorded no address");
+        assert_eq!(ban.uid, "uid");
+        assert!(
+            world.with_state(|state| state.is_banned("other", "10.0.0.7", "sneaky")),
+            "a new identity from the banned address is not refused"
+        );
     }
 
     /// `serveredit sid=` edits the named server, not the caller's.
