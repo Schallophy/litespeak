@@ -555,14 +555,64 @@ tasks.matching { it.name.startsWith("merge") && it.name.endsWith("NativeLibs") }
         }
     }
 
+/**
+ * Release signing comes from `signing/keystore.properties`, which is committed.
+ *
+ * This repository publishes its release key on purpose: there is no separate
+ * "official" identity to protect, and a checkout should be able to build a
+ * releasable APK without per-machine secrets. The consequence is in the README:
+ * anyone with the repository can sign an update. Replacing the key later means
+ * every installed user has to uninstall before updating.
+ *
+ * The four `LITESPEAK_*` environment variables still win when set, so a
+ * maintainer can sign with a key that is not in the checkout without editing
+ * this file. All four values have to be present before the config is created;
+ * otherwise `assembleRelease` stays unsigned, and it never falls back to the
+ * debug key.
+ */
+val signingDir = rootProject.layout.projectDirectory.dir("signing").asFile
+val signingProperties = Properties().apply {
+    signingDir.resolve("keystore.properties")
+        .takeIf { it.isFile }
+        ?.inputStream()
+        ?.use { load(it) }
+}
+val releaseKeystore = System.getenv("LITESPEAK_KEYSTORE")
+    ?.takeIf { it.isNotBlank() }
+    ?.let(::File)
+    ?: signingProperties.getProperty("storeFile")?.let { signingDir.resolve(it) }
+val releaseStorePassword = System.getenv("LITESPEAK_KEYSTORE_PASSWORD")
+    ?: signingProperties.getProperty("storePassword")
+val releaseKeyAlias = System.getenv("LITESPEAK_KEY_ALIAS")
+    ?: signingProperties.getProperty("keyAlias")
+val releaseKeyPassword = System.getenv("LITESPEAK_KEY_PASSWORD")
+    ?: signingProperties.getProperty("keyPassword")
+val hasReleaseSigning = releaseKeystore?.isFile == true &&
+    !releaseStorePassword.isNullOrEmpty() &&
+    !releaseKeyAlias.isNullOrEmpty() &&
+    !releaseKeyPassword.isNullOrEmpty()
+
 android {
     namespace = "io.github.schallophy.litespeak"
     compileSdk = 35
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeystore
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
 
     defaultConfig {
         applicationId = "io.github.schallophy.litespeak"
         minSdk = 26
         targetSdk = 35
+        // Bumped by hand for every release; the release workflow refuses a tag
+        // whose name does not match `versionName`. `versionCode` only ever goes up.
         versionCode = 1
         versionName = "0.1.0"
 
@@ -581,6 +631,13 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
+            // Only when the four LITESPEAK_* variables are present. A local
+            // release build without them stays unsigned instead of silently
+            // borrowing the debug key; the release workflow checks for the
+            // signed file name before it uploads anything.
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

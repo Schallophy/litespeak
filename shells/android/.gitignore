@@ -7,6 +7,17 @@ local.properties
 .kotlin/
 captures/
 
+# Other keystores stay out of the checkout. The release key itself is committed
+# on purpose under `signing/`; see the Releasing section in README.md.
+*.jks
+*.keystore
+*.p12
+keystore.properties
+
+# ...except the one this project ships with.
+!signing/litespeak-release.p12
+!signing/keystore.properties
+
 # The native library is NOT tracked. `buildCoreJniDebug` and
 # `buildCoreJniRelease` compile it from the core at the repository root, so the
 # binary always matches the sources in this commit. `app/src/main/jniLibs` is
