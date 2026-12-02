@@ -179,7 +179,9 @@ struct ChatDetailView: View {
             .help("Send")
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        // The same fixed height as the sidebar's footer: the two bars sit at the
+        // bottom of their columns, and their top edges have to line up.
+        .frame(height: Theme.footerHeight)
         .background(.bar)
     }
 

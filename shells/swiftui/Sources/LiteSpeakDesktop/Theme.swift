@@ -3,6 +3,17 @@ import SwiftUI
 // Native macOS look: semantic colours only, so light and dark mode both work and
 // nothing fights the system accent. The one custom colour is the brand accent,
 // used for selection and the "speaking" ring.
+enum Theme {
+    /// The height of the bars along the bottom of the window — the sidebar's
+    /// footer and the chat column's composer.
+    ///
+    /// They are one line across the window, so their top edges have to agree.
+    /// Fixing the height is what keeps them equal: the two bars hold different
+    /// things (a member row and a text field), and sizing each to its contents
+    /// left them a few points apart.
+    static let footerHeight: CGFloat = 52
+}
+
 extension Color {
     static let litespeakAccent = Color(nsColor: .litespeakAccent)
 }
