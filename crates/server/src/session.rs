@@ -256,6 +256,10 @@ pub async fn serve_with_files(
                             client.description = request.description.clone();
                             client.signed_badges =
                                 request.signed_badges.clone().unwrap_or_default();
+                            // The address is only known here. `banclient`
+                            // records it so an IP ban from the member list is a
+                            // real IP ban, not a uid-only one.
+                            client.ip = peer.ip().to_string();
                             let enter = client_enter_view(client);
                             let client = client.clone();
                             (client, enter)

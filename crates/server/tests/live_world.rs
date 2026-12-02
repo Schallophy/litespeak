@@ -207,8 +207,7 @@ async fn deleting_an_occupied_channel_needs_force() {
     let _ = env_logger::builder().is_test(true).try_init();
 
     let addr = spawn_server().await;
-    let (handle, _) =
-        connect_until(addr, "probe", |s| s.connected && !s.channels.is_empty()).await;
+    let (handle, _) = connect_until(addr, "probe", |s| s.connected && !s.channels.is_empty()).await;
 
     // The client sits in the default channel, so deleting it is refused for two
     // reasons at once (default and occupied). Create a channel, move into it,

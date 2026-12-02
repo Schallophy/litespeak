@@ -131,6 +131,12 @@ pub struct Client {
     pub version: String,
     pub platform: String,
     pub connected_at: i64,
+    /// The peer address this connection came from.
+    ///
+    /// Kept on the connection because `banclient` has to record an IP to ban,
+    /// and the address is only known while the session is open. Empty for a
+    /// client created in a test without a socket.
+    pub ip: String,
 }
 
 impl Client {
@@ -171,6 +177,7 @@ impl Client {
             version,
             platform,
             connected_at: time::OffsetDateTime::now_utc().unix_timestamp(),
+            ip: String::new(),
         }
     }
 }
