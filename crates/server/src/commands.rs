@@ -6120,6 +6120,54 @@ mod tests {
         );
     }
 
+    /// Every presentation field `serveredit` accepts comes back in
+    /// `serverinfo`.
+    ///
+    /// These are the settings the "informational" list calls presentation-only.
+    /// Storing them and never reporting them would be the same defect as not
+    /// storing them at all: an operator sets a banner and the client never
+    /// learns it. This pins the whole set in one place, so a field added to
+    /// `serveredit` and forgotten in `serverinfo` fails here.
+    #[test]
+    fn presentation_settings_round_trip_through_serverinfo() {
+        let world = World::new();
+        let dispatcher = Dispatcher::new(world, ServerConfig::default());
+        dispatcher.handle(
+            0,
+            b"serveredit virtualserver_hostmessage=Hello virtualserver_hostmessage_mode=3 \
+              virtualserver_hostbanner_url=https://example.com/ \
+              virtualserver_hostbanner_gfx_url=https://example.com/b.png \
+              virtualserver_hostbanner_gfx_interval=5 virtualserver_hostbanner_mode=2 \
+              virtualserver_hostbutton_tooltip=Site virtualserver_hostbutton_url=https://example.com/ \
+              virtualserver_hostbutton_gfx_url=https://example.com/i.png \
+              virtualserver_icon_id=12345 virtualserver_nickname=Nick \
+              virtualserver_name_phonetic=phon",
+        );
+
+        let reply = dispatcher.handle(0, b"serverinfo");
+        // The wire escapes `/` and spaces; the values are what matter.
+        let body = crate::query::to_command_body(&String::from_utf8_lossy(reply[0].content()));
+        for expected in [
+            "virtualserver_hostmessage=Hello",
+            "virtualserver_hostmessage_mode=3",
+            "virtualserver_hostbanner_url=https://example.com/",
+            "virtualserver_hostbanner_gfx_url=https://example.com/b.png",
+            "virtualserver_hostbanner_gfx_interval=5",
+            "virtualserver_hostbanner_mode=2",
+            "virtualserver_hostbutton_tooltip=Site",
+            "virtualserver_hostbutton_url=https://example.com/",
+            "virtualserver_hostbutton_gfx_url=https://example.com/i.png",
+            "virtualserver_icon_id=12345",
+            "virtualserver_nickname=Nick",
+            "virtualserver_name_phonetic=phon",
+        ] {
+            assert!(
+                body.contains(expected),
+                "{expected} did not come back in serverinfo: {body}"
+            );
+        }
+    }
+
     /// A temporary channel with no explicit delay inherits the server default;
     /// a permanent one does not.
     #[test]
