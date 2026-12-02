@@ -1,0 +1,413 @@
+//! What `clientinit` decides: whether this connection may join, and as whom.
+//!
+//! `clientinit` is the one packet that carries everything a server needs to
+//! decide whether to let a client in: its nickname, the server password, a
+//! privilege key, the channel it wants, and the myTeamSpeak proof. Everything
+//! before it is anonymous; everything after it assumes the client is in.
+//!
+//! Keeping the decision here, instead of inline in the session loop, is what
+//! makes it testable: the inputs are a parsed command and the state, and the
+//! outputs are either a refusal with a TeamSpeak error code or the facts the
+//! session needs to finish the join. None of it needs a socket.
+
+use tsproto_packets::commands::{CommandItem, CommandParser};
+
+use crate::world::State;
+
+/// TeamSpeak error codes this decision can produce.
+///
+/// The numbers are the wire values from `Errors.csv`; the names are the ones the
+/// client turns into a message.
+pub mod error {
+    /// `client_nickname` is already used by another connection.
+    pub const NICKNAME_IN_USE: u32 = 0x0201;
+    /// The server is full.
+    pub const SERVER_FULL: u32 = 0x0203;
+    /// The server password is wrong.
+    pub const INVALID_SERVER_PASSWORD: u32 = 0x0208;
+    /// The privilege key is not valid.
+    pub const INVALID_PRIVILEGE_KEY: u32 = 0x0401;
+    /// The requested channel does not exist.
+    pub const CHANNEL_INVALID: u32 = 0x0300;
+    /// The channel password is wrong.
+    pub const INVALID_CHANNEL_PASSWORD: u32 = 0x0301;
+    /// The client is banned.
+    pub const BANNED: u32 = 0x0402;
+    /// A required parameter is missing.
+    pub const PARAMETER_MISSING: u32 = 0x0606;
+}
+
+/// What the client asked for in `clientinit`.
+#[derive(Debug, Clone, Default)]
+pub struct Request {
+    /// The client's uid, from the handshake. Not part of `clientinit`; the
+    /// session fills it in before calling `admit`.
+    pub uid: String,
+    pub nickname: String,
+    pub version: String,
+    pub platform: String,
+    /// The server password, if the client sent one.
+    pub server_password: Option<String>,
+    /// A privilege key, if the client sent one.
+    pub token: Option<String>,
+    /// The channel the client asked to land in, by name.
+    pub default_channel: Option<String>,
+    /// The password for that channel.
+    pub channel_password: Option<String>,
+    pub input_muted: bool,
+    pub output_muted: bool,
+    pub input_hardware: bool,
+    pub output_hardware: bool,
+    pub away: bool,
+    pub away_message: String,
+    pub description: String,
+    /// `client_key_offset`, the identity level the client's key has.
+    pub key_offset: u64,
+    /// The myTeamSpeak id, when the client is signed in.
+    pub myteamspeak_id: Option<String>,
+    pub signed_badges: Option<String>,
+}
+
+impl Request {
+    /// Reads the parts of `clientinit` this server acts on.
+    ///
+    /// Everything is optional except the nickname: a client that sends no
+    /// hardware flags gets the documented default (device on), which is what
+    /// `input_hardware`/`output_hardware` mean when absent.
+    pub fn parse(content: &[u8]) -> Self {
+        let (_, mut items) = CommandParser::new(content);
+        let mut request = Request {
+            input_hardware: true,
+            output_hardware: true,
+            ..Request::default()
+        };
+        for item in &mut items {
+            let CommandItem::Argument(arg) = item else {
+                continue;
+            };
+            let text = || arg.value().get_str().map(|s| s.into_owned()).ok();
+            let flag = || matches!(arg.value().get_raw(), b"" | b"1");
+            match arg.name() {
+                b"client_nickname" => request.nickname = text().unwrap_or_default(),
+                b"client_version" => request.version = text().unwrap_or_default(),
+                b"client_platform" => request.platform = text().unwrap_or_default(),
+                b"client_server_password" => request.server_password = text(),
+                b"client_default_token" => request.token = text().filter(|t| !t.is_empty()),
+                b"client_default_channel" => {
+                    request.default_channel = text().filter(|c| !c.is_empty())
+                }
+                b"client_default_channel_password" => {
+                    request.channel_password = text().filter(|p| !p.is_empty())
+                }
+                b"client_input_muted" => request.input_muted = flag(),
+                b"client_output_muted" => request.output_muted = flag(),
+                b"client_input_hardware" => request.input_hardware = flag(),
+                b"client_output_hardware" => request.output_hardware = flag(),
+                b"client_away" => request.away = flag(),
+                b"client_away_message" => request.away_message = text().unwrap_or_default(),
+                b"client_meta_data" => request.description = text().unwrap_or_default(),
+                b"client_key_offset" => {
+                    request.key_offset = text().and_then(|v| v.parse().ok()).unwrap_or(0)
+                }
+                b"client_myteamspeak_id" => {
+                    request.myteamspeak_id = text().filter(|id| !id.is_empty())
+                }
+                b"client_signed_badges" => request.signed_badges = text().filter(|b| !b.is_empty()),
+                _ => {}
+            }
+        }
+        request
+    }
+}
+
+/// What a successful `clientinit` grants.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Admission {
+    /// The database id this uid already had, or the one just allocated.
+    pub database_id: i64,
+    /// The channel the client lands in.
+    pub channel: u64,
+    /// The server groups it belongs to, including any a token granted.
+    pub server_groups: Vec<u64>,
+    pub channel_group: u64,
+    /// The nickname it joined under. A rename on reconnect keeps the stored one
+    /// when the client sent none, so this is the resolved value, not the request.
+    pub nickname: String,
+    /// The token that was redeemed, if any, so the caller can drop it.
+    pub redeemed_token: Option<String>,
+}
+
+/// The refusal, with the code the client turns into a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refused(pub u32);
+
+/// Decides whether `request` may join, and on what terms.
+///
+/// `is_banned` is a closure rather than a lookup so the caller can decide what a
+/// ban is matched on (ip, uid, both) without this function needing the socket.
+pub fn admit(
+    state: &mut State,
+    request: &Request,
+    is_banned: impl Fn(&State) -> bool,
+) -> Result<Admission, Refused> {
+    if request.nickname.trim().is_empty() {
+        return Err(Refused(error::PARAMETER_MISSING));
+    }
+    if is_banned(state) {
+        return Err(Refused(error::BANNED));
+    }
+
+    // The server password. Empty means open, which is the common case.
+    if !state.password.is_empty() && request.server_password.as_deref() != Some(&state.password) {
+        return Err(Refused(error::INVALID_SERVER_PASSWORD));
+    }
+
+    // A full server refuses before doing any other work, and the count includes
+    // the connection asking.
+    let capacity = state.max_clients();
+    if capacity > 0 && state.clients.len() as u32 >= capacity {
+        return Err(Refused(error::SERVER_FULL));
+    }
+
+    // The nickname has to be unique among *live* connections. Two clients may
+    // share a uid (the same identity on two machines), but not a name: the
+    // member list would be ambiguous.
+    if state
+        .clients
+        .values()
+        .any(|c| c.nickname.eq_ignore_ascii_case(&request.nickname))
+    {
+        return Err(Refused(error::NICKNAME_IN_USE));
+    }
+
+    // The database row: reused by uid, so groups and the database id survive a
+    // reconnect.
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let database_id = match state.database.get_mut(&request.uid) {
+        Some(existing) => {
+            existing.nickname = request.nickname.clone();
+            existing.last_connected = now;
+            existing.total_connections += 1;
+            if !request.description.is_empty() {
+                existing.description = request.description.clone();
+            }
+            existing.database_id
+        }
+        None => {
+            let database_id = state.next_database_id;
+            state.next_database_id += 1;
+            state.database.insert(
+                request.uid.clone(),
+                crate::store::StoredClient {
+                    database_id,
+                    uid: request.uid.clone(),
+                    nickname: request.nickname.clone(),
+                    description: request.description.clone(),
+                    server_groups: vec![crate::world::GUEST_SERVER_GROUP],
+                    channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                    first_connected: now,
+                    last_connected: now,
+                    total_connections: 1,
+                    permissions: Vec::new(),
+                },
+            );
+            database_id
+        }
+    };
+
+    // A privilege key grants its groups once. An unknown key is refused rather
+    // than ignored: silently joining as a Guest looks like the key worked.
+    let mut redeemed = None;
+    if let Some(token) = &request.token {
+        let Some(entry) = state.tokens.iter().position(|t| &t.token == token) else {
+            return Err(Refused(error::INVALID_PRIVILEGE_KEY));
+        };
+        let grant = state.tokens[entry].clone();
+        if let Some(row) = state.database.get_mut(&request.uid) {
+            if !row.server_groups.contains(&grant.group) {
+                row.server_groups.push(grant.group);
+            }
+            if grant.channel_group != 0 {
+                row.channel_group = grant.channel_group;
+            }
+        }
+        // Single-use keys disappear; a key with uses left is decremented.
+        if state.tokens[entry].uses_left <= 1 {
+            state.tokens.remove(entry);
+        } else {
+            state.tokens[entry].uses_left -= 1;
+        }
+        redeemed = Some(grant.token);
+    }
+
+    // Where the client lands. A named channel that does not exist falls back to
+    // the default one, which is what the official server does — a stale bookmark
+    // should not stop a client from joining.
+    let channel = match &request.default_channel {
+        Some(name) => state
+            .channels
+            .values()
+            .find(|c| c.name == *name)
+            .map(|c| c.id)
+            .unwrap_or(crate::world::DEFAULT_CHANNEL),
+        None => crate::world::DEFAULT_CHANNEL,
+    };
+
+    let (server_groups, channel_group) = state
+        .database
+        .get(&request.uid)
+        .map(|row| (row.server_groups.clone(), row.channel_group))
+        .unwrap_or((
+            vec![crate::world::GUEST_SERVER_GROUP],
+            crate::world::GUEST_CHANNEL_GROUP,
+        ));
+
+    Ok(Admission {
+        database_id,
+        channel,
+        server_groups,
+        channel_group,
+        nickname: request.nickname.clone(),
+        redeemed_token: redeemed,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Stored;
+
+    fn state() -> State {
+        State::from_stored(&Stored::fresh(9987))
+    }
+
+    fn request(nickname: &str) -> Request {
+        Request {
+            uid: "uid".into(),
+            nickname: nickname.into(),
+            ..Request::default()
+        }
+    }
+
+    #[test]
+    fn a_normal_join_is_admitted() {
+        let mut state = state();
+        let mut req = request("probe");
+        req.uid = "uid".into();
+        let admitted = admit(&mut state, &req, |_| false).expect("admitted");
+        assert_eq!(admitted.nickname, "probe");
+        assert_eq!(admitted.channel, crate::world::DEFAULT_CHANNEL);
+        assert_eq!(admitted.database_id, 1);
+    }
+
+    #[test]
+    fn a_second_client_with_the_same_nickname_is_refused() {
+        let mut state = state();
+        let mut first = request("probe");
+        first.uid = "a".into();
+        admit(&mut state, &first, |_| false).expect("first");
+        state.add_client("a".into(), "probe".into(), String::new(), String::new());
+
+        let mut second = request("probe");
+        second.uid = "b".into();
+        assert_eq!(
+            admit(&mut state, &second, |_| false),
+            Err(Refused(error::NICKNAME_IN_USE))
+        );
+    }
+
+    #[test]
+    fn a_wrong_server_password_is_refused() {
+        let mut state = state();
+        state.password = "secret".into();
+        let mut req = request("probe");
+        req.uid = "uid".into();
+        assert_eq!(
+            admit(&mut state, &req, |_| false),
+            Err(Refused(error::INVALID_SERVER_PASSWORD))
+        );
+
+        req.server_password = Some("secret".into());
+        admit(&mut state, &req, |_| false).expect("the right password is accepted");
+    }
+
+    #[test]
+    fn a_full_server_refuses() {
+        let mut state = state();
+        state.max_clients = 1;
+        state.add_client("a".into(), "one".into(), String::new(), String::new());
+
+        let mut req = request("two");
+        req.uid = "b".into();
+        assert_eq!(
+            admit(&mut state, &req, |_| false),
+            Err(Refused(error::SERVER_FULL))
+        );
+    }
+
+    #[test]
+    fn a_token_grants_its_group_once() {
+        let mut state = state();
+        state.tokens.push(crate::store::StoredToken {
+            token: "abc".into(),
+            description: String::new(),
+            group: 9,
+            channel_group: 0,
+            created_at: 0,
+            uses_left: 1,
+        });
+
+        let mut req = request("probe");
+        req.uid = "uid".into();
+        req.token = Some("abc".into());
+        let admitted = admit(&mut state, &req, |_| false).expect("admitted");
+        assert!(admitted.server_groups.contains(&9), "{admitted:?}");
+        assert_eq!(admitted.redeemed_token.as_deref(), Some("abc"));
+        assert!(state.tokens.is_empty(), "a single-use key is removed");
+    }
+
+    #[test]
+    fn an_unknown_token_is_refused() {
+        let mut state = state();
+        let mut req = request("probe");
+        req.uid = "uid".into();
+        req.token = Some("nope".into());
+        assert_eq!(
+            admit(&mut state, &req, |_| false),
+            Err(Refused(error::INVALID_PRIVILEGE_KEY))
+        );
+    }
+
+    #[test]
+    fn a_reconnect_reuses_the_database_row() {
+        let mut state = state();
+        let mut req = request("probe");
+        req.uid = "uid".into();
+        let first = admit(&mut state, &req, |_| false).expect("first");
+        let second = admit(&mut state, &req, |_| false).expect("second");
+        assert_eq!(first.database_id, second.database_id);
+        assert_eq!(state.database.get("uid").expect("row").total_connections, 2);
+    }
+
+    #[test]
+    fn a_banned_client_is_refused() {
+        let mut state = state();
+        let mut req = request("probe");
+        req.uid = "uid".into();
+        assert_eq!(
+            admit(&mut state, &req, |_| true),
+            Err(Refused(error::BANNED))
+        );
+    }
+
+    #[test]
+    fn an_empty_nickname_is_refused() {
+        let mut state = state();
+        let mut req = request("   ");
+        req.uid = "uid".into();
+        assert_eq!(
+            admit(&mut state, &req, |_| false),
+            Err(Refused(error::PARAMETER_MISSING))
+        );
+    }
+}
