@@ -164,24 +164,48 @@ async fn main() -> std::io::Result<()> {
         Err(e) => log::error!("ServerQuery listener stopped: {e}"),
     }
 
+    // `serverprocessstop` raises this flag; the process saves and exits. A
+    // dispatcher cannot end the process it runs inside, so it asks here.
+    let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let accept_shutdown = shutdown.clone();
+    let save_world = world.clone();
     let accept_udp = socket.clone();
-    litespeak_server::socket::dispatch(socket, move |peer, incoming| {
-        let udp = accept_udp.clone();
-        let world = world.clone();
-        let config = config.clone();
-        let files_dir = files_dir.clone();
-        let transfers = transfers.clone();
-        tokio::spawn(async move {
-            if let Err(e) = litespeak_server::session::serve_with_files(
-                udp, peer, local, incoming, world, config, files_dir, transfers,
-            )
-            .await
-            {
-                log::info!("session for {peer} ended: {e}");
-            }
-        });
-    })
-    .await
+    tokio::spawn(litespeak_server::socket::dispatch(
+        socket,
+        move |peer, incoming| {
+            let udp = accept_udp.clone();
+            let world = world.clone();
+            let config = config.clone();
+            let files_dir = files_dir.clone();
+            let transfers = transfers.clone();
+            let shutdown = accept_shutdown.clone();
+            tokio::spawn(async move {
+                if let Err(e) = litespeak_server::session::serve_with_files(
+                    udp,
+                    peer,
+                    local,
+                    incoming,
+                    world,
+                    config,
+                    files_dir,
+                    transfers,
+                    Some(shutdown),
+                )
+                .await
+                {
+                    log::info!("session for {peer} ended: {e}");
+                }
+            });
+        },
+    ));
+
+    // Wait for the stop request, then save and exit.
+    while !shutdown.load(std::sync::atomic::Ordering::Acquire) {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    log::info!("serverprocessstop received; saving and shutting down");
+    save(&store, &save_world, &stored);
+    Ok(())
 }
 
 /// Writes the current world, logging rather than failing on a disk error.

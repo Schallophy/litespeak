@@ -66,6 +66,12 @@ pub struct Dispatcher {
     pub files_dir: std::path::PathBuf,
     /// The pending TCP transfers and the port they listen on.
     pub transfers: Arc<crate::transfer::Transfers>,
+    /// Set by `serverprocessstop`, so the process can shut down.
+    ///
+    /// A dispatcher cannot end its own process — it is called from inside a
+    /// session — so it raises a flag the binary watches. A test dispatcher leaves
+    /// it unset and ignores it.
+    pub shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// A command body, split into its name and its arguments.
@@ -139,6 +145,7 @@ impl Dispatcher {
             config,
             files_dir,
             transfers,
+            shutdown: None,
         }
     }
 
@@ -154,6 +161,14 @@ impl Dispatcher {
             config,
             files_dir,
             transfers,
+            shutdown: None,
+        }
+    }
+
+    /// Asks the process to stop, if this dispatcher has a shutdown flag.
+    pub fn request_shutdown(&self) {
+        if let Some(flag) = &self.shutdown {
+            flag.store(true, std::sync::atomic::Ordering::Release);
         }
     }
 
@@ -346,7 +361,13 @@ impl Dispatcher {
             b"serverrequestconnectioninfo" => self.server_connection_info(out),
             b"servergetvariables" => self.server_info(out),
             b"clientgetvariables" => self.client_info(command, out),
-            b"serverprocessstop" => 0,
+            b"serverprocessstop" => {
+                // A real server stops its process. This one raises a flag the
+                // binary watches, because the dispatcher cannot end the process
+                // it is running inside.
+                self.request_shutdown();
+                0
+            }
             b"clientgetuidfromclid" => self.client_uid_from_clid(command, out),
             b"clientgetnamefromuid" => self.client_name_from_uid(command, out),
             b"clientedit" => self.client_edit(command, out),
