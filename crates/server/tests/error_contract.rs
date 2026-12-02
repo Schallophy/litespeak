@@ -19,8 +19,8 @@ use litespeak_server::commands::{
     ERROR_COMMAND_NOT_FOUND, ERROR_DATABASE_EMPTY_RESULT, ERROR_FILE_ALREADY_EXISTS,
     ERROR_FILE_INVALID_NAME, ERROR_FILE_INVALID_TRANSFER_ID, ERROR_FILE_NOT_EMPTY,
     ERROR_FILE_NOT_FOUND, ERROR_FILE_NO_FILES, ERROR_GROUP_IS_DEFAULT,
-    ERROR_INSUFFICIENT_PERMISSIONS, ERROR_NOT_IMPLEMENTED, ERROR_OK, ERROR_PARAMETER_MISSING,
-    ERROR_PARAMETER_QUOTE,
+    ERROR_INSUFFICIENT_PERMISSIONS, ERROR_INVALID_GROUP_ID, ERROR_NOT_IMPLEMENTED, ERROR_OK,
+    ERROR_PARAMETER_MISSING, ERROR_PARAMETER_QUOTE,
 };
 
 /// `name -> code` from the vendored declarations.
@@ -93,6 +93,11 @@ fn the_command_errors_match_the_declarations() {
         &codes,
         "channel_invalid_password",
         ERROR_CHANNEL_INVALID_PASSWORD,
+    );
+    pin(
+        &codes,
+        "permission_invalid_group_id",
+        ERROR_INVALID_GROUP_ID,
     );
     pin(
         &codes,
