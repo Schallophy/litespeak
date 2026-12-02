@@ -140,6 +140,14 @@ pub mod known {
     pub fn i_client_talk_power() -> u32 {
         id("i_client_talk_power")
     }
+    /// May whisper to other clients, channels and groups.
+    pub fn i_client_whisper_power() -> u32 {
+        id("i_client_whisper_power")
+    }
+    /// The whisper power a listener requires to be whispered at.
+    pub fn i_client_needed_whisper_power() -> u32 {
+        id("i_client_needed_whisper_power")
+    }
     /// May use a privilege key.
     pub fn b_virtualserver_token_use() -> u32 {
         id("b_virtualserver_token_use")
@@ -166,6 +174,25 @@ pub mod known {
     }
 }
 
+/// The permissions every client has, at the value a stock server gives a Guest.
+///
+/// These are the powers that make a client usable at all: talk, whisper, move
+/// between channels, and enough join and talk power to enter the default
+/// channels. An unset permission resolves to 0, which is correct for an admin
+/// power and wrong for these — a guest with no whisper power could not whisper,
+/// and one with no join power could not enter a channel that asks for any.
+pub fn guest_grants() -> Grants {
+    use known::*;
+    [
+        i_client_talk_power(),
+        i_client_whisper_power(),
+        i_channel_join_power(),
+    ]
+    .into_iter()
+    .map(|id| (id, Grant::allow(75)))
+    .collect()
+}
+
 /// Every permission this server checks, at a value that passes it.
 ///
 /// Granted to the Server Admin group. A stock server grants all 249; this list
@@ -189,6 +216,7 @@ pub fn admin_grants() -> Grants {
         b_client_modify_dbproperties(),
         i_channel_join_power(),
         i_client_talk_power(),
+        i_client_whisper_power(),
         b_virtualserver_token_use(),
         b_virtualserver_token_add(),
         b_serverinstance_info_view(),
