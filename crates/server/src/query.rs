@@ -28,6 +28,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::commands::Dispatcher;
+use crate::world::{EventCategory, PeerId, World};
 
 /// The credentials a query client logs in with.
 #[derive(Debug, Clone)]
@@ -54,6 +55,61 @@ struct Session {
     /// server here, so it is only checked for validity.
     server: Option<u64>,
     logged_in: bool,
+    /// Where the notifications this connection registered for are delivered.
+    /// The pump task in [`handle`] owns the receiving end.
+    notifications: tokio::sync::mpsc::UnboundedSender<tsproto_packets::packets::OutPacket>,
+    /// The world this connection is registered with, and the handle to drop it
+    /// again. `None` until `servernotifyregister`.
+    registration: Option<(Arc<World>, PeerId)>,
+    /// What was registered, kept so a second registration adds to the first
+    /// rather than replacing it.
+    events: Vec<EventCategory>,
+}
+
+impl Session {
+    /// Adds `events` to what this connection receives.
+    ///
+    /// Registrations accumulate: `servernotifyregister event=server` followed by
+    /// `event=textserver` leaves the connection watching both. Only
+    /// `servernotifyunregister` clears the set.
+    fn subscribe(&mut self, world: Arc<World>, events: Vec<EventCategory>) {
+        let same_world = self
+            .registration
+            .as_ref()
+            .is_some_and(|(registered, _)| Arc::ptr_eq(registered, &world));
+        if same_world {
+            if let Some((_, peer)) = self.registration {
+                let mut all = self.events.clone();
+                for event in events {
+                    if !all.contains(&event) {
+                        all.push(event);
+                    }
+                }
+                self.events = all.clone();
+                world.set_subscriptions(peer, all);
+            }
+            return;
+        }
+        self.unsubscribe();
+        let peer = world.register_query(self.notifications.clone());
+        let mut all = self.events.clone();
+        for event in events {
+            if !all.contains(&event) {
+                all.push(event);
+            }
+        }
+        self.events = all.clone();
+        world.set_subscriptions(peer, all);
+        self.registration = Some((world, peer));
+    }
+
+    /// Stops all notifications.
+    fn unsubscribe(&mut self) {
+        if let Some((world, peer)) = self.registration.take() {
+            world.unregister(peer);
+        }
+        self.events.clear();
+    }
 }
 
 /// Serves ServerQuery connections until the listener fails.
@@ -85,36 +141,79 @@ async fn handle(
     dispatcher: &Dispatcher,
     account: &QueryAccount,
 ) -> std::io::Result<()> {
-    let mut reader = BufReader::new(stream);
-    let mut session = Session {
-        server: None,
-        logged_in: false,
-    };
+    // Notifications arrive on their own schedule, not as answers to a line, so
+    // they need a writer that does not wait for the read loop. Splitting the
+    // socket gives each direction one owner: the read loop answers commands, the
+    // pump task writes whatever the world hands it.
+    let (read_half, mut write_half) = stream.into_split();
+    let mut reader = BufReader::new(read_half);
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let (notification_tx, mut notification_rx) =
+        tokio::sync::mpsc::unbounded_channel::<tsproto_packets::packets::OutPacket>();
+
+    let writer = tokio::spawn(async move {
+        while let Some(bytes) = out_rx.recv().await {
+            if write_half.write_all(&bytes).await.is_err() {
+                return;
+            }
+        }
+    });
 
     // The greeting the official server sends, and that clients wait for before
     // sending anything.
-    reader
-        .get_mut()
-        .write_all(b"TS3\n\rWelcome to the TeamSpeak 3 ServerQuery interface.\n\r")
-        .await?;
+    out_tx
+        .send(b"TS3\n\rWelcome to the TeamSpeak 3 ServerQuery interface.\n\r".to_vec())
+        .ok();
 
-    loop {
-        let mut line = String::new();
-        let read = reader.read_line(&mut line).await?;
-        if read == 0 {
-            return Ok(());
-        }
-        let line = line.trim_end_matches(['\r', '\n']);
-        if line.is_empty() {
-            continue;
-        }
+    let mut session = Session {
+        server: None,
+        logged_in: false,
+        notifications: notification_tx,
+        registration: None,
+        events: Vec::new(),
+    };
 
-        let (reply, keep_open) = dispatch(line, &mut session, dispatcher, account);
-        reader.get_mut().write_all(reply.as_bytes()).await?;
-        if !keep_open {
-            return Ok(());
+    let mut buffer = String::new();
+    let result = loop {
+        buffer.clear();
+        tokio::select! {
+            // A line from the operator.
+            read = reader.read_line(&mut buffer) => {
+                match read {
+                    Ok(0) => break Ok(()),
+                    Ok(_) => {}
+                    Err(e) => break Err(e),
+                }
+                let line = buffer.trim_end_matches(['\r', '\n']);
+                if line.is_empty() {
+                    continue;
+                }
+                let (reply, keep_open) = dispatch(line, &mut session, dispatcher, account);
+                if out_tx.send(reply.into_bytes()).is_err() {
+                    break Ok(());
+                }
+                if !keep_open {
+                    break Ok(());
+                }
+            }
+            // A notification this connection registered for.
+            packet = notification_rx.recv() => {
+                let Some(packet) = packet else {
+                    break Ok(());
+                };
+                let mut body = packet.content().to_vec();
+                body.extend_from_slice(b"\n\r");
+                if out_tx.send(body).is_err() {
+                    break Ok(());
+                }
+            }
         }
-    }
+    };
+
+    session.unsubscribe();
+    drop(out_tx);
+    let _ = writer.await;
+    result
 }
 
 /// Answers one query line. The second value is whether to keep the connection.
@@ -187,6 +286,72 @@ fn dispatch(
             (body, true)
         }
         "help" => ("error id=0 msg=ok\n\r".to_string(), true),
+        "servernotifyregister" => {
+            if !session.logged_in {
+                return (
+                    "error id=2568 msg=insufficient\\sclient\\spermissions\n\r".to_string(),
+                    true,
+                );
+            }
+            let args = parse_args(rest);
+            let Some(event) = args.iter().find(|(k, _)| *k == "event").map(|(_, v)| *v) else {
+                return (
+                    "error id=1538 msg=invalid\\sparameter\n\r".to_string(),
+                    true,
+                );
+            };
+            let id = args
+                .iter()
+                .find(|(k, _)| *k == "id")
+                .and_then(|(_, v)| v.parse::<u64>().ok());
+            // A channel-scoped registration for a channel that does not exist
+            // would deliver nothing forever; refuse it now.
+            if let Some(id) = id {
+                let exists = selected_world(dispatcher, session.server)
+                    .with_state(|state| state.channels.contains_key(&id));
+                if !exists {
+                    return ("error id=768 msg=invalid\\schannelID\n\r".to_string(), true);
+                }
+            }
+            let category = match (event, id) {
+                ("server", _) => EventCategory::Server,
+                ("channel", Some(id)) => EventCategory::Channel(id),
+                ("channel", None) => EventCategory::Channels,
+                ("textserver", _) => EventCategory::TextServer,
+                ("textchannel", Some(id)) => EventCategory::TextChannel(id),
+                ("textchannel", None) => {
+                    // `textchannel` names the channel to watch; without one
+                    // there is nothing to watch, and accepting it would
+                    // silently deliver nothing.
+                    return (
+                        "error id=1538 msg=invalid\\sparameter\n\r".to_string(),
+                        true,
+                    );
+                }
+                ("textprivate", _) => EventCategory::TextPrivate,
+                _ => {
+                    return (
+                        "error id=1538 msg=invalid\\sparameter\n\r".to_string(),
+                        true,
+                    );
+                }
+            };
+            // Register against the server this connection selected with `use`,
+            // so a query watching server 2 does not hear server 1's events.
+            let world = selected_world(dispatcher, session.server);
+            session.subscribe(world, vec![category]);
+            ("error id=0 msg=ok\n\r".to_string(), true)
+        }
+        "servernotifyunregister" => {
+            if !session.logged_in {
+                return (
+                    "error id=2568 msg=insufficient\\sclient\\spermissions\n\r".to_string(),
+                    true,
+                );
+            }
+            session.unsubscribe();
+            ("error id=0 msg=ok\n\r".to_string(), true)
+        }
         _ => {
             // Everything else goes through the same dispatcher the UDP clients
             // use, with the query's own client id. A read-only command works
@@ -210,6 +375,21 @@ fn dispatch(
             (reply, true)
         }
     }
+}
+
+/// Splits `name=value` pairs out of a query argument list.
+fn parse_args(rest: &str) -> Vec<(&str, &str)> {
+    rest.split_whitespace()
+        .filter_map(|part| part.split_once('='))
+        .collect()
+}
+
+/// The world a query connection should register with.
+fn selected_world(dispatcher: &Dispatcher, server: Option<u64>) -> Arc<World> {
+    server
+        .and_then(|id| dispatcher.registry.as_ref()?.get(id))
+        .map(|server| server.world.clone())
+        .unwrap_or_else(|| dispatcher.world.clone())
 }
 
 /// Whether a command needs a logged-in session.
@@ -381,6 +561,17 @@ mod tests {
         Arc::new(Dispatcher::new(world, ServerConfig::default()))
     }
 
+    fn session() -> Session {
+        let (notifications, _rx) = tokio::sync::mpsc::unbounded_channel();
+        Session {
+            server: None,
+            logged_in: false,
+            notifications,
+            registration: None,
+            events: Vec::new(),
+        }
+    }
+
     fn account() -> QueryAccount {
         QueryAccount {
             name: "admin".into(),
@@ -391,10 +582,7 @@ mod tests {
     #[test]
     fn an_unauthenticated_write_is_refused() {
         let dispatcher = dispatcher();
-        let mut session = Session {
-            server: None,
-            logged_in: false,
-        };
+        let mut session = session();
         let (reply, _) = dispatch(
             "channelcreate channel_name=x",
             &mut session,
@@ -407,10 +595,7 @@ mod tests {
     #[test]
     fn a_login_then_a_write_is_allowed() {
         let dispatcher = dispatcher();
-        let mut session = Session {
-            server: None,
-            logged_in: false,
-        };
+        let mut session = session();
         let (reply, _) = dispatch("login admin secret", &mut session, &dispatcher, &account());
         assert!(reply.contains("error id=0"), "{reply}");
         let (reply, _) = dispatch(
@@ -425,10 +610,7 @@ mod tests {
     #[test]
     fn a_wrong_password_is_refused() {
         let dispatcher = dispatcher();
-        let mut session = Session {
-            server: None,
-            logged_in: false,
-        };
+        let mut session = session();
         let (reply, _) = dispatch("login admin wrong", &mut session, &dispatcher, &account());
         assert!(reply.contains("error id=1538"), "{reply}");
         assert!(!session.logged_in);
@@ -437,10 +619,7 @@ mod tests {
     #[test]
     fn an_empty_configured_password_disables_login() {
         let dispatcher = dispatcher();
-        let mut session = Session {
-            server: None,
-            logged_in: false,
-        };
+        let mut session = session();
         let account = QueryAccount::default();
         let (reply, _) = dispatch("login serveradmin ", &mut session, &dispatcher, &account);
         assert!(reply.contains("error id=1538"), "{reply}");
@@ -450,10 +629,7 @@ mod tests {
     #[test]
     fn a_read_only_command_needs_no_login() {
         let dispatcher = dispatcher();
-        let mut session = Session {
-            server: None,
-            logged_in: false,
-        };
+        let mut session = session();
         let (reply, _) = dispatch("clientlist", &mut session, &dispatcher, &account());
         assert!(reply.contains("client_nickname=probe"), "{reply}");
         assert!(reply.contains("error id=0"), "{reply}");
@@ -462,10 +638,7 @@ mod tests {
     #[test]
     fn use_accepts_the_one_server() {
         let dispatcher = dispatcher();
-        let mut session = Session {
-            server: None,
-            logged_in: false,
-        };
+        let mut session = session();
         let (reply, _) = dispatch("use sid=1", &mut session, &dispatcher, &account());
         assert!(reply.contains("error id=0"), "{reply}");
         assert_eq!(session.server, Some(1));
@@ -477,10 +650,7 @@ mod tests {
     #[test]
     fn quit_closes_the_connection() {
         let dispatcher = dispatcher();
-        let mut session = Session {
-            server: None,
-            logged_in: false,
-        };
+        let mut session = session();
         let (_, keep_open) = dispatch("quit", &mut session, &dispatcher, &account());
         assert!(!keep_open);
     }
