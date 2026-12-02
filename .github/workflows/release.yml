@@ -138,8 +138,20 @@ jobs:
           test "$(stat -c %s "$generated")" -gt 4000000
 
           sha256sum "$apk" > "$apk.sha256"
-          "$build_tools/apksigner" verify --print-certs "$apk" \
-            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' > "$apk.cert-sha256"
+
+          # `apksigner` has printed the signer digest under more than one
+          # heading: `Signer #1 certificate...` in newer build-tools and
+          # `V2 Signer: certificate...` in older ones. Match the suffix, not the
+          # prefix. Avoid `head -1` in the pipeline: the workflow shell runs with
+          # `pipefail`, and an early exit can turn a SIGPIPE into a red step.
+          certs=$("$build_tools/apksigner" verify --print-certs "$apk")
+          fingerprint=$(printf '%s\n' "$certs" \
+            | sed -n 's/.*certificate SHA-256 digest: //p' \
+            | sed -n '1p')
+          test -n "$fingerprint" \
+            || { echo "could not read the signing certificate fingerprint" >&2; exit 1; }
+          printf '%s\n' "$fingerprint" > "$apk.cert-sha256"
+
           cat "$apk.sha256" "$apk.cert-sha256"
 
       - name: Upload the APK
