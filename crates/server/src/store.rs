@@ -140,6 +140,7 @@ impl From<StoredChannel> for Channel {
             created_at: stored.created_at,
             delete_delay: stored.delete_delay,
             name_phonetic: stored.name_phonetic,
+            forced_silence: false,
             permissions: stored
                 .permissions
                 .iter()
