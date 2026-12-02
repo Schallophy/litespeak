@@ -164,3 +164,60 @@ async fn a_nickname_change_reaches_the_other_client() {
             .collect::<Vec<_>>()
     );
 }
+
+/// A `serveredit` made by one client reaches the other as `server_updated`.
+///
+/// The edited server broadcasts both the name change and the settings half. A
+/// client that shows the host message has to learn it changed without asking;
+/// the notification is what carries it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_edit_reaches_the_other_client() {
+    let _ = env_logger::builder().is_test(true).try_init();
+
+    let addr = spawn_server().await;
+    // The admin has to be the *first* client: the first to ever join is the one
+    // promoted to Server Admin, and `serveredit` needs that permission. Joining
+    // both at once let either win the race, so the edit was sometimes refused.
+    let admin = connect(addr, "admin");
+    wait_for(&[&admin], "the admin to join", |s| !s[0].users.is_empty()).await;
+    let other = connect(addr, "other");
+    wait_for(&[&admin, &other], "both members to appear", |s| {
+        s.iter().all(|s| s.users.len() >= 2)
+    })
+    .await;
+
+    admin.send(
+        litespeak_core::command::parse(
+            "server_edit",
+            r#"{"name":"Renamed","properties":{"virtualserver_hostmessage":"new rules"}}"#,
+        )
+        .expect("a valid command"),
+    );
+
+    // Earlier notifications exist too — joining a client changes the count and
+    // emits one — so wait for the one that names the new server, not the first
+    // `server_updated` in the queue.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        for event in other.drain_events() {
+            if event.kind != "server_updated" {
+                continue;
+            }
+            let field = |key: &str| {
+                event
+                    .data
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.clone())
+            };
+            if field("name") == Some(litespeak_core::Value::Str("Renamed".into())) {
+                return;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the other client never heard the server was edited"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
