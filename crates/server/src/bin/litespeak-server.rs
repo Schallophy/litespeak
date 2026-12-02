@@ -109,16 +109,30 @@ async fn main() -> std::io::Result<()> {
             }
         });
     }));
+    // The bandwidth caps are per server; read the one the client is talking to.
+    // `serveredit` changes them live, so the reader is a closure over the world
+    // rather than a copy of the values.
+    let bandwidth_world = world.clone();
+    transfers.set_bandwidth(std::sync::Arc::new(move |upload| {
+        bandwidth_world.with_state(|state| {
+            if upload {
+                state.settings.max_upload_bandwidth_total
+            } else {
+                state.settings.max_download_bandwidth_total
+            }
+        })
+    }));
     log::info!(
         "file transfer on port {transfer_port}, files in {}",
         files_dir.display()
     );
     println!("litespeak-ft-port {transfer_port}");
+    // The listener lives in the table, not in the loop, so `instanceedit` can
+    // replace it while sessions keep advertising whatever port is current.
+    transfers.install_listener(transfer_listener.into_std()?);
     let transfer_table = transfers.clone();
     tokio::spawn(async move {
-        if let Err(e) = litespeak_server::transfer::serve(transfer_listener, transfer_table).await {
-            log::error!("file transfer listener stopped: {e}");
-        }
+        litespeak_server::transfer::serve_current(transfer_table).await;
     });
 
     // Write once at startup so a first run leaves a file the next run reads.

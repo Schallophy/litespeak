@@ -4972,19 +4972,23 @@ impl Dispatcher {
     }
 
     /// `instanceedit` — the instance settings a shell can change.
+    /// `instanceedit` — the instance settings a shell can change.
+    ///
+    /// The file-transfer port is the one property with an effect: it rebinds the
+    /// listener, so the next `ftinit*` reply advertises the new port. A port that
+    /// cannot be bound is refused with `unable to bind network port` and the old
+    /// port keeps serving, which is what a script needs to see rather than a
+    /// silent move to nothing.
     fn instance_edit(&self, command: &Command) -> u32 {
-        // The file-transfer port is bound at startup and advertised in every
-        // `ftinit*` reply; moving it needs a new listener, which a command
-        // handler cannot create. Answering `ok` and keeping the old port is the
-        // shape that makes a script believe the move happened, so say it is not
-        // implemented instead. The other instance fields are accepted and
-        // ignored for the same reason: nothing here reads them.
         if let Some(port) = command.number::<u16>("serverinstance_filetransfer_port") {
             if port != self.transfers.port() {
-                log::info!(
-                    "instanceedit asked to move the file port to {port}; a restart is needed"
-                );
-                return ERROR_NOT_IMPLEMENTED;
+                match self.transfers.rebind(port) {
+                    Ok(bound) => log::info!("file transfer moved to port {bound}"),
+                    Err(e) => {
+                        log::warn!("could not bind the file port {port}: {e}");
+                        return ERROR_UNABLE_TO_BIND_PORT;
+                    }
+                }
             }
         }
         0
@@ -5038,6 +5042,7 @@ pub mod error {
 /// TeamSpeak error codes, named so the handlers read as intent.
 pub const ERROR_OK: u32 = 0;
 pub const ERROR_COMMAND_NOT_FOUND: u32 = 0x0100;
+pub const ERROR_UNABLE_TO_BIND_PORT: u32 = 0x0101;
 pub const ERROR_CLIENT_INVALID_ID: u32 = 0x0200;
 pub const ERROR_CLIENT_INVALID_TYPE: u32 = 0x0204;
 pub const ERROR_CHANNEL_INVALID_ID: u32 = 0x0300;
@@ -5103,6 +5108,7 @@ fn error_packet(code: u32, return_code: &str) -> OutPacket {
         match code {
             ERROR_OK => "ok",
             ERROR_COMMAND_NOT_FOUND => "command not found",
+            ERROR_UNABLE_TO_BIND_PORT => "unable to bind network port",
             ERROR_DATABASE_EMPTY_RESULT => "database empty result set",
             ERROR_CLIENT_INVALID_ID => "invalid clientID",
             ERROR_CLIENT_INVALID_TYPE => "invalid client type",
@@ -5784,23 +5790,42 @@ mod tests {
         });
     }
 
-    /// `instanceedit` refuses a file-port move it cannot perform.
+    /// `instanceedit` really moves the file port, and a port it cannot bind is
+    /// refused without losing the old one.
     #[test]
-    fn instanceedit_refuses_a_port_move() {
+    fn instanceedit_moves_the_file_port() {
         let world = World::new();
         let dispatcher = Dispatcher::new(world, ServerConfig::default());
-        let reply = dispatcher.handle(0, b"instanceedit serverinstance_filetransfer_port=12345");
-        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
-        assert!(
-            body.contains("not implemented") || body.contains("id=2 "),
-            "a port move was reported as done: {body}"
+        // A port the OS chose: guaranteed free, unlike a fixed one another test
+        // or process may hold.
+        let free = {
+            let probe = std::net::TcpListener::bind(("0.0.0.0", 0)).expect("probe");
+            probe.local_addr().expect("addr").port()
+        };
+        let reply = dispatcher.handle(
+            0,
+            format!("instanceedit serverinstance_filetransfer_port={free}").as_bytes(),
         );
-        // The current port is accepted as a no-op.
-        let reply = dispatcher.handle(0, b"instanceedit serverinstance_filetransfer_port=30033");
         let body = String::from_utf8_lossy(reply[0].content()).into_owned();
-        assert!(
-            body.contains("id=0"),
-            "the current port was refused: {body}"
+        assert!(body.contains("id=0"), "a valid move was refused: {body}");
+        assert_eq!(dispatcher.transfers.port(), free, "the port was not moved");
+        // What a client is told is the port it will actually reach.
+        assert_eq!(dispatcher.transfers.port(), free);
+
+        // A port already bound by someone else cannot be taken. The dispatcher
+        // keeps serving on the port it had, and says why.
+        let taken = std::net::TcpListener::bind(("0.0.0.0", 0)).expect("taken");
+        let taken_port = taken.local_addr().expect("addr").port();
+        let reply = dispatcher.handle(
+            0,
+            format!("instanceedit serverinstance_filetransfer_port={taken_port}").as_bytes(),
+        );
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(body.contains("id=257"), "a taken port was accepted: {body}");
+        assert_eq!(
+            dispatcher.transfers.port(),
+            free,
+            "a failed move dropped the working port"
         );
     }
 
