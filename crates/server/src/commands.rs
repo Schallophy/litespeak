@@ -1307,9 +1307,12 @@ impl Dispatcher {
             return ERROR_CHANNEL_INVALID_ID;
         };
 
+        let (invoker_name, invoker_uid) = self.invoker(client_id);
         let mut cmd = new_command("notifychanneldeleted");
         cmd.arg("cid", channel.id);
         cmd.arg("invokerid", client_id);
+        cmd.arg("invokername", &invoker_name);
+        cmd.arg("invokeruid", &invoker_uid);
         let packet = cmd.into_packet();
 
         out.push(packet.clone());
@@ -2693,12 +2696,18 @@ impl Dispatcher {
             return ERROR_CHANNEL_INVALID_ID;
         };
 
+        // `notifychannelmoved` declares `invokername` as required: without it the
+        // client's parser drops the whole notification, and the tree never
+        // learns the channel moved.
+        let (invoker_name, invoker_uid) = self.invoker(client_id);
         let mut cmd = new_command("notifychannelmoved");
         cmd.arg("cid", id);
         cmd.arg("cpid", parent);
         cmd.arg("order", order);
         cmd.arg("reasonid", 1);
         cmd.arg("invokerid", client_id);
+        cmd.arg("invokername", &invoker_name);
+        cmd.arg("invokeruid", &invoker_uid);
         let packet = cmd.into_packet();
         out.push(packet.clone());
         self.world.broadcast(Some(client_id), &packet);
