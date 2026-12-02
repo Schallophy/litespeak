@@ -28,3 +28,18 @@ impl WriteArg for OutCommand {
 pub fn command(name: &str) -> OutCommand {
     OutCommand::new(Direction::S2C, Flags::empty(), PacketType::Command, name)
 }
+
+/// Starts a reply that carries **no command name** on the wire.
+///
+/// A `response=true` message declared without a `notify` name is answered as a
+/// bare argument list. It cannot simply be written as `name=value name=value`:
+/// `CommandParser::new` reads the leading alphanumeric run as the command name,
+/// so the first argument would be swallowed and the reply would be missing a
+/// required field. A leading space makes the name empty and every argument
+/// survives — which is exactly how a real server sends these.
+pub fn nameless() -> OutCommand {
+    let mut cmd = command("");
+    // The body must start with a separator for the parser to see an empty name.
+    cmd.0.data_mut().push(b' ');
+    cmd
+}

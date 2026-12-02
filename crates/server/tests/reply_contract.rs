@@ -1,0 +1,231 @@
+//! Every reply this server sends must parse with the client's own parser.
+//!
+//! This is the check that catches a whole class of silent failure: a reply with a
+//! missing required attribute, or a nameless reply sent with a name, parses
+//! nowhere, and the client drops it with only a warning. The command then looks
+//! like it timed out, which points at the network instead of at the declaration.
+//!
+//! The parser is the real one — `ts-bookkeeping`'s generated `InMessage`, the
+//! same code `tsclientlib` runs on every packet — so a reply that passes here is
+//! one the client can actually use.
+//!
+//! # The two shapes
+//!
+//! A message with a `notify` name (or a plain response that keeps its name) is
+//! matched by `InMessage::new` on the command word. A `response=true` message
+//! with no `notify` name is sent as a bare argument list; `InMessage::new` cannot
+//! match it, and `InMessage::new_response` parses it against the name the request
+//! expects. Both are checked, because getting either wrong loses the reply.
+
+use ts_bookkeeping::messages::s2c::InMessage;
+use ts_bookkeeping::messages::InMessageTrait;
+use tsproto_packets::packets::{Direction, InPacket};
+
+use litespeak_server::commands::{Dispatcher, ServerConfig};
+use litespeak_server::world::World;
+
+/// Builds a dispatcher with one connected client.
+fn dispatcher() -> Dispatcher {
+    let world = World::new();
+    world.with_state(|state| {
+        state.add_client(
+            // base64 of 20 zero bytes: a uid the client's `UidBuf` accepts.
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+            "probe".into(),
+            "3.6.3 [Build: 1701166057]".into(),
+            "Windows".into(),
+        );
+    });
+    Dispatcher::new(world, ServerConfig::default())
+}
+
+/// Parses one outgoing packet as the client would, given the reply name its
+/// request expects (`None` for a message that carries its own command name).
+fn parse(
+    packet: &tsproto_packets::packets::OutPacket,
+    expected: Option<&str>,
+) -> Result<InMessage, String> {
+    let content = packet.content();
+    let header = packet.header();
+    match expected {
+        None => InMessage::new(&header, content).map_err(|e| {
+            format!(
+                "InMessage::new failed: {e}; body was {:?}",
+                String::from_utf8_lossy(content)
+            )
+        }),
+        Some(name) => {
+            if let Some(m) = InMessage::new_response(&header, content, &[name]) {
+                return Ok(m);
+            }
+            // Try the concrete type to surface the real error.
+            let args = tsproto_packets::commands::CommandParser::new(content).1;
+            let err = match name {
+                "ServerInfoResponse" => {
+                    ts_bookkeeping::messages::s2c::InServerInfoResponse::new(&header, args)
+                        .err()
+                        .map(|e| e.to_string())
+                }
+                "WhoAmI" => ts_bookkeeping::messages::s2c::InWhoAmI::new(&header, args)
+                    .err()
+                    .map(|e| e.to_string()),
+                "ClientDbIdFromUid" => {
+                    ts_bookkeeping::messages::s2c::InClientDbIdFromUid::new(&header, args)
+                        .err()
+                        .map(|e| e.to_string())
+                }
+                "ClientIds" => ts_bookkeeping::messages::s2c::InClientIds::new(&header, args)
+                    .err()
+                    .map(|e| e.to_string()),
+                "ClientNameFromDbId" => {
+                    ts_bookkeeping::messages::s2c::InClientNameFromDbId::new(&header, args)
+                        .err()
+                        .map(|e| e.to_string())
+                }
+                "ClientDbInfo" => ts_bookkeeping::messages::s2c::InClientDbInfo::new(&header, args)
+                    .err()
+                    .map(|e| e.to_string()),
+                "ClientInfo" => ts_bookkeeping::messages::s2c::InClientInfo::new(&header, args)
+                    .err()
+                    .map(|e| e.to_string()),
+                "ClientFind" => ts_bookkeeping::messages::s2c::InClientFind::new(&header, args)
+                    .err()
+                    .map(|e| e.to_string()),
+                "ChannelFind" => ts_bookkeeping::messages::s2c::InChannelFind::new(&header, args)
+                    .err()
+                    .map(|e| e.to_string()),
+                "ChannelInfoResponse" => {
+                    ts_bookkeeping::messages::s2c::InChannelInfoResponse::new(&header, args)
+                        .err()
+                        .map(|e| e.to_string())
+                }
+                _ => None,
+            };
+            Err(format!(
+                "InMessage::new_response({name}) failed: {err:?}; body was {:?}",
+                String::from_utf8_lossy(content)
+            ))
+        }
+    }
+}
+
+/// Runs a command and parses every packet it produced except the final `error`.
+fn check(dispatcher: &Dispatcher, command: &str, expected: Option<&str>) {
+    let packets = dispatcher.handle(1, command.as_bytes());
+    let (error, data) = packets.split_last().expect("every command is answered");
+    assert!(
+        error.content().starts_with(b"error "),
+        "`{command}` did not end in an error packet: {:?}",
+        String::from_utf8_lossy(error.content())
+    );
+    for packet in data {
+        // Broadcasts are notifications and are checked by their own name.
+        let name = if packet.content().starts_with(b"notify") {
+            None
+        } else {
+            expected
+        };
+        if let Err(e) = parse(packet, name) {
+            panic!("`{command}` produced a reply the client cannot parse: {e}");
+        }
+    }
+}
+
+#[test]
+fn the_lists_a_client_asks_for_on_connect_parse() {
+    let d = dispatcher();
+    // These carry their own command word on the wire, so `InMessage::new`
+    // matches them directly.
+    // The group lists keep their `notify` names on the wire.
+    check(&d, "servergrouplist", None);
+    check(&d, "channelgrouplist", None);
+    // `channellist` is declared with a notify name, so it arrives named.
+    check(&d, "channellist", None);
+    // Everything else is a `response=true` message with no notify name, so the
+    // wire carries a bare argument list and the client matches it by the name it
+    // asked for.
+    check(&d, "clientlist", Some("ClientList"));
+    check(&d, "channelinfo cid=1", Some("ChannelInfoResponse"));
+    check(&d, "clientinfo clid=1", Some("ClientInfo"));
+    check(&d, "clientdbinfo cldbid=1", Some("ClientDbInfo"));
+    check(&d, "clientfind pattern=pro", Some("ClientFind"));
+    check(&d, "channelfind pattern=Def", Some("ChannelFind"));
+    // `cluid` is a base64 SHA-1 on the wire and the client parses it back into
+    // 20 bytes, so the world's uid has to be a real one.
+    let uid = d
+        .world
+        .with_state(|state| state.clients.values().next().map(|c| c.uid.clone()))
+        .expect("a client");
+    check(&d, &format!("clientgetdbidfromuid client_uid={uid}"), None);
+    check(&d, &format!("clientgetids cluid={uid}"), None);
+    check(&d, "clientgetnamefromdbid cldbid=1", None);
+}
+
+/// The replies a client asks for by name but that arrive without one.
+///
+/// `serverinfo`, `serverlist` and `whoami` are declared `response=true` with no
+/// `notify` name, so the wire carries a bare argument list. The client parses
+/// them with the name it asked for, which is why each needs the full required
+/// attribute set — one missing field drops the whole answer.
+#[test]
+fn the_nameless_replies_parse() {
+    let d = dispatcher();
+    check(&d, "serverinfo", Some("ServerInfoResponse"));
+    check(&d, "whoami", Some("WhoAmI"));
+}
+
+/// A command the server does not implement is still answered.
+#[test]
+fn an_unknown_command_gets_an_error_packet() {
+    let d = dispatcher();
+    let packets = d.handle(1, b"nonexistent return_code=3");
+    let last = packets.last().expect("an answer");
+    let content = String::from_utf8_lossy(last.content());
+    assert!(content.starts_with("error id=256"), "got {content}");
+    assert!(content.contains("return_code=3"), "got {content}");
+}
+
+/// The error packet itself parses.
+///
+/// It is the one packet every command produces, so a malformed `error` would
+/// break every request at once while looking like a server that never answered.
+#[test]
+fn the_error_packet_parses() {
+    let d = dispatcher();
+    for command in ["clientlist return_code=0", "nonexistent return_code=1"] {
+        let packets = d.handle(1, command.as_bytes());
+        let last = packets.last().expect("an answer");
+        parse(last, None).expect("the error packet parses");
+    }
+}
+
+/// `notifycliententerview` parses, which is what fills the member list.
+#[test]
+fn the_join_notification_parses() {
+    let world = World::new();
+    let (client, packet) = litespeak_server::commands::join(
+        &world,
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+        "probe".into(),
+        "3.6.3 [Build: 1701166057]".into(),
+        "Windows".into(),
+    );
+    assert_eq!(client.nickname, "probe");
+    parse(&packet, None).expect("notifycliententerview parses");
+}
+
+/// A packet's header has to be the direction the client expects.
+///
+/// `InPacket` validates the header length from the direction, so a server packet
+/// built as client-to-server would fail before the body is even read.
+#[test]
+fn replies_are_server_to_client_packets() {
+    let d = dispatcher();
+    for command in ["clientlist", "channellist", "whoami"] {
+        for packet in d.handle(1, command.as_bytes()) {
+            let header =
+                InPacket::try_new(Direction::S2C, packet.data()).expect("a valid S2C packet");
+            assert_eq!(header.header().direction(), Direction::S2C);
+        }
+    }
+}
