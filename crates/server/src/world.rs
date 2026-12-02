@@ -47,6 +47,19 @@ pub const GUEST_CHANNEL_GROUP: u64 = 8;
 /// The server group with every permission.
 pub const SERVER_ADMIN_GROUP: u64 = 9;
 
+/// Whether a channel holding `clients` clients is force-silenced.
+///
+/// `virtualserver_min_clients_in_channel_before_forced_silence` is the number of
+/// clients a channel may hold *before* speech is muted, so silence starts when
+/// the population is **greater** than it. The direction matters: a stock server
+/// reports 100 and still carries voice in a two-person channel, and operators
+/// raise the value to *remove* forced silence (the documented trick is 99999 for
+/// never). A threshold of `0` disables the check rather than silencing every
+/// channel.
+pub fn forced_silence(threshold: u32, clients: u32) -> bool {
+    threshold > 0 && clients > threshold
+}
+
 /// One channel on the server.
 #[derive(Debug, Clone)]
 pub struct Channel {
@@ -75,6 +88,13 @@ pub struct Channel {
     pub delete_delay: u32,
     /// The phonetic spelling of the name, for screen readers.
     pub name_phonetic: String,
+    /// Whether speech is muted because the channel holds more clients than
+    /// `virtualserver_min_clients_in_channel_before_forced_silence` allows.
+    ///
+    /// Computed at the point a reply is written, not stored: it is a function of
+    /// the channel's population and the server setting, and storing it would be
+    /// a second copy to keep in sync on every move.
+    pub forced_silence: bool,
 }
 
 impl Channel {
@@ -101,6 +121,7 @@ impl Channel {
             created_at: 0,
             delete_delay: 0,
             name_phonetic: String::new(),
+            forced_silence: false,
         }
     }
 }
@@ -1324,6 +1345,29 @@ mod tests {
             assert_ne!(da, db);
             assert_ne!(a, 0, "id 0 is the server's own id");
         });
+    }
+
+    /// Forced silence starts *above* the threshold, and a threshold of zero
+    /// never silences.
+    #[test]
+    fn forced_silence_starts_above_the_threshold() {
+        assert!(!forced_silence(100, 2), "a two-person channel was silenced");
+        assert!(
+            !forced_silence(100, 100),
+            "a channel at the limit was silenced"
+        );
+        assert!(
+            forced_silence(100, 101),
+            "a channel over the limit was not silenced"
+        );
+        assert!(
+            !forced_silence(0, 500),
+            "zero must disable the check, not mute everyone"
+        );
+        assert!(
+            !forced_silence(1, 1),
+            "one client is not over a limit of one"
+        );
     }
 
     /// A query peer hears only the categories it registered for.

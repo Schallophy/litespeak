@@ -39,6 +39,7 @@ pub mod commands;
 pub mod files;
 pub mod handshake;
 pub mod licence;
+pub mod log;
 pub mod perm;
 pub mod permissions;
 pub mod query;

@@ -80,6 +80,45 @@ fn voice_reaches_the_listener_in_the_same_channel() {
     }
 }
 
+/// A channel over `min_clients_in_channel_before_forced_silence` is muted, and
+/// one at the limit still carries voice.
+///
+/// The setting is the population a channel may reach *before* silence, so the
+/// comparison is `>` and not `<`. Getting that backwards muted every normal
+/// channel under the stock value of 100; this pins both sides of the boundary.
+#[test]
+fn voice_is_silenced_only_above_the_limit() {
+    let (world, speaker, listener, _) = world_with_three_clients();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    world.register(listener, tx);
+    // Two clients share the channel; the limit is one, so it is over.
+    world.with_state(|state| {
+        state.settings.min_clients_in_channel_before_forced_silence = 1;
+    });
+    let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+
+    let audio = AudioData::C2S {
+        id: 2,
+        codec: CodecType::OpusVoice,
+        data: &[5, 6],
+    };
+    relay_audio(&dispatcher, speaker, &audio);
+    assert!(
+        rx.try_recv().is_err(),
+        "a channel over the limit must be silent"
+    );
+
+    // Raising the limit to two makes it legal again: the channel holds two.
+    world.with_state(|state| {
+        state.settings.min_clients_in_channel_before_forced_silence = 2;
+    });
+    relay_audio(&dispatcher, speaker, &audio);
+    assert!(
+        rx.try_recv().is_ok(),
+        "a channel at the limit was still silenced"
+    );
+}
+
 /// A client in another channel hears nothing.
 ///
 /// This is what makes channels mean anything: relaying to everyone would turn
