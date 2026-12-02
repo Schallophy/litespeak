@@ -4698,14 +4698,14 @@ impl InstanceSettings {
 /// failure mode is a bare `instanceedit` that the server accepts and ignores.
 /// Builds the `clientupdate` that asks for talk power.
 ///
-/// Split out so the wire form can be asserted without a server. This command
-/// cannot be exercised on the test server at all: `client_talk_request=1` is
-/// answered `invalid parameter` in every state reachable there, because the
-/// permission that makes a channel require talk power
-/// (`i_channel_needed_talk_power`) does not exist on 3.13.9 — `permidgetbyname`
-/// rejects the name. Pinning the field names is therefore the most that can be
-/// checked offline, and it is still worth doing: a wrong name would make the
-/// request silently do nothing wherever it *is* supported.
+/// Split out so the wire form can be asserted without a server.
+///
+/// `client_talk_request@clientupdate` is the field a client writes; it is not
+/// `client_is_talker`, which is the server's answer to a request. A stock 3.13.9
+/// server answers this field `invalid parameter` (probed; see
+/// `docs/testing.md` and `crates/server/tests/probe_talk_power.rs`), while a
+/// server that implements the request stores it — which `litespeak-server` does,
+/// and `tests/live_world.rs` proves end to end.
 fn talk_power_request_part(message: Option<String>) -> c2s::OutClientUpdatePart<'static> {
     c2s::OutClientUpdatePart {
         name: None,

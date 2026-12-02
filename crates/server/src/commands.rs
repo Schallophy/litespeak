@@ -1305,6 +1305,11 @@ impl Dispatcher {
         // A client marks itself as a priority speaker; the server relays the flag
         // so other clients can dim it. It is not a permission here.
         let is_priority_speaker = command.flag("client_is_priority_speaker");
+        // `client_talk_request` is the client asking to speak. It is a
+        // statement, not a grant: store it and report it, and let whoever holds
+        // talk power act on it. `client_talk_request_msg` carries the reason.
+        let talk_request = command.flag("client_talk_request");
+        let talk_request_message = Self::optional_text(command, "client_talk_request_msg");
         let badges = Self::optional_text(command, "client_badges");
         let name_phonetic = Self::optional_text(command, "client_nickname_phonetic");
 
@@ -1345,6 +1350,12 @@ impl Dispatcher {
             if let Some(v) = is_priority_speaker {
                 client.is_priority_speaker = v;
             }
+            if let Some(v) = talk_request {
+                client.talk_request = v;
+            }
+            if let Some(message) = talk_request_message {
+                client.talk_request_message = message;
+            }
             if let Some(v) = badges {
                 client.badges = v;
             }
@@ -1379,6 +1390,10 @@ impl Dispatcher {
             "client_is_priority_speaker",
             bool_int(client.is_priority_speaker),
         );
+        // The talk request is a statement the client made; echoing it is what
+        // lets the sender's own member list show the request without a refetch.
+        cmd.arg("client_talk_request", bool_int(client.talk_request));
+        cmd.arg("client_talk_request_msg", &client.talk_request_message);
         cmd.arg("client_badges", &client.badges);
         cmd.arg("client_nickname_phonetic", &client.name_phonetic);
         let packet = cmd.into_packet();
@@ -5632,8 +5647,8 @@ fn write_client_info_part(cmd: &mut OutCommand, client: &Client) {
     cmd.arg("client_away", bool_int(client.is_away));
     cmd.arg("client_away_message", &client.away_message);
     cmd.arg("client_talk_power", client.talk_power);
-    cmd.arg("client_talk_request", 0);
-    cmd.arg("client_talk_request_msg", "");
+    cmd.arg("client_talk_request", bool_int(client.talk_request));
+    cmd.arg("client_talk_request_msg", &client.talk_request_message);
     cmd.arg("client_is_talker", bool_int(client.is_talker));
     cmd.arg(
         "client_is_priority_speaker",
@@ -5698,8 +5713,8 @@ pub fn client_enter_view(client: &Client) -> OutPacket {
     cmd.arg("client_away", bool_int(client.is_away));
     cmd.arg("client_away_message", &client.away_message);
     cmd.arg("client_talk_power", client.talk_power);
-    cmd.arg("client_talk_request", 0);
-    cmd.arg("client_talk_request_msg", "");
+    cmd.arg("client_talk_request", bool_int(client.talk_request));
+    cmd.arg("client_talk_request_msg", &client.talk_request_message);
     cmd.arg("client_is_talker", bool_int(client.is_talker));
     cmd.arg(
         "client_is_priority_speaker",
@@ -6498,6 +6513,53 @@ mod tests {
         let body = String::from_utf8_lossy(reply[0].content()).into_owned();
         assert!(body.starts_with("notifychannelunsubscribed"), "got {body}");
         assert!(body.contains("cid=1"), "got {body}");
+    }
+
+    /// `client_talk_request` is stored and reported, and so is the message.
+    ///
+    /// The client sends this when it asks to speak; it is a statement for the
+    /// member list, not a permission the server grants. What the server owes the
+    /// client is to keep it and hand it back, which is what a shell shows.
+    #[test]
+    fn a_talk_power_request_is_stored_and_reported() {
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, _) =
+                state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            id
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+
+        let reply = dispatcher.handle(
+            id,
+            b"clientupdate clid=1 client_talk_request=1 client_talk_request_msg=please",
+        );
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("client_talk_request=1"),
+            "the request was not echoed in notifyclientupdated: {body}"
+        );
+
+        let stored = world.with_state(|state| {
+            (
+                state.clients[&id].talk_request,
+                state.clients[&id].talk_request_message.clone(),
+            )
+        });
+        assert_eq!(
+            stored,
+            (true, "please".to_string()),
+            "the request was not stored"
+        );
+
+        let reply = dispatcher.handle(0, b"clientinfo clid=1");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(body.contains("client_talk_request=1"), "{body}");
+        assert!(body.contains("client_talk_request_msg=please"), "{body}");
+
+        // Clearing it works the same way.
+        dispatcher.handle(id, b"clientupdate clid=1 client_talk_request=0");
+        assert!(!world.with_state(|state| state.clients[&id].talk_request));
     }
 
     /// `priority_speaker_dimm_modificator` is stored and reported, and the
