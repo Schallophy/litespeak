@@ -175,6 +175,34 @@ fn the_nameless_replies_parse() {
     check(&d, "whoami", Some("WhoAmI"));
 }
 
+/// The file replies parse, which is what makes a listing appear.
+#[test]
+fn the_file_replies_parse() {
+    let dir = std::env::temp_dir().join(format!("litespeak-contract-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("virtualserver_1").join("channel_1")).expect("dir");
+    std::fs::write(
+        dir.join("virtualserver_1").join("channel_1").join("a.txt"),
+        b"x",
+    )
+    .expect("write");
+
+    let world = World::new();
+    world.with_state(|state| {
+        state.add_client(
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+            "probe".into(),
+            String::new(),
+            String::new(),
+        );
+    });
+    let transfers = litespeak_server::transfer::Transfers::new(30033, dir.clone());
+    let d = Dispatcher::with_files(world, ServerConfig::default(), dir, transfers);
+
+    check(&d, "ftgetfilelist cid=1 path=/", None);
+    check(&d, "ftgetfileinfo cid=1 name=/a.txt", None);
+}
+
 /// A chat line is echoed to the sender and reaches the channel.
 #[test]
 fn a_channel_message_is_echoed_and_relayed() {

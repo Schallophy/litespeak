@@ -17,7 +17,8 @@ use std::sync::Arc;
 
 use tokio::net::UdpSocket;
 
-use litespeak_server::commands::ServerConfig;
+use litespeak_server::commands::{Dispatcher, ServerConfig};
+use litespeak_server::query::{QueryAccount, QueryServer};
 use litespeak_server::store::{Store, Stored};
 use litespeak_server::transfer::Transfers;
 use litespeak_server::world::World;
@@ -97,6 +98,45 @@ async fn main() -> std::io::Result<()> {
         loop {
             ticker.tick().await;
             save(&save_store, &save_world, &save_template);
+        }
+    });
+
+    // ServerQuery on its own port. The password comes from the environment;
+    // with none set, login is disabled rather than open, so a default install
+    // does not expose an unauthenticated administrative port.
+    let query_port: u16 = std::env::var("LITESPEAK_QUERY_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(10011);
+    let query_account = QueryAccount {
+        name: std::env::var("LITESPEAK_QUERY_USER")
+            .unwrap_or_else(|_| QueryAccount::default().name),
+        password: std::env::var("LITESPEAK_QUERY_PASSWORD").unwrap_or_default(),
+    };
+    if query_account.password.is_empty() {
+        log::info!("ServerQuery on port {query_port}; login disabled (set LITESPEAK_QUERY_PASSWORD to enable)");
+    } else {
+        log::info!(
+            "ServerQuery on port {query_port} as `{}`",
+            query_account.name
+        );
+    }
+    let query_dispatcher = Arc::new(Dispatcher::with_files(
+        world.clone(),
+        config.clone(),
+        files_dir.clone(),
+        transfers.clone(),
+    ));
+    let query = QueryServer {
+        dispatcher: query_dispatcher,
+        account: Arc::new(query_account),
+    };
+    let query_address: std::net::SocketAddr = format!("0.0.0.0:{query_port}")
+        .parse()
+        .expect("query address");
+    tokio::spawn(async move {
+        if let Err(e) = query.run(query_address).await {
+            log::error!("ServerQuery listener stopped: {e}");
         }
     });
 
