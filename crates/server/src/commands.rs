@@ -1188,6 +1188,9 @@ impl Dispatcher {
         let codec_quality = command.number::<u32>("channel_codec_quality");
         let delete_delay = command.number::<u32>("channel_delete_delay");
         let name_phonetic = Self::optional_text(command, "channel_name_phonetic");
+        // Read before the closure takes ownership of both.
+        let password_sent = password.is_some();
+        let flag_sent = flag_password.is_some();
 
         let edited = self.world.with_state(|state| {
             let channel = state.channels.get_mut(&channel_id)?;
@@ -1238,9 +1241,13 @@ impl Dispatcher {
             if let Some(phonetic) = name_phonetic {
                 channel.name_phonetic = phonetic;
             }
-            Some(channel.clone())
+            // Whether the password changed decides if the separate notification
+            // is needed: a client keeps no copy of the password, so the
+            // `notifychanneledited` alone does not tell it the lock changed.
+            let password_changed = password_sent || flag_sent;
+            Some((channel.clone(), password_changed))
         });
-        let Some(channel) = edited else {
+        let Some((channel, password_changed)) = edited else {
             return ERROR_CHANNEL_INVALID_ID;
         };
 
@@ -1282,6 +1289,17 @@ impl Dispatcher {
 
         out.push(packet.clone());
         self.world.broadcast(Some(client_id), &packet);
+
+        if password_changed {
+            // `notifychannelpasswordchanged` is its own notification; the client
+            // uses it to redraw the lock on the channel rather than wait for a
+            // relist.
+            let mut changed = new_command("notifychannelpasswordchanged");
+            changed.arg("cid", channel.id);
+            let changed = changed.into_packet();
+            out.push(changed.clone());
+            self.world.broadcast(Some(client_id), &changed);
+        }
         0
     }
 
