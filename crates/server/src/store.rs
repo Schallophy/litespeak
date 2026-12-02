@@ -224,6 +224,14 @@ pub struct Stored {
     #[serde(default)]
     pub bans: Vec<StoredBan>,
     #[serde(default)]
+    pub messages: Vec<StoredMessage>,
+    #[serde(default)]
+    pub complaints: Vec<StoredComplaint>,
+    #[serde(default)]
+    pub temp_passwords: Vec<StoredTempPassword>,
+    #[serde(default = "one_u64")]
+    pub next_message_id: u64,
+    #[serde(default)]
     pub next_client_id: u16,
     #[serde(default = "one")]
     pub next_database_id: i64,
@@ -240,6 +248,30 @@ fn one() -> i64 {
 fn two() -> u64 {
     2
 }
+fn one_u64() -> u64 {
+    1
+}
+
+/// A complaint one client filed against another.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredComplaint {
+    pub target: i64,
+    pub target_name: String,
+    pub from: i64,
+    pub from_name: String,
+    pub message: String,
+    pub timestamp: i64,
+}
+
+/// A temporary password with a validity window.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredTempPassword {
+    pub password: String,
+    pub description: String,
+    pub channel: u64,
+    pub start: i64,
+    pub end: i64,
+}
 
 /// A privilege key (`token=…` on `clientinit`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -252,6 +284,18 @@ pub struct StoredToken {
     /// 0 means unlimited.
     #[serde(default)]
     pub uses_left: u32,
+}
+
+/// An offline message, stored until its recipient connects.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredMessage {
+    pub id: u64,
+    pub uid: String,
+    pub subject: String,
+    pub message: String,
+    pub timestamp: i64,
+    #[serde(default)]
+    pub read: bool,
 }
 
 /// A ban entry.
@@ -293,6 +337,10 @@ impl Stored {
                 .collect(),
             tokens: Vec::new(),
             bans: Vec::new(),
+            messages: Vec::new(),
+            complaints: Vec::new(),
+            temp_passwords: Vec::new(),
+            next_message_id: 1,
             next_client_id: 1,
             next_database_id: 1,
             next_channel_id: 2,
