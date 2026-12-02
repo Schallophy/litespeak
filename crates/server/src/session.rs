@@ -97,6 +97,7 @@ pub async fn serve(
         config,
         std::path::PathBuf::from("files"),
         crate::transfer::Transfers::new(30033, std::path::PathBuf::from("files")),
+        None,
     )
     .await
 }
@@ -112,6 +113,7 @@ pub async fn serve_with_files(
     config: ServerConfig,
     files_dir: std::path::PathBuf,
     transfers: Arc<crate::transfer::Transfers>,
+    shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> Result<(), SessionError> {
     let socket = ClientSocket::new(udp, peer, incoming, local);
     let mut connection = Connection::new(false, peer, Box::new(socket));
@@ -337,7 +339,8 @@ pub async fn serve_with_files(
 
     // Command loop. `broadcasts` carries what other sessions did; the connection
     // stream carries what this client did.
-    let dispatcher = Dispatcher::with_files(world.clone(), config, files_dir, transfers);
+    let mut dispatcher = Dispatcher::with_files(world.clone(), config, files_dir, transfers);
+    dispatcher.shutdown = shutdown;
 
     let result = run_command_loop(
         &mut connection,
