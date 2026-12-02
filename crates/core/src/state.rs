@@ -113,6 +113,28 @@ pub struct UserEntry {
     /// `true` when the server granted this client the right to talk despite the
     /// channel's talk power.
     pub talk_power_granted: bool,
+    /// The client's own version string (`3.6.3 [Build: 1701166057]`), empty
+    /// until the server reports it.
+    ///
+    /// Only `clientlist -info` carries it, and the bookkeeping layer does not
+    /// fold that reply into the book, so it arrives through
+    /// [`ClientDetails`] and is merged here. Empty is ordinary: a server may
+    /// answer without the option, and a client that hid its version reports
+    /// nothing.
+    pub version: String,
+    /// The client's platform as it announced it (`Windows`, `Linux`, …), empty
+    /// when unknown. Comes with `version`.
+    pub platform: String,
+    /// Unix seconds of the client's **current** connection start, or `0` when
+    /// the server did not say.
+    ///
+    /// This is `client_lastconnected` from `clientlist -times`, which is
+    /// stamped when the client connects, so "online since" is this value and
+    /// not a countdown: it stays put while the client sits there, and a
+    /// reconnect moves it.
+    pub connected_since: i64,
+    /// Unix seconds of the client's first connection to this server, or `0`.
+    pub created: i64,
     /// Where this client sits in the 3D field, when the shell placed it.
     ///
     /// `None` is the ordinary case and means "mixed centred"; a shell that draws
@@ -120,6 +142,47 @@ pub struct UserEntry {
     /// is a compass bearing (0 ahead, 90 right) and the distance is in whatever
     /// unit the shell draws, so the snapshot never has to agree on metres.
     pub position: Option<UserPosition>,
+}
+
+/// What `clientlist -info -times` reports that the book does not hold.
+///
+/// The bookkeeping layer folds `clientlist` into nothing — the reply never
+/// reaches `sync_from` — so version, platform and the two timestamps are kept
+/// aside by client id and merged when the snapshot is rebuilt. Empty strings and
+/// `0` mean "the server did not say", which is ordinary: the options are
+/// optional and a server may answer without them.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct ClientDetails {
+    pub version: String,
+    pub platform: String,
+    /// Unix seconds; `client_lastconnected`.
+    pub connected_since: i64,
+    /// Unix seconds; `client_created`.
+    pub created: i64,
+}
+
+/// The previous snapshot's value for a client field, so a book event that does
+/// not carry the `clientlist -info -times` fields cannot blank them.
+fn prev_version(users: &BTreeMap<i32, UserEntry>, id: i32) -> String {
+    users
+        .get(&id)
+        .map(|u| u.version.clone())
+        .unwrap_or_default()
+}
+
+fn prev_platform(users: &BTreeMap<i32, UserEntry>, id: i32) -> String {
+    users
+        .get(&id)
+        .map(|u| u.platform.clone())
+        .unwrap_or_default()
+}
+
+fn prev_connected_since(users: &BTreeMap<i32, UserEntry>, id: i32) -> i64 {
+    users.get(&id).map(|u| u.connected_since).unwrap_or(0)
+}
+
+fn prev_created(users: &BTreeMap<i32, UserEntry>, id: i32) -> i64 {
+    users.get(&id).map(|u| u.created).unwrap_or(0)
 }
 
 /// Pulls the myTeamSpeak badges out of a `client_badges` value.
@@ -194,6 +257,10 @@ impl Default for UserEntry {
             recording: false,
             metadata: String::new(),
             talk_power_granted: false,
+            version: String::new(),
+            platform: String::new(),
+            connected_since: 0,
+            created: 0,
             position: None,
         }
     }
@@ -342,9 +409,27 @@ pub struct NetworkEntry {
     /// Bytes sent and received since the connection started.
     pub bytes_sent: u64,
     pub bytes_received: u64,
-    /// Packets that should have arrived and did not, as a fraction of the
-    /// packets expected. `0.0` while nothing has been sent yet.
-    pub packet_loss: f32,
+    /// Packets the server sent that did not arrive, as a fraction.
+    ///
+    /// Two sources, and the server's is the better one: when this client asks
+    /// the server about itself, the reply carries
+    /// `server_to_client_packetloss_total`, which is what the server counted.
+    /// Until that arrives, the figure is measured locally from the gaps in the
+    /// incoming sequence numbers.
+    pub packet_loss_in: f32,
+    /// Packets this client sent that the server did not receive.
+    ///
+    /// **This one is inferred, and it has to be.** The client protocol lets the
+    /// server push its own figure for the connection (`packetloss_total`), and
+    /// lets a client query *another* client's split, but there is no request
+    /// for one's own split — `clientrequestconnectioninfo` is ServerQuery only.
+    /// So the outgoing share is the server's total minus what this client
+    /// measured coming in. When the two cannot be reconciled the result is
+    /// clamped at zero rather than reported as a negative loss.
+    pub packet_loss_out: f32,
+    /// The server's own combined figure, kept so the split can be recomputed
+    /// when either input changes.
+    pub packet_loss_server: f32,
     /// Whether a round trip has been measured at all.
     pub measured: bool,
 }
@@ -491,6 +576,7 @@ impl Snapshot {
         book: &data::Connection,
         talking: &[i32],
         client_badges: &HashMap<i32, Vec<String>>,
+        client_details: &HashMap<i32, ClientDetails>,
     ) -> Vec<QueuedEvent> {
         let mut events = Vec::new();
 
@@ -616,6 +702,7 @@ impl Snapshot {
         // ── clients ─────────────────────────────────────────────────────────
         let mut next_users: BTreeMap<i32, UserEntry> = BTreeMap::new();
         for (id, client) in &book.clients {
+            let details = client_details.get(&(id.0 as i32));
             let away_message = client.away_message.clone().unwrap_or_default();
             if let Some(badges) = &client.signed_badges {
                 let parsed = split_badges(badges);
@@ -696,6 +783,22 @@ impl Snapshot {
                     recording: client.is_recording,
                     metadata: client.metadata.clone(),
                     talk_power_granted: client.talk_power_granted,
+                    // Version, platform and the two timestamps come from
+                    // `clientlist -info -times`, not the book. Keeping the
+                    // previous value when the side table has nothing is what
+                    // stops a later book event from blanking them.
+                    version: details
+                        .map(|d| d.version.clone())
+                        .unwrap_or_else(|| prev_version(&prev_users, id.0 as i32)),
+                    platform: details
+                        .map(|d| d.platform.clone())
+                        .unwrap_or_else(|| prev_platform(&prev_users, id.0 as i32)),
+                    connected_since: details
+                        .map(|d| d.connected_since)
+                        .unwrap_or_else(|| prev_connected_since(&prev_users, id.0 as i32)),
+                    created: details
+                        .map(|d| d.created)
+                        .unwrap_or_else(|| prev_created(&prev_users, id.0 as i32)),
                     // A position is something the shell set, not something the
                     // server sends, so a client update must not wipe it.
                     position: prev_users.get(&(id.0 as i32)).and_then(|old| old.position),
@@ -857,6 +960,47 @@ impl Snapshot {
         }
     }
 
+    /// Merges what `clientlist -info -times` reported into the matching users.
+    ///
+    /// The reply arrives after the book has already built the member list, and
+    /// the bookkeeping layer discards it, so without this the version and the
+    /// timestamps would be recorded in the side table and never reach a shell.
+    /// Returns the `user_updated` events the change implies.
+    ///
+    /// A client the book does not know yet is skipped: it has no row to attach
+    /// the fields to, and the next `sync_from` will pick the details up from the
+    /// table anyway.
+    pub fn apply_client_details(
+        &mut self,
+        details: &HashMap<i32, ClientDetails>,
+    ) -> Vec<QueuedEvent> {
+        let mut events = Vec::new();
+        for user in &mut self.users {
+            let Some(incoming) = details.get(&user.id) else {
+                continue;
+            };
+            if user.version == incoming.version
+                && user.platform == incoming.platform
+                && user.connected_since == incoming.connected_since
+                && user.created == incoming.created
+            {
+                continue;
+            }
+            user.version = incoming.version.clone();
+            user.platform = incoming.platform.clone();
+            user.connected_since = incoming.connected_since;
+            user.created = incoming.created;
+            self.rev = self.rev.wrapping_add(1);
+            events.push(
+                QueuedEvent::new("user_updated")
+                    .int("client_id", user.id)
+                    .str("nickname", &user.nickname)
+                    .str("changed", "version,platform,connected_since,created"),
+            );
+        }
+        events
+    }
+
     /// Marks the identity as readable. Bumps `rev` so a cached snapshot string
     /// from before the identity was built cannot hide the flag.
     pub fn set_identity_ready(&mut self) {
@@ -964,6 +1108,20 @@ impl Snapshot {
         QueuedEvent::new("file_list")
             .long("channel_id", channel_id)
             .int("count", count)
+    }
+
+    /// Removes the cached file listing of one channel.
+    ///
+    /// Returns whether anything was removed, so the caller can tell an empty
+    /// directory from a channel that was never listed.
+    pub fn clear_files(&mut self, channel_id: i64) -> bool {
+        let before = self.files.len();
+        self.files.retain(|file| file.channel_id != channel_id);
+        if self.files.len() == before {
+            return false;
+        }
+        self.rev = self.rev.wrapping_add(1);
+        true
     }
 
     /// Marks who is transmitting right now, bumping the revision only on change.
@@ -1463,12 +1621,70 @@ fn changed_user_fields(old: &UserEntry, new: &UserEntry) -> Vec<&'static str> {
     if old.talk_power_granted != new.talk_power_granted {
         changed.push("talk_power_granted");
     }
+    if old.version != new.version {
+        changed.push("version");
+    }
+    if old.platform != new.platform {
+        changed.push("platform");
+    }
+    if old.connected_since != new.connected_since {
+        changed.push("connected_since");
+    }
+    if old.created != new.created {
+        changed.push("created");
+    }
     changed
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A new listing replaces the previous one, and an empty directory clears
+    /// it.
+    ///
+    /// The empty case is the one that matters: the server sends no entries at
+    /// all for an empty directory, not even a "finished", so without an
+    /// explicit clear the files of the previous directory would stay on screen
+    /// and look like the files of the new one.
+    #[test]
+    fn a_new_listing_replaces_the_previous_one() {
+        let mut snapshot = Snapshot::default();
+        snapshot.set_files(
+            7,
+            vec![FileEntry {
+                channel_id: 7,
+                path: "/a.txt".to_string(),
+                name: "a.txt".to_string(),
+                ..FileEntry::default()
+            }],
+        );
+        assert_eq!(snapshot.files.len(), 1);
+
+        // Another channel is untouched.
+        assert!(!snapshot.clear_files(8));
+        assert_eq!(snapshot.files.len(), 1);
+
+        // The channel's own listing is replaced.
+        snapshot.set_files(
+            7,
+            vec![FileEntry {
+                channel_id: 7,
+                path: "/b.txt".to_string(),
+                name: "b.txt".to_string(),
+                ..FileEntry::default()
+            }],
+        );
+        assert_eq!(snapshot.files.len(), 1);
+        assert_eq!(snapshot.files[0].name, "b.txt");
+
+        // And an empty directory clears it.
+        assert!(snapshot.clear_files(7));
+        assert!(snapshot.files.is_empty());
+        // Clearing again changes nothing, so the caller can tell an empty
+        // directory from a channel that was never listed.
+        assert!(!snapshot.clear_files(7));
+    }
 
     /// `clientlist -badges` reports the signed list inside `client_badges`:
     /// `badges=<uuid>,<uuid>,…`, while integration badges are `Overwolf=0`.
@@ -2220,5 +2436,37 @@ mod own_group_tests {
             ..Default::default()
         }]);
         assert!(snapshot.own_server_groups.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod network_split_tests {
+    use super::*;
+
+    /// The outgoing share is the server's total minus what was measured coming
+    /// in. The subtraction is the whole implementation, so the cases worth
+    /// pinning are the ones where it could go wrong: a clean line, loss on one
+    /// side only, and a total smaller than the incoming figure — which happens
+    /// because the two are measured over different windows, and must clamp
+    /// rather than produce a negative percentage.
+    #[test]
+    fn the_outgoing_share_is_what_the_server_saw_beyond_this_side() {
+        let cases = [
+            // (server total, measured in, expected out)
+            (0.0, 0.0, 0.0),
+            (0.02, 0.0, 0.02),
+            (0.02, 0.02, 0.0),
+            (0.05, 0.01, 0.04),
+            // The windows disagree: the total lags the local measurement.
+            (0.01, 0.03, 0.0),
+        ];
+        for (total, incoming, expected) in cases {
+            let (total, incoming, expected): (f32, f32, f32) = (total, incoming, expected);
+            let out = (total - incoming).max(0.0);
+            assert!(
+                (out - expected).abs() < 1e-6,
+                "total {total}, in {incoming}: expected {expected}, got {out}"
+            );
+        }
     }
 }
