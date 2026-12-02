@@ -309,7 +309,7 @@ has no case for, and silently discarding it is how a shipped feature goes quiet.
 | `client_name_resolved_done` | — |
 | `client_uid_resolved` | `uid` str, `client_id` int, `nickname` str |
 | `client_uid_resolved_done` | — |
-| `client_connection_info` | `client_id` int, `ping` int64, `ping_deviation` int64, `connected_time` int64, `ip` str, `port` int, `packets_sent` int64, `bytes_sent` int64, `packets_received` int64, `bytes_received` int64, `packet_loss` int |
+| `client_connection_info` | `client_id` int, `ping` int64, `ping_deviation` int64, `connected_time` int64, `ip` str, `port` int, `packets_sent` int64, `bytes_sent` int64, `packets_received` int64, `bytes_received` int64, `packet_loss_in` int, `packet_loss_out` int |
 | `server_connection_info` | `packets_sent` int64, `bytes_sent` int64, `packets_received` int64, `bytes_received` int64, `filetransfer_bytes_sent` int64, `filetransfer_bytes_received` int64, `connected_time` int64, `ping` int64, `packet_loss` int |
 | `file_info` | `channel_id` int64, `path` str, `name` str, `size` int64, `date_time` int64 |
 | `perm_found` | `scope` str, `id1` int64, `id2` int64, `permission_id` int64 |
