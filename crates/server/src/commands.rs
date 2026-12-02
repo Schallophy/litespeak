@@ -44,6 +44,11 @@ pub struct ServerConfig {
     /// server a different server on every connect, and a client that pinned the
     /// UID then refuses it.
     pub identity: EccKeyPrivP256,
+    /// The rest of `serveredit`'s properties. A session needs them because
+    /// `initserver` carries the host message, the default groups and the banner,
+    /// and a client that saw the stock values would show a stale banner until it
+    /// asked for `serverinfo`.
+    pub settings: crate::settings::ServerSettings,
 }
 
 impl Default for ServerConfig {
@@ -54,6 +59,7 @@ impl Default for ServerConfig {
             port: 9987,
             max_clients: 32,
             identity: EccKeyPrivP256::create(),
+            settings: crate::settings::ServerSettings::default(),
         }
     }
 }
@@ -595,23 +601,32 @@ impl Dispatcher {
     }
 
     fn server_info(&self, out: &mut Vec<OutPacket>) -> u32 {
-        let (clients_online, channels_online, created, name, welcome, max_clients, password) =
-            self.world.with_state(|state| {
-                let created = state
-                    .channels
-                    .get(&crate::world::DEFAULT_CHANNEL)
-                    .map(|c| c.created_at)
-                    .unwrap_or(0);
-                (
-                    state.clients.len() as u32,
-                    state.channels.len() as u32,
-                    created,
-                    state.name.clone(),
-                    state.welcome_message.clone(),
-                    state.max_clients,
-                    !state.password.is_empty(),
-                )
-            });
+        let (
+            clients_online,
+            channels_online,
+            created,
+            name,
+            welcome,
+            max_clients,
+            password,
+            settings,
+        ) = self.world.with_state(|state| {
+            let created = state
+                .channels
+                .get(&crate::world::DEFAULT_CHANNEL)
+                .map(|c| c.created_at)
+                .unwrap_or(0);
+            (
+                state.clients.len() as u32,
+                state.channels.len() as u32,
+                created,
+                state.name.clone(),
+                state.welcome_message.clone(),
+                state.max_clients,
+                !state.password.is_empty(),
+                state.settings.clone(),
+            )
+        });
 
         let mut cmd = nameless();
         // Optional in the declaration, but every real server sends it and it is
@@ -630,48 +645,90 @@ impl Dispatcher {
         cmd.arg("virtualserver_channelsonline", channels_online);
         cmd.arg("virtualserver_created", created);
         cmd.arg("virtualserver_uptime", 0);
-        cmd.arg("virtualserver_codec_encryption_mode", 0);
-        cmd.arg("virtualserver_hostmessage", "");
-        cmd.arg("virtualserver_hostmessage_mode", 0);
+        cmd.arg(
+            "virtualserver_codec_encryption_mode",
+            settings.codec_encryption_mode,
+        );
+        cmd.arg("virtualserver_hostmessage", &settings.hostmessage);
+        cmd.arg("virtualserver_hostmessage_mode", settings.hostmessage_mode);
         cmd.arg("virtualserver_filebase", "");
         cmd.arg(
             "virtualserver_default_server_group",
-            crate::world::GUEST_SERVER_GROUP,
+            settings.default_server_group,
         );
         cmd.arg(
             "virtualserver_default_channel_group",
-            crate::world::GUEST_CHANNEL_GROUP,
+            settings.default_channel_group,
         );
         cmd.arg("virtualserver_flag_password", bool_int(password));
-        cmd.arg("virtualserver_default_channel_admin_group", 0);
-        cmd.arg("virtualserver_max_download_total_bandwidth", 0);
-        cmd.arg("virtualserver_max_upload_total_bandwidth", 0);
-        cmd.arg("virtualserver_hostbanner_url", "");
-        cmd.arg("virtualserver_hostbanner_gfx_url", "");
-        cmd.arg("virtualserver_hostbanner_gfx_interval", 0);
-        cmd.arg("virtualserver_complain_autoban_count", 5);
-        cmd.arg("virtualserver_complain_autoban_time", 1200);
-        cmd.arg("virtualserver_complain_remove_time", 3600);
+        cmd.arg(
+            "virtualserver_default_channel_admin_group",
+            settings.default_channel_admin_group,
+        );
+        cmd.arg(
+            "virtualserver_max_download_total_bandwidth",
+            settings.max_download_bandwidth_total,
+        );
+        cmd.arg(
+            "virtualserver_max_upload_total_bandwidth",
+            settings.max_upload_bandwidth_total,
+        );
+        cmd.arg("virtualserver_hostbanner_url", &settings.hostbanner_url);
+        cmd.arg(
+            "virtualserver_hostbanner_gfx_url",
+            &settings.hostbanner_gfx_url,
+        );
+        cmd.arg(
+            "virtualserver_hostbanner_gfx_interval",
+            settings.hostbanner_gfx_interval,
+        );
+        cmd.arg(
+            "virtualserver_complain_autoban_count",
+            settings.complain_autoban_count,
+        );
+        cmd.arg(
+            "virtualserver_complain_autoban_time",
+            settings.complain_autoban_time,
+        );
+        cmd.arg(
+            "virtualserver_complain_remove_time",
+            settings.complain_remove_time,
+        );
         cmd.arg(
             "virtualserver_min_clients_in_channel_before_forced_silence",
-            100,
+            settings.min_clients_in_channel_before_forced_silence,
         );
         cmd.arg(
             "virtualserver_priority_speaker_dimm_modificator",
-            "-18.0000",
+            format!("{:.4}", settings.priority_speaker_dimm_modificator),
         );
         cmd.arg("virtualserver_id", self.server_id);
-        cmd.arg("virtualserver_antiflood_points_tick_reduce", 5);
-        cmd.arg("virtualserver_antiflood_points_needed_command_block", 150);
-        cmd.arg("virtualserver_antiflood_points_needed_ip_block", 250);
+        cmd.arg(
+            "virtualserver_antiflood_points_tick_reduce",
+            settings.antiflood_points_tick_reduce,
+        );
+        cmd.arg(
+            "virtualserver_antiflood_points_needed_command_block",
+            settings.antiflood_points_to_command_block,
+        );
+        cmd.arg(
+            "virtualserver_antiflood_points_needed_ip_block",
+            settings.antiflood_points_to_ip_block,
+        );
         cmd.arg("virtualserver_client_connections", 0);
         cmd.arg("virtualserver_query_client_connections", 0);
-        cmd.arg("virtualserver_hostbutton_tooltip", "");
-        cmd.arg("virtualserver_hostbutton_url", "");
-        cmd.arg("virtualserver_hostbutton_gfx_url", "");
+        cmd.arg(
+            "virtualserver_hostbutton_tooltip",
+            &settings.hostbutton_tooltip,
+        );
+        cmd.arg("virtualserver_hostbutton_url", &settings.hostbutton_url);
+        cmd.arg(
+            "virtualserver_hostbutton_gfx_url",
+            &settings.hostbutton_gfx_url,
+        );
         cmd.arg("virtualserver_queryclientsonline", 0);
-        cmd.arg("virtualserver_download_quota", 0);
-        cmd.arg("virtualserver_upload_quota", 0);
+        cmd.arg("virtualserver_download_quota", settings.download_quota);
+        cmd.arg("virtualserver_upload_quota", settings.upload_quota);
         cmd.arg("virtualserver_month_bytes_downloaded", 0);
         cmd.arg("virtualserver_month_bytes_uploaded", 0);
         cmd.arg("virtualserver_total_bytes_downloaded", 0);
@@ -679,30 +736,45 @@ impl Dispatcher {
         cmd.arg("virtualserver_port", self.config.port);
         cmd.arg("virtualserver_autostart", 0);
         cmd.arg("virtualserver_machine_id", "");
-        cmd.arg("virtualserver_needed_identity_security_level", 0);
-        cmd.arg("virtualserver_log_client", 0);
-        cmd.arg("virtualserver_log_query", 0);
-        cmd.arg("virtualserver_log_channel", 0);
-        cmd.arg("virtualserver_log_permissions", 0);
-        cmd.arg("virtualserver_log_server", 0);
-        cmd.arg("virtualserver_log_filetransfer", 0);
+        cmd.arg(
+            "virtualserver_needed_identity_security_level",
+            settings.needed_identity_security_level,
+        );
+        cmd.arg("virtualserver_log_client", bool_int(settings.log_client));
+        cmd.arg("virtualserver_log_query", bool_int(settings.log_query));
+        cmd.arg("virtualserver_log_channel", bool_int(settings.log_channel));
+        cmd.arg(
+            "virtualserver_log_permissions",
+            bool_int(settings.log_permissions),
+        );
+        cmd.arg("virtualserver_log_server", bool_int(settings.log_server));
+        cmd.arg(
+            "virtualserver_log_filetransfer",
+            bool_int(settings.log_filetransfer),
+        );
         cmd.arg("virtualserver_min_client_version", 0);
-        cmd.arg("virtualserver_name_phonetic", "");
-        cmd.arg("virtualserver_icon_id", 0);
-        cmd.arg("virtualserver_reserved_slots", 0);
+        cmd.arg("virtualserver_name_phonetic", &settings.name_phonetic);
+        cmd.arg("virtualserver_icon_id", settings.icon_id);
+        cmd.arg("virtualserver_reserved_slots", settings.reserved_slots);
         cmd.arg("virtualserver_total_packetloss_speech", "0.0000");
         cmd.arg("virtualserver_total_packetloss_keepalive", "0.0000");
         cmd.arg("virtualserver_total_packetloss_control", "0.0000");
         cmd.arg("virtualserver_total_packetloss_total", "0.0000");
         cmd.arg("virtualserver_total_ping", "0.0000");
         cmd.arg("virtualserver_ip", "");
-        cmd.arg("virtualserver_weblist_enabled", 0);
+        cmd.arg(
+            "virtualserver_weblist_enabled",
+            bool_int(settings.weblist_enabled),
+        );
         cmd.arg("virtualserver_ask_for_privilegekey", 0);
-        cmd.arg("virtualserver_hostbanner_mode", 0);
-        cmd.arg("virtualserver_channel_temp_delete_delay_default", 0);
+        cmd.arg("virtualserver_hostbanner_mode", settings.hostbanner_mode);
+        cmd.arg(
+            "virtualserver_channel_temp_delete_delay_default",
+            settings.channel_temp_delete_delay_default,
+        );
         cmd.arg("virtualserver_min_android_version", 0);
         cmd.arg("virtualserver_min_ios_version", 0);
-        cmd.arg("virtualserver_nickname", "");
+        cmd.arg("virtualserver_nickname", &settings.nickname);
         cmd.arg("virtualserver_antiflood_points_needed_plugin_block", 0);
         cmd.arg("virtualserver_status", "online");
         out.push(cmd.into_packet());
@@ -2226,6 +2298,142 @@ impl Dispatcher {
             if let Some(password) = password {
                 state.password = password;
             }
+            // Only a property that was actually sent changes: `serveredit`
+            // sets what it names and leaves the rest alone, which is why every
+            // read here is an `Option`.
+            // Every other property `serveredit` declares. Applying them here is
+            // what makes `serverinfo` answer with what was set instead of the
+            // stock value forever.
+            let settings = &mut state.settings;
+            if let Some(value) = Self::optional_text(command, "virtualserver_hostmessage") {
+                settings.hostmessage = value;
+            }
+            if let Some(value) = command.number::<u32>("virtualserver_hostmessage_mode") {
+                settings.hostmessage_mode = value;
+            }
+            if let Some(value) = Self::optional_text(command, "virtualserver_hostbanner_url") {
+                settings.hostbanner_url = value;
+            }
+            if let Some(value) = Self::optional_text(command, "virtualserver_hostbanner_gfx_url") {
+                settings.hostbanner_gfx_url = value;
+            }
+            if let Some(value) = command.number::<u32>("virtualserver_hostbanner_gfx_interval") {
+                settings.hostbanner_gfx_interval = value;
+            }
+            if let Some(value) = command.number::<u32>("virtualserver_hostbanner_mode") {
+                settings.hostbanner_mode = value;
+            }
+            if let Some(value) = Self::optional_text(command, "virtualserver_hostbutton_tooltip") {
+                settings.hostbutton_tooltip = value;
+            }
+            if let Some(value) = Self::optional_text(command, "virtualserver_hostbutton_url") {
+                settings.hostbutton_url = value;
+            }
+            if let Some(value) = Self::optional_text(command, "virtualserver_hostbutton_gfx_url") {
+                settings.hostbutton_gfx_url = value;
+            }
+            if let Some(value) = command.number::<i64>("virtualserver_icon_id") {
+                settings.icon_id = value;
+            }
+            if let Some(value) = command.number::<u32>("virtualserver_reserved_slots") {
+                settings.reserved_slots = value;
+            }
+            if let Some(value) = Self::optional_text(command, "virtualserver_nickname") {
+                settings.nickname = value;
+            }
+            if let Some(value) = Self::optional_text(command, "virtualserver_name_phonetic") {
+                settings.name_phonetic = value;
+            }
+            if let Some(value) = command.number::<u64>("virtualserver_max_download_total_bandwidth")
+            {
+                settings.max_download_bandwidth_total = value;
+            }
+            if let Some(value) = command.number::<u64>("virtualserver_max_upload_total_bandwidth") {
+                settings.max_upload_bandwidth_total = value;
+            }
+            if let Some(value) = command.number::<u64>("virtualserver_download_quota") {
+                settings.download_quota = value;
+            }
+            if let Some(value) = command.number::<u64>("virtualserver_upload_quota") {
+                settings.upload_quota = value;
+            }
+            if let Some(value) = command.number::<u32>("virtualserver_antiflood_points_tick_reduce")
+            {
+                settings.antiflood_points_tick_reduce = value;
+            }
+            if let Some(value) =
+                command.number::<u32>("virtualserver_antiflood_points_needed_command_block")
+            {
+                settings.antiflood_points_to_command_block = value;
+            }
+            if let Some(value) =
+                command.number::<u32>("virtualserver_antiflood_points_needed_ip_block")
+            {
+                settings.antiflood_points_to_ip_block = value;
+            }
+            if let Some(value) = command.number::<u32>("virtualserver_codec_encryption_mode") {
+                settings.codec_encryption_mode = value;
+            }
+            if let Some(value) =
+                command.number::<u32>("virtualserver_needed_identity_security_level")
+            {
+                settings.needed_identity_security_level = value;
+            }
+            if let Some(value) = command.number::<u64>("virtualserver_default_server_group") {
+                settings.default_server_group = value;
+            }
+            if let Some(value) = command.number::<u64>("virtualserver_default_channel_group") {
+                settings.default_channel_group = value;
+            }
+            if let Some(value) = command.number::<u64>("virtualserver_default_channel_admin_group")
+            {
+                settings.default_channel_admin_group = value;
+            }
+            if let Some(value) = command.number::<u32>("virtualserver_complain_autoban_count") {
+                settings.complain_autoban_count = value;
+            }
+            if let Some(value) = command.number::<u32>("virtualserver_complain_autoban_time") {
+                settings.complain_autoban_time = value;
+            }
+            if let Some(value) = command.number::<u32>("virtualserver_complain_remove_time") {
+                settings.complain_remove_time = value;
+            }
+            if let Some(value) =
+                command.number::<u32>("virtualserver_min_clients_in_channel_before_forced_silence")
+            {
+                settings.min_clients_in_channel_before_forced_silence = value;
+            }
+            if let Some(value) =
+                command.number::<f32>("virtualserver_priority_speaker_dimm_modificator")
+            {
+                settings.priority_speaker_dimm_modificator = value;
+            }
+            if let Some(value) =
+                command.number::<u32>("virtualserver_channel_temp_delete_delay_default")
+            {
+                settings.channel_temp_delete_delay_default = value;
+            }
+            if let Some(value) = command.flag("virtualserver_weblist_enabled") {
+                settings.weblist_enabled = value;
+            }
+            if let Some(value) = command.flag("virtualserver_log_client") {
+                settings.log_client = value;
+            }
+            if let Some(value) = command.flag("virtualserver_log_query") {
+                settings.log_query = value;
+            }
+            if let Some(value) = command.flag("virtualserver_log_channel") {
+                settings.log_channel = value;
+            }
+            if let Some(value) = command.flag("virtualserver_log_permissions") {
+                settings.log_permissions = value;
+            }
+            if let Some(value) = command.flag("virtualserver_log_server") {
+                settings.log_server = value;
+            }
+            if let Some(value) = command.flag("virtualserver_log_filetransfer") {
+                settings.log_filetransfer = value;
+            }
             (state.name.clone(), state.welcome_message.clone())
         });
 
@@ -2240,6 +2448,17 @@ impl Dispatcher {
         // not hear about a server it is not on.
         target_world.broadcast(None, &cmd.into_packet());
         0
+    }
+
+    /// An optional text argument: `None` when it was not sent.
+    ///
+    /// `Command::text` returns an empty string for an absent argument, which is
+    /// wrong for a setting: an absent property must stay as it was, while a
+    /// property sent as empty must clear the value.
+    fn optional_text(command: &Command, name: &str) -> Option<String> {
+        command
+            .get(name)
+            .map(|v| String::from_utf8_lossy(v).into_owned())
     }
 
     /// `channelmove` — reparent or reorder a channel.
