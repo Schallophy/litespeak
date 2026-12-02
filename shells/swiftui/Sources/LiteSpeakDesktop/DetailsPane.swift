@@ -74,6 +74,11 @@ struct UserDetails: View {
             .padding(.vertical, 14)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        // A click anywhere in this pane takes the focus off the composer, the
+        // same as a click in the other two columns.
+        .simultaneousGesture(
+            TapGesture().onEnded { model.resignComposerFocus() }
+        )
         .onAppear {
             guard !volumeLoaded else { return }
             volumeLoaded = true
@@ -463,6 +468,7 @@ struct GroupChip: View {
 
 /// What the details pane shows when no person is selected: the channel itself.
 struct ChannelDetails: View {
+    @EnvironmentObject private var model: SessionModel
     let channel: ChannelEntry
 
     var body: some View {
@@ -487,6 +493,9 @@ struct ChannelDetails: View {
             }
         }
         .listStyle(.inset)
+        .simultaneousGesture(
+            TapGesture().onEnded { model.resignComposerFocus() }
+        )
     }
 }
 

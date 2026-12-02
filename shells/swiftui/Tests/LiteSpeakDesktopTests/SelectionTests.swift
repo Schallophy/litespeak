@@ -66,6 +66,39 @@ final class SelectionTests: XCTestCase {
         XCTAssertNil(model.selectedUser)
         XCTAssertNil(model.focusedChannel)
     }
+
+    /// Clicking anywhere but the composer must take the keyboard focus off it.
+    /// The views cannot reach each other's focus, so the click bumps a counter
+    /// the composer watches.
+    func testEveryClickThatIsNotTheComposerAsksItToGiveUpFocus() {
+        let model = self.model()
+        let start = model.focusResignRequest
+
+        model.selectChannel(12)
+        XCTAssertEqual(model.focusResignRequest, start + 1, "a channel row")
+
+        model.selectUser(7)
+        XCTAssertEqual(model.focusResignRequest, start + 2, "a member row")
+
+        model.clearSelection()
+        XCTAssertEqual(model.focusResignRequest, start + 3, "the sidebar's blank area")
+
+        model.resignComposerFocus()
+        XCTAssertEqual(model.focusResignRequest, start + 4, "a click in the transcript or details")
+    }
+
+    /// Taking the focus away is not a selection: the transcript's blank area and
+    /// the details pane must not clear what is selected.
+    func testResigningTheComposersFocusLeavesTheSelectionAlone() {
+        let model = self.model()
+        model.selectChannel(12)
+        model.selectUser(7)
+
+        model.resignComposerFocus()
+
+        XCTAssertEqual(model.selectedChannelID, 12)
+        XCTAssertEqual(model.selectedUserID, 7)
+    }
 }
 
 /// A minimal snapshot for the selection tests.

@@ -36,6 +36,11 @@ struct ChatDetailView: View {
                 composerFocused = true
             }
         }
+        // Anything clicked outside the composer asks it to give up focus — a
+        // channel, a person, or the blank space in either side column.
+        .onChange(of: model.focusResignRequest) { _, _ in
+            composerFocused = false
+        }
         .onChange(of: showsFiles) { _, isShown in
             // The list is asked for when the panel opens, not on every tick:
             // the panel would otherwise re-list the channel forever.
@@ -144,6 +149,12 @@ struct ChatDetailView: View {
             .onAppear {
                 proxy.scrollTo("bottom", anchor: .bottom)
             }
+            // Clicking the transcript — a message or the empty space below the
+            // last one — takes the focus off the composer. `simultaneousGesture`
+            // rather than `gesture` so the scroll view still handles dragging.
+            .simultaneousGesture(
+                TapGesture().onEnded { model.resignComposerFocus() }
+            )
         }
     }
 

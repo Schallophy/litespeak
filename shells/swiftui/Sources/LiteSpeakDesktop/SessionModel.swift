@@ -69,6 +69,14 @@ final class SessionModel: ObservableObject {
     @Published private(set) var userVolumes: [String: Double] = [:]
     /// What the user typed in the composer.
     @Published var draft = ""
+    /// Bumped whenever something outside the composer is clicked.
+    ///
+    /// The composer's focus lives in the view, but the clicks that should take
+    /// it away happen in the other two columns — a channel row, a person, the
+    /// blank space under them. Those views cannot reach a `@FocusState` in a
+    /// sibling, so the model carries the signal instead: they bump this, and the
+    /// composer drops focus when it changes.
+    @Published var focusResignRequest = 0
     /// Channel the user asked to join, until the server confirms the move.
     @Published private(set) var pendingChannelID: Int64?
     /// A channel that needs a password before it can be joined.
@@ -661,6 +669,7 @@ final class SessionModel: ObservableObject {
     func selectUser(_ id: Int?) {
         selectedUserID = id
         openConversationWith = nil
+        focusResignRequest += 1
     }
 
     /// Picking a channel is also "stop showing that person": the details pane
@@ -674,6 +683,7 @@ final class SessionModel: ObservableObject {
         selectedChannelID = id
         selectedUserID = nil
         openConversationWith = nil
+        focusResignRequest += 1
     }
 
     /// Clears both selections, so the details column falls back to the empty
@@ -682,11 +692,20 @@ final class SessionModel: ObservableObject {
         selectedChannelID = nil
         selectedUserID = nil
         openConversationWith = nil
+        focusResignRequest += 1
+    }
+
+    /// Asks the composer to give up keyboard focus, without changing what is
+    /// selected. Used by clicks on empty space, which should not select anything
+    /// but should still take the focus away from the message field.
+    func resignComposerFocus() {
+        focusResignRequest += 1
     }
 
     func clearUserSelection() {
         selectedUserID = nil
         openConversationWith = nil
+        focusResignRequest += 1
     }
 
     func userVolume(clientId: Int) -> Double {
