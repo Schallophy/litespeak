@@ -198,6 +198,7 @@ fn the_management_replies_parse() {
     );
     check(&d, "permissionlist", None);
     check(&d, "banlist", None);
+    check(&d, "bindinglist", Some("BindingListResponse"));
     check(&d, "privilegekeylist", None);
 }
 

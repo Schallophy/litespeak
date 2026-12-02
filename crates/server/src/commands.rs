@@ -367,7 +367,7 @@ impl Dispatcher {
             b"gm" => self.global_message(client_id, command, out),
             b"servernotifyregister" => 0,
             b"servernotifyunregister" => 0,
-            b"getconnectioninfo" => self.client_info(command, out),
+            b"getconnectioninfo" => self.connection_info(client_id, command, out),
             b"setconnectioninfo" => 0,
             b"instanceedit" => self.instance_edit(command),
             b"permreset" => self.perm_reset(),
@@ -382,7 +382,7 @@ impl Dispatcher {
             b"clientchatclosed" => 0,
             b"clientfind" => self.client_find(command, out),
             b"channelfind" => self.channel_find(command, out),
-            b"bindinglist" => 0,
+            b"bindinglist" => self.binding_list(out),
             _ => ERROR_COMMAND_NOT_FOUND,
         }
     }
@@ -479,6 +479,25 @@ impl Dispatcher {
 
         let mut cmd = nameless();
         write_channel_info_part(&mut cmd, &channel);
+        out.push(cmd.into_packet());
+        0
+    }
+
+    /// `getconnectioninfo` — the connection details of one client.
+    ///
+    /// Unlike `clientinfo`, the id is optional and defaults to the caller: a
+    /// client asks for its own connection most of the time, and a shell's
+    /// "connection" panel sends no id at all.
+    fn connection_info(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let target = command.number::<u16>("clid").unwrap_or(client_id);
+        let client = self
+            .world
+            .with_state(|state| state.clients.get(&target).cloned());
+        let Some(client) = client else {
+            return ERROR_CLIENT_INVALID_ID;
+        };
+        let mut cmd = nameless();
+        write_client_info_part(&mut cmd, &client);
         out.push(cmd.into_packet());
         0
     }
@@ -2810,6 +2829,21 @@ impl Dispatcher {
         );
         cmd.arg("serverinstance_permissions_version", 1);
         cmd.arg("serverinstance_pending_connections_per_ip", 0);
+        out.push(cmd.into_packet());
+        0
+    }
+
+    /// `bindinglist` — the addresses this server listens on.
+    ///
+    /// The reply is a nameless list of `ip=` rows, one per binding. A real
+    /// server answers with every interface it bound; this one binds one UDP
+    /// socket, so it reports the wildcard it was configured with, which is what
+    /// a client's "server is reachable at" view reads.
+    fn binding_list(&self, out: &mut Vec<OutPacket>) -> u32 {
+        let mut cmd = nameless();
+        cmd.arg("ip", "0.0.0.0");
+        cmd.start_new_part();
+        cmd.arg("ip", "::");
         out.push(cmd.into_packet());
         0
     }
