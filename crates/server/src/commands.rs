@@ -489,11 +489,9 @@ impl Dispatcher {
     }
 
     fn whoami(&self, client_id: u16, out: &mut Vec<OutPacket>) -> u32 {
-        let (client, channel) = self.world.with_state(|state| {
-            let client = state.clients.get(&client_id).cloned();
-            let channel = client.as_ref().map(|c| c.channel);
-            (client, channel)
-        });
+        let client = self
+            .world
+            .with_state(|state| state.clients.get(&client_id).cloned());
         let Some(client) = client else {
             return ERROR_CLIENT_INVALID_ID;
         };
@@ -514,7 +512,6 @@ impl Dispatcher {
         cmd.arg("virtualserver_status", "online");
         cmd.arg("client_unique_identifier", &client.uid);
         cmd.arg("client_type", client.client_type);
-        let _ = channel;
         out.push(cmd.into_packet());
         0
     }
@@ -566,7 +563,7 @@ impl Dispatcher {
         0
     }
 
-    fn channel_info(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn channel_info(&self, _client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(channel_id) = command.number::<u64>("cid") else {
             return ERROR_CHANNEL_INVALID_ID;
         };
@@ -576,7 +573,6 @@ impl Dispatcher {
         let Some(channel) = channel else {
             return ERROR_CHANNEL_INVALID_ID;
         };
-        let _ = client_id;
 
         let mut cmd = nameless();
         write_channel_info_part(&mut cmd, &channel);
@@ -3809,9 +3805,9 @@ impl Dispatcher {
                 .database
                 .values()
                 .find(|c| c.database_id == database_id)
-                .map(|c| (c.uid.clone(), c.description.clone()))
+                .map(|c| c.description.clone())
         });
-        let Some((uid, description)) = entry else {
+        let Some(description) = entry else {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
         if description.is_empty() {
@@ -3821,7 +3817,6 @@ impl Dispatcher {
         cmd.arg("cldbid", database_id);
         cmd.arg("ident", "description");
         cmd.arg("value", &description);
-        let _ = uid;
         out.push(cmd.into_packet());
         0
     }
