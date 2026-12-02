@@ -998,6 +998,10 @@ class ServerEventTest {
             "name" to "v",
             "permission_id" to 1L,
         ),
+        "binding_listed" to mapOf(
+            "type" to "binding_listed",
+            "ip" to "v",
+        ),
         "chat_closed" to mapOf(
             "type" to "chat_closed",
             "client_id" to 1,
