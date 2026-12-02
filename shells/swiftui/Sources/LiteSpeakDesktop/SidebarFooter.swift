@@ -39,6 +39,15 @@ struct SidebarFooter: View {
         // inside them differs.
         .frame(height: Theme.footerHeight)
         .background(.bar)
+        // Drawn rather than left to the material. `.bar` over the sidebar's own
+        // window background is the same shade in dark mode, so the edge it makes
+        // in the chat column is invisible here — and the two bars are supposed
+        // to show one line across the window.
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(.separator)
+                .frame(height: 1)
+        }
         .contentShape(Rectangle())
         .onTapGesture { model.selectUser(model.snapshot.ownClientId) }
         .contextMenu {
