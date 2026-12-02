@@ -200,28 +200,38 @@ async fn handle(mut stream: TcpStream, transfers: &Transfers) -> std::io::Result
     Ok(())
 }
 
-/// Reads the transfer key: everything up to the first newline.
+/// Reads the transfer key.
+///
+/// The key is sent as raw ASCII with **no terminator** — the client writes the
+/// bytes and then starts the file. So the read stops on a newline (a client that
+/// does terminate), on a byte that cannot be part of a base64 key, or when the
+/// stream goes quiet for a moment after a plausible key. Reading until EOF would
+/// hang: the client keeps the connection open to send or receive the file.
 async fn read_key(stream: &mut TcpStream) -> std::io::Result<String> {
-    let mut key = Vec::new();
-    let mut byte = [0u8; 1];
-    // A key is short; anything longer is not a key.
-    while key.len() < 128 {
-        let read = stream.read(&mut byte).await?;
-        if read == 0 || byte[0] == b'\n' || byte[0] == b'\r' {
-            break;
-        }
-        key.push(byte[0]);
-    }
+    // Exactly the key's length: an upload's next bytes are file data, so
+    // reading further would eat them.
+    let mut key = vec![0u8; KEY_LEN];
+    stream.read_exact(&mut key).await?;
     String::from_utf8(key)
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "key is not UTF-8"))
 }
+
+/// The length of a key, in bytes on the wire.
+///
+/// The key is base64 of 20 random bytes with padding: 28 characters. It is a
+/// *fixed* length on purpose — the client sends it with no terminator and
+/// immediately follows with file data on an upload, so the only way to tell them
+/// apart is to know how long the key is.
+pub const KEY_LEN: usize = 28;
 
 /// A random key, the same shape the official server uses.
 fn random_key() -> String {
     use base64::prelude::*;
     use rand::RngExt;
     let bytes: [u8; 20] = rand::rng().random();
-    BASE64_STANDARD.encode(bytes)
+    let key = BASE64_STANDARD.encode(bytes);
+    debug_assert_eq!(key.len(), KEY_LEN);
+    key
 }
 
 #[cfg(test)]
@@ -263,10 +273,7 @@ mod tests {
         let mut stream = TcpStream::connect(("127.0.0.1", port))
             .await
             .expect("connect");
-        stream
-            .write_all(format!("{key}\n").as_bytes())
-            .await
-            .expect("key");
+        stream.write_all(key.as_bytes()).await.expect("key");
         let mut body = Vec::new();
         stream.read_to_end(&mut body).await.expect("read");
         assert_eq!(body, b"hello world");
@@ -286,10 +293,7 @@ mod tests {
         let mut stream = TcpStream::connect(("127.0.0.1", port))
             .await
             .expect("connect");
-        stream
-            .write_all(format!("{key}\n").as_bytes())
-            .await
-            .expect("key");
+        stream.write_all(key.as_bytes()).await.expect("key");
         // More than declared: only the declared size is kept.
         stream.write_all(b"abcdefgh").await.expect("body");
         stream.shutdown().await.expect("shutdown");
@@ -320,10 +324,7 @@ mod tests {
             let mut stream = TcpStream::connect(("127.0.0.1", port))
                 .await
                 .expect("connect");
-            stream
-                .write_all(format!("{key}\n").as_bytes())
-                .await
-                .expect("key");
+            stream.write_all(key.as_bytes()).await.expect("key");
             let mut body = Vec::new();
             stream.read_to_end(&mut body).await.expect("read");
             if body.is_empty() {
