@@ -254,9 +254,53 @@ booted emulator would cost minutes per run to prove nothing the JVM suite does
 not already pin. `build.gradle.kts` prefers `ANDROID_NDK_HOME` over "newest NDK
 in the SDK", so CI and a local build never compile against different sysroots.
 
+## Releasing
+
+A release is an APK signed with the project's release key and published from a
+tag by `.github/workflows/release.yml`.
+
+The key is committed on purpose:
+
+| path | what it is |
+|---|---|
+| `signing/litespeak-release.p12` | PKCS12 keystore, alias `litespeak` |
+| `signing/keystore.properties` | keystore and key password |
+
+Gradle reads `signing/keystore.properties` during configuration, so
+`assembleRelease` signs without any per-machine setup or GitHub secrets. The
+four `LITESPEAK_*` environment variables (`LITESPEAK_KEYSTORE`,
+`LITESPEAK_KEYSTORE_PASSWORD`, `LITESPEAK_KEY_ALIAS`, `LITESPEAK_KEY_PASSWORD`)
+override the file when set; all four are required before the config is created.
+
+Because the repository is open, the key is public too: anyone with a clone can
+sign an APK that Android accepts as an update over the official one. That is a
+deliberate trade-off for this project, not an accident. Replacing the key later
+means every installed user has to uninstall before updating.
+
+If the properties file is missing, `assembleRelease` still runs but the output is
+`app-release-unsigned.apk`; that is useful for checking R8, not for shipping.
+
+To cut a release, bump `versionCode` and `versionName` in
+`app/build.gradle.kts`, commit, and push a matching tag:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The workflow builds `:app:assembleRelease`, verifies it with `apksigner`,
+checks the packaged `.so` against `buildCoreJniRelease`, writes a SHA-256
+checksum and the signing certificate's SHA-256 fingerprint, and creates the
+GitHub release with those files. It refuses a tag whose name does not match
+`versionName`, and it refuses an APK signed with the Android debug key.
+`workflow_dispatch` runs the same build and checks but only uploads an artifact,
+so the workflow can be rehearsed before tagging.
+
+`versionCode` must only increase. Debug builds use the debug key, so a device
+that already has a debug build has to uninstall it before installing a release.
+
 ## Known gaps
 
-* Release builds are signed with the debug key: no `release.keystore` in the repo.
 * No foreground service, so a long call can be killed when the app is backgrounded.
 * Only `arm64-v8a` is shipped.
 * The unit tests read the core from disk (docs and header), so they run on a
