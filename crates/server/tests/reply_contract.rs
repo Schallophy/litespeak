@@ -35,6 +35,32 @@ fn dispatcher() -> Dispatcher {
             "3.6.3 [Build: 1701166057]".into(),
             "Windows".into(),
         );
+        // A database row and a token, so the lists that read them produce a
+        // row. Without them `clientdblist` and `tokenlist` answer "empty", and
+        // a missing required field in those replies goes unnoticed.
+        state.database.insert(
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+            litespeak_server::store::StoredClient {
+                database_id: 1,
+                uid: "AAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+                nickname: "probe".into(),
+                description: "hello".into(),
+                server_groups: vec![litespeak_server::world::GUEST_SERVER_GROUP],
+                channel_group: litespeak_server::world::GUEST_CHANNEL_GROUP,
+                first_connected: 1,
+                last_connected: 2,
+                total_connections: 3,
+                permissions: Vec::new(),
+            },
+        );
+        state.tokens.push(litespeak_server::store::StoredToken {
+            token: "abc".into(),
+            description: "invite".into(),
+            group: litespeak_server::world::GUEST_SERVER_GROUP,
+            channel_group: 0,
+            created_at: 1,
+            uses_left: 1,
+        });
     });
     Dispatcher::new(world, ServerConfig::default())
 }
@@ -199,6 +225,11 @@ fn the_management_replies_parse() {
     check(&d, "permissionlist", None);
     check(&d, "banlist", None);
     check(&d, "bindinglist", Some("BindingListResponse"));
+    check(&d, "clientdblist", None);
+    check(&d, "tokenlist", None);
+    // `ftlist` answers `ok` with no rows when nothing is transferring; the row
+    // shape is checked live in `tests/files_live.rs`.
+    check(&d, "serverrequestconnectioninfo return_code=7", None);
     check(&d, "privilegekeylist", None);
 }
 

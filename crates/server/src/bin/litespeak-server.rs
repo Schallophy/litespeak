@@ -48,6 +48,23 @@ async fn main() -> std::io::Result<()> {
         stored.clients.len()
     );
 
+    // The bootstrap key. A server whose administrator identity is gone — a
+    // fresh install, or a restored backup — has no way to be administered: the
+    // "first client becomes admin" rule only fires once, and the client database
+    // remembers who that was. A real server prints a privilege key on first
+    // start for exactly this; so does this one, and it is single-use.
+    let world = World::from_stored(&stored);
+    let bootstrap = world.with_state(|state| {
+        if state.has_admin() || state.tokens.iter().any(|t| t.group == 9) {
+            None
+        } else {
+            Some(state.issue_token(9, "serveradmin bootstrap"))
+        }
+    });
+    if let Some(token) = &bootstrap {
+        println!("litespeak-admin-token {token}");
+        log::info!("no Server Admin exists; printed a one-use bootstrap key");
+    }
     let socket = Arc::new(UdpSocket::bind(&address).await?);
     let local = socket.local_addr()?;
     log::info!("listening on {local}");
@@ -91,7 +108,6 @@ async fn main() -> std::io::Result<()> {
         max_clients: stored.max_clients,
         identity: stored.identity_key(),
     };
-    let world = World::from_stored(&stored);
 
     // Write once at startup so a first run leaves a file the next run reads.
     save(&store, &world, &stored);

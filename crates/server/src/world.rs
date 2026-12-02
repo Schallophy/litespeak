@@ -735,6 +735,27 @@ impl State {
             .any(|entry| entry.password == password && entry.start <= now && now < entry.end)
     }
 
+    /// Adds a privilege key that grants a server group, and returns it.
+    ///
+    /// The bootstrap path: a fresh or recovered server has no way in without
+    /// one, and printing it is what a real server does on first start.
+    pub fn issue_token(&mut self, group: u64, description: &str) -> String {
+        let token = crate::commands::random_token();
+        self.tokens.push(crate::store::StoredToken {
+            token: token.clone(),
+            description: description.to_string(),
+            group,
+            channel_group: 0,
+            created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
+            // A recovery key is not a guest invite: it exists so the operator
+            // can get back in, possibly more than once while setting the server
+            // up. `0` is "unlimited" in this store, which is what a key that
+            // lives until it is deleted should say.
+            uses_left: 0,
+        });
+        token
+    }
+
     /// Whether anyone is a Server Admin yet.
     pub fn has_admin(&self) -> bool {
         self.database

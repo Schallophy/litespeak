@@ -188,6 +188,15 @@ pub async fn serve_with_files(
                         // server would have nobody who may configure it.
                         let admission = match admission {
                             Ok(admission) => {
+                                // A reconnect replaced an older session with the
+                                // same identity and name. Drop it, so its peer
+                                // stops receiving broadcasts and the others see
+                                // it leave.
+                                if let Some(stale) = admission.replaced {
+                                    if let Some(left) = world.remove(stale) {
+                                        world.broadcast(None, &left);
+                                    }
+                                }
                                 let promoted = world.with_state(|state| {
                                     if state.has_admin() {
                                         false
