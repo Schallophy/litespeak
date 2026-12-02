@@ -231,6 +231,8 @@ pub fn admin_grants() -> Grants {
         i_client_whisper_power(),
         b_virtualserver_token_use(),
         b_virtualserver_token_add(),
+        b_virtualserver_snapshot_create(),
+        b_virtualserver_snapshot_deploy(),
         b_serverinstance_info_view(),
         b_serverinstance_modify_settings(),
         i_channel_permission_modify_power(),
