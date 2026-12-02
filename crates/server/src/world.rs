@@ -822,6 +822,7 @@ impl State {
             description: description.to_string(),
             group,
             channel_group: 0,
+            token_type: 0,
             created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
             // A recovery key is not a guest invite: it exists so the operator
             // can get back in, possibly more than once while setting the server
