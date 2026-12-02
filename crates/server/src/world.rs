@@ -702,12 +702,15 @@ impl State {
     /// (and the operator can see what happened), but the check has to compare
     /// against the clock — otherwise a one-hour ban is permanent, which is the
     /// opposite of what the operator asked for.
-    pub fn is_banned(&self, uid: &str, ip: &str) -> bool {
+    pub fn is_banned(&self, uid: &str, ip: &str, nickname: &str) -> bool {
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         self.bans.iter().any(|ban| {
             let live = ban.expires_at == 0 || ban.expires_at > now;
             live && ((!ban.uid.is_empty() && ban.uid == uid)
-                || (!ban.ip.is_empty() && ban.ip == ip))
+                || (!ban.ip.is_empty() && ban.ip == ip)
+                // A ban by nickname matches the name the client is asking for,
+                // which is the only identity it has at join time.
+                || (!ban.nickname.is_empty() && ban.nickname.eq_ignore_ascii_case(nickname)))
         })
     }
 

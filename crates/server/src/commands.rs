@@ -1717,13 +1717,16 @@ impl Dispatcher {
     fn ban_add(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let ip = command.text("ip");
         let uid = command.text("uid");
-        if ip.is_empty() && uid.is_empty() {
+        let nickname = command.text("name");
+        // A ban needs at least one thing to match. `name` alone is valid: a ban
+        // by nickname is how an admin bans someone whose uid they do not have,
+        // and it is the field a shell fills from the member list.
+        if ip.is_empty() && uid.is_empty() && nickname.is_empty() {
             return ERROR_PARAMETER_MISSING;
         }
         // `time` is seconds; 0 means permanent.
         let seconds = command.number::<i64>("time").unwrap_or(0);
         let reason = command.text("banreason");
-        let nickname = command.text("name");
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
 
         self.world.with_state(|state| {
