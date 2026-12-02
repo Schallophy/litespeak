@@ -3109,12 +3109,14 @@ impl Dispatcher {
         if name.is_empty() {
             return ERROR_PARAMETER_MISSING;
         }
+        // `type` 0 regular, 1 query, 2 template; a missing type is regular.
+        let kind = command.number::<u32>("type").unwrap_or(1);
         let id = self.world.with_state(|state| {
             let id = state.server_groups.iter().map(|g| g.id).max().unwrap_or(0) + 1;
             state.server_groups.push(Group {
                 id,
                 name,
-                kind: 1,
+                kind,
                 icon_id: 0,
                 permissions: BTreeMap::new(),
             });
@@ -3182,13 +3184,29 @@ impl Dispatcher {
             return ERROR_PARAMETER_MISSING;
         };
         let name = command.text("name");
+        // `type` says what kind of group to create: 0 regular, 1 query, 2
+        // template. Without it the copy kept the source's kind, so copying a
+        // regular group as a query group produced a regular one and the query
+        // group never appeared where the caller expected it.
+        let kind = command.number::<u32>("type");
+        // A non-zero `tsgid` overwrites that group instead of creating a new
+        // one. Ignoring it made "copy onto an existing group" append a duplicate.
+        let target = command.number::<u64>("tsgid").filter(|id| *id != 0);
         let id = self.world.with_state(|state| {
             let original = state.server_groups.iter().find(|g| g.id == source)?.clone();
+            if let Some(target) = target {
+                let group = state.server_groups.iter_mut().find(|g| g.id == target)?;
+                if !name.is_empty() {
+                    group.name = name;
+                }
+                group.permissions = original.permissions;
+                return Some(target);
+            }
             let id = state.server_groups.iter().map(|g| g.id).max().unwrap_or(0) + 1;
             state.server_groups.push(Group {
                 id,
                 name: if name.is_empty() { original.name } else { name },
-                kind: original.kind,
+                kind: kind.unwrap_or(original.kind),
                 icon_id: original.icon_id,
                 permissions: original.permissions,
             });
@@ -3324,12 +3342,14 @@ impl Dispatcher {
         if name.is_empty() {
             return ERROR_PARAMETER_MISSING;
         }
+        // `type` 0 regular, 1 query, 2 template; a missing type is regular.
+        let kind = command.number::<u32>("type").unwrap_or(1);
         let id = self.world.with_state(|state| {
             let id = state.channel_groups.iter().map(|g| g.id).max().unwrap_or(0) + 1;
             state.channel_groups.push(Group {
                 id,
                 name,
-                kind: 1,
+                kind,
                 icon_id: 0,
                 permissions: BTreeMap::new(),
             });
@@ -3393,17 +3413,31 @@ impl Dispatcher {
             return ERROR_PARAMETER_MISSING;
         };
         let name = command.text("name");
+        // `type` on a channel group is 0 regular or 2 template; the same
+        // reasoning as `servergroupcopy`.
+        let kind = command.number::<u32>("type");
+        // `tcgid` is the channel-group equivalent of `tsgid`: overwrite it
+        // rather than create a copy.
+        let target = command.number::<u64>("tcgid").filter(|id| *id != 0);
         let id = self.world.with_state(|state| {
             let original = state
                 .channel_groups
                 .iter()
                 .find(|g| g.id == source)?
                 .clone();
+            if let Some(target) = target {
+                let group = state.channel_groups.iter_mut().find(|g| g.id == target)?;
+                if !name.is_empty() {
+                    group.name = name;
+                }
+                group.permissions = original.permissions;
+                return Some(target);
+            }
             let id = state.channel_groups.iter().map(|g| g.id).max().unwrap_or(0) + 1;
             state.channel_groups.push(Group {
                 id,
                 name: if name.is_empty() { original.name } else { name },
-                kind: original.kind,
+                kind: kind.unwrap_or(original.kind),
                 icon_id: original.icon_id,
                 permissions: original.permissions,
             });
@@ -4800,6 +4834,58 @@ mod tests {
         // Deleting another server removes it.
         assert!(ok(dispatcher.handle(1, b"serverdelete sid=2")));
         assert_eq!(registry.len(), 1);
+    }
+
+    /// `servergroupcopy` honours `type` and `tsgid`.
+    #[test]
+    fn servergroupcopy_respects_type_and_target() {
+        let world = World::new();
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+
+        // Copy the Guest group (8) as a query group (type 2).
+        dispatcher.handle(0, b"servergroupcopy ssgid=8 tsgid=0 name=Copied type=2");
+        let copied = world.with_state(|state| {
+            state
+                .server_groups
+                .iter()
+                .find(|g| g.name == "Copied")
+                .cloned()
+        });
+        let copied = copied.expect("the copy was made");
+        assert_eq!(copied.kind, 2, "the copy ignored `type`");
+
+        // Copy onto an existing group instead of creating one.
+        let before = world.with_state(|state| state.server_groups.len());
+        dispatcher.handle(
+            0,
+            format!("servergroupcopy ssgid=8 tsgid={} name=Renamed", copied.id).as_bytes(),
+        );
+        let after = world.with_state(|state| state.server_groups.len());
+        assert_eq!(after, before, "an overwrite created a second group");
+        let renamed = world.with_state(|state| {
+            state
+                .server_groups
+                .iter()
+                .find(|g| g.id == copied.id)
+                .map(|g| g.name.clone())
+        });
+        assert_eq!(renamed.as_deref(), Some("Renamed"));
+    }
+
+    /// `servergroupadd type=` sets the group kind.
+    #[test]
+    fn servergroupadd_respects_the_group_type() {
+        let world = World::new();
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        dispatcher.handle(0, b"servergroupadd name=Query type=2");
+        let kind = world.with_state(|state| {
+            state
+                .server_groups
+                .iter()
+                .find(|g| g.name == "Query")
+                .map(|g| g.kind)
+        });
+        assert_eq!(kind, Some(2));
     }
 
     /// `banclient` records the address, so the ban cannot be evaded with a new
