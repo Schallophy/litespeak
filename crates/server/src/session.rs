@@ -47,10 +47,10 @@ use tsproto_packets::commands::CommandParser;
 use tsproto_packets::packets::{C2SInitData, Direction, Flags, OutCommand, OutPacket, PacketType};
 use tsproto_types::crypto::EccKeyPubP256;
 
-use crate::commands::{client_enter_view, join, Dispatcher, ServerConfig};
+use crate::commands::{client_enter_view, Dispatcher, ServerConfig};
 use crate::handshake::Handshake;
 use crate::socket::ClientSocket;
-use crate::wire::WriteArg;
+use crate::wire::{command as new_command, WriteArg};
 use crate::world::World;
 
 /// The result of serving one connection.
@@ -68,6 +68,9 @@ pub enum SessionError {
     /// A connection-level error, e.g. a packet that failed its MAC.
     #[error("connection error: {0}")]
     Connection(#[from] tsproto::Error),
+    /// The server refused the join; the code is the one sent to the client.
+    #[error("refused with {0:#06x}")]
+    Refused(u32),
 }
 
 /// Serves one peer from the first `Init0` until it disconnects.
@@ -138,26 +141,94 @@ pub async fn serve(
                         if !negotiated {
                             return Err(SessionError::Unexpected("clientinit"));
                         }
-                        let nickname = argument_of(content, b"client_nickname").unwrap_or_default();
-                        let version = argument_of(content, b"client_version").unwrap_or_default();
-                        let platform = argument_of(content, b"client_platform").unwrap_or_default();
-                        let _ = client_key.as_ref().ok_or(SessionError::Ended)?;
+                        let key = client_key.as_ref().ok_or(SessionError::Ended)?;
+
+                        // `clientinit` carries everything that decides whether
+                        // this client may join; `admit` makes that decision, so
+                        // the refusal codes live in one testable place instead
+                        // of inline here.
+                        let mut request = crate::admission::Request::parse(content);
+                        request.uid = key.get_uid();
+
+                        let uid = request.uid.clone();
+                        let is_banned = |state: &crate::world::State| {
+                            state.bans.iter().any(|ban| {
+                                (!ban.uid.is_empty() && ban.uid == uid)
+                                    || (!ban.ip.is_empty() && ban.ip == peer.ip().to_string())
+                            })
+                        };
+                        let admission = world.with_state(|state| {
+                            crate::admission::admit(state, &request, is_banned)
+                        });
+                        // The first client to ever join becomes the admin, or the
+                        // server would have nobody who may configure it.
+                        let admission = match admission {
+                            Ok(admission) => {
+                                let promoted = world.with_state(|state| {
+                                    if state.has_admin() {
+                                        false
+                                    } else {
+                                        state.promote_to_admin(admission.database_id);
+                                        true
+                                    }
+                                });
+                                if promoted {
+                                    log::info!(
+                                        "`{}` is the first client and becomes Server Admin",
+                                        admission.nickname
+                                    );
+                                }
+                                admission
+                            }
+                            Err(refused) => {
+                                // A refusal is answered with the error packet the
+                                // client turns into a message; no `initserver`,
+                                // because the client must not believe it joined.
+                                let mut error = new_command("error");
+                                error.arg("id", refused.0);
+                                error.arg("msg", refusal_message(refused.0));
+                                connection.send_packet(error.into_packet())?;
+                                return Err(SessionError::Refused(refused.0));
+                            }
+                        };
 
                         // The client id is allocated now, not when the socket was
                         // accepted: nothing before `clientinit` identifies the
                         // client, and allocating early would burn ids on peers
                         // that never finish the handshake.
-                        let (client, enter) = join(
-                            &world,
-                            client_key_uid(&client_key),
-                            nickname.clone(),
-                            version.clone(),
-                            platform.clone(),
-                        );
+                        let (client, enter) = world.with_state(|state| {
+                            let (id, _) = state.add_client(
+                                request.uid.clone(),
+                                admission.nickname.clone(),
+                                request.version.clone(),
+                                request.platform.clone(),
+                            );
+                            let client = state.clients.get_mut(&id).expect("just inserted");
+                            client.database_id = admission.database_id;
+                            client.channel = admission.channel;
+                            client.server_groups = admission.server_groups.clone();
+                            client.channel_group = admission.channel_group;
+                            client.input_muted = request.input_muted;
+                            client.output_muted = request.output_muted;
+                            client.input_hardware = request.input_hardware;
+                            client.output_hardware = request.output_hardware;
+                            client.is_away = request.away;
+                            client.away_message = request.away_message.clone();
+                            client.description = request.description.clone();
+                            client.signed_badges =
+                                request.signed_badges.clone().unwrap_or_default();
+                            let enter = client_enter_view(client);
+                            let client = client.clone();
+                            (client, enter)
+                        });
                         let client_id = client.id;
 
-                        connection
-                            .send_packet(initserver(client_id, &client, &nickname, &config))?;
+                        connection.send_packet(initserver(
+                            client_id,
+                            &client,
+                            &admission.nickname,
+                            &config,
+                        ))?;
                         if let Some(params) = connection.params.as_mut() {
                             params.c_id = client_id;
                         }
@@ -177,7 +248,7 @@ pub async fn serve(
                         world.register(client_id, broadcast_tx);
                         world.broadcast(None, &enter);
 
-                        break (client_id, nickname);
+                        break (client_id, admission.nickname);
                     }
                     _ => {}
                 }
@@ -212,15 +283,6 @@ pub async fn serve(
     log::info!("client {client_id} (`{nickname}`) left");
 
     result
-}
-
-/// The uid a client's key hashes to, which is what other clients store.
-///
-/// Empty when the key never arrived, which cannot happen for a session that got
-/// this far — but the uid is a display value, so an empty one is better than a
-/// panic on a path that has already been validated.
-fn client_key_uid(key: &Option<EccKeyPubP256>) -> String {
-    key.as_ref().map(|k| k.get_uid()).unwrap_or_default()
 }
 
 /// Reads commands until the connection ends.
@@ -323,6 +385,22 @@ pub fn relay_audio(
     }
 }
 
+/// The `msg` a client shows for a refusal code.
+fn refusal_message(code: u32) -> &'static str {
+    use crate::admission::error;
+    match code {
+        error::NICKNAME_IN_USE => "nickname is already in use",
+        error::SERVER_FULL => "server is full",
+        error::INVALID_SERVER_PASSWORD => "invalid server password",
+        error::INVALID_PRIVILEGE_KEY => "invalid privilege key",
+        error::CHANNEL_INVALID => "invalid channelID",
+        error::INVALID_CHANNEL_PASSWORD => "invalid channel password",
+        error::BANNED => "you are banned",
+        error::PARAMETER_MISSING => "missing required parameter",
+        _ => "rejected",
+    }
+}
+
 /// The `initserver` the client needs before it will consider itself connected.
 ///
 /// The body is the minimum a real client accepts: every attribute the client's
@@ -391,17 +469,4 @@ fn initserver(
         client.needed_view_power,
     );
     cmd.into_packet()
-}
-
-/// Reads one string argument out of a command body.
-fn argument_of(command: &[u8], wanted: &[u8]) -> Option<String> {
-    let (_, mut args) = CommandParser::new(command);
-    for item in &mut args {
-        if let tsproto_packets::commands::CommandItem::Argument(arg) = item {
-            if arg.name() == wanted {
-                return arg.value().get_str().ok().map(|s| s.into_owned());
-            }
-        }
-    }
-    None
 }

@@ -34,11 +34,15 @@
 //! voice forwarding, file transfer and ServerQuery. Those are built on the world
 //! state rather than beside it, which is why the state is one shared struct.
 
+pub mod admission;
 pub mod commands;
 pub mod handshake;
 pub mod licence;
+pub mod perm;
+pub mod permissions;
 pub mod session;
 pub mod socket;
+pub mod store;
 pub mod wire;
 pub mod world;
 
