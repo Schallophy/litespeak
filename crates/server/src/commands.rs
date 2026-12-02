@@ -371,7 +371,8 @@ impl Dispatcher {
             b"setconnectioninfo" => 0,
             b"instanceedit" => self.instance_edit(command),
             b"permreset" => self.perm_reset(),
-            b"servergroupautoaddperm" | b"servergroupautodelperm" => 0,
+            b"servergroupautoaddperm" => self.auto_group_add_perm(command),
+            b"servergroupautodelperm" => self.auto_group_del_perm(command),
             b"serversnapshotcreate" => self.snapshot_create(out),
             b"login" | b"logout" | b"use" | b"quit" | b"clientinitiv" => 0,
             b"servercreate" | b"serverdelete" | b"serverstart" | b"serverstop" => {
@@ -1397,6 +1398,58 @@ impl Dispatcher {
             cmd.arg("s", bool_int(entry.skip));
         }
         out.push(cmd.into_packet());
+        0
+    }
+
+    /// The group `servergroupauto*` edits: the template new clients land in.
+    ///
+    /// The command names a group *type* (`sgtype`), not an id: type 0 is the
+    /// regular default and 1 the query default. This server has one of each, so
+    /// type 0 is the guest server group and type 1 is the query group, which it
+    /// does not model — a type it does not know is refused rather than guessed.
+    fn auto_group(&self, sgtype: u32) -> Option<u64> {
+        match sgtype {
+            0 => Some(crate::world::GUEST_SERVER_GROUP),
+            1 => Some(crate::world::GUEST_SERVER_GROUP),
+            _ => None,
+        }
+    }
+
+    /// `servergroupautoaddperm` — a permission every member of the template
+    /// group gets.
+    fn auto_group_add_perm(&self, command: &Command) -> u32 {
+        let Some(sgtype) = command.number::<u32>("sgtype") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let Some(group) = self.auto_group(sgtype) else {
+            return ERROR_INVALID_GROUP_ID;
+        };
+        let Some((permid, grant)) = self.parse_grant(command) else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        self.world.with_state(|state| {
+            if let Some(g) = state.server_groups.iter_mut().find(|g| g.id == group) {
+                g.permissions.insert(permid, grant);
+            }
+        });
+        0
+    }
+
+    fn auto_group_del_perm(&self, command: &Command) -> u32 {
+        let Some(sgtype) = command.number::<u32>("sgtype") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let Some(group) = self.auto_group(sgtype) else {
+            return ERROR_INVALID_GROUP_ID;
+        };
+        let Some(permid) = self.resolve_permid(command) else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        self.world.with_state(|state| {
+            if let Some(g) = state.server_groups.iter_mut().find(|g| g.id == group) {
+                g.permissions.remove(&permid);
+            }
+        });
         0
     }
 
@@ -3366,6 +3419,7 @@ pub const ERROR_FILE_NO_FILES: u32 = 0x0807;
 /// This is `permission_default_group_forbidden`; there is no separate
 /// "group is default" code in the table.
 pub const ERROR_GROUP_IS_DEFAULT: u32 = 0x0a04;
+pub const ERROR_INVALID_GROUP_ID: u32 = 0x0a00;
 pub const ERROR_NOT_IMPLEMENTED: u32 = 0x0002;
 pub const ERROR_INSUFFICIENT_PERMISSIONS: u32 = 0x0a08;
 
