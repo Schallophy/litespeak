@@ -260,6 +260,8 @@ fn the_change_notifications_parse() {
     check(&d, "channeledit cid=1 channel_flag_password=0", None);
     // Redeeming a token answers `notifytokenused` and updates the client.
     check(&d, "tokenuse token=abc", None);
+    // `getconnectioninfo` answers `notifyconnectioninfo`, not a client profile.
+    check(&d, "getconnectioninfo clid=1", None);
 }
 
 /// The group, permission and instance replies parse.
