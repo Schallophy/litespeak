@@ -188,6 +188,7 @@ impl ChannelCodec {
     /// guarantee instead of an average.
     const MUSIC_CEILING_BPS: i32 = 164_000;
 
+
     fn wire(self) -> CodecType {
         self.kind.wire()
     }
@@ -407,6 +408,19 @@ pub struct AudioEngine {
 }
 
 impl AudioEngine {
+    /// How much loss the encoder should prepare for, in percent.
+    ///
+    /// A hint to Opus's in-band FEC, which normally decides how much of the
+    /// frame budget to spend on a redundant copy of the previous frame.
+    ///
+    /// Measured, it does nothing under CBR: at a fixed 164 kbps the payload is
+    /// byte-identical whether the hint says 10 % or 25 %, and the packet stays
+    /// 410 bytes either way. The redundancy is there — every packet differs
+    /// from the same encoder's FEC-off output — but its size is set by the
+    /// bitrate, not by this number. It is still passed because it costs
+    /// nothing and matters the moment the encoder is not on CBR.
+    const EXPECTED_LOSS_PERCENT: u8 = 10;
+
     pub fn new() -> Self {
         // The encoder is built for a voice channel and rebuilt when the
         // channel says otherwise; see `apply_channel_codec`. Starting at
@@ -513,6 +527,35 @@ impl AudioEngine {
                     if let Err(e) = encoder.set_vbr(false) {
                         log::warn!("Could not switch to constant bitrate: {e}");
                     }
+                }
+
+                // **In-band FEC, so a lost packet is a hole the far end can
+                // fill instead of a gap it has to invent.**
+                //
+                // Opus can carry a lower-bitrate copy of the previous frame
+                // inside the current one. When a packet goes missing the
+                // receiver reconstructs it from its successor — and this works
+                // with the official client and an unmodified server, because
+                // the redundancy lives in the Opus payload: the server forwards
+                // it like any other audio, and `tsclientlib` already calls the
+                // decoder's FEC path when exactly one packet is missing.
+                //
+                // Under CBR this costs nothing in packet size, which was the
+                // reason to check rather than assume: at 164 kbps the payload
+                // is 410 bytes with FEC on and off, and every packet differs
+                // from the FEC-off output, so the redundancy is real and the
+                // budget is unchanged. Without CBR it would be paid for in
+                // bytes, and those bytes would come out of the MTU margin.
+                //
+                // It does not rescue a burst — only the single-packet gap that
+                // the next packet's redundancy covers. That is the common shape
+                // of loss on a congested uplink, and the alternative for larger
+                // gaps is concealment, which is what already happens.
+                if let Err(e) = encoder.enable_inband_fec() {
+                    log::warn!("Could not enable in-band FEC: {e}");
+                }
+                if let Err(e) = encoder.set_packet_loss_perc(Self::EXPECTED_LOSS_PERCENT) {
+                    log::warn!("Could not set the expected loss: {e}");
                 }
                 Some(encoder)
             }
