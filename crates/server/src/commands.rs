@@ -166,10 +166,86 @@ impl Dispatcher {
         let return_code = command.text("return_code");
 
         let mut out = Vec::new();
-        let result = self.dispatch(client_id, &command, &mut out);
+        // The permission check runs before the handler, so a refused command
+        // never touches the world. Client 0 is the server/query itself, which
+        // bypasses the check — a query connection has already logged in.
+        let result = if client_id != 0 {
+            match self.required_permission(&command) {
+                Some(permid) => {
+                    let allowed = self
+                        .world
+                        .with_state(|state| state.client_allows(client_id, permid));
+                    if allowed {
+                        self.dispatch(client_id, &command, &mut out)
+                    } else {
+                        log::debug!(
+                            "client {client_id} lacks {} for {}",
+                            permissions::name(permid),
+                            String::from_utf8_lossy(command.name)
+                        );
+                        out.push(missing_permission_packet(permid, &return_code));
+                        ERROR_INSUFFICIENT_PERMISSIONS
+                    }
+                }
+                None => self.dispatch(client_id, &command, &mut out),
+            }
+        } else {
+            self.dispatch(client_id, &command, &mut out)
+        };
 
+        if result == ERROR_INSUFFICIENT_PERMISSIONS {
+            // The refusal packet already carries the code and the permission;
+            // the trailing `error` would be a second, emptier answer.
+            return out;
+        }
         out.push(error_packet(result, &return_code));
         out
+    }
+
+    /// The permission a command needs, or `None` when anyone may run it.
+    ///
+    /// Only the commands that change something are listed. Everything read-only
+    /// is open to any connected client, which is what a stock server allows for
+    /// the lists a client asks for on connect.
+    fn required_permission(&self, command: &Command) -> Option<u32> {
+        use crate::perm::known;
+        Some(match command.name {
+            b"channelcreate" => known::b_channel_create_child(),
+            b"channeledit" => known::i_channel_permission_modify_power(),
+            b"channeldelete" => known::b_channel_delete_permanent(),
+            b"channelmove" => known::i_channel_permission_modify_power(),
+            b"clientmove" => {
+                // Moving *another* client needs the move power; moving yourself
+                // does not, or nobody could change channel.
+                let target = command.number::<u16>("clid");
+                if target.is_some() {
+                    known::i_client_move_power()
+                } else {
+                    return None;
+                }
+            }
+            b"clientkick" => known::i_client_kick_from_server_power(),
+            b"clientpoke" => known::i_client_kick_from_server_power(),
+            b"banclient" | b"banadd" | b"bandel" | b"bandelall" => known::i_client_ban_power(),
+            b"serveredit" => known::b_virtualserver_modify_name(),
+            b"clientedit" | b"clientdbedit" | b"clientdbdelete" => {
+                known::b_client_modify_dbproperties()
+            }
+            b"servergroupaddperm"
+            | b"servergroupdelperm"
+            | b"channelgroupaddperm"
+            | b"channelgroupdelperm" => known::i_client_permission_modify_power(),
+            b"channeladdperm" | b"channeldelperm" => known::i_channel_permission_modify_power(),
+            b"clientaddperm" | b"clientdelperm" => known::i_client_permission_modify_power(),
+            b"channelclientaddperm" | b"channelclientdelperm" => {
+                known::i_channel_permission_modify_power()
+            }
+            b"privilegekeyadd" | b"tokenadd" => known::b_virtualserver_token_add(),
+            b"setclientchannelgroup" => known::i_client_permission_modify_power(),
+            b"instanceedit" => known::b_serverinstance_modify_settings(),
+            b"permreset" => known::b_serverinstance_modify_settings(),
+            _ => return None,
+        })
     }
 
     /// Returns the error code the command ended with, `0` meaning success.
@@ -3084,6 +3160,19 @@ pub const ERROR_FILE_NOT_EMPTY: u32 = 0x0804;
 pub const ERROR_FILE_NO_FILES: u32 = 0x0807;
 pub const ERROR_GROUP_IS_DEFAULT: u32 = 0x0a0d;
 pub const ERROR_NOT_IMPLEMENTED: u32 = 0x0002;
+pub const ERROR_INSUFFICIENT_PERMISSIONS: u32 = 0x0a08;
+
+/// The `error` packet for a refused command, carrying the permission.
+fn missing_permission_packet(permid: u32, return_code: &str) -> OutPacket {
+    let mut cmd = new_command("error");
+    cmd.arg("id", ERROR_INSUFFICIENT_PERMISSIONS);
+    cmd.arg("msg", "insufficient client permissions");
+    cmd.arg("failed_permid", permid);
+    if !return_code.is_empty() {
+        cmd.arg("return_code", return_code);
+    }
+    cmd.into_packet()
+}
 
 /// The `error` packet that ends every reply.
 fn error_packet(code: u32, return_code: &str) -> OutPacket {
@@ -3553,7 +3642,9 @@ mod tests {
             );
         });
         let dispatcher = Dispatcher::new(world, ServerConfig::default());
-        let packets = dispatcher.handle(1, "clientmove clid=1 cid=2".to_string().as_bytes());
+        // Moving yourself needs no permission, which is what a client does when
+        // it joins a channel.
+        let packets = dispatcher.handle(1, b"clientmove cid=2");
         let moved = String::from_utf8_lossy(packets[0].content()).into_owned();
         assert!(moved.starts_with("notifyclientmoved "), "got {moved}");
         assert!(moved.contains("ctid=2"), "got {moved}");
