@@ -157,6 +157,8 @@ impl Dispatcher {
             b"clientgetdbidfromuid" => self.client_db_id_from_uid(command, out),
             b"clientgetids" => self.client_ids_from_uid(command, out),
             b"clientgetnamefromdbid" => self.client_name_from_db_id(command, out),
+            b"serverlist" => self.server_list(out),
+            b"sendtextmessage" => self.send_text(client_id, command, out),
             b"clientfind" => self.client_find(command, out),
             b"channelfind" => self.channel_find(command, out),
             b"complainlist" => 0,
@@ -807,6 +809,78 @@ impl Dispatcher {
             cmd.arg("channel_name", &channel.name);
         }
         out.push(cmd.into_packet());
+        0
+    }
+
+    /// `serverlist` — the one-row list of virtual servers on this instance.
+    ///
+    /// A `ServerListResponse` is a nameless reply whose required fields are only
+    /// `id`, `port` and `status`. The client asks for it with `-short` on
+    /// connect, so the optional counters are left out rather than faked.
+    fn server_list(&self, out: &mut Vec<OutPacket>) -> u32 {
+        let mut cmd = nameless();
+        cmd.arg("virtualserver_id", 1);
+        cmd.arg("virtualserver_port", self.config.port);
+        cmd.arg("virtualserver_status", "online");
+        out.push(cmd.into_packet());
+        0
+    }
+
+    /// `sendtextmessage` — relay a chat line to the target it was sent to.
+    ///
+    /// TeamSpeak echoes a message to everyone in the target, including the
+    /// sender: a shell renders what came back, not what it sent, so dropping the
+    /// sender's own copy would leave their own line missing.
+    fn send_text(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let message = command.text("msg");
+        if message.is_empty() {
+            return ERROR_PARAMETER_MISSING;
+        }
+        // `targetmode` 1 is a direct message, 2 the channel, 3 the server.
+        let target_mode = command.number::<u32>("targetmode").unwrap_or(2);
+
+        let sender = self
+            .world
+            .with_state(|state| state.clients.get(&client_id).cloned());
+        let Some(sender) = sender else {
+            return ERROR_CLIENT_INVALID_ID;
+        };
+
+        let mut cmd = new_command("notifytextmessage");
+        cmd.arg("targetmode", target_mode);
+        cmd.arg("msg", &message);
+        cmd.arg("invokerid", sender.id);
+        cmd.arg("invokername", &sender.nickname);
+        cmd.arg("invokeruid", &sender.uid);
+        cmd.arg(
+            "timestamp",
+            time::OffsetDateTime::now_utc().unix_timestamp(),
+        );
+
+        let packet = cmd.into_packet();
+        out.push(packet.clone());
+
+        match target_mode {
+            // Channel chat reaches everyone in the sender's channel.
+            2 => {
+                let recipients = self.world.with_state(|state| {
+                    state
+                        .clients
+                        .values()
+                        .filter(|c| c.channel == sender.channel && c.id != sender.id)
+                        .map(|c| c.id)
+                        .collect::<Vec<_>>()
+                });
+                for id in recipients {
+                    self.world.send_to(id, &packet);
+                }
+            }
+            // Server chat reaches everyone.
+            3 => self.world.broadcast(Some(client_id), &packet),
+            // Direct messages are not relayed yet; the sender still gets its own
+            // echo, which is what a shell renders.
+            _ => {}
+        }
         0
     }
 
