@@ -429,6 +429,8 @@ pub struct State {
     pub next_message_id: u64,
     /// Temporary passwords and the window they work in.
     pub temp_passwords: Vec<TempPassword>,
+    /// ServerQuery logins clients created for themselves.
+    pub query_logins: Vec<crate::store::StoredQueryLogin>,
 }
 
 impl State {
@@ -493,6 +495,7 @@ impl State {
                 .iter()
                 .map(TempPassword::from)
                 .collect(),
+            query_logins: stored.query_logins.clone(),
         }
     }
 
@@ -829,7 +832,15 @@ impl State {
             .map(crate::store::StoredTempPassword::from)
             .collect();
         stored.next_message_id = self.next_message_id;
+        stored.query_logins = self.query_logins.clone();
         stored
+    }
+
+    /// Whether a ServerQuery login matches, by name and password.
+    pub fn query_login_matches(&self, name: &str, password: &str) -> bool {
+        self.query_logins
+            .iter()
+            .any(|login| login.name == name && login.password == password)
     }
 
     /// The server serialised in the snapshot line format.

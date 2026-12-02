@@ -153,3 +153,44 @@ async fn a_wrong_password_is_refused() {
     let reply = ask(&mut stream, "channelcreate channel_name=Nope");
     assert!(reply.contains("error id=2568"), "got {reply:?}");
 }
+
+/// A ServerQuery login a client minted works on the query port.
+///
+/// `clientsetserverquerylogin` answers with a password. Without storing it, that
+/// password authenticates nothing and the command is a lie; this checks the
+/// round trip — the client creates the login, the query port accepts it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_created_query_login_works() {
+    let (address, dispatcher) = spawn_query(Some("secret")).await;
+
+    // The dispatcher is the same one the query port uses, so a login written
+    // through it is the login the port will check.
+    let packets = dispatcher.handle(1, b"clientsetserverquerylogin client_login_name=alice");
+    let password = packets
+        .iter()
+        .find(|packet| {
+            packet
+                .content()
+                .starts_with(b"notifyclientserverqueryloginpassword")
+        })
+        .map(|packet| String::from_utf8_lossy(packet.content()).into_owned())
+        .expect("a password is returned");
+    let password = password
+        .split("client_login_password=")
+        .nth(1)
+        .expect("the reply carries the password")
+        .trim()
+        .to_string();
+    // The wire escapes the password (`\/` for `/`, `\s` for a space); the login
+    // takes the raw value, so decode it the way a client would.
+    let password = litespeak_server::query::to_command_body(&password);
+    assert!(!password.is_empty(), "the reply carried an empty password");
+
+    let mut stream = connect(address);
+    let mut line = String::new();
+    stream.read_line(&mut line).expect("greeting");
+    stream.read_line(&mut line).expect("greeting");
+
+    let reply = ask(&mut stream, &format!("login alice {password}"));
+    assert!(reply.contains("error id=0"), "login was refused: {reply}");
+}

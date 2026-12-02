@@ -242,6 +242,8 @@ pub struct Stored {
     #[serde(default = "one_u64")]
     pub next_message_id: u64,
     #[serde(default)]
+    pub query_logins: Vec<StoredQueryLogin>,
+    #[serde(default)]
     pub next_client_id: u16,
     #[serde(default = "one")]
     pub next_database_id: i64,
@@ -294,6 +296,20 @@ pub struct StoredToken {
     /// 0 means unlimited.
     #[serde(default)]
     pub uses_left: u32,
+}
+
+/// A ServerQuery login a client created for itself.
+///
+/// A regular client has no login name, so `clientsetserverquerylogin` mints one
+/// and a password. Storing them here is what makes the login work on the query
+/// port; without it the command would answer with a password that authenticates
+/// nothing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredQueryLogin {
+    pub name: String,
+    pub password: String,
+    /// The client database id that owns it.
+    pub database_id: i64,
 }
 
 /// An offline message, stored until its recipient connects.
@@ -351,6 +367,7 @@ impl Stored {
             complaints: Vec::new(),
             temp_passwords: Vec::new(),
             next_message_id: 1,
+            query_logins: Vec::new(),
             next_client_id: 1,
             next_database_id: 1,
             next_channel_id: 2,
