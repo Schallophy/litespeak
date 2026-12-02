@@ -993,6 +993,13 @@ pub struct Inner {
     /// Entries are removed when the result arrives, so the map only holds
     /// commands that are actually in flight.
     command_names: Mutex<HashMap<u16, String>>,
+    /// When each outstanding command was sent, by `return_code`.
+    ///
+    /// A command the server never answers produces neither `command_ok` nor
+    /// `command_error`, so without a deadline the caller waits forever and the
+    /// only clue is a spinner. The entry is removed when the result arrives;
+    /// what is left over after the timeout is reported as a `command_error`.
+    command_deadlines: Mutex<HashMap<u16, std::time::Instant>>,
     /// Set once `clientdisconnect` has been handed to the connection. `close`
     /// waits on this instead of sleeping a fixed time: the socket must be
     /// dropped only after the packet is on the wire, and the wait has to end
@@ -1046,6 +1053,7 @@ impl Inner {
             connected: AtomicBool::new(false),
             goodbye_sent: AtomicBool::new(false),
             command_names: Mutex::new(HashMap::new()),
+            command_deadlines: Mutex::new(HashMap::new()),
             client_badges: Mutex::new(HashMap::new()),
             client_details: Mutex::new(HashMap::new()),
             events: Mutex::new(VecDeque::new()),
@@ -1131,13 +1139,76 @@ impl Inner {
                 poisoned.into_inner().insert(command_id, name.to_string());
             }
         }
+        match self.command_deadlines.lock() {
+            Ok(mut map) => {
+                map.insert(command_id, std::time::Instant::now());
+            }
+            Err(poisoned) => {
+                poisoned
+                    .into_inner()
+                    .insert(command_id, std::time::Instant::now());
+            }
+        }
     }
 
     pub fn take_command_name(&self, command_id: u16) -> Option<String> {
+        match self.command_deadlines.lock() {
+            Ok(mut map) => {
+                map.remove(&command_id);
+            }
+            Err(poisoned) => {
+                poisoned.into_inner().remove(&command_id);
+            }
+        }
         match self.command_names.lock() {
             Ok(mut map) => map.remove(&command_id),
             Err(poisoned) => poisoned.into_inner().remove(&command_id),
         }
+    }
+
+    /// Commands whose answer has not arrived within `timeout`, with their names.
+    ///
+    /// Removes them as it reports them, so each command is reported once. A
+    /// command still in flight after the timeout is not retried: the reply may
+    /// still arrive and the server may still act on it, and the caller needs to
+    /// know that rather than see the command vanish.
+    pub fn take_expired_commands(&self, timeout: std::time::Duration) -> Vec<(u16, String)> {
+        let now = std::time::Instant::now();
+        let expired: Vec<u16> = match self.command_deadlines.lock() {
+            Ok(mut map) => {
+                let expired = map
+                    .iter()
+                    .filter(|(_, sent)| now.duration_since(**sent) >= timeout)
+                    .map(|(id, _)| *id)
+                    .collect::<Vec<_>>();
+                for id in &expired {
+                    map.remove(id);
+                }
+                expired
+            }
+            Err(poisoned) => {
+                let mut map = poisoned.into_inner();
+                let expired = map
+                    .iter()
+                    .filter(|(_, sent)| now.duration_since(**sent) >= timeout)
+                    .map(|(id, _)| *id)
+                    .collect::<Vec<_>>();
+                for id in &expired {
+                    map.remove(id);
+                }
+                expired
+            }
+        };
+        expired
+            .into_iter()
+            .map(|id| {
+                let name = match self.command_names.lock() {
+                    Ok(mut map) => map.remove(&id),
+                    Err(poisoned) => poisoned.into_inner().remove(&id),
+                };
+                (id, name.unwrap_or_default())
+            })
+            .collect()
     }
 
     pub fn mark_goodbye_sent(&self) {
@@ -1899,5 +1970,46 @@ mod tests {
                 "{kind} carries content the snapshot does not have"
             );
         }
+    }
+
+    /// A command the server never answers is reported instead of waited on.
+    ///
+    /// The failure this guards against is a spinner that never stops: a command
+    /// that produces neither `command_ok` nor `command_error` leaves the caller
+    /// with no signal at all. The deadline is what turns that silence into an
+    /// answer, and it must fire exactly once — a second report would look like
+    /// the command failed twice.
+    #[test]
+    fn an_unanswered_command_is_reported_once() {
+        let (inner, _rx) = inner();
+        inner.record_command_name(7, "server_info");
+
+        // Not yet: the timeout has not elapsed.
+        assert!(inner
+            .take_expired_commands(std::time::Duration::from_secs(3600))
+            .is_empty());
+
+        // Now it has. Zero means "anything recorded is already late".
+        let expired = inner.take_expired_commands(std::time::Duration::ZERO);
+        assert_eq!(expired, vec![(7, "server_info".to_string())]);
+
+        // The entry is gone, so the same command is not reported again.
+        assert!(inner
+            .take_expired_commands(std::time::Duration::ZERO)
+            .is_empty());
+    }
+
+    /// A command that answers in time leaves nothing behind.
+    ///
+    /// Both maps are keyed by the same code, so a reply that takes only one of
+    /// them out would leave the other to be reported as a phantom timeout.
+    #[test]
+    fn an_answered_command_is_not_reported() {
+        let (inner, _rx) = inner();
+        inner.record_command_name(3, "clientlist");
+        assert_eq!(inner.take_command_name(3).as_deref(), Some("clientlist"));
+        assert!(inner
+            .take_expired_commands(std::time::Duration::ZERO)
+            .is_empty());
     }
 }
