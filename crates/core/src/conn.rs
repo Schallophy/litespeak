@@ -31,7 +31,7 @@ use crate::events::QueuedEvent;
 use crate::handle::{Command, ConnectParams, Inner, TextTarget};
 use crate::state::badges_from_property;
 use crate::state::{
-    compute_file_permission_hints, FileEntry, GroupEntry, NetworkEntry, WhisperGroupEntry,
+    compute_file_permission_hints, FileEntry, GroupEntry, WhisperGroupEntry,
 };
 
 /// How long the speaking indicator stays lit after the last transmitted frame.
@@ -66,6 +66,32 @@ struct Session {
     /// When voice was last sent. The speaking flag holds for a short tail so
     /// word gaps do not flicker the indicator.
     last_voice: Option<Instant>,
+    /// The channel the connect asked for, and the password for it.
+    ///
+    /// Kept because the server does not honour `clientinit`'s channel on its
+    /// own: the client lands in the default channel and stays there. The move
+    /// is therefore an explicit `clientmove` once the channel list has arrived
+    /// and the name can be resolved to an id.
+    requested_channel: Option<(String, Option<String>)>,
+    /// Whether the last file listing had any entries.
+    ///
+    /// An empty directory sends no entries at all, so the end of the listing
+    /// is the only thing that says the directory was empty. Without this the
+    /// previous listing would stay on screen.
+    listing_had_entries: bool,
+    /// Whether the move into the requested channel has been tried.
+    ///
+    /// One attempt is enough: either it worked, or the channel does not exist
+    /// and retrying would produce the same error forever.
+    channel_move_tried: bool,
+    /// When to stop waiting for the channel list.
+    ///
+    /// The move needs the list to resolve a name into an id, and the list
+    /// arrives after the connection — so the first attempts usually find
+    /// nothing. Giving up on the first miss would break every channel given
+    /// as a path, because the "does this channel exist" check only knows bare
+    /// names.
+    channel_move_deadline: Option<Instant>,
 }
 
 enum Step {
@@ -232,8 +258,18 @@ pub async fn run(
         uploads: HashMap::new(),
         icon_fetches: HashMap::new(),
         listing_channel: None,
+        listing_had_entries: false,
         subscribed: false,
         last_voice: None,
+        // The channel the connect asked for. The server does not honour the
+        // channel in `clientinit` on its own — the client lands in the default
+        // channel — so the move happens once the channel list has arrived and
+        // the name can be resolved to an id.
+        requested_channel: channel
+            .as_ref()
+            .map(|name| (name.clone(), channel_password.clone())),
+        channel_move_tried: false,
+        channel_move_deadline: None,
     };
 
     // 20 ms is one Opus frame: the same clock drives capture and playback, so
@@ -292,6 +328,21 @@ pub async fn run(
                 }
             }
             Step::Tick => {
+                // The channel decides the codec, so it is read before the
+                // capture frame is encoded: a move into a music channel has to
+                // take effect on this tick, not the next one.
+                let channel_codec = inner.with_state(|snapshot| {
+                    let own = snapshot.own_channel_id?;
+                    let channel = snapshot.channels.iter().find(|c| c.id == own)?;
+                    Some(crate::audio::ChannelCodec::from_channel(
+                        &channel.codec,
+                        channel.codec_quality,
+                    ))
+                });
+                if let Some(codec) = channel_codec {
+                    session.audio.apply_channel_codec(codec);
+                }
+
                 let spoke = match inner.take_capture_frame() {
                     Some(frame) => session.audio.transmit(&mut connection, &frame),
                     None => false,
@@ -306,6 +357,7 @@ pub async fn run(
                     .unwrap_or(false);
                 inner.with_state(|snapshot| snapshot.set_own_talking(talking));
                 session.audio.tick(&inner);
+
                 // The recorder's elapsed time moves with the tick, so the
                 // snapshot carries it rather than a shell keeping its own clock.
                 let recording = crate::state::RecordingEntry {
@@ -319,10 +371,10 @@ pub async fn run(
                 // event. `get_network_stats` is cheap: it borrows the resender's
                 // own struct.
                 //
-                // Only the public fields are read. Packet loss is kept in a
-                // private array behind no accessor, so it is reported as
-                // "unmeasured" rather than guessed from the byte totals — a
-                // wrong loss figure is worse than an absent one.
+                // Only the public fields are read. The loss figures come from
+                // the resender's own accessors: `s2c` is measured here, from the
+                // gaps in the incoming sequence numbers, and is the direction
+                // this client can see for itself.
                 if let Ok(stats) = connection.get_network_stats() {
                     let measured = !stats.rtt.is_zero();
                     let mut sent = 0u64;
@@ -344,15 +396,20 @@ pub async fn run(
                             _ => {}
                         }
                     }
+                    // Local measurement, from the gaps in the incoming
+                    // sequence numbers. The server's own figures arrive
+                    // separately and replace this one when they do.
+                    let loss_in = stats.get_packetloss_s2c_total();
                     inner.with_state(|snapshot| {
-                        snapshot.set_network(NetworkEntry {
-                            rtt_ms: stats.rtt.as_millis().min(i32::MAX as u128) as i32,
-                            rtt_dev_ms: stats.rtt_dev.as_millis().min(i32::MAX as u128) as i32,
-                            bytes_sent: sent,
-                            bytes_received: received,
-                            packet_loss: 0.0,
-                            measured,
-                        });
+                        let mut network = snapshot.network.clone();
+                        network.rtt_ms = stats.rtt.as_millis().min(i32::MAX as u128) as i32;
+                        network.rtt_dev_ms =
+                            stats.rtt_dev.as_millis().min(i32::MAX as u128) as i32;
+                        network.bytes_sent = sent;
+                        network.bytes_received = received;
+                        network.packet_loss_in = loss_in;
+                        network.measured = measured;
+                        snapshot.set_network(network);
                     });
                 }
             }
@@ -397,9 +454,19 @@ fn handle_stream_item(
     item: StreamItem,
 ) -> bool {
     match item {
-        StreamItem::BookEvents(_) => {
+        StreamItem::BookEvents(events) => {
             // The book has already been updated when these arrive, so the
             // snapshot diff sees the new state even if the event batch is split.
+            //
+            // Chat and pokes are folded into the book by tsclientlib: they
+            // arrive here, not as a `MessageEvent`, so the payload is the only
+            // place they exist. Ignoring it (the previous behaviour) meant no
+            // shell ever saw a text message.
+            let own_client = ClientId(own_id(connection));
+            for event in &events {
+                push_book_message(inner, own_client, event);
+            }
+
             let talking = inner.talking();
             let outcome = match connection.get_state() {
                 Ok(book) => Some(inner.with_state(|snapshot| {
@@ -436,7 +503,12 @@ fn handle_stream_item(
                         .collect();
                     snapshot.set_channel_groups(channel_groups);
                     group_events.extend(snapshot.take_group_events());
-                    let mut events = snapshot.sync_from(book, &talking, &inner.client_badges());
+                    let mut events = snapshot.sync_from(
+                        book,
+                        &talking,
+                        &inner.client_badges(),
+                        &inner.client_details(),
+                    );
                     events.splice(0..0, group_events);
                     (events, snapshot.connected)
                 })),
@@ -463,18 +535,38 @@ fn handle_stream_item(
                 if connected && !session.subscribed && subscribe_all(connection) {
                     session.subscribed = true;
                     log::info!("Subscribed to all channels");
+                    // The channel tree needs the *list*, not just the
+                    // subscription: `channelsubscribeall` only says "send me
+                    // events for every channel", it does not send the channels
+                    // themselves. Without this the tree holds the default
+                    // channel alone until somebody happens to ask for the list,
+                    // and the sidebar shows a server with one channel in it.
                     // Group names back the whisper and member panels; asking on
                     // every connection keeps them from outliving a server change.
                     request_group_lists(connection);
-                    // `clientlist -badges` is the only request that reports a
-                    // client's badges; the bookkeeping layer never sees this
-                    // reply, so it only feeds the badge log for now.
+                    // One `clientlist` covers badges, version, platform and the
+                    // two connection timestamps. The bookkeeping layer never
+                    // folds this reply into the book, so each of them is kept
+                    // aside by `InMessage::ClientList` below — asking twice
+                    // would only produce two copies of the same answer.
                     let packet = with_options(
                         c2s::OutClientListRequestMessage::new(),
-                        &[("-badges", true)],
+                        &[("-badges", true), ("-info", true), ("-times", true)],
                     );
                     send_expecting_packet(inner, connection, packet, "ClientList", "clientlist");
+                    // The channel list goes last on purpose. Its answer is
+                    // several packets with one return code, and a reply that
+                    // carries no code is matched against whatever request is
+                    // waiting — so a channel list in flight would be taken for
+                    // the client list's answer, and the members would lose
+                    // their version and their connection time.
+                    request_channel_list(connection);
                 }
+                // The server ignores the channel in `clientinit`, so the move
+                // into the requested channel is an explicit command. It can
+                // only happen once the channel list has arrived, because the
+                // name in the form is not an id until then.
+                move_into_requested_channel(inner, connection, session);
             }
             true
         }
@@ -609,6 +701,67 @@ fn transfer_failed(inner: &Arc<Inner>, session: &mut Session, handle: u16, error
     );
 }
 
+/// Turns a bookkeeping `Event::Message` into the event a shell renders.
+///
+/// Both a text message and a poke arrive as `Event::Message`, told apart by the
+/// target. tsclientlib folds them into the book, so this is the path that
+/// actually runs; the `InMessage` arms in `handle_message` stay as a fallback
+/// for a server that answers outside the book.
+///
+/// The folded event carries no server timestamp, so `timestamp` and
+/// `timestamp_ms` are 0 — which `docs/events.md` defines as "unknown", and a
+/// shell falls back to the moment it received the event. The fallback arm does
+/// have one, because it is built from the raw notification.
+fn push_book_message(inner: &Arc<Inner>, own_client: ClientId, event: &tsclientlib::events::Event) {
+    let tsclientlib::events::Event::Message {
+        target,
+        invoker,
+        message,
+    } = event
+    else {
+        return;
+    };
+
+    if matches!(target, MessageTarget::Poke(_)) {
+        inner.push_event(
+            QueuedEvent::new("poked")
+                .int("from_id", invoker.id.0 as i32)
+                .str("from_name", &invoker.name)
+                .str("message", message),
+        );
+        return;
+    }
+
+    let (name, to_id) = match target {
+        MessageTarget::Server => ("server", 0),
+        MessageTarget::Channel => ("channel", 0),
+        MessageTarget::Client(id) => ("client", id.0 as i32),
+        MessageTarget::Poke(_) => unreachable!("handled above"),
+    };
+
+    inner.push_event(
+        QueuedEvent::new("text_message")
+            .str("target", name)
+            .int("from_id", invoker.id.0 as i32)
+            .str("from_name", &invoker.name)
+            .str(
+                "from_uid",
+                invoker
+                    .uid
+                    .as_ref()
+                    .map(|uid| uid.to_string())
+                    .unwrap_or_default(),
+            )
+            .str("message", message)
+            .int("to_id", to_id)
+            // The shell compares ids anyway; the flag saves every shell from
+            // having to know its own id at event time.
+            .bool("from_self", invoker.id == own_client)
+            .long("timestamp", 0)
+            .long("timestamp_ms", 0),
+    );
+}
+
 fn handle_message(
     inner: &Arc<Inner>,
     session: &mut Session,
@@ -728,12 +881,36 @@ fn handle_message(
         }
 
         InMessage::FileListFinished(finished) => {
-            // Marks the end of one directory listing, which an empty directory
-            // would otherwise be indistinguishable from "no reply yet".
+            // Marks the end of one directory listing.
+            //
+            // The entries of the listing have already been stored by the
+            // `FileList` message above, so the only thing left to do is to
+            // clear the ones that are gone. An empty directory sends no
+            // entries at all, and without this the previous listing would
+            // stay on screen — the files of the root, shown as if they were
+            // the files of the directory the user just opened.
             for part in finished.iter() {
+                let channel_id = part.channel_id.0 as i64;
+                // An empty directory sends no entries at all, so the listing
+                // has to be cleared here or the previous one stays on screen:
+                // the files of the root, shown as if they were the files of
+                // the directory the user just opened.
+                //
+                // Only when nothing came: a listing with entries has already
+                // replaced the channel's files.
+                let cleared = !session.listing_had_entries
+                    && inner.with_state(|snapshot| snapshot.clear_files(channel_id));
+                session.listing_had_entries = false;
+                if cleared {
+                    inner.push_event(
+                        QueuedEvent::new("file_list")
+                            .long("channel_id", channel_id)
+                            .int("count", 0),
+                    );
+                }
                 inner.push_event(
                     QueuedEvent::new("file_list_finished")
-                        .long("channel_id", part.channel_id.0 as i64)
+                        .long("channel_id", channel_id)
                         .str("path", &part.path),
                 );
             }
@@ -1267,7 +1444,31 @@ fn handle_message(
         }
 
         InMessage::ClientList(list) => {
+            let mut recorded = false;
             for part in list.iter() {
+                // `-info -times` are the only source of these four, and the
+                // bookkeeping layer discards the reply, so they are recorded
+                // here for the snapshot to merge.
+                if part.version.is_some()
+                    || part.platform.is_some()
+                    || part.last_connected.is_some()
+                    || part.created.is_some()
+                {
+                    recorded = true;
+                    inner.set_client_details(
+                        part.client_id.0 as i32,
+                        crate::state::ClientDetails {
+                            version: part.version.clone().unwrap_or_default(),
+                            platform: part.platform.clone().unwrap_or_default(),
+                            connected_since: part
+                                .last_connected
+                                .map(|t| t.unix_timestamp())
+                                .unwrap_or(0),
+                            created: part.created.map(|t| t.unix_timestamp()).unwrap_or(0),
+                        },
+                    );
+                }
+
                 if let Some(raw) = &part.badges {
                     let badges = badges_from_property(raw);
                     if !badges.is_empty() {
@@ -1308,6 +1509,15 @@ fn handle_message(
                         .str("version", part.version.clone().unwrap_or_default())
                         .str("country", part.country_code.clone().unwrap_or_default()),
                 );
+            }
+            if recorded {
+                // Push the fields into the rows that already exist. The book
+                // has long since been built, so `sync_from` will not run again
+                // until the next server event — which may be minutes away.
+                let details = inner.client_details();
+                for event in inner.with_state(|snapshot| snapshot.apply_client_details(&details)) {
+                    inner.push_event(event);
+                }
             }
             inner.push_event(QueuedEvent::new("client_list_done"));
         }
@@ -1505,6 +1715,23 @@ fn handle_message(
 
         InMessage::ClientConnectionInfo(info) => {
             for part in info.iter() {
+                // If the server ever sends this client its own record, it is
+                // authoritative for both directions and beats the inference.
+                // In practice it does not: the protocol has a request for
+                // another client's split and none for one's own.
+                inner.with_state(|snapshot| {
+                    if snapshot.own_client_id != Some(part.client_id.0 as i32) {
+                        return;
+                    }
+                    let mut network = snapshot.network.clone();
+                    if let Some(loss) = part.server_to_client_packetloss_total {
+                        network.packet_loss_in = loss;
+                    }
+                    if part.client_to_server_packetloss_total > 0.0 {
+                        network.packet_loss_out = part.client_to_server_packetloss_total;
+                    }
+                    snapshot.set_network(network);
+                });
                 inner.push_event(
                     QueuedEvent::new("client_connection_info")
                         .int("client_id", part.client_id.0 as i32)
@@ -1540,11 +1767,13 @@ fn handle_message(
                                 + part.bytes_received_keepalive.unwrap_or(0) as i64
                                 + part.bytes_received_control.unwrap_or(0) as i64,
                         )
-                        // The server-side loss is the one a caller can act on:
-                        // it measures what the server failed to send us.
                         .int(
-                            "packet_loss",
+                            "packet_loss_in",
                             percent_of(part.server_to_client_packetloss_total),
+                        )
+                        .int(
+                            "packet_loss_out",
+                            percent_of(Some(part.client_to_server_packetloss_total)),
                         ),
                 );
             }
@@ -1552,6 +1781,16 @@ fn handle_message(
 
         InMessage::ServerConnectionInfo(info) => {
             for part in info.iter() {
+                // The only figure for the outgoing direction the protocol gives
+                // a client about itself. The incoming half is measured locally,
+                // so the difference is what the server saw fail on the way up.
+                inner.with_state(|snapshot| {
+                    let mut network = snapshot.network.clone();
+                    network.packet_loss_server = part.packetloss_total;
+                    network.packet_loss_out = (part.packetloss_total - network.packet_loss_in)
+                        .max(0.0);
+                    snapshot.set_network(network);
+                });
                 inner.push_event(
                     QueuedEvent::new("server_connection_info")
                         .long("packets_sent", part.packets_sent_total as i64)
@@ -1699,12 +1938,19 @@ fn handle_message(
 
         InMessage::FileList(list) => {
             let mut entries = Vec::new();
+            // Remember that this listing had entries, so the finish does not
+            // clear them again.
+            session.listing_had_entries = list.iter().count() > 0;
             let mut channel_id = session.listing_channel.unwrap_or(0);
             for part in list.iter() {
                 channel_id = part.channel_id.0 as i64;
                 entries.push(FileEntry {
                     channel_id,
-                    path: part.path.clone(),
+                    // The server sends the *directory* that was listed, not the
+                    // path of the entry in it: every entry of a listing of `/`
+                    // arrives with the path `/`. The path of an entry is
+                    // therefore the directory plus the name.
+                    path: join_path(&part.path, &part.name),
                     name: part.name.clone(),
                     size: part.size,
                     is_file: part.is_file,
@@ -1844,6 +2090,20 @@ fn handle_command(
             password,
         } => {
             session.listing_channel = Some(channel_id);
+            // The previous listing is over. The entries that arrive now
+            // replace it, and an empty directory sends nothing at all — not
+            // even a "finished" — so without clearing here the files of the
+            // previous directory would stay on screen and look like the files
+            // of this one.
+            session.listing_had_entries = false;
+            let cleared = inner.with_state(|snapshot| snapshot.clear_files(channel_id));
+            if cleared {
+                inner.push_event(
+                    QueuedEvent::new("file_list")
+                        .long("channel_id", channel_id)
+                        .int("count", 0),
+                );
+            }
             let command = c2s::OutFileListRequestMessage::new(&mut std::iter::once(
                 c2s::OutFileListRequestPart {
                     channel_id: ChannelId(channel_id as u64),
@@ -3797,6 +4057,197 @@ fn refresh_group_lists(connection: &mut Connection) {
     request_group_lists(connection);
 }
 
+/// Joins a directory and a name into a path.
+///
+/// The server's file listing sends the directory it listed and the name of
+/// each entry, so an entry's path has to be put together from the two. A
+/// directory's own path keeps its separator, because that is what makes
+/// `/docs/` different from `/docs`.
+fn join_path(directory: &str, name: &str) -> String {
+    if name.is_empty() {
+        return directory.to_string();
+    }
+    if directory.is_empty() || directory == "/" {
+        return format!("/{name}");
+    }
+    if directory.ends_with('/') {
+        return format!("{directory}{name}");
+    }
+    format!("{directory}/{name}")
+}
+
+/// Moves this client into the channel the connect asked for.
+///
+/// The channel in `clientinit` is a request, not a command: the server puts the
+/// client in the default channel and leaves it there. The move is therefore
+/// explicit, and it needs the channel list first — the name in the connect
+/// form is not a channel id until the server has sent the list.
+///
+/// The channel can be given as a name, as a path (`Parent/Child`) or as an id
+/// (`/12`), which is what the protocol allows.
+fn move_into_requested_channel(
+    inner: &Arc<Inner>,
+    connection: &mut Connection,
+    session: &mut Session,
+) {
+    let Some((requested, password)) = session.requested_channel.clone() else {
+        return;
+    };
+    if session.channel_move_tried {
+        return;
+    }
+
+    let Ok(book) = connection.get_state() else {
+        // The book is not ready yet; the next tick tries again.
+        return;
+    };
+
+    // The move can only happen once the channel list has arrived, because the
+    // name in the connect form is not a channel id until then. The deadline is
+    // what stops this from retrying forever on a server that never answers:
+    // a name that does not exist is reported instead of hanging.
+    let deadline = *session
+        .channel_move_deadline
+        .get_or_insert_with(|| Instant::now() + Duration::from_secs(10));
+
+    let target = resolve_channel(&book, &requested);
+    let Some(target) = target else {
+        if Instant::now() < deadline {
+            // Still waiting for the list.
+            return;
+        }
+        session.channel_move_tried = true;
+        log::warn!("No channel named `{requested}`; staying in the default channel");
+        inner.push_event(
+            QueuedEvent::new("error")
+                .str("message", format!("no channel named `{requested}`"))
+                .str("kind", "channel")
+                .bool("terminal", false),
+        );
+        return;
+    };
+
+    // Moving into the channel the client is already in is refused by the
+    // server, and the refusal reads like a failure. It is not one: the client
+    // is where it was asked to be.
+    //
+    // The own client has to be known for that comparison to mean anything. It
+    // arrives with the client list, which is *after* the channel list, so the
+    // move waits for it — otherwise every connect would move a client that
+    // the server had already put in the right place.
+    let Some(own_channel) = book
+        .clients
+        .get(&book.own_client)
+        .map(|client| client.channel.0 as i64)
+    else {
+        return;
+    };
+    if own_channel == target {
+        session.channel_move_tried = true;
+        log::info!("Already in channel {target} (`{requested}`)");
+        return;
+    }
+
+    session.channel_move_tried = true;
+    log::info!("Moving into channel {target} (`{requested}`)");
+    let part = c2s::OutClientMovePart {
+        client_id: ClientId(own_id(connection)),
+        channel_id: ChannelId(target as u64),
+        channel_password: password.map(std::borrow::Cow::Owned),
+    };
+    send_message(inner, connection, part, "clientmove");
+}
+
+/// Resolves a channel name, path or id to a channel id.
+///
+/// The protocol allows `clientinit`'s channel to be a path or `/<id>`, and a
+/// user typing a channel name expects the name to work too. A path is matched
+/// against the names along the parent chain, so `Parent/Child` finds the child
+/// of that parent rather than any channel called `Child`.
+fn resolve_channel(book: &tsclientlib::data::Connection, requested: &str) -> Option<i64> {
+    let channels: Vec<(i64, String, i64)> = book
+        .channels
+        .values()
+        .map(|channel| {
+            (
+                channel.id.0 as i64,
+                channel.name.clone(),
+                channel.parent.0 as i64,
+            )
+        })
+        .collect();
+    resolve_channel_in(&channels, requested)
+}
+
+/// The resolver, over plain data so it can be tested without a server.
+fn resolve_channel_in(channels: &[(i64, String, i64)], requested: &str) -> Option<i64> {
+    let wanted = requested.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+
+    // `/12` is an id.
+    if let Some(id) = wanted.strip_prefix('/') {
+        if let Ok(id) = id.parse::<u64>() {
+            return Some(id as i64);
+        }
+    }
+
+    // A plain number is an id too.
+    if let Ok(id) = wanted.parse::<u64>() {
+        return Some(id as i64);
+    }
+
+    let parts: Vec<&str> = wanted
+        .split('/')
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+
+    // Walk the chain: each part must be a child of the previous one.
+    let mut parent: Option<i64> = None;
+    let mut found: Option<i64> = None;
+    for part in parts.iter() {
+        let candidates: Vec<&(i64, String, i64)> = channels
+            .iter()
+            .filter(|(_, name, channel_parent)| {
+                name == *part
+                    && match parent {
+                        Some(parent) => *channel_parent == parent,
+                        None => true,
+                    }
+            })
+            .collect();
+        // Several channels can share a name under different parents; the first
+        // match is as good a guess as the tree allows.
+        let Some((id, _, _)) = candidates.first() else {
+            return None;
+        };
+        parent = Some(*id);
+        found = Some(*id);
+    }
+    found
+}
+
+/// Asks for the channel list, which is what fills the channel tree.
+///
+/// Without it the book holds only the channel the client landed in, and the
+/// sidebar shows a server with a single channel in it. The bookkeeping layer
+/// folds this reply into the book, so the answer never arrives as a message
+/// the shell could see — the tree simply becomes correct.
+fn request_channel_list(connection: &mut Connection) {
+    let packet = with_options(
+        c2s::OutChannelListRequestMessage::new(),
+        &[("-topic", true), ("-flags", true), ("-limits", true)],
+    );
+    if let Err(e) = packet.send(connection) {
+        log::warn!("Requesting the channel list failed: {e}");
+    }
+}
+
 fn request_group_lists(connection: &mut Connection) {
     for (name, command) in [
         (
@@ -4356,6 +4807,50 @@ fn describe_stream_error(error: &tsclientlib::Error) -> (String, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The path of an entry is the directory that was listed plus the name of
+    /// the entry in it.
+    ///
+    /// The server sends the directory, not the entry's own path: every entry
+    /// of a listing of `/` arrives with the path `/`. Getting this wrong means
+    /// a download of the wrong file, or a delete of nothing.
+    #[test]
+    fn a_file_path_is_its_directory_and_its_name() {
+        assert_eq!(join_path("/", "notes.txt"), "/notes.txt");
+        assert_eq!(join_path("/docs/", "notes.txt"), "/docs/notes.txt");
+        assert_eq!(join_path("/docs", "notes.txt"), "/docs/notes.txt");
+        // An empty name is the directory itself.
+        assert_eq!(join_path("/docs/", ""), "/docs/");
+    }
+
+    /// The channel a connect asks for is given as a name, a path or an id, and
+    /// all three have to land on the same channel.
+    ///
+    /// A path is the interesting one: `Parent/Child` must find the child of
+    /// *that* parent, not any channel with that name.
+    #[test]
+    fn a_channel_resolves_by_name_path_and_id() {
+        let channels = vec![
+            (1, "Default Channel".to_string(), 0),
+            (2, "Lobby".to_string(), 1),
+            (3, "General".to_string(), 1),
+            (4, "Lobby".to_string(), 3),
+            (5, "Nested".to_string(), 2),
+        ];
+
+        assert_eq!(resolve_channel_in(&channels, "Lobby"), Some(2));
+        assert_eq!(resolve_channel_in(&channels, "/4"), Some(4));
+        assert_eq!(resolve_channel_in(&channels, "4"), Some(4));
+        // `Lobby/Nested` is the Lobby under Default Channel, whose child Nested
+        // is channel 5 — and not the other Lobby's.
+        assert_eq!(resolve_channel_in(&channels, "Lobby/Nested"), Some(5));
+        // The other Lobby is the one under General, so the path finds it.
+        assert_eq!(resolve_channel_in(&channels, "General/Lobby"), Some(4));
+        // A path through a channel that does not exist does not resolve.
+        assert_eq!(resolve_channel_in(&channels, "Nowhere/Child"), None);
+        assert_eq!(resolve_channel_in(&channels, "Nowhere"), None);
+        assert_eq!(resolve_channel_in(&channels, ""), None);
+    }
 
     /// The wire `type` of a group is `0` template, `1` regular, `2` query.
     ///

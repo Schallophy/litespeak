@@ -1,6 +1,14 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/c", "crates/jni", "crates/cli", "crates/account-demo"]
+members = [
+    "crates/core",
+    "crates/c",
+    "crates/jni",
+    "crates/cli",
+    "crates/account-demo",
+    "crates/web-demo",
+    "crates/music-bot",
+]
 # `vendor/tsclientlib` is its own workspace (upstream's layout, unchanged). It is
 # excluded here so cargo does not try to adopt it, and referenced by path from
 # `crates/core` instead: the protocol stack has to be editable, because the
