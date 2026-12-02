@@ -306,7 +306,7 @@ impl Dispatcher {
             b"setclientchannelgroup" => self.set_channel_group(command, out),
             b"serveredit" => self.server_edit(command),
             b"channelmove" => self.channel_move(client_id, command, out),
-            b"clientdbedit" => self.client_db_edit(command),
+            b"clientdbedit" => self.client_db_edit(client_id, command, out),
             b"clientdbfind" => self.client_db_find(command, out),
             b"clientdblist" => self.client_db_list(out),
             b"channelgetdescription" => self.channel_description(command, out),
@@ -1995,7 +1995,7 @@ impl Dispatcher {
     }
 
     /// `clientdbedit` — change a client's database row.
-    fn client_db_edit(&self, command: &Command) -> u32 {
+    fn client_db_edit(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -2006,29 +2006,67 @@ impl Dispatcher {
             .get("client_nickname")
             .map(|v| String::from_utf8_lossy(v).into_owned());
 
-        let found = self.world.with_state(|state| {
-            let Some(row) = state
+        // Editing the database row of a client that is online must also change
+        // what that connection shows. A row that says "alice" while the live
+        // client still calls itself "bob" is two sources of truth, and the
+        // member list uses the live one.
+        let updated = self.world.with_state(|state| {
+            let row = state
                 .database
                 .values_mut()
-                .find(|c| c.database_id == database_id)
-            else {
-                return false;
-            };
-            if let Some(description) = description {
+                .find(|c| c.database_id == database_id)?;
+            if let Some(description) = description.clone() {
                 row.description = description;
             }
-            if let Some(nickname) = nickname {
+            if let Some(nickname) = nickname.clone() {
                 if !nickname.is_empty() {
                     row.nickname = nickname;
                 }
             }
-            true
+            let live = state
+                .clients
+                .values_mut()
+                .find(|c| c.database_id == database_id);
+            if let Some(client) = live {
+                if let Some(description) = description {
+                    client.description = description;
+                }
+                if let Some(nickname) = nickname {
+                    if !nickname.is_empty() {
+                        client.nickname = nickname;
+                    }
+                }
+                return Some(client.clone());
+            }
+            None
         });
-        if found {
-            0
-        } else {
-            ERROR_DATABASE_EMPTY_RESULT
-        }
+        let Some(client) = updated else {
+            // The row existed but nobody is online; nothing to announce.
+            let found = self.world.with_state(|state| {
+                state
+                    .database
+                    .values()
+                    .any(|c| c.database_id == database_id)
+            });
+            return if found {
+                0
+            } else {
+                ERROR_DATABASE_EMPTY_RESULT
+            };
+        };
+
+        let (invoker_name, invoker_uid) = self.invoker(client_id);
+        let mut cmd = new_command("notifyclientupdated");
+        cmd.arg("clid", client.id);
+        cmd.arg("invokerid", client_id);
+        cmd.arg("invokername", &invoker_name);
+        cmd.arg("invokeruid", &invoker_uid);
+        cmd.arg("client_nickname", &client.nickname);
+        cmd.arg("client_description", &client.description);
+        let packet = cmd.into_packet();
+        out.push(packet.clone());
+        self.world.broadcast(Some(client_id), &packet);
+        0
     }
 
     /// `clientdbfind` — search the client database.
