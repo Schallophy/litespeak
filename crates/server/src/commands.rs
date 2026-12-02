@@ -1057,19 +1057,33 @@ impl Dispatcher {
         let needed_talk_power = command
             .number::<i32>("channel_needed_talk_power")
             .unwrap_or(0);
+        // The voice settings and display extras a client can send on create.
+        // Ignoring them meant the channel was made with the stock codec and no
+        // phonetic name, and the client's own `channelcreate` echoed back the
+        // values it had asked for — which then vanished on the next listing.
+        let codec = command.number::<u32>("channel_codec").unwrap_or(5);
+        let codec_quality = command.number::<u32>("channel_codec_quality").unwrap_or(10);
+        let delete_delay = command.number::<u32>("channel_delete_delay").unwrap_or(0);
+        let name_phonetic = command.text("channel_name_phonetic");
+        let requested_order = command.number::<u64>("channel_order");
 
         let created = self.world.with_state(|state| {
             if parent != 0 && !state.channels.contains_key(&parent) {
                 return None;
             }
             let id = state.next_channel_id();
-            let order = state
-                .channels
-                .values()
-                .filter(|c| c.parent == parent)
-                .map(|c| c.order + 1)
-                .max()
-                .unwrap_or(0);
+            // An explicit `channel_order` places the channel; without one it
+            // goes after its siblings, which is what a create with no order
+            // means.
+            let order = requested_order.unwrap_or_else(|| {
+                state
+                    .channels
+                    .values()
+                    .filter(|c| c.parent == parent)
+                    .map(|c| c.order + 1)
+                    .max()
+                    .unwrap_or(0)
+            });
             let channel = Channel {
                 id,
                 permissions: BTreeMap::new(),
@@ -1078,8 +1092,8 @@ impl Dispatcher {
                 topic,
                 description,
                 order,
-                codec: 5,
-                codec_quality: 10,
+                codec,
+                codec_quality,
                 max_clients,
                 max_family_clients,
                 needed_talk_power,
@@ -1088,6 +1102,8 @@ impl Dispatcher {
                 has_password: !password.is_empty(),
                 password,
                 created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
+                delete_delay,
+                name_phonetic,
             };
             state.channels.insert(id, channel.clone());
             Some(channel)
@@ -1103,6 +1119,36 @@ impl Dispatcher {
         cmd.arg("cpid", channel.parent);
         cmd.arg("channel_name", &channel.name);
         cmd.arg("channel_order", channel.order);
+        // The notification is what creates the channel in a client's book; the
+        // list is only fetched on connect. Leaving the voice settings out meant
+        // a newly created channel showed the stock codec until the next
+        // reconnect, even though the server had stored what was asked for.
+        cmd.arg("channel_topic", &channel.topic);
+        cmd.arg("channel_codec", channel.codec);
+        cmd.arg("channel_codec_quality", channel.codec_quality);
+        cmd.arg("channel_codec_latency_factor", 1);
+        cmd.arg("channel_codec_is_unencrypted", 1);
+        cmd.arg("channel_maxclients", channel.max_clients);
+        cmd.arg("channel_maxfamilyclients", channel.max_family_clients);
+        cmd.arg("channel_needed_talk_power", channel.needed_talk_power);
+        cmd.arg("channel_flag_permanent", bool_int(channel.is_permanent));
+        cmd.arg(
+            "channel_flag_semi_permanent",
+            bool_int(!channel.is_permanent),
+        );
+        cmd.arg("channel_flag_default", bool_int(channel.is_default));
+        cmd.arg("channel_flag_password", bool_int(channel.has_password));
+        cmd.arg(
+            "channel_flag_maxclients_unlimited",
+            bool_int(channel.max_clients < 0),
+        );
+        cmd.arg(
+            "channel_flag_maxfamilyclients_unlimited",
+            bool_int(channel.max_family_clients < 0),
+        );
+        cmd.arg("channel_flag_maxfamilyclients_inherited", 0);
+        cmd.arg("channel_delete_delay", channel.delete_delay);
+        cmd.arg("channel_name_phonetic", &channel.name_phonetic);
         cmd.arg("invokerid", client_id);
         cmd.arg("invokername", &invoker_name);
         cmd.arg("invokeruid", &invoker_uid);
@@ -1140,6 +1186,8 @@ impl Dispatcher {
         let needed_talk_power = command.number::<i32>("channel_needed_talk_power");
         let codec = command.number::<u32>("channel_codec");
         let codec_quality = command.number::<u32>("channel_codec_quality");
+        let delete_delay = command.number::<u32>("channel_delete_delay");
+        let name_phonetic = Self::optional_text(command, "channel_name_phonetic");
 
         let edited = self.world.with_state(|state| {
             let channel = state.channels.get_mut(&channel_id)?;
@@ -1184,6 +1232,12 @@ impl Dispatcher {
             if let Some(quality) = codec_quality {
                 channel.codec_quality = quality;
             }
+            if let Some(delay) = delete_delay {
+                channel.delete_delay = delay;
+            }
+            if let Some(phonetic) = name_phonetic {
+                channel.name_phonetic = phonetic;
+            }
             Some(channel.clone())
         });
         let Some(channel) = edited else {
@@ -1203,6 +1257,26 @@ impl Dispatcher {
         cmd.arg("channel_needed_talk_power", channel.needed_talk_power);
         cmd.arg("channel_codec", channel.codec);
         cmd.arg("channel_codec_quality", channel.codec_quality);
+        cmd.arg("channel_codec_latency_factor", 1);
+        cmd.arg("channel_codec_is_unencrypted", 1);
+        cmd.arg("channel_delete_delay", channel.delete_delay);
+        cmd.arg("channel_name_phonetic", &channel.name_phonetic);
+        cmd.arg("channel_flag_default", bool_int(channel.is_default));
+        cmd.arg("channel_flag_permanent", bool_int(channel.is_permanent));
+        cmd.arg(
+            "channel_flag_semi_permanent",
+            bool_int(!channel.is_permanent),
+        );
+        cmd.arg(
+            "channel_flag_maxclients_unlimited",
+            bool_int(channel.max_clients < 0),
+        );
+        cmd.arg(
+            "channel_flag_maxfamilyclients_unlimited",
+            bool_int(channel.max_family_clients < 0),
+        );
+        cmd.arg("channel_flag_maxfamilyclients_inherited", 0);
+        cmd.arg("channel_icon_id", 0);
         cmd.arg("invokerid", client_id);
         let packet = cmd.into_packet();
 
@@ -4272,7 +4346,7 @@ fn write_channel_list_part(cmd: &mut OutCommand, channel: &Channel, clients: u32
     cmd.arg("channel_flag_password", bool_int(channel.has_password));
     cmd.arg("channel_codec_latency_factor", 1);
     cmd.arg("channel_codec_is_unencrypted", 1);
-    cmd.arg("channel_delete_delay", 0);
+    cmd.arg("channel_delete_delay", channel.delete_delay);
     cmd.arg(
         "channel_flag_maxclients_unlimited",
         bool_int(channel.max_clients < 0),
@@ -4284,7 +4358,7 @@ fn write_channel_list_part(cmd: &mut OutCommand, channel: &Channel, clients: u32
     cmd.arg("channel_flag_maxfamilyclients_inherited", 0);
     cmd.arg("channel_needed_talk_power", channel.needed_talk_power);
     cmd.arg("channel_forced_silence", 0);
-    cmd.arg("channel_name_phonetic", "");
+    cmd.arg("channel_name_phonetic", &channel.name_phonetic);
     cmd.arg("channel_icon_id", 0);
     cmd.arg("total_clients", clients);
     cmd.arg("total_clients_family", clients);
@@ -4317,7 +4391,7 @@ fn write_channel_info_part(cmd: &mut OutCommand, channel: &Channel) {
     cmd.arg("channel_codec_latency_factor", 1);
     cmd.arg("channel_codec_is_unencrypted", 1);
     cmd.arg("channel_security_salt", "");
-    cmd.arg("channel_delete_delay", 0);
+    cmd.arg("channel_delete_delay", channel.delete_delay);
     cmd.arg(
         "channel_flag_maxclients_unlimited",
         bool_int(channel.max_clients < 0),
@@ -4330,7 +4404,7 @@ fn write_channel_info_part(cmd: &mut OutCommand, channel: &Channel) {
     cmd.arg("channel_filepath", "");
     cmd.arg("channel_needed_talk_power", channel.needed_talk_power);
     cmd.arg("channel_forced_silence", 0);
-    cmd.arg("channel_name_phonetic", "");
+    cmd.arg("channel_name_phonetic", &channel.name_phonetic);
     cmd.arg("channel_icon_id", 0);
     cmd.arg("channel_banner_gfx_url", "");
     cmd.arg("channel_banner_mode", 0);

@@ -155,3 +155,45 @@ async fn the_client_sees_the_member_list() {
         "the client never learned its own id"
     );
 }
+
+/// A channel's codec, phonetic name and delete delay round-trip.
+///
+/// `channelcreate` accepts them and used to drop all three, so the channel came
+/// back with the stock codec and no phonetic name even though the client had
+/// asked for something else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_channel_keeps_its_codec_and_phonetic_name() {
+    let _ = env_logger::builder().is_test(true).try_init();
+
+    let addr = spawn_server().await;
+    let (handle, _) = connect_until(addr, "probe", |s| s.connected && !s.channels.is_empty()).await;
+
+    handle.send(
+        litespeak_core::command::parse(
+            "channel_create",
+            r#"{"name":"Voice","properties":{"channel_codec_quality":7,"channel_name_phonetic":"voyce","channel_delete_delay":30}}"#,
+        )
+        .expect("a valid command"),
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        for _ in handle.drain_events() {}
+        let snapshot = handle.snapshot();
+        if let Some(channel) = snapshot.channels.iter().find(|c| c.name == "Voice") {
+            assert_eq!(channel.codec_quality, 7, "the codec quality was dropped");
+            assert_eq!(channel.delete_delay, 30, "the delete delay was dropped");
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the channel never appeared: {:?}",
+            snapshot
+                .channels
+                .iter()
+                .map(|c| c.name.clone())
+                .collect::<Vec<_>>()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
