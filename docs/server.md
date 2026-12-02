@@ -12,6 +12,25 @@ Run it with:
 cargo run -p litespeak-server --bin litespeak-server -- 0.0.0.0:9987
 ```
 
+## Configuration
+
+The address is the only argument; everything else is an environment variable, so
+a service manager can set them without rewriting a command line.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `LITESPEAK_SERVER_STATE` | `litespeak-server.json` | The state file. Created on first start. |
+| `LITESPEAK_FT_PORT` | `30033` | The file-transfer port. `0` asks the OS. |
+| `LITESPEAK_FILES_DIR` | `files` | Where channel file trees live. |
+| `LITESPEAK_QUERY_PORT` | `10011` | The ServerQuery port. `0` asks the OS. |
+| `LITESPEAK_QUERY_USER` | `serveradmin` | The ServerQuery login name. |
+| `LITESPEAK_QUERY_PASSWORD` | *(unset)* | The ServerQuery password. **Unset disables login.** |
+| `RUST_LOG` | `info` | Log filter; `litespeak_server=debug` for the command trace. |
+
+With port `0` the server prints the port it bound on stdout (`litespeak-port`,
+`litespeak-ft-port`, `litespeak-query-port`), which is what a supervisor needs to
+read back.
+
 ## Why `tsproto` but not `tsclientlib`
 
 `tsproto` is direction-agnostic. `Connection::new(is_client, …)` drives either
