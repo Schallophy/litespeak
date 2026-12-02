@@ -146,7 +146,13 @@ struct ConnectionInfoSheet: View {
 
                 if model.snapshot.network.measured {
                     row("Round trip", "\(model.snapshot.network.rttMs) ms ± \(model.snapshot.network.rttDevMs) ms")
-                    row("Packet loss", String(format: "%.1f%%", model.snapshot.network.packetLoss * 100))
+                    // Split the way the official client does it, because the two
+                    // directions fail for different reasons and need different
+                    // fixes: incoming loss is the network or a buffer that
+                    // cannot keep up, outgoing loss is usually a packet too big
+                    // for the path.
+                    row("Packet loss in", String(format: "%.2f%%", model.snapshot.network.packetLossIn * 100))
+                    row("Packet loss out", String(format: "%.2f%%", model.snapshot.network.packetLossOut * 100))
                 }
 
                 // The server's loss figure is about packets on the wire. This

@@ -41,6 +41,8 @@ final class SessionModel: ObservableObject {
     /// The window `playbackStarvation` is measured over.
     private var starvationWindow = (rendered: 0, starved: 0)
     private var lastStarvationSample = Date.distantPast
+    /// When the server was last asked for its view of this connection.
+    private var lastNetworkRequest = Date.distantPast
 
     /// The secrets the connect form collected, keyed by kind.
     ///
@@ -360,6 +362,20 @@ final class SessionModel: ObservableObject {
         }
 
         samplePlaybackHealth()
+        requestNetworkStats()
+    }
+
+    /// Asks the server for its own counters, once a second.
+    ///
+    /// The reply is the only place the outgoing loss direction comes from: a
+    /// client can query another client's split, but the protocol has no request
+    /// for its own. Without this the sheet would show a clean line forever.
+    private func requestNetworkStats() {
+        guard bridge != nil else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastNetworkRequest) >= 1 else { return }
+        lastNetworkRequest = now
+        try? bridge?.exec("server_connection_info")
     }
 
     /// Turns the engine's counters into a loss percentage, once a second.

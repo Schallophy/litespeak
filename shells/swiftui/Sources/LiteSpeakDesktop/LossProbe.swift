@@ -56,6 +56,11 @@ enum LossProbe {
         var reads = 0
         var emptyReads = 0
         var scratch = [Int16](repeating: 0, count: 960)
+        // Ask the server for its own view of this connection. It is the only
+        // source for the outgoing loss direction, and nothing else requests it,
+        // so without this the figure never arrives.
+        try? bridge.exec("server_connection_info", [:])
+
         let stop = Date().addingTimeInterval(seconds)
         let started = Date()
         var nextTick = started
@@ -84,7 +89,10 @@ enum LossProbe {
         if let raw = bridge.snapshotJSON(), let data = raw.data(using: .utf8),
            let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data) {
                 let net = snapshot.network
-            print("  rtt: \(net.rttMs) ms, loss: \(String(format: "%.2f", net.packetLoss)) %, measured: \(net.measured)")
+            print("  rtt: \(net.rttMs) ms, measured: \(net.measured)")
+            print("  loss in:  \(String(format: "%.2f", net.packetLossIn * 100)) %")
+            print("  loss out: \(String(format: "%.2f", net.packetLossOut * 100)) %")
+            print("  server combined: \(String(format: "%.2f", net.packetLossServer * 100)) %")
             print("  bytes sent: \(net.bytesSent), received: \(net.bytesReceived)")
         }
 
