@@ -365,7 +365,7 @@ impl Dispatcher {
             b"channeledit" => self.channel_edit(client_id, command, out),
             b"channeldelete" => self.channel_delete(client_id, command, out),
             b"channelsubscribe" | b"channelsubscribeall" => self.subscribe(command, out),
-            b"channelunsubscribe" | b"channelunsubscribeall" => 0,
+            b"channelunsubscribe" | b"channelunsubscribeall" => self.unsubscribe(command, out),
             b"clientdbinfo" => self.client_db_info(command, out),
             b"clientgetdbidfromuid" => self.client_db_id_from_uid(command, out),
             b"clientgetids" => self.client_ids_from_uid(command, out),
@@ -416,7 +416,7 @@ impl Dispatcher {
             b"ftlist" => self.filetransfer_list(out),
             b"ftinitupload" => self.file_init_upload(client_id, command, out),
             b"ftinitdownload" => self.file_init_download(client_id, command, out),
-            b"ftstop" => 0,
+            b"ftstop" => self.file_stop(command),
             b"servergroupadd" => self.server_group_add(command, out),
             b"servergroupdel" => self.server_group_del(command, out),
             b"servergrouprename" => self.server_group_rename(command, out),
@@ -1800,6 +1800,27 @@ impl Dispatcher {
 
         for id in channels {
             let mut cmd = new_command("notifychannelsubscribed");
+            cmd.arg("cid", id);
+            out.push(cmd.into_packet());
+        }
+        0
+    }
+
+    /// `channelunsubscribe` — the counterpart of `channelsubscribe`.
+    ///
+    /// A client that stops watching a channel expects the confirmation, the same
+    /// way it gets `notifychannelsubscribed` when it starts. Answering `ok`
+    /// without it leaves a shell waiting for an event that never comes.
+    fn unsubscribe(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let channels = self
+            .world
+            .with_state(|state| match command.number::<u64>("cid") {
+                Some(id) if state.channels.contains_key(&id) => vec![id],
+                Some(_) => Vec::new(),
+                None => state.channels.keys().copied().collect(),
+            });
+        for id in channels {
+            let mut cmd = new_command("notifychannelunsubscribed");
             cmd.arg("cid", id);
             out.push(cmd.into_packet());
         }
@@ -3737,6 +3758,26 @@ impl Dispatcher {
         cmd.arg("size", size);
         cmd.arg("proto", 1);
         out.push(cmd.into_packet());
+        0
+    }
+
+    /// `ftstop` — cancel a transfer that has a key but has not started.
+    ///
+    /// A client asks for a key, changes its mind, and wants the slot released
+    /// rather than left to time out. The key is the only handle: a transfer that
+    /// has already connected is owned by the TCP task and is not in the table.
+    fn file_stop(&self, command: &Command) -> u32 {
+        let Some(key) = command.get("ftkey") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let key = String::from_utf8_lossy(key).into_owned();
+        if !self.transfers.cancel(&key) {
+            return ERROR_FILE_INVALID_TRANSFER_ID;
+        }
+        self.log.record(
+            crate::log::Category::FileTransfer,
+            "a pending file transfer was cancelled".to_string(),
+        );
         0
     }
 
@@ -6118,6 +6159,40 @@ mod tests {
             !body.contains("Silent"),
             "a disabled category was still recorded: {body}"
         );
+    }
+
+    /// `ftstop` cancels a key, and a second cancel reports the key is gone.
+    #[test]
+    fn ftstop_cancels_a_pending_transfer() {
+        let world = World::new();
+        let dispatcher = Dispatcher::new(world, ServerConfig::default());
+        let (key, _) = dispatcher
+            .transfers
+            .open_download(1, 1, "/x".into(), 1)
+            .expect("a slot");
+
+        let reply = dispatcher.handle(0, format!("ftstop ftkey={key}").as_bytes());
+        let body = String::from_utf8_lossy(reply.last().expect("an answer").content()).into_owned();
+        assert!(body.contains("id=0"), "the cancel was refused: {body}");
+        assert!(
+            dispatcher.transfers.list().is_empty(),
+            "the slot survived the cancel"
+        );
+
+        let reply = dispatcher.handle(0, format!("ftstop ftkey={key}").as_bytes());
+        let body = String::from_utf8_lossy(reply.last().expect("an answer").content()).into_owned();
+        assert!(body.contains("id=2053"), "a dead key was accepted: {body}");
+    }
+
+    /// `channelunsubscribe` confirms with the matching notification.
+    #[test]
+    fn channelunsubscribe_answers_with_its_notification() {
+        let world = World::new();
+        let dispatcher = Dispatcher::new(world, ServerConfig::default());
+        let reply = dispatcher.handle(0, b"channelunsubscribe cid=1");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(body.starts_with("notifychannelunsubscribed"), "got {body}");
+        assert!(body.contains("cid=1"), "got {body}");
     }
 
     /// Every presentation field `serveredit` accepts comes back in

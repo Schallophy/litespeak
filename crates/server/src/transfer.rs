@@ -250,6 +250,15 @@ impl Transfers {
         Some((key, self.port()))
     }
 
+    /// Cancels a pending transfer by key.
+    ///
+    /// Returns whether a slot was waiting: `false` means the key was unknown or
+    /// the transfer had already started, and the caller should say so rather
+    /// than report a cancellation that did nothing.
+    pub fn cancel(&self, key: &str) -> bool {
+        self.lock().remove(key).is_some()
+    }
+
     /// Takes a slot by key, removing it so a key cannot be reused.
     fn take(&self, key: &str) -> Option<Slot> {
         self.lock().remove(key)
