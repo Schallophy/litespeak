@@ -148,7 +148,10 @@ struct ChatDetailView: View {
     }
 
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 8) {
+        // Centred, not bottom-aligned: the field grows upward as the message
+        // gets longer, and the button should stay on the bar's centre line
+        // rather than follow the field's bottom edge down.
+        HStack(alignment: .center, spacing: 8) {
             TextField(
                 privatePeer.map { "Message \($0.name)" } ?? "Message",
                 text: $model.draft,
@@ -172,6 +175,11 @@ struct ChatDetailView: View {
             Button(action: send) {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.title2)
+                    // A fixed box, so the button is centred on the bar rather
+                    // than on whatever height the field currently has. The field
+                    // grows upward as the message gets longer; the button stays
+                    // on the bar's centre line.
+                    .frame(width: 30, height: 30)
             }
             .buttonStyle(.plain)
             .foregroundStyle(canSend ? Color.litespeakAccent : Color.secondary)
