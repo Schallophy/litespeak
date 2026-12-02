@@ -1654,7 +1654,12 @@ impl Dispatcher {
         kick.arg("clid", client.id);
         kick.arg("cfid", client.channel);
         kick.arg("ctid", 0);
-        out.push(kick.into_packet());
+        let packet = kick.into_packet();
+        out.push(packet.clone());
+        // Told first, then dropped: the drop closes its broadcast channel, which
+        // is what ends its session.
+        self.world.send_to(client.id, &packet);
+        self.world.broadcast(None, &packet);
         self.world.disconnect(client.id);
         0
     }
@@ -1763,8 +1768,15 @@ impl Dispatcher {
         cmd.arg("cfid", target.channel);
         cmd.arg("ctid", 0);
         cmd.arg("invokerid", invoker);
-        out.push(cmd.into_packet());
+        let packet = cmd.into_packet();
+        out.push(packet.clone());
 
+        // The target is told before it is dropped: `disconnect` closes its
+        // broadcast channel, and the session ends on that. Without this packet
+        // the client would see a dropped connection and no reason, which is
+        // exactly what a kick must not look like.
+        self.world.send_to(target.id, &packet);
+        self.world.broadcast(Some(invoker), &packet);
         self.world.disconnect(target.id);
         0
     }
