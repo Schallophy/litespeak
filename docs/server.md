@@ -195,6 +195,37 @@ upload capped at the declared size. The key is **fixed length** on purpose — t
 client sends it with no terminator and follows immediately with file data, so
 reading until a newline eats the first bytes of the file.
 
+## Getting in
+
+The first client ever to join is promoted to Server Admin. After that, the
+database remembers who that was, so a restored server — or one whose admin
+identity is gone — has no way in. On start, if no Server Admin exists, the binary
+prints a one-use bootstrap key:
+
+```text
+litespeak-admin-token <key>
+```
+
+Connect with it as `client_default_token` and that client becomes an admin. The
+key is unlimited-use until it is deleted with `privilegedelete`, because it is
+the operator's recovery path, not a guest invite.
+
+## Verified against a real client
+
+The repository's own `live_commands`, `live_server`, `live_delete` and
+`live_parallel` suites run against this server, not a mock: ~40 read commands and
+~38 write commands, each on its own connection. Running them is what turned up
+the reply bugs the offline contract test could not see — a missing required
+field, a group reply that was one row instead of the list, a fire-and-forget
+command that answered `ok` and did nothing.
+
+```text
+LITESPEAK_TEST_SERVER=127.0.0.1:9987 \
+LITESPEAK_TEST_TOKEN=<bootstrap key> \
+LITESPEAK_TEST_DESTRUCTIVE=1 \
+  cargo test -p litespeak-core --test live_parallel -- --ignored --test-threads=1
+```
+
 ## What is deliberately not here
 
 - **Multiple virtual servers.** `servercreate`/`serverdelete`/`serverstart`/
@@ -217,14 +248,14 @@ reading until a newline eats the first bytes of the file.
 | `tests/handshake_live.rs` | A real client completes the handshake |
 | `tests/live_world.rs` | The channel tree, server info and member list reach the client |
 | `tests/broadcast_live.rs` | One client's change reaches another |
-| `tests/kick_live.rs` | A kicked client's session ends, and it is told why |
-| `tests/direct_message_live.rs` | A direct message reaches its target and nobody else |
 | `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
 | `tests/persistence_live.rs` | A channel and the identity survive a restart |
 | `tests/files_live.rs` | An upload lands on disk and a download returns it |
 | `tests/query_live.rs` | ServerQuery login and a listing |
 | `tests/reply_contract.rs` | Every reply parses with the client's own parser |
 | `tests/error_contract.rs` | Every error code matches `Errors.csv` |
+| `tests/kick_live.rs` | A kicked session ends and its owner is told |
+| `tests/direct_message_live.rs` | A direct message reaches its target only |
 | `tests/voice.rs` | Voice reaches the channel and nothing else |
 
 The live tests run the real `litespeak-core` client against the server. A mock
