@@ -64,6 +64,11 @@ pub struct Channel {
     /// The password a client must send to join, when `has_password`.
     pub password: String,
     pub created_at: i64,
+    /// How long a temporary channel survives after its last client leaves; 0
+    /// means it is not auto-deleted.
+    pub delete_delay: u32,
+    /// The phonetic spelling of the name, for screen readers.
+    pub name_phonetic: String,
 }
 
 impl Channel {
@@ -88,6 +93,8 @@ impl Channel {
             has_password: false,
             password: String::new(),
             created_at: 0,
+            delete_delay: 0,
+            name_phonetic: String::new(),
         }
     }
 }
