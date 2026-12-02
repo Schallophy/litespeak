@@ -1,0 +1,14 @@
+[package]
+name = "litespeak-music-bot"
+description = "A bot that joins a channel and plays an audio file, for testing playback"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Links the core directly, the same way the shells do: this is a client like any
+# other, and it is the only way to test whether a real one can hear it.
+[dependencies]
+litespeak-core = { path = "../core" }

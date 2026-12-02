@@ -7,6 +7,7 @@ members = [
     "crates/cli",
     "crates/account-demo",
     "crates/web-demo",
+    "crates/music-bot",
 ]
 # `vendor/tsclientlib` is its own workspace (upstream's layout, unchanged). It is
 # excluded here so cargo does not try to adopt it, and referenced by path from

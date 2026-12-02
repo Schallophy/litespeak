@@ -1188,6 +1188,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "litespeak-music-bot"
+version = "0.1.0"
+dependencies = [
+ "litespeak-core",
+]
+
+[[package]]
 name = "litespeak-web-demo"
 version = "0.1.0"
 dependencies = [
