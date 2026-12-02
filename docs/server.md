@@ -132,10 +132,27 @@ Settings that change behaviour are not decorative:
   against are reported by `serverinfo`.
 - `download_quota` refuses a download the same way, checked against the download
   total.
+- `channel_temp_delete_delay_default` is copied into a new temporary channel that
+  does not name its own `channel_delete_delay`. A permanent channel gets `0`.
+  Deletion itself is not timed: a session's end removes a client, not a timer.
+- `min_clients_in_channel_before_forced_silence` mutes a channel that holds
+  **more** clients than it allows. The direction is the easy thing to get
+  backwards: a stock server reports 100 and still carries voice in a two-person
+  channel, and the documented way to *remove* forced silence is to raise it to
+  99999. `channel_forced_silence` in `channellist` / `channelinfo` is computed
+  from the same predicate, so the tree and the audio agree. `0` disables the
+  check rather than muting everything.
 - `max_download_bandwidth_total` / `max_upload_bandwidth_total` pace the
   file-transfer loop: the copy is done in chunks and each chunk waits until the
   running byte count divided by the cap has elapsed. The value is read per
   transfer, so `serveredit` changes it live. `0` is unlimited.
+- `log_client` / `log_query` / `log_channel` / `log_permissions` / `log_server` /
+  `log_filetransfer` decide which lines `logview` can return. `log.rs` is a
+  bounded ring of the last 1024 lines; channel, client, permission and
+  file-transfer changes are recorded with their category, and `log_server` is the
+  catch-all that covers the specific ones. `logview` reports `last_pos`,
+  `file_size` and the lines, so a shell can page and detect whether it has
+  everything.
 
 ## Settings that are reported but not enforced
 
@@ -147,11 +164,8 @@ this list is enforced somewhere.
 
 | Setting | Why it is informational |
 | --- | --- |
-| `priority_speaker_dimm_modificator` | The server relays audio packets without decoding them, so it cannot scale one speaker's volume relative to another's. A mixer would have to decode and re-encode every codec. |
-| `min_clients_in_channel_before_forced_silence` | A stock server reports 100 and still carries voice in a two-person channel, so it is not a plain "below this, silence" threshold — that reading muted every normal channel. Its real semantics are undocumented, so guessing would be worse than reporting the value. `channel_forced_silence` is reported as 0 for the same reason. |
-| `log_client` / `log_query` / `log_channel` / `log_permissions` / `log_server` / `log_filetransfer` | This server logs through `env_logger` with no per-category file backend to switch on. `logview` answers from that log. |
+| `priority_speaker_dimm_modificator` | This is the *amount* to dim other speakers by while a priority speaker talks. The server relays encoded audio packets, so it cannot scale one stream's volume; the client does that. The flag itself is relayed: a client that sets `client_is_priority_speaker` has it stored and reported, and other clients dim it using this value from `serverinfo`. |
 | `weblist_enabled`, `hostmessage`, `hostbanner_*`, `hostbutton_*`, `icon_id`, `nickname`, `name_phonetic` | Presentation fields: the client renders them, the server has nothing to enforce. |
-| `channel_temp_delete_delay_default` | A default copied into new temporary channels; deletion itself is not timed because a session's end is what removes a client, not a timer. |
 
 `servernotifyregister` / `servernotifyunregister` are enforced on the query
 transport. A query connection starts with no subscriptions, registers a
