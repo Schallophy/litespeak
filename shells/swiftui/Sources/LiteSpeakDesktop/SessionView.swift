@@ -34,30 +34,33 @@ struct SessionView: View {
     /// contents are aligned to it rather than to the middle of the strip.
     private let trafficLightCentre: CGFloat = 26
 
-    /// The side columns' widths. They do not depend on what is in them, and they
-    /// do not change when the window is resized: the middle column takes the
-    /// difference.
-    private let sidebarWidth: CGFloat = 280
-    private let detailsWidth: CGFloat = 300
+    /// The side columns' widths.
+    ///
+    /// They are not derived from anything and they are not recomputed: the
+    /// middle column takes whatever is left when the window changes, and these
+    /// two only move when the user drags a divider.
+    ///
+    /// `@State` rather than `@AppStorage`: the widths are a layout detail, and
+    /// reading them from defaults made the columns depend on a store that a
+    /// preview or a render does not have.
+    @State private var sidebarWidth: CGFloat = 280
+    @State private var detailsWidth: CGFloat = 300
 
     var body: some View {
-        HSplitView {
-            // The side columns are pinned by `maxWidth`, which is the only one
-            // of the three width hints `HSplitView` honours: measured against a
-            // range of window sizes, `minWidth` and `idealWidth` made no
-            // difference at all, while `maxWidth` held the column exactly. The
-            // middle column is left unbounded, so it takes up the rest and is
-            // the only one that changes when the window does.
+        ColumnsView(
+            sidebarWidth: $sidebarWidth,
+            detailsWidth: $detailsWidth,
+            minimumSidebarWidth: 200,
+            minimumMiddleWidth: 380,
+            minimumDetailsWidth: 240,
+            maximumSidebarWidth: 480,
+            maximumDetailsWidth: 520
+        ) {
             SidebarView()
-                .frame(maxWidth: sidebarWidth, maxHeight: .infinity)
-
+        } middle: {
             ChatDetailView()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            if showDetails {
-                DetailsPane()
-                    .frame(maxWidth: detailsWidth, maxHeight: .infinity)
-            }
+        } details: {
+            DetailsPane()
         }
         // `safeAreaInset` rather than a `VStack`: `HSplitView` is an AppKit
         // control and lays itself out across the whole of whatever it is given,
