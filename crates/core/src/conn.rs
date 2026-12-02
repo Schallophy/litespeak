@@ -552,6 +552,14 @@ fn handle_stream_item(
                         &inner.client_details(),
                     );
                     events.splice(0..0, group_events);
+                    // The side tables are keyed by connection id, which the
+                    // server reuses after a reconnect. Prune to who is on the
+                    // server now, or a new client inherits the previous
+                    // holder's version, platform and badges until the next
+                    // `clientlist` reply.
+                    let live: std::collections::HashSet<i32> =
+                        book.clients.keys().map(|id| id.0 as i32).collect();
+                    inner.retain_clients(&live);
                     (events, snapshot.connected)
                 })),
                 Err(e) => {
