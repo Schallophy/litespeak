@@ -62,6 +62,10 @@ impl Default for ServerConfig {
 pub struct Dispatcher {
     pub world: Arc<World>,
     pub config: ServerConfig,
+    /// Where channel file trees live on disk.
+    pub files_dir: std::path::PathBuf,
+    /// The pending TCP transfers and the port they listen on.
+    pub transfers: Arc<crate::transfer::Transfers>,
 }
 
 /// A command body, split into its name and its arguments.
@@ -123,8 +127,31 @@ impl<'a> Command<'a> {
 }
 
 impl Dispatcher {
+    /// A dispatcher with the default file root and a transfer table.
     pub fn new(world: Arc<World>, config: ServerConfig) -> Self {
-        Self { world, config }
+        let files_dir = std::path::PathBuf::from("files");
+        let transfers = crate::transfer::Transfers::new(30033, files_dir.clone());
+        Self {
+            world,
+            config,
+            files_dir,
+            transfers,
+        }
+    }
+
+    /// A dispatcher with explicit file settings.
+    pub fn with_files(
+        world: Arc<World>,
+        config: ServerConfig,
+        files_dir: std::path::PathBuf,
+        transfers: Arc<crate::transfer::Transfers>,
+    ) -> Self {
+        Self {
+            world,
+            config,
+            files_dir,
+            transfers,
+        }
     }
 
     /// Handles one command and returns the packets to send back to its sender.
@@ -204,6 +231,15 @@ impl Dispatcher {
             b"clientdbfind" => self.client_db_find(command, out),
             b"clientdblist" => self.client_db_list(out),
             b"channelgetdescription" => self.channel_description(command, out),
+            b"ftgetfilelist" => self.file_list(command, out),
+            b"ftgetfileinfo" => self.file_info(command, out),
+            b"ftcreatedir" => self.file_create_dir(command),
+            b"ftdeletefile" => self.file_delete(command),
+            b"ftrenamefile" => self.file_rename(command),
+            b"ftlist" => 0,
+            b"ftinitupload" => self.file_init_upload(client_id, command, out),
+            b"ftinitdownload" => self.file_init_download(client_id, command, out),
+            b"ftstop" => 0,
             b"clientfind" => self.client_find(command, out),
             b"channelfind" => self.channel_find(command, out),
             b"complainlist" => 0,
@@ -1814,6 +1850,177 @@ impl Dispatcher {
         0
     }
 
+    /// The channel a file command names, and its file tree.
+    fn channel_files(&self, channel: u64) -> crate::files::ChannelFiles {
+        crate::files::ChannelFiles::new(self.files_base(), channel)
+    }
+
+    fn files_base(&self) -> std::path::PathBuf {
+        self.files_dir.clone()
+    }
+
+    /// `ftgetfilelist` — the entries of one directory.
+    fn file_list(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(channel) = command.number::<u64>("cid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let path = command.text("path");
+        let files = self.channel_files(channel);
+
+        let entries = match files.list(&path, true) {
+            Ok(entries) => entries,
+            Err(code) => return code,
+        };
+        if entries.is_empty() {
+            return ERROR_FILE_NO_FILES;
+        }
+
+        let mut cmd = new_command("notifyfilelist");
+        for (i, entry) in entries.iter().enumerate() {
+            if i > 0 {
+                cmd.start_new_part();
+            }
+            cmd.arg("cid", channel);
+            cmd.arg("path", &path);
+            cmd.arg("name", &entry.name);
+            cmd.arg("size", entry.size);
+            cmd.arg("datetime", entry.datetime);
+            cmd.arg("type", u32::from(entry.is_file));
+        }
+        out.push(cmd.into_packet());
+
+        // The protocol ends a listing with a second message; without it the
+        // client keeps waiting for more rows.
+        let mut finished = new_command("notifyfilelistfinished");
+        finished.arg("cid", channel);
+        finished.arg("path", &path);
+        out.push(finished.into_packet());
+        0
+    }
+
+    /// `ftgetfileinfo` — the metadata of one file.
+    fn file_info(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(channel) = command.number::<u64>("cid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let path = command.text("name");
+        let files = self.channel_files(channel);
+        let entry = match files.info(&path) {
+            Ok(entry) => entry,
+            Err(code) => return code,
+        };
+
+        let mut cmd = new_command("notifyfileinfo");
+        cmd.arg("cid", channel);
+        cmd.arg("path", &entry.path);
+        cmd.arg("name", &entry.name);
+        cmd.arg("size", entry.size);
+        cmd.arg("datetime", entry.datetime);
+        out.push(cmd.into_packet());
+        0
+    }
+
+    fn file_create_dir(&self, command: &Command) -> u32 {
+        let Some(channel) = command.number::<u64>("cid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let path = command.text("dirname");
+        match self.channel_files(channel).create_dir(&path) {
+            Ok(()) => 0,
+            Err(code) => code,
+        }
+    }
+
+    fn file_delete(&self, command: &Command) -> u32 {
+        let Some(channel) = command.number::<u64>("cid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let path = command.text("name");
+        match self.channel_files(channel).delete(&path) {
+            Ok(()) => 0,
+            Err(code) => code,
+        }
+    }
+
+    fn file_rename(&self, command: &Command) -> u32 {
+        let Some(channel) = command.number::<u64>("cid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let from = command.text("oldname");
+        let to = command.text("newname");
+        match self.channel_files(channel).rename(&from, &to) {
+            Ok(()) => 0,
+            Err(code) => code,
+        }
+    }
+
+    /// `ftinitupload` — open a TCP upload slot and hand the client its key.
+    fn file_init_upload(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(channel) = command.number::<u64>("cid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let path = command.text("name");
+        let size = command.number::<u64>("size").unwrap_or(0);
+        let overwrite = command.flag("overwrite").unwrap_or(false);
+
+        let files = self.channel_files(channel);
+        if !overwrite && files.size(&path).is_some() {
+            return ERROR_FILE_ALREADY_EXISTS;
+        }
+        // Validate the path before handing out a key: a refused path must not
+        // produce a live transfer that fails later on the TCP side.
+        if let Err(code) = files.resolve(&path) {
+            return code;
+        }
+
+        let Some((key, port)) = self.transfers.open_upload(client_id, channel, path, size) else {
+            return ERROR_FILE_INVALID_TRANSFER_ID;
+        };
+        let clientftfid = command.number::<u32>("clientftfid").unwrap_or(0);
+
+        let mut cmd = new_command("notifystartupload");
+        cmd.arg("clientftfid", clientftfid);
+        cmd.arg("serverftfid", 1);
+        cmd.arg("ftkey", &key);
+        cmd.arg("port", port);
+        cmd.arg("seekpos", 0);
+        cmd.arg("proto", 1);
+        out.push(cmd.into_packet());
+        0
+    }
+
+    /// `ftinitdownload` — open a TCP download slot.
+    fn file_init_download(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
+        let Some(channel) = command.number::<u64>("cid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let path = command.text("name");
+        let files = self.channel_files(channel);
+        let Some(size) = files.size(&path) else {
+            return ERROR_FILE_NOT_FOUND;
+        };
+
+        let Some((key, port)) = self.transfers.open_download(client_id, channel, path, size) else {
+            return ERROR_FILE_INVALID_TRANSFER_ID;
+        };
+        let clientftfid = command.number::<u32>("clientftfid").unwrap_or(0);
+
+        let mut cmd = new_command("notifystartdownload");
+        cmd.arg("clientftfid", clientftfid);
+        cmd.arg("serverftfid", 1);
+        cmd.arg("ftkey", &key);
+        cmd.arg("port", port);
+        cmd.arg("size", size);
+        cmd.arg("proto", 1);
+        out.push(cmd.into_packet());
+        0
+    }
+
     /// The nickname and uid of a client, for invoker fields.
     fn invoker(&self, client_id: u16) -> (String, String) {
         self.world.with_state(|state| {
@@ -1826,6 +2033,15 @@ impl Dispatcher {
     }
 }
 
+/// The file errors `files.rs` returns, mirrored here so that module does not
+/// depend on this one.
+pub mod error {
+    pub const FILE_INVALID_NAME: u32 = 0x0800;
+    pub const FILE_ALREADY_EXISTS: u32 = 0x0802;
+    pub const FILE_NOT_FOUND: u32 = 0x0803;
+    pub const FILE_NOT_EMPTY: u32 = 0x0804;
+}
+
 /// TeamSpeak error codes, named so the handlers read as intent.
 pub const ERROR_OK: u32 = 0;
 pub const ERROR_COMMAND_NOT_FOUND: u32 = 0x0100;
@@ -1834,6 +2050,12 @@ pub const ERROR_CHANNEL_INVALID_ID: u32 = 0x0300;
 pub const ERROR_PARAMETER_QUOTE: u32 = 0x0600;
 pub const ERROR_PARAMETER_MISSING: u32 = 0x0606;
 pub const ERROR_DATABASE_EMPTY_RESULT: u32 = 0x0501;
+pub const ERROR_FILE_INVALID_NAME: u32 = 0x0800;
+pub const ERROR_FILE_ALREADY_EXISTS: u32 = 0x0802;
+pub const ERROR_FILE_NOT_FOUND: u32 = 0x0803;
+pub const ERROR_FILE_INVALID_TRANSFER_ID: u32 = 0x0805;
+pub const ERROR_FILE_NOT_EMPTY: u32 = 0x0804;
+pub const ERROR_FILE_NO_FILES: u32 = 0x0807;
 
 /// The `error` packet that ends every reply.
 fn error_packet(code: u32, return_code: &str) -> OutPacket {

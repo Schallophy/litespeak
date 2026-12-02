@@ -35,9 +35,23 @@ impl Server {
         let port = probe.local_addr().expect("addr").port();
         drop(probe);
 
+        // The file-transfer port has to be free too, and two tests running in
+        // parallel must not fight over the default one.
+        let probe_ft = std::net::TcpListener::bind("127.0.0.1:0").expect("probe ft");
+        let ft_port = probe_ft.local_addr().expect("addr").port();
+        drop(probe_ft);
+
         let child = Command::new(env!("CARGO_BIN_EXE_litespeak-server"))
             .arg(format!("127.0.0.1:{port}"))
             .env("LITESPEAK_SERVER_STATE", state)
+            .env("LITESPEAK_FT_PORT", ft_port.to_string())
+            .env(
+                "LITESPEAK_FILES_DIR",
+                state
+                    .parent()
+                    .unwrap_or(std::path::Path::new("."))
+                    .join("files"),
+            )
             .env("RUST_LOG", "warn")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
