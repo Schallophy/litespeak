@@ -399,7 +399,7 @@ impl Dispatcher {
             b"servercreate" | b"serverdelete" | b"serverstart" | b"serverstop" => {
                 ERROR_NOT_IMPLEMENTED
             }
-            b"plugincmd" => ERROR_NOT_IMPLEMENTED,
+            b"plugincmd" => self.plugin_command(client_id, command),
             b"clientsetserverquerylogin" => self.set_query_login(client_id, command, out),
             b"clientchatclosed" => 0,
             b"clientfind" => self.client_find(command, out),
@@ -3381,6 +3381,77 @@ impl Dispatcher {
         0
     }
 
+    /// `plugincmd` — relay a plugin command to the clients it targets.
+    ///
+    /// This server has no plugin host, but the protocol's plugin command is a
+    /// *transport*: the server forwards it to the target clients with the
+    /// invoker's identity, and each client's own plugin decides what to do. Not
+    /// relaying it would mean two plugins on two clients could not talk, which is
+    /// what the command exists for. A command no client understands is the
+    /// client's business, not the server's.
+    fn plugin_command(&self, invoker: u16, command: &Command) -> u32 {
+        let name = command.text("name");
+        if name.is_empty() {
+            return ERROR_PARAMETER_MISSING;
+        }
+        let data = command.text("data");
+        // `targetmode@plugin`: 0 current channel, 1 server, 2 named clients,
+        // 3 subscribed clients of the current channel.
+        let target_mode = command.number::<u32>("targetmode").unwrap_or(1);
+        let Some((sender_name, sender_uid, channel)) = self.world.with_state(|state| {
+            state
+                .clients
+                .get(&invoker)
+                .map(|c| (c.nickname.clone(), c.uid.clone(), c.channel))
+        }) else {
+            return ERROR_CLIENT_INVALID_ID;
+        };
+
+        let recipients = self.world.with_state(|state| match target_mode {
+            0 => state
+                .clients
+                .values()
+                .filter(|c| c.channel == channel && c.id != invoker)
+                .map(|c| c.id)
+                .collect::<Vec<_>>(),
+            1 => state
+                .clients
+                .values()
+                .filter(|c| c.id != invoker)
+                .map(|c| c.id)
+                .collect(),
+            2 => command
+                .get("target")
+                .map(|raw| {
+                    String::from_utf8_lossy(raw)
+                        .split(',')
+                        .filter_map(|id| id.trim().parse::<u16>().ok())
+                        .filter(|id| state.clients.contains_key(id) && *id != invoker)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
+            3 => state
+                .clients
+                .values()
+                .filter(|c| c.channel == channel && c.id != invoker)
+                .map(|c| c.id)
+                .collect(),
+            _ => Vec::new(),
+        });
+
+        let mut cmd = new_command("notifyplugincmd");
+        cmd.arg("name", &name);
+        cmd.arg("data", &data);
+        cmd.arg("invokerid", invoker);
+        cmd.arg("invokername", &sender_name);
+        cmd.arg("invokeruid", &sender_uid);
+        let packet = cmd.into_packet();
+        for id in recipients {
+            self.world.send_to(id, &packet);
+        }
+        0
+    }
+
     /// `clientsetserverquerylogin` — mint a ServerQuery login for a client.
     ///
     /// A regular client has no login name, so this creates one and returns the
@@ -4035,5 +4106,35 @@ mod tests {
         let moved = String::from_utf8_lossy(packets[0].content()).into_owned();
         assert!(moved.starts_with("notifyclientmoved "), "got {moved}");
         assert!(moved.contains("ctid=2"), "got {moved}");
+    }
+
+    /// A plugin command reaches the clients it names, with the invoker's identity.
+    #[test]
+    fn a_plugin_command_is_relayed_to_its_targets() {
+        let world = World::new();
+        world.with_state(|state| {
+            state.add_client("a".into(), "sender".into(), String::new(), String::new());
+            state.add_client("b".into(), "target".into(), String::new(), String::new());
+            state.add_client("c".into(), "other".into(), String::new(), String::new());
+        });
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        world.register(2, tx);
+        let (other_tx, mut other_rx) = tokio::sync::mpsc::unbounded_channel();
+        world.register(3, other_tx);
+        let dispatcher = Dispatcher::new(world, ServerConfig::default());
+
+        // `targetmode=2` names the clients; `target` is the id list.
+        dispatcher.handle(1, b"plugincmd name=ping data=hi targetmode=2 target=2");
+
+        let packet = rx.try_recv().expect("the named client receives it");
+        let body = String::from_utf8_lossy(packet.content()).into_owned();
+        assert!(body.starts_with("notifyplugincmd "), "got {body}");
+        assert!(body.contains("name=ping"), "got {body}");
+        assert!(body.contains("data=hi"), "got {body}");
+        assert!(body.contains("invokername=sender"), "got {body}");
+        assert!(
+            other_rx.try_recv().is_err(),
+            "a client the command did not name must not receive it"
+        );
     }
 }
