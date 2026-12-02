@@ -592,12 +592,12 @@ mod tests {
         });
 
         // The closure is the real check: an expired ban must not match.
-        let is_banned = |state: &State| state.is_banned("uid", "");
+        let is_banned = |state: &State| state.is_banned("uid", "", "probe");
         admit(&mut state, &req, is_banned).expect("an expired ban is not a ban");
 
         // A permanent one still does.
         state.bans[0].expires_at = 0;
-        let is_banned = |state: &State| state.is_banned("uid", "");
+        let is_banned = |state: &State| state.is_banned("uid", "", "probe");
         assert_eq!(
             admit(&mut state, &req, is_banned),
             Err(Refused(error::BANNED))

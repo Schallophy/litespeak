@@ -179,7 +179,7 @@ pub async fn serve_with_files(
 
                         let uid = request.uid.clone();
                         let is_banned = |state: &crate::world::State| {
-                            state.is_banned(&uid, &peer.ip().to_string())
+                            state.is_banned(&uid, &peer.ip().to_string(), &request.nickname)
                         };
                         let admission = world.with_state(|state| {
                             crate::admission::admit(state, &request, is_banned)
