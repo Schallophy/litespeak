@@ -3138,6 +3138,20 @@ impl Dispatcher {
         if id == crate::world::GUEST_SERVER_GROUP || id == crate::world::SERVER_ADMIN_GROUP {
             return ERROR_GROUP_IS_DEFAULT;
         }
+        // Without `force`, a group someone is still in is refused: deleting it
+        // would silently strip their permissions. The client asks the operator
+        // to confirm, then retries with `force`.
+        let force = command.flag("force").unwrap_or(false);
+        let members = self.world.with_state(|state| {
+            state
+                .database
+                .values()
+                .filter(|row| row.server_groups.contains(&id))
+                .count()
+        });
+        if members > 0 && !force {
+            return ERROR_GROUP_NOT_EMPTY;
+        }
         let found = self.world.with_state(|state| {
             let before = state.server_groups.len();
             state.server_groups.retain(|g| g.id != id);
@@ -3377,6 +3391,17 @@ impl Dispatcher {
         };
         if id == crate::world::GUEST_CHANNEL_GROUP {
             return ERROR_GROUP_IS_DEFAULT;
+        }
+        let force = command.flag("force").unwrap_or(false);
+        let members = self.world.with_state(|state| {
+            state
+                .database
+                .values()
+                .filter(|row| row.channel_group == id)
+                .count()
+        });
+        if members > 0 && !force {
+            return ERROR_GROUP_NOT_EMPTY;
         }
         let found = self.world.with_state(|state| {
             let before = state.channel_groups.len();
@@ -4315,6 +4340,8 @@ pub const ERROR_FILE_NO_FILES: u32 = 0x0807;
 /// This is `permission_default_group_forbidden`; there is no separate
 /// "group is default" code in the table.
 pub const ERROR_GROUP_IS_DEFAULT: u32 = 0x0a04;
+/// A group that still has members cannot be deleted without `force`.
+pub const ERROR_GROUP_NOT_EMPTY: u32 = 0x0a07;
 pub const ERROR_INVALID_GROUP_ID: u32 = 0x0a00;
 pub const ERROR_NOT_IMPLEMENTED: u32 = 0x0002;
 /// No virtual server has that id.
@@ -4348,6 +4375,7 @@ fn error_packet(code: u32, return_code: &str) -> OutPacket {
             ERROR_CHANNEL_INVALID_PASSWORD => "invalid channel password",
             ERROR_CHANNEL_MAX_CLIENTS => "channel maxclient reached",
             ERROR_CHANNEL_NOT_EMPTY => "channel not empty",
+            ERROR_GROUP_NOT_EMPTY => "group is not empty",
             ERROR_CHANNEL_INSUFFICIENT_TALK_POWER => "insufficient client permissions",
             ERROR_INVALID_GROUP_ID => "invalid group ID",
             ERROR_SERVER_INVALID_ID => "invalid serverID",
@@ -4859,6 +4887,60 @@ mod tests {
         // Deleting another server removes it.
         assert!(ok(dispatcher.handle(1, b"serverdelete sid=2")));
         assert_eq!(registry.len(), 1);
+    }
+
+    /// Deleting a group that still has members needs `force`.
+    #[test]
+    fn servergroupdel_refuses_a_group_with_members() {
+        let world = World::new();
+        world.with_state(|state| {
+            state.database.insert(
+                "uid".into(),
+                crate::store::StoredClient {
+                    database_id: 1,
+                    uid: "uid".into(),
+                    nickname: "probe".into(),
+                    description: String::new(),
+                    server_groups: vec![crate::world::GUEST_SERVER_GROUP],
+                    channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                    first_connected: 0,
+                    last_connected: 0,
+                    total_connections: 1,
+                    permissions: Vec::new(),
+                },
+            );
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        // Make a group, put the client in it, then try to delete it.
+        dispatcher.handle(0, b"servergroupadd name=Members");
+        let group = world.with_state(|state| {
+            state
+                .server_groups
+                .iter()
+                .find(|g| g.name == "Members")
+                .map(|g| g.id)
+        });
+        let group = group.expect("the group was created");
+        dispatcher.handle(
+            0,
+            format!("servergroupaddclient sgid={group} cldbid=1").as_bytes(),
+        );
+
+        let reply = dispatcher.handle(0, format!("servergroupdel sgid={group}").as_bytes());
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("group\\sis\\snot\\sempty"),
+            "deleting an occupied group was allowed: {body}"
+        );
+
+        let reply = dispatcher.handle(0, format!("servergroupdel sgid={group} force=1").as_bytes());
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            !body.contains("not\\sempty"),
+            "the forced delete was still refused: {body}"
+        );
+        let gone = world.with_state(|state| !state.server_groups.iter().any(|g| g.id == group));
+        assert!(gone, "the forced delete did not remove the group");
     }
 
     /// Adding a client to a group that does not exist is refused.
