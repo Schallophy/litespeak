@@ -1033,6 +1033,16 @@ impl Dispatcher {
         let away_message = command
             .get("client_away_message")
             .map(|v| String::from_utf8_lossy(v).into_owned());
+        // The rest of `clientupdate`'s declared fields. A client that changes
+        // its own hardware state, records, or becomes channel commander is
+        // reported to everyone; dropping the write made the control snap back
+        // on the next book rebuild.
+        let input_hardware = command.flag("client_input_hardware");
+        let output_hardware = command.flag("client_output_hardware");
+        let is_recording = command.flag("client_is_recording");
+        let is_channel_commander = command.flag("client_is_channel_commander");
+        let badges = Self::optional_text(command, "client_badges");
+        let name_phonetic = Self::optional_text(command, "client_nickname_phonetic");
 
         let updated = self.world.with_state(|state| {
             let client = state.clients.get_mut(&client_id)?;
@@ -1056,6 +1066,24 @@ impl Dispatcher {
             if let Some(message) = away_message {
                 client.away_message = message;
             }
+            if let Some(v) = input_hardware {
+                client.input_hardware = v;
+            }
+            if let Some(v) = output_hardware {
+                client.output_hardware = v;
+            }
+            if let Some(v) = is_recording {
+                client.is_recording = v;
+            }
+            if let Some(v) = is_channel_commander {
+                client.is_channel_commander = v;
+            }
+            if let Some(v) = badges {
+                client.badges = v;
+            }
+            if let Some(v) = name_phonetic {
+                client.name_phonetic = v;
+            }
             Some(client.clone())
         });
         let Some(client) = updated else {
@@ -1073,6 +1101,15 @@ impl Dispatcher {
         cmd.arg("client_away", bool_int(client.is_away));
         cmd.arg("client_away_message", &client.away_message);
         cmd.arg("client_description", &client.description);
+        cmd.arg("client_input_hardware", bool_int(client.input_hardware));
+        cmd.arg("client_output_hardware", bool_int(client.output_hardware));
+        cmd.arg("client_is_recording", bool_int(client.is_recording));
+        cmd.arg(
+            "client_is_channel_commander",
+            bool_int(client.is_channel_commander),
+        );
+        cmd.arg("client_badges", &client.badges);
+        cmd.arg("client_nickname_phonetic", &client.name_phonetic);
         let packet = cmd.into_packet();
 
         // The client that changed is told too: it does not assume its write was
@@ -5447,6 +5484,31 @@ mod tests {
                 "the channel id was added as a server group: {:?}",
                 row.server_groups
             );
+        });
+    }
+
+    /// `clientupdate` stores the hardware, recording and commander flags.
+    #[test]
+    fn clientupdate_stores_the_declared_flags() {
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, _) =
+                state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            id
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        dispatcher.handle(
+            id,
+            b"clientupdate client_input_hardware=0 client_output_hardware=0               client_is_recording=1 client_is_channel_commander=1 client_nickname_phonetic=p",
+        );
+
+        world.with_state(|state| {
+            let client = &state.clients[&id];
+            assert!(!client.input_hardware, "input hardware was dropped");
+            assert!(!client.output_hardware, "output hardware was dropped");
+            assert!(client.is_recording, "recording was dropped");
+            assert!(client.is_channel_commander, "channel commander was dropped");
+            assert_eq!(client.name_phonetic, "p");
         });
     }
 
