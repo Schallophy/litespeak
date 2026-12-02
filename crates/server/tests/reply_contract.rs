@@ -256,6 +256,8 @@ fn the_change_notifications_parse() {
     // A password change has its own notification, which is easy to forget.
     check(&d, "channeledit cid=1 channel_password=secret", None);
     check(&d, "channeledit cid=1 channel_flag_password=0", None);
+    // Redeeming a token answers `notifytokenused` and updates the client.
+    check(&d, "tokenuse token=abc", None);
 }
 
 /// The group, permission and instance replies parse.
