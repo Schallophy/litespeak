@@ -137,13 +137,16 @@ fn dispatch(
             let mut parts = rest.splitn(2, ' ');
             let user = parts.next().unwrap_or("");
             let password = parts.next().unwrap_or("");
-            if account.password.is_empty() {
-                return (
-                    "error id=1538 msg=invalid\\sloginname\\sor\\spassword\n\r".to_string(),
-                    true,
-                );
-            }
-            if user == account.name && password == account.password {
+            // The operator's account, or a login a client minted for itself
+            // with `clientsetserverquerylogin`. The client logins live in the
+            // world, so they survive a restart with the rest of the state.
+            let operator = !account.password.is_empty()
+                && user == account.name
+                && password == account.password;
+            let client_login = dispatcher
+                .world
+                .with_state(|state| state.query_login_matches(user, password));
+            if operator || client_login {
                 session.logged_in = true;
                 ("error id=0 msg=ok\n\r".to_string(), true)
             } else {
@@ -319,8 +322,34 @@ pub fn escape(value: &str) -> String {
 
 /// Parses a query command line into the `name arg=value …` body the dispatcher
 /// takes. The query syntax is already that shape, so this only unescapes.
+///
+/// Every escape `escape` writes has to be undone here, or a value with a `/` in
+/// it — a generated password almost always has one — arrives escaped and matches
+/// nothing.
 pub fn to_command_body(line: &str) -> String {
-    line.replace("\\s", " ").replace("\\p", "|")
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('s') => out.push(' '),
+            Some('p') => out.push('|'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('/') => out.push('/'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
