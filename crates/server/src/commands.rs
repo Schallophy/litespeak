@@ -26,7 +26,7 @@ use std::sync::Arc;
 use tsproto_packets::commands::{CommandItem, CommandParser};
 use tsproto_packets::packets::{OutCommand, OutPacket};
 
-use crate::wire::{command as new_command, WriteArg};
+use crate::wire::{command as new_command, nameless, WriteArg};
 use crate::world::{Channel, Client, Group, State, World};
 
 /// What the server calls itself.
@@ -177,7 +177,7 @@ impl Dispatcher {
             return ERROR_CLIENT_INVALID_ID;
         };
 
-        let mut cmd = new_command("whoami");
+        let mut cmd = nameless();
         cmd.arg("client_id", client.id);
         cmd.arg("client_channel_id", client.channel);
         cmd.arg("client_nickname", &client.nickname);
@@ -185,6 +185,7 @@ impl Dispatcher {
         cmd.arg("client_login_name", "");
         cmd.arg("client_origin_server_id", 0);
         cmd.arg("virtualserver_id", 1);
+        cmd.arg("virtualserver_unique_identifier", "");
         cmd.arg("virtualserver_port", self.config.port);
         cmd.arg("virtualserver_status", "online");
         cmd.arg("client_unique_identifier", &client.uid);
@@ -202,7 +203,7 @@ impl Dispatcher {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
 
-        let mut cmd = new_command("clientlist");
+        let mut cmd = nameless();
         for (i, client) in clients.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
@@ -253,7 +254,7 @@ impl Dispatcher {
         };
         let _ = client_id;
 
-        let mut cmd = command_body("channelinfo");
+        let mut cmd = nameless();
         write_channel_info_part(&mut cmd, &channel);
         out.push(cmd.into_packet());
         0
@@ -270,7 +271,7 @@ impl Dispatcher {
             return ERROR_CLIENT_INVALID_ID;
         };
 
-        let mut cmd = command_body("clientinfo");
+        let mut cmd = nameless();
         write_client_info_part(&mut cmd, &client);
         out.push(cmd.into_packet());
         0
@@ -290,8 +291,7 @@ impl Dispatcher {
             )
         });
 
-        let mut cmd = new_command("serverinfo");
-        cmd.arg("virtualserver_unique_identifier", "");
+        let mut cmd = nameless();
         cmd.arg("virtualserver_name", &self.config.name);
         cmd.arg("virtualserver_welcomemessage", &self.config.welcome_message);
         cmd.arg("virtualserver_platform", std::env::consts::OS);
@@ -316,30 +316,66 @@ impl Dispatcher {
         );
         cmd.arg("virtualserver_flag_password", 0);
         cmd.arg("virtualserver_default_channel_admin_group", 0);
+        cmd.arg("virtualserver_max_download_total_bandwidth", 0);
+        cmd.arg("virtualserver_max_upload_total_bandwidth", 0);
         cmd.arg("virtualserver_hostbanner_url", "");
         cmd.arg("virtualserver_hostbanner_gfx_url", "");
         cmd.arg("virtualserver_hostbanner_gfx_interval", 0);
+        cmd.arg("virtualserver_complain_autoban_count", 5);
+        cmd.arg("virtualserver_complain_autoban_time", 1200);
+        cmd.arg("virtualserver_complain_remove_time", 3600);
+        cmd.arg(
+            "virtualserver_min_clients_in_channel_before_forced_silence",
+            100,
+        );
         cmd.arg(
             "virtualserver_priority_speaker_dimm_modificator",
             "-18.0000",
         );
         cmd.arg("virtualserver_id", 1);
+        cmd.arg("virtualserver_antiflood_points_tick_reduce", 5);
+        cmd.arg("virtualserver_antiflood_points_needed_command_block", 150);
+        cmd.arg("virtualserver_antiflood_points_needed_ip_block", 250);
+        cmd.arg("virtualserver_client_connections", 0);
+        cmd.arg("virtualserver_query_client_connections", 0);
         cmd.arg("virtualserver_hostbutton_tooltip", "");
         cmd.arg("virtualserver_hostbutton_url", "");
         cmd.arg("virtualserver_hostbutton_gfx_url", "");
         cmd.arg("virtualserver_queryclientsonline", 0);
+        cmd.arg("virtualserver_download_quota", 0);
+        cmd.arg("virtualserver_upload_quota", 0);
+        cmd.arg("virtualserver_month_bytes_downloaded", 0);
+        cmd.arg("virtualserver_month_bytes_uploaded", 0);
+        cmd.arg("virtualserver_total_bytes_downloaded", 0);
+        cmd.arg("virtualserver_total_bytes_uploaded", 0);
         cmd.arg("virtualserver_port", self.config.port);
         cmd.arg("virtualserver_autostart", 0);
         cmd.arg("virtualserver_machine_id", "");
         cmd.arg("virtualserver_needed_identity_security_level", 0);
+        cmd.arg("virtualserver_log_client", 0);
+        cmd.arg("virtualserver_log_query", 0);
+        cmd.arg("virtualserver_log_channel", 0);
+        cmd.arg("virtualserver_log_permissions", 0);
+        cmd.arg("virtualserver_log_server", 0);
+        cmd.arg("virtualserver_log_filetransfer", 0);
+        cmd.arg("virtualserver_min_client_version", 0);
         cmd.arg("virtualserver_name_phonetic", "");
         cmd.arg("virtualserver_icon_id", 0);
         cmd.arg("virtualserver_reserved_slots", 0);
-        cmd.arg("virtualserver_total_ping", "0.000000");
+        cmd.arg("virtualserver_total_packetloss_speech", "0.0000");
+        cmd.arg("virtualserver_total_packetloss_keepalive", "0.0000");
+        cmd.arg("virtualserver_total_packetloss_control", "0.0000");
+        cmd.arg("virtualserver_total_packetloss_total", "0.0000");
+        cmd.arg("virtualserver_total_ping", "0.0000");
+        cmd.arg("virtualserver_ip", "");
         cmd.arg("virtualserver_weblist_enabled", 0);
         cmd.arg("virtualserver_ask_for_privilegekey", 0);
         cmd.arg("virtualserver_hostbanner_mode", 0);
         cmd.arg("virtualserver_channel_temp_delete_delay_default", 0);
+        cmd.arg("virtualserver_min_android_version", 0);
+        cmd.arg("virtualserver_min_ios_version", 0);
+        cmd.arg("virtualserver_nickname", "");
+        cmd.arg("virtualserver_antiflood_points_needed_plugin_block", 0);
         cmd.arg("virtualserver_status", "online");
         out.push(cmd.into_packet());
         0
@@ -454,7 +490,7 @@ impl Dispatcher {
     fn channel_create(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let name = command.text("channel_name");
         if name.is_empty() {
-            return ERROR_PARAMETER_QUOTES;
+            return ERROR_PARAMETER_MISSING;
         }
         let parent = command.number::<u64>("cpid").unwrap_or(0);
         let topic = command.text("channel_topic");
@@ -637,7 +673,7 @@ impl Dispatcher {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
 
-        let mut cmd = new_command("clientdbinfo");
+        let mut cmd = nameless();
         cmd.arg("client_unique_identifier", &client.uid);
         cmd.arg("client_nickname", &client.nickname);
         cmd.arg("client_database_id", client.database_id);
@@ -647,6 +683,11 @@ impl Dispatcher {
         cmd.arg("client_description", &client.description);
         cmd.arg("client_lastip", "");
         cmd.arg("client_flag_avatar", "");
+        cmd.arg("client_month_bytes_uploaded", 0);
+        cmd.arg("client_month_bytes_downloaded", 0);
+        cmd.arg("client_total_bytes_uploaded", 0);
+        cmd.arg("client_total_bytes_downloaded", 0);
+        cmd.arg("client_base64HashClientUID", "");
         out.push(cmd.into_packet());
         0
     }
@@ -660,7 +701,7 @@ impl Dispatcher {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
 
-        let mut cmd = new_command("clientgetdbidfromuid");
+        let mut cmd = new_command("notifyclientdbidfromuid");
         cmd.arg("cluid", &client.uid);
         cmd.arg("cldbid", client.database_id);
         out.push(cmd.into_packet());
@@ -681,7 +722,7 @@ impl Dispatcher {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
 
-        let mut cmd = new_command("clientgetids");
+        let mut cmd = new_command("notifyclientids");
         for (i, client) in clients.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
@@ -709,7 +750,7 @@ impl Dispatcher {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
 
-        let mut cmd = new_command("clientgetnamefromdbid");
+        let mut cmd = new_command("notifyclientnamefromdbid");
         cmd.arg("cldbid", client.database_id);
         cmd.arg("cluid", &client.uid);
         cmd.arg("name", &client.nickname);
@@ -731,7 +772,7 @@ impl Dispatcher {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
 
-        let mut cmd = new_command("clientfind");
+        let mut cmd = nameless();
         for (i, client) in clients.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
@@ -757,7 +798,7 @@ impl Dispatcher {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
 
-        let mut cmd = new_command("channelfind");
+        let mut cmd = nameless();
         for (i, channel) in channels.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
@@ -783,11 +824,12 @@ impl Dispatcher {
 
 /// TeamSpeak error codes, named so the handlers read as intent.
 pub const ERROR_OK: u32 = 0;
-pub const ERROR_COMMAND_NOT_FOUND: u32 = 256;
-pub const ERROR_CLIENT_INVALID_ID: u32 = 512;
-pub const ERROR_CHANNEL_INVALID_ID: u32 = 768;
-pub const ERROR_PARAMETER_QUOTES: u32 = 1281;
-pub const ERROR_DATABASE_EMPTY_RESULT: u32 = 1281;
+pub const ERROR_COMMAND_NOT_FOUND: u32 = 0x0100;
+pub const ERROR_CLIENT_INVALID_ID: u32 = 0x0200;
+pub const ERROR_CHANNEL_INVALID_ID: u32 = 0x0300;
+pub const ERROR_PARAMETER_QUOTE: u32 = 0x0600;
+pub const ERROR_PARAMETER_MISSING: u32 = 0x0606;
+pub const ERROR_DATABASE_EMPTY_RESULT: u32 = 0x0501;
 
 /// The `error` packet that ends every reply.
 fn error_packet(code: u32, return_code: &str) -> OutPacket {
@@ -795,25 +837,20 @@ fn error_packet(code: u32, return_code: &str) -> OutPacket {
     cmd.arg("id", code);
     cmd.arg(
         "msg",
-        if code == ERROR_OK {
-            "ok"
-        } else if code == ERROR_COMMAND_NOT_FOUND {
-            "command not found"
-        } else if code == ERROR_DATABASE_EMPTY_RESULT {
-            "database empty result set"
-        } else {
-            "invalid id"
+        match code {
+            ERROR_OK => "ok",
+            ERROR_COMMAND_NOT_FOUND => "command not found",
+            ERROR_DATABASE_EMPTY_RESULT => "database empty result set",
+            ERROR_CLIENT_INVALID_ID => "invalid clientID",
+            ERROR_CHANNEL_INVALID_ID => "invalid channelID",
+            ERROR_PARAMETER_MISSING => "missing required parameter",
+            _ => "invalid id",
         },
     );
     if !return_code.is_empty() {
         cmd.arg("return_code", return_code);
     }
     cmd.into_packet()
-}
-
-/// A command whose name is already chosen, for replies that reuse a word.
-fn command_body(name: &str) -> OutCommand {
-    new_command(name)
 }
 
 fn bool_int(value: bool) -> &'static str {
@@ -885,26 +922,42 @@ fn write_client_list_part(cmd: &mut OutCommand, client: &Client) {
 /// One row of `channellist`.
 fn write_channel_list_part(cmd: &mut OutCommand, channel: &Channel, clients: u32) {
     cmd.arg("cid", channel.id);
-    cmd.arg("pid", channel.parent);
+    // `channellist` spells the parent `cpid`; `channelinfo` spells it `pid`.
+    // Sending the wrong one leaves a required field empty and drops the reply.
+    cmd.arg("cpid", channel.parent);
     cmd.arg("channel_order", channel.order);
     cmd.arg("channel_name", &channel.name);
-    cmd.arg("total_clients", clients);
-    cmd.arg("channel_needed_subscribe_power", 0);
     cmd.arg("channel_topic", &channel.topic);
-    cmd.arg("channel_flag_default", bool_int(channel.is_default));
-    cmd.arg("channel_flag_password", bool_int(channel.has_password));
+    cmd.arg("channel_codec", channel.codec);
+    cmd.arg("channel_codec_quality", channel.codec_quality);
+    cmd.arg("channel_maxclients", channel.max_clients);
+    cmd.arg("channel_maxfamilyclients", channel.max_family_clients);
     cmd.arg("channel_flag_permanent", bool_int(channel.is_permanent));
     cmd.arg(
         "channel_flag_semi_permanent",
         bool_int(!channel.is_permanent),
     );
-    cmd.arg("channel_codec", channel.codec);
-    cmd.arg("channel_codec_quality", channel.codec_quality);
+    cmd.arg("channel_flag_default", bool_int(channel.is_default));
+    cmd.arg("channel_flag_password", bool_int(channel.has_password));
+    cmd.arg("channel_codec_latency_factor", 1);
+    cmd.arg("channel_codec_is_unencrypted", 1);
+    cmd.arg("channel_delete_delay", 0);
+    cmd.arg(
+        "channel_flag_maxclients_unlimited",
+        bool_int(channel.max_clients < 0),
+    );
+    cmd.arg(
+        "channel_flag_maxfamilyclients_unlimited",
+        bool_int(channel.max_family_clients < 0),
+    );
+    cmd.arg("channel_flag_maxfamilyclients_inherited", 0);
     cmd.arg("channel_needed_talk_power", channel.needed_talk_power);
-    cmd.arg("total_clients_family", clients);
-    cmd.arg("channel_maxclients", channel.max_clients);
-    cmd.arg("channel_maxfamilyclients", channel.max_family_clients);
+    cmd.arg("channel_forced_silence", 0);
+    cmd.arg("channel_name_phonetic", "");
     cmd.arg("channel_icon_id", 0);
+    cmd.arg("total_clients", clients);
+    cmd.arg("total_clients_family", clients);
+    cmd.arg("channel_needed_subscribe_power", 0);
     cmd.arg("seconds_empty", -1);
 }
 
@@ -1157,7 +1210,10 @@ mod tests {
         let dispatcher = dispatcher();
         let packets = dispatcher.handle(1, b"clientlist");
         let list = String::from_utf8_lossy(packets[0].content()).into_owned();
-        assert!(list.starts_with("clientlist "), "got {list}");
+        // The reply is nameless on the wire: a `response=true` message without a
+        // notify name is sent as a bare argument list, and the client matches it
+        // by the name it asked for.
+        assert!(!list.starts_with("clientlist"), "got {list}");
         assert!(list.contains("client_nickname=probe"), "got {list}");
     }
 
@@ -1166,6 +1222,7 @@ mod tests {
         let dispatcher = dispatcher();
         let packets = dispatcher.handle(1, b"channellist");
         let list = String::from_utf8_lossy(packets[0].content()).into_owned();
+        assert!(list.starts_with("channellist "), "got {list}");
         assert!(list.contains("channel_name=Default"), "got {list}");
         assert!(list.contains("channel_flag_default=1"), "got {list}");
     }

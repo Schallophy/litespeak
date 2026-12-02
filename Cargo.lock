@@ -1328,6 +1328,7 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tokio",
+ "ts-bookkeeping",
  "tsproto",
  "tsproto-packets",
  "tsproto-types",

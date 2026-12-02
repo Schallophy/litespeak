@@ -27,10 +27,14 @@ base64.workspace = true
 num-bigint.workspace = true
 thiserror = "2"
 time = "0.3"
+env_logger = "0.11"
 
 [dev-dependencies]
 # The real client. The point of these tests is that the *actual* litespeak
 # connection completes the handshake against this server, not a reimplementation
 # of it — a mock client would only prove the mock agrees with itself.
 litespeak-core = { path = "../core" }
-env_logger = "0.11"
+# The message declarations, so a reply can be checked against the same parser
+# the client uses before it goes on the wire. Test-only: the server does not
+# depend on the client's bookkeeping to produce packets.
+ts-bookkeeping = { path = "../../vendor/tsclientlib/utils/ts-bookkeeping" }
