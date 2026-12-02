@@ -1116,6 +1116,25 @@ impl Inner {
         }
     }
 
+    /// Drops the side tables for clients that are no longer on the server.
+    ///
+    /// Both maps are keyed by the connection id, and the server hands those out
+    /// again after a reconnect. Without this a new client inherits the version,
+    /// platform and badges of whoever held the id last, which shows up as a
+    /// member list that reports someone else's version for the first few
+    /// hundred milliseconds after reconnecting. The maps also grew without
+    /// bound for the life of the session.
+    pub fn retain_clients(&self, live: &std::collections::HashSet<i32>) {
+        match self.client_details.lock() {
+            Ok(mut map) => map.retain(|id, _| live.contains(id)),
+            Err(poisoned) => poisoned.into_inner().retain(|id, _| live.contains(id)),
+        }
+        match self.client_badges.lock() {
+            Ok(mut map) => map.retain(|id, _| live.contains(id)),
+            Err(poisoned) => poisoned.into_inner().retain(|id, _| live.contains(id)),
+        }
+    }
+
     pub fn client_details(&self) -> HashMap<i32, crate::state::ClientDetails> {
         match self.client_details.lock() {
             Ok(map) => map.clone(),
@@ -2011,5 +2030,31 @@ mod tests {
         assert!(inner
             .take_expired_commands(std::time::Duration::ZERO)
             .is_empty());
+    }
+
+    /// Pruning keeps the side tables to the clients that are on the server.
+    ///
+    /// The ids are reused after a reconnect, so an entry for a departed client
+    /// is not merely stale memory: it is the previous holder's version and
+    /// badges handed to whoever the server gives that id to next.
+    #[test]
+    fn pruning_drops_departed_clients() {
+        let (inner, _rx) = inner();
+        inner.set_client_details(
+            4,
+            crate::state::ClientDetails {
+                version: "3.6.3".into(),
+                platform: "Windows".into(),
+                connected_since: 1,
+                created: 2,
+            },
+        );
+        inner.set_client_badges(4, vec!["badge".into()]);
+
+        let live: std::collections::HashSet<i32> = [9].into_iter().collect();
+        inner.retain_clients(&live);
+
+        assert!(inner.client_details().is_empty());
+        assert!(inner.client_badges().is_empty());
     }
 }
