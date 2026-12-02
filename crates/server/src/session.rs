@@ -98,6 +98,8 @@ pub async fn serve(
         std::path::PathBuf::from("files"),
         crate::transfer::Transfers::new(30033, std::path::PathBuf::from("files")),
         None,
+        None,
+        1,
     )
     .await
 }
@@ -114,6 +116,8 @@ pub async fn serve_with_files(
     files_dir: std::path::PathBuf,
     transfers: Arc<crate::transfer::Transfers>,
     shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
+    registry: Option<Arc<crate::registry::Registry>>,
+    server_id: u64,
 ) -> Result<(), SessionError> {
     let socket = ClientSocket::new(udp, peer, incoming, local);
     let mut connection = Connection::new(false, peer, Box::new(socket));
@@ -271,6 +275,7 @@ pub async fn serve_with_files(
                             &client,
                             &admission.nickname,
                             &config,
+                            server_id,
                         ))?;
                         if let Some(params) = connection.params.as_mut() {
                             params.c_id = client_id;
@@ -341,6 +346,8 @@ pub async fn serve_with_files(
     // stream carries what this client did.
     let mut dispatcher = Dispatcher::with_files(world.clone(), config, files_dir, transfers);
     dispatcher.shutdown = shutdown;
+    dispatcher.registry = registry;
+    dispatcher.server_id = server_id;
 
     let result = run_command_loop(
         &mut connection,
@@ -713,6 +720,7 @@ fn initserver(
     client: &crate::world::Client,
     nickname: &str,
     config: &ServerConfig,
+    server_id: u64,
 ) -> OutPacket {
     let created = time::OffsetDateTime::now_utc().unix_timestamp();
 
@@ -740,7 +748,7 @@ fn initserver(
         "virtualserver_default_channel_group",
         crate::world::GUEST_CHANNEL_GROUP,
     );
-    cmd.arg("virtualserver_id", 1);
+    cmd.arg("virtualserver_id", server_id);
     cmd.arg("virtualserver_ask_for_privilegekey", 0);
     cmd.arg("virtualserver_hostbanner_url", "");
     cmd.arg("virtualserver_hostbanner_gfx_url", "");

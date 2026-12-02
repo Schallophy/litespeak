@@ -19,9 +19,9 @@ use tokio::net::UdpSocket;
 
 use litespeak_server::commands::{Dispatcher, ServerConfig};
 use litespeak_server::query::{QueryAccount, QueryServer};
+use litespeak_server::registry::Registry;
 use litespeak_server::store::{Store, Stored};
 use litespeak_server::transfer::Transfers;
-use litespeak_server::world::World;
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
@@ -53,7 +53,14 @@ async fn main() -> std::io::Result<()> {
     // "first client becomes admin" rule only fires once, and the client database
     // remembers who that was. A real server prints a privilege key on first
     // start for exactly this; so does this one, and it is single-use.
-    let world = World::from_stored(&stored);
+    // The registry owns every virtual server. The one read from the file is the
+    // first; `servercreate` adds more at runtime.
+    let registry = Registry::from_stored(&stored);
+    let world = registry
+        .default_server()
+        .expect("a registry starts with one server")
+        .world
+        .clone();
     let bootstrap = world.with_state(|state| {
         if state.has_admin() || state.tokens.iter().any(|t| t.group == 9) {
             None
@@ -110,11 +117,10 @@ async fn main() -> std::io::Result<()> {
     };
 
     // Write once at startup so a first run leaves a file the next run reads.
-    save(&store, &world, &stored);
+    save(&store, &registry);
 
     let save_store = store.clone();
-    let save_world = world.clone();
-    let save_template = stored.clone();
+    let save_registry = registry.clone();
     tokio::spawn(async move {
         // Saving on every change would write the file on every mute toggle. A
         // short debounce keeps the file current without turning the disk into
@@ -122,7 +128,7 @@ async fn main() -> std::io::Result<()> {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(5));
         loop {
             ticker.tick().await;
-            save(&save_store, &save_world, &save_template);
+            save(&save_store, &save_registry);
         }
     });
 
@@ -146,7 +152,12 @@ async fn main() -> std::io::Result<()> {
             query_account.name
         );
     }
-    let query_dispatcher = Arc::new(Dispatcher::with_files(
+    let query_dispatcher = Arc::new(Dispatcher::for_server(
+        registry.clone(),
+        registry
+            .default_server()
+            .expect("a registry starts with one server")
+            .id,
         world.clone(),
         config.clone(),
         files_dir.clone(),
@@ -168,17 +179,30 @@ async fn main() -> std::io::Result<()> {
     // dispatcher cannot end the process it runs inside, so it asks here.
     let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let accept_shutdown = shutdown.clone();
-    let save_world = world.clone();
+    let accept_registry = registry.clone();
     let accept_udp = socket.clone();
     tokio::spawn(litespeak_server::socket::dispatch(
         socket,
         move |peer, incoming| {
             let udp = accept_udp.clone();
-            let world = world.clone();
             let config = config.clone();
             let files_dir = files_dir.clone();
             let transfers = transfers.clone();
             let shutdown = accept_shutdown.clone();
+            let registry = accept_registry.clone();
+            // A client lands on the first running server. The handshake carries
+            // no server id, so this is the default; the query picks with
+            // `use sid=`.
+            let Some(server) = registry
+                .list()
+                .into_iter()
+                .find(|server| server.running)
+                .or_else(|| registry.default_server())
+            else {
+                return;
+            };
+            let server_id = server.id;
+            let world = server.world.clone();
             tokio::spawn(async move {
                 if let Err(e) = litespeak_server::session::serve_with_files(
                     udp,
@@ -190,6 +214,8 @@ async fn main() -> std::io::Result<()> {
                     files_dir,
                     transfers,
                     Some(shutdown),
+                    Some(registry),
+                    server_id,
                 )
                 .await
                 {
@@ -204,7 +230,7 @@ async fn main() -> std::io::Result<()> {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
     log::info!("serverprocessstop received; saving and shutting down");
-    save(&store, &save_world, &stored);
+    save(&store, &registry);
     Ok(())
 }
 
@@ -212,13 +238,25 @@ async fn main() -> std::io::Result<()> {
 ///
 /// A full disk must not take the server down: the connections in memory are
 /// still serving, and losing the file is less bad than dropping everyone.
-fn save(store: &Store, world: &World, template: &Stored) {
-    let stored = world.with_state(|state| state.to_stored(template));
-    log::debug!(
-        "saving {} channels, {} known clients",
-        stored.channels.len(),
-        stored.clients.len()
-    );
+fn save(store: &Store, registry: &Registry) {
+    let servers = registry.snapshot_all();
+    log::debug!("saving {} virtual server(s)", servers.len());
+    // The file holds the first server in its original single-server shape, so a
+    // build that only knows one server can still read it; the rest are kept
+    // alongside in `virtual_servers`. That keeps an existing file readable by an
+    // older binary instead of silently losing every channel.
+    let Some((_, first)) = servers.first() else {
+        return;
+    };
+    let mut stored = first.clone();
+    stored.virtual_servers = servers
+        .iter()
+        .skip(1)
+        .map(|(id, server)| litespeak_server::store::StoredServer {
+            id: *id,
+            server: server.clone(),
+        })
+        .collect();
     if let Err(e) = store.save(&stored) {
         log::error!("failed to write {}: {e}", store.path().display());
     }
