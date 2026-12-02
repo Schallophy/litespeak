@@ -4681,9 +4681,19 @@ impl Dispatcher {
 
     /// `instanceedit` — the instance settings a shell can change.
     fn instance_edit(&self, command: &Command) -> u32 {
-        let port = command.number::<u16>("serverinstance_filetransfer_port");
-        if let Some(port) = port {
-            log::info!("instanceedit asked to move the file port to {port}; a restart is needed");
+        // The file-transfer port is bound at startup and advertised in every
+        // `ftinit*` reply; moving it needs a new listener, which a command
+        // handler cannot create. Answering `ok` and keeping the old port is the
+        // shape that makes a script believe the move happened, so say it is not
+        // implemented instead. The other instance fields are accepted and
+        // ignored for the same reason: nothing here reads them.
+        if let Some(port) = command.number::<u16>("serverinstance_filetransfer_port") {
+            if port != self.transfers.port() {
+                log::info!(
+                    "instanceedit asked to move the file port to {port}; a restart is needed"
+                );
+                return ERROR_NOT_IMPLEMENTED;
+            }
         }
         0
     }
@@ -5438,6 +5448,26 @@ mod tests {
                 row.server_groups
             );
         });
+    }
+
+    /// `instanceedit` refuses a file-port move it cannot perform.
+    #[test]
+    fn instanceedit_refuses_a_port_move() {
+        let world = World::new();
+        let dispatcher = Dispatcher::new(world, ServerConfig::default());
+        let reply = dispatcher.handle(0, b"instanceedit serverinstance_filetransfer_port=12345");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("not implemented") || body.contains("id=2 "),
+            "a port move was reported as done: {body}"
+        );
+        // The current port is accepted as a no-op.
+        let reply = dispatcher.handle(0, b"instanceedit serverinstance_filetransfer_port=30033");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("id=0"),
+            "the current port was refused: {body}"
+        );
     }
 
     /// A permission on a group that does not exist is refused, not dropped.
