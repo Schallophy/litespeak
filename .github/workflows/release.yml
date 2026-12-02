@@ -1,0 +1,179 @@
+name: Release
+
+# A tag is the only thing that publishes. `workflow_dispatch` runs the same
+# build and the same checks but stops at the artifact, so the signing path can
+# be rehearsed before a tag exists.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  # Two runs of the same tag would race for the release assets.
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  # Same reason as ci.yml: audiopus-sys declares a pre-3.5 CMake minimum.
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  apk:
+    name: signed release apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.1"
+          targets: aarch64-linux-android
+
+      # Gradle runs the cargo task at the repository root, so the cache is the
+      # root `target/`, the same layout the android-apk job uses.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+          shared-key: release
+
+      - name: Android NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27c
+          add-to-path: true
+
+      # `build.gradle.kts` reads ANDROID_NDK_HOME first, so this both selects
+      # the NDK and keeps the Gradle task in agreement with CI.
+      - name: Point Gradle at the NDK
+        run: echo "ANDROID_NDK_HOME=${{ steps.ndk.outputs.ndk-path }}" >> "$GITHUB_ENV"
+
+      - name: cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk@4.1.2
+
+      # The key is committed on purpose (README: Releasing). This only catches a
+      # checkout that lost the files, so the build does not silently produce an
+      # unsigned APK.
+      - name: Check the committed signing key
+        run: |
+          test -f shells/android/signing/litespeak-release.p12 \
+            || { echo "the committed release keystore is missing" >&2; exit 1; }
+          test -f shells/android/signing/keystore.properties \
+            || { echo "the committed signing properties are missing" >&2; exit 1; }
+
+      - name: Build the signed APK
+        working-directory: shells/android
+        env:
+          CMAKE_GENERATOR: Ninja
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Verify the signature and the packaged native library
+        run: |
+          apk=shells/android/app/build/outputs/apk/release/app-release.apk
+          test -f "$apk" || {
+            echo "no signed APK: Gradle produced the unsigned variant" >&2
+            find shells/android/app/build/outputs/apk -name '*.apk' -print >&2 || true
+            exit 1
+          }
+
+          build_tools=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools"/* | sort -V | tail -1)
+          "$build_tools/apksigner" verify --verbose --print-certs "$apk"
+          "$build_tools/zipalign" -c -v 4 "$apk"
+
+          badging=$("$build_tools/aapt" dump badging "$apk")
+          grep -q "package: name='io.github.schallophy.litespeak'" <<<"$badging" \
+            || { echo "the APK has the wrong package name" >&2; exit 1; }
+          if grep -q "application-debuggable" <<<"$badging"; then
+            echo "the release APK is debuggable" >&2
+            exit 1
+          fi
+
+          # The tag is what users and the updater see. Refuse to publish when
+          # the manifest and the tag disagree.
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="${GITHUB_REF_NAME#v}"
+            actual=$(sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p" <<<"$badging")
+            if [ "$actual" != "$tag" ]; then
+              echo "versionName '$actual' does not match tag '$tag'" >&2
+              exit 1
+            fi
+          fi
+
+          # A debug certificate would verify too. Catching that name here turns
+          # "signed with the wrong key" into a red build instead of a shipped
+          # APK. The real identity check is the certificate secret itself.
+          if "$build_tools/apksigner" verify --print-certs "$apk" \
+              | grep -q "CN=Android Debug"; then
+            echo "the APK is signed with the Android debug key" >&2
+            exit 1
+          fi
+
+          # Proves the wiring, not just that a file appeared: the packaged `.so`
+          # has to be byte-identical to the stripped artifact Gradle derived from
+          # `buildCoreJniRelease`, or something else supplied it.
+          generated=shells/android/app/build/generated/coreJniLibs/release/arm64-v8a/liblitespeak_jni.so
+          stripped=shells/android/app/build/intermediates/stripped_native_libs/release/stripReleaseDebugSymbols/out/lib/arm64-v8a/liblitespeak_jni.so
+          test -f "$generated" || { echo "the cargo task produced nothing" >&2; exit 1; }
+          test -f "$stripped" || { echo "the strip task produced nothing" >&2; exit 1; }
+
+          unzip -p "$apk" lib/arm64-v8a/liblitespeak_jni.so > "$RUNNER_TEMP/packaged.so"
+          cmp -s "$stripped" "$RUNNER_TEMP/packaged.so" \
+            || { echo "the APK does not contain the library Gradle just built" >&2; exit 1; }
+
+          # A stub or a truncated file would also compare equal; this bounds it.
+          test "$(stat -c %s "$generated")" -gt 4000000
+
+          sha256sum "$apk" > "$apk.sha256"
+          "$build_tools/apksigner" verify --print-certs "$apk" \
+            | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' > "$apk.cert-sha256"
+          cat "$apk.sha256" "$apk.cert-sha256"
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: litespeak-release-apk
+          path: |
+            shells/android/app/build/outputs/apk/release/app-release.apk
+            shells/android/app/build/outputs/apk/release/app-release.apk.sha256
+            shells/android/app/build/outputs/apk/release/app-release.apk.cert-sha256
+          if-no-files-found: error
+          compression-level: 0
+
+      # R8 strips names; without this the release's crash reports are unreadable.
+      - name: Upload the R8 mapping
+        uses: actions/upload-artifact@v4
+        with:
+          name: mapping-release
+          path: shells/android/app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: warn
+
+      - name: Publish the GitHub release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=(
+            shells/android/app/build/outputs/apk/release/app-release.apk
+            shells/android/app/build/outputs/apk/release/app-release.apk.sha256
+            shells/android/app/build/outputs/apk/release/app-release.apk.cert-sha256
+          )
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
+              --title "LiteSpeak $GITHUB_REF_NAME" --generate-notes
+          fi
