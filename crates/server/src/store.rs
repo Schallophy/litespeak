@@ -1,0 +1,496 @@
+//! What the server remembers between restarts.
+//!
+//! Without this, a restart is a different server: every channel someone built is
+//! gone, every identity the server saw is forgotten, and the server's own UID
+//! changes. That is not a missing feature, it is a server that cannot be used for
+//! real — so this is the first thing that had to exist.
+//!
+//! # What is stored
+//!
+//! Only what cannot be recreated: the server's identity, its settings, the
+//! channel tree, and the client database (uid → database id, nickname, groups).
+//! Live connections are *not* stored — a client is connected or it is not, and a
+//! restart means everyone reconnects.
+//!
+//! # Format
+//!
+//! JSON, one file. A real TeamSpeak server uses SQLite, but nothing here needs
+//! queries or concurrent writers, and a plain file can be read, diffed and
+//! repaired by hand. `serde` is already a dependency of the workspace.
+//!
+//! Writes are whole-file and atomic (write to a temporary file, then rename), so
+//! a crash mid-write leaves the previous state rather than a truncated one.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use tsproto_types::crypto::EccKeyPrivP256;
+
+use crate::world::{Channel, Group};
+
+/// The on-disk form of a channel.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredChannel {
+    pub id: u64,
+    pub parent: u64,
+    pub name: String,
+    #[serde(default)]
+    pub topic: String,
+    #[serde(default)]
+    pub description: String,
+    pub order: u64,
+    #[serde(default = "default_codec")]
+    pub codec: u32,
+    #[serde(default = "default_codec_quality")]
+    pub codec_quality: u32,
+    #[serde(default = "unlimited")]
+    pub max_clients: i64,
+    #[serde(default = "unlimited")]
+    pub max_family_clients: i64,
+    #[serde(default)]
+    pub needed_talk_power: i32,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default = "yes")]
+    pub is_permanent: bool,
+    #[serde(default)]
+    pub has_password: bool,
+    #[serde(default)]
+    pub created_at: i64,
+    /// `permid -> (value, negated, skip)`.
+    #[serde(default)]
+    pub permissions: Vec<(u32, i32, bool, bool)>,
+}
+
+fn default_codec() -> u32 {
+    5
+}
+fn default_codec_quality() -> u32 {
+    10
+}
+fn unlimited() -> i64 {
+    -1
+}
+fn yes() -> bool {
+    true
+}
+
+impl From<&Channel> for StoredChannel {
+    fn from(channel: &Channel) -> Self {
+        Self {
+            id: channel.id,
+            parent: channel.parent,
+            name: channel.name.clone(),
+            topic: channel.topic.clone(),
+            description: channel.description.clone(),
+            order: channel.order,
+            codec: channel.codec,
+            codec_quality: channel.codec_quality,
+            max_clients: channel.max_clients,
+            max_family_clients: channel.max_family_clients,
+            needed_talk_power: channel.needed_talk_power,
+            is_default: channel.is_default,
+            is_permanent: channel.is_permanent,
+            has_password: channel.has_password,
+            created_at: channel.created_at,
+            permissions: channel
+                .permissions
+                .iter()
+                .map(|(id, grant)| (*id, grant.value, grant.negated, grant.skip))
+                .collect(),
+        }
+    }
+}
+
+impl From<StoredChannel> for Channel {
+    fn from(stored: StoredChannel) -> Self {
+        Self {
+            id: stored.id,
+            parent: stored.parent,
+            name: stored.name,
+            topic: stored.topic,
+            description: stored.description,
+            order: stored.order,
+            codec: stored.codec,
+            codec_quality: stored.codec_quality,
+            max_clients: stored.max_clients,
+            max_family_clients: stored.max_family_clients,
+            needed_talk_power: stored.needed_talk_power,
+            is_default: stored.is_default,
+            is_permanent: stored.is_permanent,
+            has_password: stored.has_password,
+            created_at: stored.created_at,
+            permissions: stored
+                .permissions
+                .iter()
+                .map(|&(id, value, negated, skip)| {
+                    (
+                        id,
+                        crate::perm::Grant {
+                            value,
+                            negated,
+                            skip,
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+/// One row of the client database.
+///
+/// Keyed by uid: a client that reconnects is the same database row even though
+/// its connection id is new. That is what makes groups and the nickname follow a
+/// client across sessions.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredClient {
+    pub database_id: i64,
+    pub uid: String,
+    pub nickname: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub server_groups: Vec<u64>,
+    #[serde(default)]
+    pub channel_group: u64,
+    #[serde(default)]
+    pub first_connected: i64,
+    #[serde(default)]
+    pub last_connected: i64,
+    #[serde(default)]
+    pub total_connections: u64,
+    /// Client-specific permissions, `permid -> (value, negated, skip)`.
+    #[serde(default)]
+    pub permissions: Vec<(u32, i32, bool, bool)>,
+}
+
+/// The on-disk form of a group.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredGroup {
+    pub id: u64,
+    pub name: String,
+    pub kind: u32,
+    #[serde(default)]
+    pub icon_id: i64,
+    /// `permid -> (value, negated, skip)`.
+    #[serde(default)]
+    pub permissions: Vec<(u32, i32, bool, bool)>,
+}
+
+impl From<&Group> for StoredGroup {
+    fn from(group: &Group) -> Self {
+        Self {
+            id: group.id,
+            name: group.name.to_string(),
+            kind: group.kind,
+            icon_id: group.icon_id,
+            permissions: group
+                .permissions
+                .iter()
+                .map(|(id, grant)| (*id, grant.value, grant.negated, grant.skip))
+                .collect(),
+        }
+    }
+}
+
+/// Everything the server persists.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Stored {
+    /// Bumped when the shape changes, so an old file can be refused instead of
+    /// half-read.
+    pub format: u32,
+    /// The server's identity, as the `to_ts` string the client also uses.
+    pub identity: String,
+    pub name: String,
+    #[serde(default)]
+    pub welcome_message: String,
+    #[serde(default = "default_max_clients")]
+    pub max_clients: u16,
+    /// Empty means no server password.
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub channels: Vec<StoredChannel>,
+    #[serde(default)]
+    pub clients: Vec<StoredClient>,
+    #[serde(default)]
+    pub server_groups: Vec<StoredGroup>,
+    #[serde(default)]
+    pub channel_groups: Vec<StoredGroup>,
+    /// Privilege keys that have not been redeemed yet.
+    #[serde(default)]
+    pub tokens: Vec<StoredToken>,
+    #[serde(default)]
+    pub bans: Vec<StoredBan>,
+    #[serde(default)]
+    pub next_client_id: u16,
+    #[serde(default = "one")]
+    pub next_database_id: i64,
+    #[serde(default = "two")]
+    pub next_channel_id: u64,
+}
+
+fn default_max_clients() -> u16 {
+    32
+}
+fn one() -> i64 {
+    1
+}
+fn two() -> u64 {
+    2
+}
+
+/// A privilege key (`token=…` on `clientinit`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredToken {
+    pub token: String,
+    pub description: String,
+    pub group: u64,
+    pub channel_group: u64,
+    pub created_at: i64,
+    /// 0 means unlimited.
+    #[serde(default)]
+    pub uses_left: u32,
+}
+
+/// A ban entry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredBan {
+    pub id: u64,
+    pub ip: String,
+    pub uid: String,
+    pub nickname: String,
+    pub reason: String,
+    pub created_at: i64,
+    /// Unix seconds; 0 means permanent.
+    pub expires_at: i64,
+}
+
+/// The default format version this build writes.
+pub const FORMAT: u32 = 1;
+
+impl Stored {
+    /// A fresh server: one default channel, the stock groups, a new identity.
+    pub fn fresh(port: u16) -> Self {
+        let channel = Channel::default_channel();
+        Self {
+            format: FORMAT,
+            identity: EccKeyPrivP256::create().to_ts(),
+            name: "litespeak".to_string(),
+            welcome_message: String::new(),
+            max_clients: 32,
+            password: String::new(),
+            channels: vec![StoredChannel::from(&channel)],
+            clients: Vec::new(),
+            server_groups: crate::world::default_server_groups()
+                .iter()
+                .map(StoredGroup::from)
+                .collect(),
+            channel_groups: crate::world::default_channel_groups()
+                .iter()
+                .map(StoredGroup::from)
+                .collect(),
+            tokens: Vec::new(),
+            bans: Vec::new(),
+            next_client_id: 1,
+            next_database_id: 1,
+            next_channel_id: 2,
+        }
+        .with_port(port)
+    }
+
+    /// Keeps the port out of the file: a server moved to another port is the
+    /// same server, and the port it listens on is a launch argument.
+    fn with_port(self, _port: u16) -> Self {
+        self
+    }
+
+    /// Parses the identity, or makes a new one when the stored string is
+    /// unreadable.
+    ///
+    /// A corrupt identity must not stop the server from starting: the cost is a
+    /// new UID, which is visible and repairable, while refusing to start is not.
+    pub fn identity_key(&self) -> EccKeyPrivP256 {
+        EccKeyPrivP256::from_ts(&self.identity).unwrap_or_else(|e| {
+            log::warn!("stored identity is unreadable ({e}); generating a new one");
+            EccKeyPrivP256::create()
+        })
+    }
+}
+
+/// Reads and writes the state file.
+pub struct Store {
+    path: PathBuf,
+}
+
+impl Store {
+    /// A store at `path`. The file is not read here; [`Self::load`] does that.
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Reads the file, or returns `None` when it does not exist yet.
+    ///
+    /// A file that exists but cannot be parsed is an error: silently starting
+    /// fresh would throw away every channel the user built, and the only sign
+    /// would be that they are gone.
+    pub fn load(&self) -> std::io::Result<Option<Stored>> {
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let stored: Stored = serde_json::from_str(&text).map_err(|e| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} is not valid server state: {e}", self.path.display()),
+            )
+        })?;
+        if stored.format > FORMAT {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "{} was written by a newer server (format {}, this build reads {FORMAT})",
+                    self.path.display(),
+                    stored.format
+                ),
+            ));
+        }
+        Ok(Some(stored))
+    }
+
+    /// Writes the file atomically.
+    ///
+    /// A crash mid-write must not leave a truncated file, because the next start
+    /// would then refuse to run. Writing a sibling and renaming it is the
+    /// portable way to make the replacement all-or-nothing.
+    pub fn save(&self, stored: &Stored) -> std::io::Result<()> {
+        if let Some(parent) = self.path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let text = serde_json::to_string_pretty(stored)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+
+        let temporary = self.path.with_extension("json.tmp");
+        std::fs::write(&temporary, text.as_bytes())?;
+        std::fs::rename(&temporary, &self.path)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "litespeak-store-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[test]
+    fn a_fresh_state_has_one_channel_and_a_usable_identity() {
+        let stored = Stored::fresh(9987);
+        assert_eq!(stored.channels.len(), 1);
+        assert!(stored.channels[0].is_default);
+        // The identity has to parse, or every restart changes the server UID.
+        let key = stored.identity_key();
+        assert!(!key.to_pub().get_uid().is_empty());
+        assert_eq!(
+            key.to_pub().get_uid(),
+            stored.identity_key().to_pub().get_uid()
+        );
+    }
+
+    #[test]
+    fn a_saved_state_reads_back_unchanged() {
+        let dir = temp_dir();
+        let store = Store::new(dir.join("server.json"));
+        let mut stored = Stored::fresh(9987);
+        stored.name = "test server".into();
+        stored.channels.push(StoredChannel {
+            id: 2,
+            parent: 1,
+            name: "Lobby".into(),
+            topic: "hi".into(),
+            description: String::new(),
+            order: 1,
+            codec: 5,
+            codec_quality: 10,
+            max_clients: -1,
+            max_family_clients: -1,
+            needed_talk_power: 0,
+            is_default: false,
+            is_permanent: true,
+            has_password: false,
+            created_at: 1,
+            permissions: Vec::new(),
+        });
+
+        store.save(&stored).expect("save");
+        let read = store.load().expect("load").expect("a file");
+        assert_eq!(read.name, "test server");
+        assert_eq!(read.channels.len(), 2);
+        assert_eq!(read.channels[1].name, "Lobby");
+        assert_eq!(read.identity, stored.identity);
+    }
+
+    #[test]
+    fn a_missing_file_is_not_an_error() {
+        let dir = temp_dir();
+        let store = Store::new(dir.join("nothing.json"));
+        assert!(store.load().expect("no error").is_none());
+    }
+
+    /// A corrupt file is refused rather than replaced.
+    ///
+    /// Starting fresh would silently delete every channel, and the user's only
+    /// clue would be that they are gone.
+    #[test]
+    fn a_corrupt_file_is_an_error() {
+        let dir = temp_dir();
+        let path = dir.join("broken.json");
+        std::fs::write(&path, b"{ not json").expect("write");
+        let store = Store::new(&path);
+        assert!(store.load().is_err());
+    }
+
+    #[test]
+    fn a_newer_format_is_refused() {
+        let dir = temp_dir();
+        let path = dir.join("future.json");
+        let mut stored = Stored::fresh(9987);
+        stored.format = FORMAT + 1;
+        std::fs::write(&path, serde_json::to_vec(&stored).expect("json")).expect("write");
+        let store = Store::new(&path);
+        let err = store.load().expect_err("a newer format is refused");
+        assert!(err.to_string().contains("newer server"), "{err}");
+    }
+
+    /// A save replaces the previous file atomically and leaves no temporary.
+    #[test]
+    fn saving_leaves_no_temporary_file() {
+        let dir = temp_dir();
+        let store = Store::new(dir.join("state.json"));
+        store.save(&Stored::fresh(9987)).expect("save");
+        store.save(&Stored::fresh(9987)).expect("save again");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .expect("dir")
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(leftovers, vec!["state.json".to_string()], "{leftovers:?}");
+    }
+}
