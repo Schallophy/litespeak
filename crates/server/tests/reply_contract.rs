@@ -175,6 +175,32 @@ fn the_nameless_replies_parse() {
     check(&d, "whoami", Some("WhoAmI"));
 }
 
+/// The group, permission and instance replies parse.
+#[test]
+fn the_management_replies_parse() {
+    let d = dispatcher();
+    check(
+        &d,
+        "servergroupadd name=Test",
+        Some("ServerGroupAddResponse"),
+    );
+    check(&d, "servergroupclientlist sgid=8", None);
+    check(&d, "servergroupsbyclientid cldbid=1", None);
+    check(&d, "channelgroupclientlist cgid=8", None);
+    check(&d, "version", Some("VersionResponse"));
+    check(&d, "hostinfo", Some("HostInfoResponse"));
+    check(&d, "instanceinfo", Some("InstanceInfoResponse"));
+    check(&d, "serveridgetbyport", Some("ServerIdGetByPortResponse"));
+    check(
+        &d,
+        "permidgetbyname permsid=b_client_kick",
+        Some("PermIdByNameResponse"),
+    );
+    check(&d, "permissionlist", None);
+    check(&d, "banlist", None);
+    check(&d, "privilegekeylist", None);
+}
+
 /// The file replies parse, which is what makes a listing appear.
 #[test]
 fn the_file_replies_parse() {

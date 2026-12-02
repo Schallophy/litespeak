@@ -284,6 +284,77 @@ impl From<&StoredGroup> for Group {
     }
 }
 
+/// A complaint one client filed against another.
+#[derive(Debug, Clone)]
+pub struct Complaint {
+    pub target: i64,
+    pub target_name: String,
+    pub from: i64,
+    pub from_name: String,
+    pub message: String,
+    pub timestamp: i64,
+}
+
+impl From<&crate::store::StoredComplaint> for Complaint {
+    fn from(stored: &crate::store::StoredComplaint) -> Self {
+        Self {
+            target: stored.target,
+            target_name: stored.target_name.clone(),
+            from: stored.from,
+            from_name: stored.from_name.clone(),
+            message: stored.message.clone(),
+            timestamp: stored.timestamp,
+        }
+    }
+}
+
+impl From<&Complaint> for crate::store::StoredComplaint {
+    fn from(complaint: &Complaint) -> Self {
+        Self {
+            target: complaint.target,
+            target_name: complaint.target_name.clone(),
+            from: complaint.from,
+            from_name: complaint.from_name.clone(),
+            message: complaint.message.clone(),
+            timestamp: complaint.timestamp,
+        }
+    }
+}
+
+/// A temporary password with a validity window.
+#[derive(Debug, Clone)]
+pub struct TempPassword {
+    pub password: String,
+    pub description: String,
+    pub channel: u64,
+    pub start: i64,
+    pub end: i64,
+}
+
+impl From<&crate::store::StoredTempPassword> for TempPassword {
+    fn from(stored: &crate::store::StoredTempPassword) -> Self {
+        Self {
+            password: stored.password.clone(),
+            description: stored.description.clone(),
+            channel: stored.channel,
+            start: stored.start,
+            end: stored.end,
+        }
+    }
+}
+
+impl From<&TempPassword> for crate::store::StoredTempPassword {
+    fn from(entry: &TempPassword) -> Self {
+        Self {
+            password: entry.password.clone(),
+            description: entry.description.clone(),
+            channel: entry.channel,
+            start: entry.start,
+            end: entry.end,
+        }
+    }
+}
+
 /// One row of `permoverview`: a grant and where it came from.
 #[derive(Debug, Clone)]
 pub struct OverviewEntry {
@@ -343,6 +414,13 @@ pub struct State {
     pub next_ban_id: u64,
     /// Channel-and-client specific grants, keyed by `(channel, database id)`.
     pub channel_client_permissions: BTreeMap<(u64, i64), crate::perm::Grants>,
+    /// Complaints one client filed against another.
+    pub complaints: Vec<Complaint>,
+    /// Offline messages waiting for their recipient.
+    pub messages: Vec<crate::store::StoredMessage>,
+    pub next_message_id: u64,
+    /// Temporary passwords and the window they work in.
+    pub temp_passwords: Vec<TempPassword>,
 }
 
 impl State {
@@ -399,6 +477,14 @@ impl State {
             next_channel_id: stored.next_channel_id.max(2),
             next_ban_id: stored.bans.iter().map(|b| b.id + 1).max().unwrap_or(1),
             channel_client_permissions: BTreeMap::new(),
+            complaints: stored.complaints.iter().map(Complaint::from).collect(),
+            messages: stored.messages.clone(),
+            next_message_id: stored.next_message_id.max(1),
+            temp_passwords: stored
+                .temp_passwords
+                .iter()
+                .map(TempPassword::from)
+                .collect(),
         }
     }
 
@@ -638,7 +724,56 @@ impl State {
         stored.next_client_id = self.next_client_id;
         stored.next_database_id = self.next_database_id;
         stored.next_channel_id = self.next_channel_id;
+        stored.messages = self.messages.clone();
+        stored.complaints = self
+            .complaints
+            .iter()
+            .map(crate::store::StoredComplaint::from)
+            .collect();
+        stored.temp_passwords = self
+            .temp_passwords
+            .iter()
+            .map(crate::store::StoredTempPassword::from)
+            .collect();
+        stored.next_message_id = self.next_message_id;
         stored
+    }
+
+    /// The server serialised in the snapshot line format.
+    ///
+    /// A snapshot is the same `name=value name=value|…` syntax a client sees,
+    /// with one row per object. Only the fields a deploy could restore are
+    /// included; a full snapshot also carries every permission, which this
+    /// server can regenerate.
+    pub fn snapshot_text(&self, config: &crate::commands::ServerConfig) -> String {
+        let escape = |value: &str| {
+            value
+                .replace('\\', "\\\\")
+                .replace(' ', "\\s")
+                .replace('|', "\\p")
+                .replace('/', "\\/")
+                .replace('\n', "\\n")
+        };
+        let mut out = String::new();
+        out.push_str(&format!(
+            "virtualserver_name={} virtualserver_maxclients={} virtualserver_port={}",
+            escape(&self.name),
+            self.max_clients,
+            config.port
+        ));
+        for channel in self.channels.values() {
+            out.push_str(&format!(
+                "|channel_name={} channel_order={} cid={} cpid={} channel_codec={} channel_codec_quality={} channel_flag_permanent={}",
+                escape(&channel.name),
+                channel.order,
+                channel.id,
+                channel.parent,
+                channel.codec,
+                channel.codec_quality,
+                u32::from(channel.is_permanent)
+            ));
+        }
+        out
     }
 
     /// Adds a client and returns the id and database id it was given.
