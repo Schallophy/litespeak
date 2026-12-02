@@ -107,11 +107,15 @@ final class PlaybackBufferTests: XCTestCase {
         XCTAssertFalse(renderReporting(&buffer, count: 960))
     }
 
+    /// Whether the render produced any real audio, which is what the engine's
+    /// silence flag is built from. `render` returns the shortfall now, so a full
+    /// one means nothing was played.
     private func renderReporting(_ buffer: inout PlaybackBuffer, count: Int) -> Bool {
         var out = [Int16](repeating: 0, count: count)
-        return out.withUnsafeMutableBufferPointer { pointer in
+        let missing = out.withUnsafeMutableBufferPointer { pointer in
             buffer.render(into: pointer.baseAddress!, count: count, muted: false, gain: 1)
         }
+        return missing < count
     }
 
     /// A boost must never wrap around to the opposite sign. `Int16.max * 2`
