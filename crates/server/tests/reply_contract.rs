@@ -201,6 +201,27 @@ fn the_nameless_replies_parse() {
     check(&d, "whoami", Some("WhoAmI"));
 }
 
+/// `servervariables` answers `notifyserverupdated`, not `serverinfo`.
+///
+/// The two carry different fields; a client that parses the answer with the
+/// notification's shape would drop a `serverinfo` reply as a bad packet.
+#[test]
+fn the_server_variables_reply_is_a_server_updated() {
+    let d = dispatcher();
+    for command in ["servervariables", "servergetvariables"] {
+        let packets = d.handle(1, command.as_bytes());
+        let (_, data) = packets.split_last().expect("answered");
+        let reply = data.first().expect("a reply");
+        let body = String::from_utf8_lossy(reply.content()).into_owned();
+        assert!(
+            body.starts_with("notifyserverupdated "),
+            "`{command}` answered `{}`",
+            body.split(' ').next().unwrap_or_default()
+        );
+        check(&d, command, Some("ServerUpdated"));
+    }
+}
+
 /// The group, permission and instance replies parse.
 #[test]
 fn the_management_replies_parse() {

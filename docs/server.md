@@ -120,6 +120,12 @@ Settings that change behaviour are not decorative: `default_server_group` and
 `default_channel_group` decide what a new client joins, and `reserved_slots`
 adds seats only a client with `b_client_use_reserved_slot` may take.
 
+`serveredit` answers with `notifyserveredited` for the name and welcome message
+and a `notifyserverupdated` for the settings half, both broadcast to the edited
+server's clients. `servervariables` / `servergetvariables` answer
+`notifyserverupdated` too — not `serverinfo`, whose field set is different, so a
+client parsing the reply with the notification's shape would drop it.
+
 Broadcasts cannot go through a `Connection` the world does not own. Each session
 registers a queue with the world and selects on it next to its own stream; that
 is the only place a `Connection` is touched.
