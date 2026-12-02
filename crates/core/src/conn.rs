@@ -328,6 +328,21 @@ pub async fn run(
                 }
             }
             Step::Tick => {
+                // The channel decides the codec, so it is read before the
+                // capture frame is encoded: a move into a music channel has to
+                // take effect on this tick, not the next one.
+                let channel_codec = inner.with_state(|snapshot| {
+                    let own = snapshot.own_channel_id?;
+                    let channel = snapshot.channels.iter().find(|c| c.id == own)?;
+                    Some(crate::audio::ChannelCodec::from_channel(
+                        &channel.codec,
+                        channel.codec_quality,
+                    ))
+                });
+                if let Some(codec) = channel_codec {
+                    session.audio.apply_channel_codec(codec);
+                }
+
                 let spoke = match inner.take_capture_frame() {
                     Some(frame) => session.audio.transmit(&mut connection, &frame),
                     None => false,
