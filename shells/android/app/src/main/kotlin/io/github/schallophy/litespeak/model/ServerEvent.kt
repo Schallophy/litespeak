@@ -840,6 +840,7 @@ sealed interface ServerEvent {
         val platform: String = "",
         val version: String = "",
         val country: String = "",
+        val ip: String = "",
     ) : ServerEvent {
         override val type = "client_listed"
     }
@@ -1837,6 +1838,7 @@ sealed interface ServerEvent {
                     platform = str(map, "platform"),
                     version = str(map, "version"),
                     country = str(map, "country"),
+                    ip = str(map, "ip"),
                 )
 
                 "client_list_done" -> ClientListDone
