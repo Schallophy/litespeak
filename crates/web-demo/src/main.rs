@@ -119,10 +119,7 @@ fn handle(app: &Arc<App>, stream: TcpStream) -> std::io::Result<()> {
     };
 
     let mut headers = Vec::new();
-    loop {
-        let Some(line) = read_line(&mut reader)? else {
-            break;
-        };
+    while let Some(line) = read_line(&mut reader)? {
         if line.is_empty() {
             break;
         }
