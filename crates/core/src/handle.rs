@@ -263,7 +263,11 @@ pub enum Command {
         message: Option<String>,
     },
     /// Change the server's name, welcome message or client limit.
+    ///
+    /// `server_id` edits a virtual server other than the one this connection is
+    /// on; without it the server the client is connected to is edited.
     ServerEdit {
+        server_id: Option<i64>,
         name: Option<String>,
         welcome_message: Option<String>,
         max_clients: Option<i32>,
