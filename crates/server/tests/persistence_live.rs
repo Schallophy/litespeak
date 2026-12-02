@@ -69,6 +69,11 @@ impl Drop for Server {
     }
 }
 
+/// Both tests start a real process; running them at once is what made the
+/// UID check flaky, because a port taken by the sibling looks like a server that
+/// never answered. One at a time is the honest fix.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn connect(address: SocketAddr, nickname: &str) -> Handle {
     Handle::create(ConnectParams {
         address: address.to_string(),
@@ -102,6 +107,7 @@ fn wait_for(handle: &Handle, what: &str, done: impl Fn(&Snapshot) -> bool) -> Sn
 /// A channel created before the restart is there after it.
 #[test]
 fn a_channel_survives_a_restart() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("channel");
     let state = dir.join("server.json");
 
@@ -153,6 +159,7 @@ fn a_channel_survives_a_restart() {
 /// The identity is stable across a restart, which is what a client pins.
 #[test]
 fn the_identity_survives_a_restart() {
+    let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("identity");
     let state = dir.join("server.json");
 
