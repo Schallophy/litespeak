@@ -68,6 +68,20 @@ final class AudioEngine {
     private(set) var coreSamples: Int = 0
     private(set) var corePeak: Int = 0
 
+    /// Samples the device asked for but the core could not supply.
+    ///
+    /// This is what "incoming loss" looks like from inside the client. The
+    /// official client reports one number for it, but it is not one thing: a
+    /// packet can be missing from the network, arrive too late to place in the
+    /// jitter buffer, or be refused because the queue was full. All three end
+    /// in the same place — the render callback wants 960 samples and gets
+    /// fewer — so counting the shortfall measures the symptom the listener
+    /// actually hears, whatever the cause was.
+    ///
+    /// Read against `renderedSamples`, it is a percentage of playback that had
+    /// to be filled with silence or a repeated frame.
+    private(set) var starvedSamples = 0
+
     private let engine = AVAudioEngine()
     private var bridge: Bridge?
     private var isTapInstalled = false
@@ -477,11 +491,12 @@ final class AudioEngine {
             }, scratch: &scratch)
         }
         let muted = isOutputMuted
-        let hadAudio = buffer.render(into: out, count: count, muted: muted, gain: outputGain)
+        let missing = buffer.render(into: out, count: count, muted: muted, gain: outputGain)
+        starvedSamples += missing
         // Telling the engine this is silence lets it skip the whole render
         // chain, which is what makes a muted client cheap rather than merely
         // quiet.
-        isSilence.pointee = ObjCBool(muted || !hadAudio)
+        isSilence.pointee = ObjCBool(muted || missing == count)
         lock.unlock()
     }
 

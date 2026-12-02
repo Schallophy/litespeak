@@ -55,16 +55,17 @@ struct PlaybackBuffer {
     ///   - muted: emits silence for everything, including the padding.
     ///   - gain: linear output gain, applied with the same soft knee the core
     ///     uses so a boost cannot wrap around to the opposite sign.
-    /// - Returns: whether any real sample was written. The engine passes the
-    ///   negation to the render callback's silence flag, which lets it skip the
-    ///   rest of the chain instead of merely producing zeros.
+    /// - Returns: how many samples the device asked for and the queue could not
+    ///   supply. The engine turns "none" into the render callback's silence
+    ///   flag, which lets it skip the rest of the chain instead of merely
+    ///   producing zeros, and counts the rest as starvation.
     @discardableResult
     mutating func render(
         into out: UnsafeMutablePointer<Int16>,
         count: Int,
         muted: Bool,
         gain: Float
-    ) -> Bool {
+    ) -> Int {
         let available = min(count, pending.count)
         for index in 0..<available {
             out[index] = pending[index]
@@ -97,7 +98,7 @@ struct PlaybackBuffer {
             }
         }
 
-        return available > 0
+        return padding
     }
 
     /// The same soft-knee curve the core uses for mic gain.
