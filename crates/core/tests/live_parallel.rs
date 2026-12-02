@@ -117,21 +117,31 @@ enum Outcome {
     NeedsPermission(String),
     /// The command or one of its arguments was not understood.
     NotUnderstood(String),
+    /// Acknowledged, but no answer arrived within the ceiling.
+    ///
+    /// A command that produces no event of its own is still `Accepted` — the
+    /// acknowledgement is the answer. This is only for a command the test says
+    /// produces an event and which never did, which is the shape the old version
+    /// of this helper could not see: the reply body was parsed nowhere and
+    /// dropped, the `command_ok` still arrived, and every case stayed green.
+    Unanswered,
 }
 
 impl Outcome {
     /// Whether this outcome is a defect in the crate.
     fn is_defect(&self) -> bool {
-        matches!(self, Outcome::NotUnderstood(_))
+        matches!(self, Outcome::NotUnderstood(_) | Outcome::Unanswered)
     }
 }
 
 /// Sends one command and returns the first refusal, if any.
 ///
-/// Returns as soon as a `command_error` arrives. A command the server accepts
-/// sends no event, so the ceiling is what ends the wait — which is why this is
-/// only cheap when many run at once.
-fn attempt(handle: &Handle, name: &str, args: &str) -> Outcome {
+/// `expects` names the event the reply should produce. `None` means the command
+/// has no answer of its own and the `command_ok` is the whole result — a write,
+/// or a list whose entries are optional. When it is `Some`, the event has to
+/// arrive: an acknowledged command whose reply parsed nowhere looks exactly like
+/// a successful one, and that is the failure this parameter exists to catch.
+fn attempt(handle: &Handle, name: &str, args: &str, expects: Option<&str>) -> Outcome {
     // Drain first. Fire-and-forget commands report their refusal asynchronously,
     // so an error left over from the previous case would otherwise be read as
     // this one's — which is exactly what made the same case pass on one run and
@@ -144,16 +154,27 @@ fn attempt(handle: &Handle, name: &str, args: &str) -> Outcome {
     };
     handle.send(parsed);
 
-    // Both outcomes are now explicit: the command carries a `return_code`, so
-    // the server's acknowledgement comes back as `command_ok` or
-    // `command_error` and there is no need to wait out a window for a success.
+    // Both outcomes are explicit: the command carries a `return_code`, so the
+    // server's acknowledgement comes back as `command_ok` or `command_error`.
+    // The ceiling is not a way to call silence a success — it is how long the
+    // reply gets before the case fails.
     let deadline = Instant::now() + CEILING;
+    let mut acknowledged = false;
     while Instant::now() < deadline {
         for event in handle.drain_events() {
             if event.kind == "command_ok" {
-                return Outcome::Accepted;
+                // A refusal is the outcome the test cares about most, and it
+                // can arrive on either side of the acknowledgement. Keep reading
+                // until the reply (or the deadline) settles it.
+                acknowledged = true;
+                continue;
             }
             if event.kind != "command_error" {
+                if let Some(wanted) = expects {
+                    if event.kind == wanted {
+                        return Outcome::Accepted;
+                    }
+                }
                 continue;
             }
             let message = match field(&event, "message") {
@@ -179,9 +200,43 @@ fn attempt(handle: &Handle, name: &str, args: &str) -> Outcome {
             }
             return Outcome::NotUnderstood(message);
         }
+        if acknowledged && expects.is_none() {
+            // The acknowledgement is the whole answer, and nothing else is
+            // coming. Wait one more turn so a refusal racing the ack is seen,
+            // then stop.
+            std::thread::sleep(Duration::from_millis(50));
+            for event in handle.drain_events() {
+                if event.kind == "command_error" {
+                    return classify_error(&event);
+                }
+            }
+            return Outcome::Accepted;
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
-    Outcome::Accepted
+    // Neither an acknowledgement nor the reply arrived. That is the shape the
+    // old version of this helper called a success.
+    Outcome::Unanswered
+}
+
+/// Turns a `command_error` into the outcome the report distinguishes.
+fn classify_error(event: &QueuedEvent) -> Outcome {
+    let message = match field(event, "message") {
+        Some(Value::Str(text)) => text.clone(),
+        _ => String::new(),
+    };
+    let lower = message.to_lowercase();
+    if lower.contains("database empty result") || message.contains("DatabaseEmptyResult") {
+        return Outcome::Accepted;
+    }
+    if lower.contains("permission")
+        || lower.contains("insufficient")
+        || lower.contains("not logged in")
+        || lower.contains("already")
+    {
+        return Outcome::NeedsPermission(message);
+    }
+    Outcome::NotUnderstood(message)
 }
 
 /// Runs one command on its own connection.
@@ -189,7 +244,11 @@ fn attempt(handle: &Handle, name: &str, args: &str) -> Outcome {
 /// The connection is what makes the answers unambiguous, so it is created here
 /// rather than shared. `setup` runs first on the same connection, for a command
 /// that needs an id the connection itself discovered.
-fn run_isolated(name: &'static str, args: &'static str) -> (String, Outcome) {
+fn run_isolated(
+    name: &'static str,
+    args: &'static str,
+    expects: Option<&'static str>,
+) -> (String, Outcome) {
     // A dropped handshake is a property of the burst, not of the command, so it
     // is retried rather than reported: the server drops clients whose handshake
     // outlives its resend window, and under a burst that happens to whichever
@@ -214,46 +273,57 @@ fn run_isolated(name: &'static str, args: &'static str) -> (String, Outcome) {
         for _ in handle.drain_events() {}
         std::thread::sleep(Duration::from_millis(10));
     }
-    (name.to_string(), attempt(&handle, name, args))
+    (name.to_string(), attempt(&handle, name, args, expects))
 }
 
 /// Every read-only command, checked in parallel.
 #[test]
 #[ignore = "needs LITESPEAK_TEST_SERVER"]
 fn every_read_command_is_understood_in_parallel() {
-    let cases: &[(&'static str, &'static str)] = &[
-        ("server_info", "{}"),
-        ("server_variables", "{}"),
-        ("instance_info", "{}"),
-        ("host_info", "{}"),
-        ("version", "{}"),
-        ("binding_list", "{}"),
-        ("server_id_by_port", r#"{"port":9987}"#),
-        ("client_list", "{}"),
-        ("client_db_list", "{}"),
-        ("who_am_i", "{}"),
-        ("server_connection_info", "{}"),
-        ("channel_list", "{}"),
-        ("channel_group_client_list", "{}"),
-        ("perm_list", "{}"),
+    // The third element names the event the reply produces, or `None` when the
+    // command has no answer of its own — a list folded into the book, or one
+    // whose emptiness is itself the answer. Naming it is the point: an
+    // acknowledged command whose reply parsed nowhere used to look exactly like
+    // a success, and six of these were in that state.
+    let cases: &[(&'static str, &'static str, Option<&'static str>)] = &[
+        ("server_info", "{}", Some("server_info")),
+        // Folded into the book, reported as property changes.
+        ("server_variables", "{}", None),
+        ("instance_info", "{}", Some("instance_info")),
+        ("host_info", "{}", Some("host_info")),
+        ("version", "{}", Some("server_version")),
+        ("binding_list", "{}", Some("binding_listed")),
+        ("server_id_by_port", r#"{"port":9987}"#, Some("server_id_resolved")),
+        ("client_list", "{}", Some("client_list_done")),
+        ("client_db_list", "{}", Some("client_db_list_done")),
+        ("who_am_i", "{}", Some("who_am_i")),
+        ("server_connection_info", "{}", Some("server_connection_info")),
+        // Folded into the book.
+        ("channel_list", "{}", None),
+        ("channel_group_client_list", "{}", Some("channel_group_client_list_done")),
+        ("perm_list", "{}", Some("perm_list_done")),
         (
             "perm_find",
             r#"{"permissionName":"b_serverinstance_help_view"}"#,
+            Some("perm_find_done"),
         ),
         (
             "perm_id_by_name",
             r#"{"permissionName":"b_serverinstance_help_view"}"#,
+            Some("permission_id_resolved"),
         ),
-        ("ban_list", "{}"),
-        ("complain_list", "{}"),
-        ("offline_message_list", "{}"),
-        ("temp_password_list", "{}"),
-        ("token_list", "{}"),
-        ("log_view", "{}"),
-        ("filetransfer_list", "{}"),
-        ("custom_search", r#"{"ident":"*","pattern":"*"}"#),
-        ("server_list", "{}"),
-        ("channel_find", r#"{"pattern":"Default"}"#),
+        ("ban_list", "{}", Some("ban_list_done")),
+        ("complain_list", "{}", Some("complaint_list_done")),
+        ("offline_message_list", "{}", Some("offline_message_list_done")),
+        ("temp_password_list", "{}", Some("temp_password_list_done")),
+        ("token_list", "{}", Some("token_list_done")),
+        // `logview` answers with `notifyserverlog`, which has a name and parses;
+        // an empty log sends nothing at all, so there is no event to require.
+        ("log_view", "{}", None),
+        ("filetransfer_list", "{}", Some("filetransfer_list_done")),
+        ("custom_search", r#"{"ident":"*","pattern":"*"}"#, Some("custom_search_done")),
+        ("server_list", "{}", Some("virtual_server_list_done")),
+        ("channel_find", r#"{"pattern":"Default"}"#, Some("channel_find_done")),
     ];
 
     let started = Instant::now();
@@ -265,7 +335,7 @@ fn every_read_command_is_understood_in_parallel() {
 ///
 /// Threads rather than async tasks on purpose: `Handle` owns its own runtime, so
 /// blocking a test thread costs nothing, and the code stays readable.
-fn run_all(cases: &[(&'static str, &'static str)]) -> Vec<(String, Outcome)> {
+fn run_all(cases: &[(&'static str, &'static str, Option<&'static str>)]) -> Vec<(String, Outcome)> {
     let results: Mutex<Vec<(String, Outcome)>> = Mutex::new(Vec::new());
     let done = AtomicUsize::new(0);
     let total = cases.len();
@@ -283,10 +353,10 @@ fn run_all(cases: &[(&'static str, &'static str)]) -> Vec<(String, Outcome)> {
             let cursor = &cursor;
             scope.spawn(move || loop {
                 let index = cursor.fetch_add(1, Ordering::Relaxed);
-                let Some((name, args)) = cases.get(index) else {
+                let Some((name, args, expects)) = cases.get(index) else {
                     return;
                 };
-                let outcome = run_isolated(name, args).1;
+                let outcome = run_isolated(name, args, *expects).1;
                 results.lock().unwrap().push((name.to_string(), outcome));
                 let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
                 eprintln!("  [{finished}/{total}] {name}");
@@ -329,6 +399,7 @@ fn report(results: &[(String, Outcome)], elapsed: Duration) {
         .iter()
         .map(|(name, outcome)| match outcome {
             Outcome::NotUnderstood(message) => format!("{name}: {message}"),
+            Outcome::Unanswered => format!("{name}: acknowledged but its reply never arrived"),
             _ => unreachable!(),
         })
         .collect();
@@ -896,7 +967,9 @@ fn every_write_command_is_understood_in_parallel() {
                             // which answers "invalid channelID" — a test bug that
                             // reads exactly like a broken declaration.
                             let args = args.replacen(":0", &format!(":{id}"), 1);
-                            attempt(&handle, name, &args)
+                            // Writes have no reply of their own: the
+                            // acknowledgement is the whole answer.
+                            attempt(&handle, name, &args, None)
                         }
                         None => Outcome::NotUnderstood(
                             "the object this command needs could not be created".into(),
