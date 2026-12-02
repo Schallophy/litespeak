@@ -200,7 +200,12 @@ pub fn default_server_groups() -> Vec<Group> {
             name: "Guest".to_string(),
             kind: 0,
             icon_id: 0,
-            permissions: BTreeMap::new(),
+            // The baseline a stock server grants every client: talk, whisper and
+            // enough power to enter the default channels. Without these a fresh
+            // client can do nothing, because an unset permission resolves to 0 —
+            // the right default for an *admin* power and the wrong one for the
+            // powers everyone has.
+            permissions: crate::perm::guest_grants(),
         },
         Group {
             id: 9,
@@ -530,6 +535,28 @@ impl State {
                 .channel_groups
                 .iter()
                 .find(|g| g.id == row.channel_group)
+            {
+                if !group.permissions.is_empty() {
+                    sources.push(group.permissions.clone());
+                }
+            }
+        } else if let Some(client) = self.clients.values().find(|c| c.database_id == database_id) {
+            // A live client whose database row is missing still has its groups
+            // on the connection. Resolving from those is better than granting
+            // nothing: a client that lost its row would otherwise be unable to
+            // talk, move or whisper, which looks like a broken server rather
+            // than a missing row.
+            for group in &client.server_groups {
+                if let Some(group) = self.server_groups.iter().find(|g| g.id == *group) {
+                    if !group.permissions.is_empty() {
+                        sources.push(group.permissions.clone());
+                    }
+                }
+            }
+            if let Some(group) = self
+                .channel_groups
+                .iter()
+                .find(|g| g.id == client.channel_group)
             {
                 if !group.permissions.is_empty() {
                     sources.push(group.permissions.clone());
