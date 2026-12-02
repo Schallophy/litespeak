@@ -61,6 +61,8 @@ pub struct Channel {
     pub is_default: bool,
     pub is_permanent: bool,
     pub has_password: bool,
+    /// The password a client must send to join, when `has_password`.
+    pub password: String,
     pub created_at: i64,
 }
 
@@ -84,6 +86,7 @@ impl Channel {
             is_default: true,
             is_permanent: true,
             has_password: false,
+            password: String::new(),
             created_at: 0,
         }
     }
@@ -691,6 +694,45 @@ impl State {
                 }
             }
         }
+    }
+
+    /// Whether a ban currently matches `uid` or `ip`.
+    ///
+    /// An expired ban is not a ban. The list keeps it so `banlist` can show it
+    /// (and the operator can see what happened), but the check has to compare
+    /// against the clock — otherwise a one-hour ban is permanent, which is the
+    /// opposite of what the operator asked for.
+    pub fn is_banned(&self, uid: &str, ip: &str) -> bool {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        self.bans.iter().any(|ban| {
+            let live = ban.expires_at == 0 || ban.expires_at > now;
+            live && ((!ban.uid.is_empty() && ban.uid == uid)
+                || (!ban.ip.is_empty() && ban.ip == ip))
+        })
+    }
+
+    /// Drops bans whose time has run out.
+    pub fn purge_expired_bans(&mut self) -> usize {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let before = self.bans.len();
+        self.bans
+            .retain(|ban| ban.expires_at == 0 || ban.expires_at > now);
+        before - self.bans.len()
+    }
+
+    /// Whether `password` is a temporary password whose window is open.
+    ///
+    /// The window is checked here rather than when the entry is written: a
+    /// password that was valid when created must stop working on its own, with
+    /// no timer and no cleanup job that could fail.
+    pub fn temp_password_matches(&self, password: &str) -> bool {
+        if password.is_empty() {
+            return false;
+        }
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        self.temp_passwords
+            .iter()
+            .any(|entry| entry.password == password && entry.start <= now && now < entry.end)
     }
 
     /// Whether anyone is a Server Admin yet.

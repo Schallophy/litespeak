@@ -22,17 +22,17 @@ pub mod error {
     /// `client_nickname` is already used by another connection.
     pub const NICKNAME_IN_USE: u32 = 0x0201;
     /// The server is full.
-    pub const SERVER_FULL: u32 = 0x0203;
+    pub const SERVER_FULL: u32 = 0x0403;
     /// The server password is wrong.
-    pub const INVALID_SERVER_PASSWORD: u32 = 0x0208;
+    pub const INVALID_SERVER_PASSWORD: u32 = 0x0404;
     /// The privilege key is not valid.
-    pub const INVALID_PRIVILEGE_KEY: u32 = 0x0401;
+    pub const INVALID_PRIVILEGE_KEY: u32 = 0x0f00;
     /// The requested channel does not exist.
     pub const CHANNEL_INVALID: u32 = 0x0300;
     /// The channel password is wrong.
-    pub const INVALID_CHANNEL_PASSWORD: u32 = 0x0301;
+    pub const INVALID_CHANNEL_PASSWORD: u32 = 0x030d;
     /// The client is banned.
-    pub const BANNED: u32 = 0x0402;
+    pub const BANNED: u32 = 0x0d01;
     /// A required parameter is missing.
     pub const PARAMETER_MISSING: u32 = 0x0606;
 }
@@ -157,9 +157,15 @@ pub fn admit(
         return Err(Refused(error::BANNED));
     }
 
-    // The server password. Empty means open, which is the common case.
-    if !state.password.is_empty() && request.server_password.as_deref() != Some(&state.password) {
-        return Err(Refused(error::INVALID_SERVER_PASSWORD));
+    // The server password. Empty means open, which is the common case. A
+    // temporary password is accepted in place of it while its window is open,
+    // which is the point of the feature: a guest password that expires without
+    // the operator having to rotate the real one.
+    if !state.password.is_empty() {
+        let given = request.server_password.as_deref().unwrap_or("");
+        if given != state.password && !state.temp_password_matches(given) {
+            return Err(Refused(error::INVALID_SERVER_PASSWORD));
+        }
     }
 
     // A full server refuses before doing any other work, and the count includes
@@ -253,6 +259,15 @@ pub fn admit(
         None => crate::world::DEFAULT_CHANNEL,
     };
 
+    // A password-protected channel is the one refusal a stale bookmark must not
+    // bypass: falling back to the default would silently put the client
+    // somewhere else, so a wrong or missing password is refused instead.
+    if let Some(target) = state.channels.get(&channel) {
+        if target.has_password && request.channel_password.as_deref() != Some(&target.password) {
+            return Err(Refused(error::INVALID_CHANNEL_PASSWORD));
+        }
+    }
+
     let (server_groups, channel_group) = state
         .database
         .get(&request.uid)
@@ -286,6 +301,20 @@ mod tests {
             uid: "uid".into(),
             nickname: nickname.into(),
             ..Request::default()
+        }
+    }
+
+    impl State {
+        /// Adds a password-protected channel, for the join tests.
+        fn with_protected_channel(&mut self, name: &str, password: &str) {
+            let id = self.next_channel_id();
+            let mut channel = crate::world::Channel::default_channel();
+            channel.id = id;
+            channel.name = name.into();
+            channel.is_default = false;
+            channel.has_password = true;
+            channel.password = password.into();
+            self.channels.insert(id, channel);
         }
     }
 
@@ -408,6 +437,102 @@ mod tests {
         assert_eq!(
             admit(&mut state, &req, |_| false),
             Err(Refused(error::PARAMETER_MISSING))
+        );
+    }
+
+    #[test]
+    fn a_protected_channel_needs_its_password() {
+        let mut state = state();
+        let mut req = request("probe");
+        req.uid = "uid".into();
+
+        state.with_protected_channel("Secret", "hunter2");
+
+        // Asking for the channel by name with no password is refused, not
+        // silently redirected: a redirect would look like the password worked.
+        req.default_channel = Some("Secret".into());
+        assert_eq!(
+            admit(&mut state, &req, |_| false),
+            Err(Refused(error::INVALID_CHANNEL_PASSWORD))
+        );
+
+        req.channel_password = Some("wrong".into());
+        assert_eq!(
+            admit(&mut state, &req, |_| false),
+            Err(Refused(error::INVALID_CHANNEL_PASSWORD))
+        );
+
+        req.channel_password = Some("hunter2".into());
+        let admitted = admit(&mut state, &req, |_| false).expect("the right password");
+        let channel = state.channels[&admitted.channel].name.clone();
+        assert_eq!(channel, "Secret");
+    }
+
+    #[test]
+    fn a_temporary_password_opens_a_locked_server() {
+        let mut state = state();
+        state.password = "real".into();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        state.temp_passwords.push(crate::world::TempPassword {
+            password: "guest".into(),
+            description: String::new(),
+            channel: 0,
+            start: now - 10,
+            end: now + 60,
+        });
+
+        let mut req = request("probe");
+        req.uid = "uid".into();
+
+        req.server_password = Some("guest".into());
+        admit(&mut state, &req, |_| false).expect("a live temporary password is accepted");
+
+        req.server_password = Some("real".into());
+        admit(&mut state, &req, |_| false).expect("the real password still works");
+
+        req.server_password = Some("wrong".into());
+        assert_eq!(
+            admit(&mut state, &req, |_| false),
+            Err(Refused(error::INVALID_SERVER_PASSWORD))
+        );
+
+        // The same password, one second after its window closes.
+        state.temp_passwords[0].end = now - 1;
+        req.server_password = Some("guest".into());
+        assert_eq!(
+            admit(&mut state, &req, |_| false),
+            Err(Refused(error::INVALID_SERVER_PASSWORD))
+        );
+    }
+
+    #[test]
+    fn an_expired_ban_does_not_refuse() {
+        let mut state = state();
+        let mut req = request("probe");
+        req.uid = "uid".into();
+
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        state.bans.push(crate::store::StoredBan {
+            id: 1,
+            ip: String::new(),
+            uid: "uid".into(),
+            nickname: "probe".into(),
+            reason: "old".into(),
+            created_at: now - 100,
+            // One second in the past.
+            expires_at: now - 1,
+        });
+
+        // The closure is the real check: an expired ban must not match.
+        let is_banned = |state: &State| state.is_banned("uid", "");
+        admit(&mut state, &req, is_banned).expect("an expired ban is not a ban");
+
+        // A permanent one still does.
+        state.bans[0].expires_at = 0;
+        let is_banned = |state: &State| state.is_banned("uid", "");
+        assert_eq!(
+            admit(&mut state, &req, is_banned),
+            Err(Refused(error::BANNED))
         );
     }
 }

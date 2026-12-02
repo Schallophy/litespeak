@@ -179,10 +179,7 @@ pub async fn serve_with_files(
 
                         let uid = request.uid.clone();
                         let is_banned = |state: &crate::world::State| {
-                            state.bans.iter().any(|ban| {
-                                (!ban.uid.is_empty() && ban.uid == uid)
-                                    || (!ban.ip.is_empty() && ban.ip == peer.ip().to_string())
-                            })
+                            state.is_banned(&uid, &peer.ip().to_string())
                         };
                         let admission = world.with_state(|state| {
                             crate::admission::admit(state, &request, is_banned)
@@ -274,6 +271,39 @@ pub async fn serve_with_files(
                         // the others need to hear about it.
                         world.register(client_id, broadcast_tx);
                         world.broadcast(None, &enter);
+
+                        // Offline messages are delivered once, on the connect
+                        // that follows the one they were sent for. A client
+                        // cannot ask for them before it is in, and a server that
+                        // only answered `messagelist` would never show them in a
+                        // shell that does not poll.
+                        let pending = world.with_state(|state| {
+                            state
+                                .messages
+                                .iter()
+                                .filter(|m| m.uid == request.uid && !m.read)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        });
+                        for message in pending {
+                            let mut cmd = new_command("notifymessage");
+                            cmd.arg("msgid", message.id);
+                            cmd.arg("cluid", &message.uid);
+                            cmd.arg("subject", &message.subject);
+                            cmd.arg("message", &message.message);
+                            cmd.arg("timestamp", message.timestamp);
+                            connection.send_packet(cmd.into_packet())?;
+                            // Delivered once. The client can still list and read
+                            // it; a shell that shows a toast should not repeat
+                            // the same message on every reconnect.
+                            world.with_state(|state| {
+                                if let Some(stored) =
+                                    state.messages.iter_mut().find(|m| m.id == message.id)
+                                {
+                                    stored.read = true;
+                                }
+                            });
+                        }
 
                         break (client_id, admission.nickname);
                     }
