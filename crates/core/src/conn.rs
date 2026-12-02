@@ -31,7 +31,7 @@ use crate::events::QueuedEvent;
 use crate::handle::{Command, ConnectParams, Inner, TextTarget};
 use crate::state::badges_from_property;
 use crate::state::{
-    compute_file_permission_hints, FileEntry, GroupEntry, NetworkEntry, WhisperGroupEntry,
+    compute_file_permission_hints, FileEntry, GroupEntry, WhisperGroupEntry,
 };
 
 /// How long the speaking indicator stays lit after the last transmitted frame.
@@ -357,6 +357,7 @@ pub async fn run(
                     .unwrap_or(false);
                 inner.with_state(|snapshot| snapshot.set_own_talking(talking));
                 session.audio.tick(&inner);
+
                 // The recorder's elapsed time moves with the tick, so the
                 // snapshot carries it rather than a shell keeping its own clock.
                 let recording = crate::state::RecordingEntry {
@@ -370,10 +371,10 @@ pub async fn run(
                 // event. `get_network_stats` is cheap: it borrows the resender's
                 // own struct.
                 //
-                // Only the public fields are read. Packet loss is kept in a
-                // private array behind no accessor, so it is reported as
-                // "unmeasured" rather than guessed from the byte totals — a
-                // wrong loss figure is worse than an absent one.
+                // Only the public fields are read. The loss figures come from
+                // the resender's own accessors: `s2c` is measured here, from the
+                // gaps in the incoming sequence numbers, and is the direction
+                // this client can see for itself.
                 if let Ok(stats) = connection.get_network_stats() {
                     let measured = !stats.rtt.is_zero();
                     let mut sent = 0u64;
@@ -395,15 +396,20 @@ pub async fn run(
                             _ => {}
                         }
                     }
+                    // Local measurement, from the gaps in the incoming
+                    // sequence numbers. The server's own figures arrive
+                    // separately and replace this one when they do.
+                    let loss_in = stats.get_packetloss_s2c_total();
                     inner.with_state(|snapshot| {
-                        snapshot.set_network(NetworkEntry {
-                            rtt_ms: stats.rtt.as_millis().min(i32::MAX as u128) as i32,
-                            rtt_dev_ms: stats.rtt_dev.as_millis().min(i32::MAX as u128) as i32,
-                            bytes_sent: sent,
-                            bytes_received: received,
-                            packet_loss: 0.0,
-                            measured,
-                        });
+                        let mut network = snapshot.network.clone();
+                        network.rtt_ms = stats.rtt.as_millis().min(i32::MAX as u128) as i32;
+                        network.rtt_dev_ms =
+                            stats.rtt_dev.as_millis().min(i32::MAX as u128) as i32;
+                        network.bytes_sent = sent;
+                        network.bytes_received = received;
+                        network.packet_loss_in = loss_in;
+                        network.measured = measured;
+                        snapshot.set_network(network);
                     });
                 }
             }
@@ -1709,6 +1715,23 @@ fn handle_message(
 
         InMessage::ClientConnectionInfo(info) => {
             for part in info.iter() {
+                // If the server ever sends this client its own record, it is
+                // authoritative for both directions and beats the inference.
+                // In practice it does not: the protocol has a request for
+                // another client's split and none for one's own.
+                inner.with_state(|snapshot| {
+                    if snapshot.own_client_id != Some(part.client_id.0 as i32) {
+                        return;
+                    }
+                    let mut network = snapshot.network.clone();
+                    if let Some(loss) = part.server_to_client_packetloss_total {
+                        network.packet_loss_in = loss;
+                    }
+                    if part.client_to_server_packetloss_total > 0.0 {
+                        network.packet_loss_out = part.client_to_server_packetloss_total;
+                    }
+                    snapshot.set_network(network);
+                });
                 inner.push_event(
                     QueuedEvent::new("client_connection_info")
                         .int("client_id", part.client_id.0 as i32)
@@ -1744,11 +1767,13 @@ fn handle_message(
                                 + part.bytes_received_keepalive.unwrap_or(0) as i64
                                 + part.bytes_received_control.unwrap_or(0) as i64,
                         )
-                        // The server-side loss is the one a caller can act on:
-                        // it measures what the server failed to send us.
                         .int(
-                            "packet_loss",
+                            "packet_loss_in",
                             percent_of(part.server_to_client_packetloss_total),
+                        )
+                        .int(
+                            "packet_loss_out",
+                            percent_of(Some(part.client_to_server_packetloss_total)),
                         ),
                 );
             }
@@ -1756,6 +1781,16 @@ fn handle_message(
 
         InMessage::ServerConnectionInfo(info) => {
             for part in info.iter() {
+                // The only figure for the outgoing direction the protocol gives
+                // a client about itself. The incoming half is measured locally,
+                // so the difference is what the server saw fail on the way up.
+                inner.with_state(|snapshot| {
+                    let mut network = snapshot.network.clone();
+                    network.packet_loss_server = part.packetloss_total;
+                    network.packet_loss_out = (part.packetloss_total - network.packet_loss_in)
+                        .max(0.0);
+                    snapshot.set_network(network);
+                });
                 inner.push_event(
                     QueuedEvent::new("server_connection_info")
                         .long("packets_sent", part.packets_sent_total as i64)

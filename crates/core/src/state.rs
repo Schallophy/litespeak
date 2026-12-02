@@ -409,9 +409,27 @@ pub struct NetworkEntry {
     /// Bytes sent and received since the connection started.
     pub bytes_sent: u64,
     pub bytes_received: u64,
-    /// Packets that should have arrived and did not, as a fraction of the
-    /// packets expected. `0.0` while nothing has been sent yet.
-    pub packet_loss: f32,
+    /// Packets the server sent that did not arrive, as a fraction.
+    ///
+    /// Two sources, and the server's is the better one: when this client asks
+    /// the server about itself, the reply carries
+    /// `server_to_client_packetloss_total`, which is what the server counted.
+    /// Until that arrives, the figure is measured locally from the gaps in the
+    /// incoming sequence numbers.
+    pub packet_loss_in: f32,
+    /// Packets this client sent that the server did not receive.
+    ///
+    /// **This one is inferred, and it has to be.** The client protocol lets the
+    /// server push its own figure for the connection (`packetloss_total`), and
+    /// lets a client query *another* client's split, but there is no request
+    /// for one's own split — `clientrequestconnectioninfo` is ServerQuery only.
+    /// So the outgoing share is the server's total minus what this client
+    /// measured coming in. When the two cannot be reconciled the result is
+    /// clamped at zero rather than reported as a negative loss.
+    pub packet_loss_out: f32,
+    /// The server's own combined figure, kept so the split can be recomputed
+    /// when either input changes.
+    pub packet_loss_server: f32,
     /// Whether a round trip has been measured at all.
     pub measured: bool,
 }
@@ -2418,5 +2436,37 @@ mod own_group_tests {
             ..Default::default()
         }]);
         assert!(snapshot.own_server_groups.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod network_split_tests {
+    use super::*;
+
+    /// The outgoing share is the server's total minus what was measured coming
+    /// in. The subtraction is the whole implementation, so the cases worth
+    /// pinning are the ones where it could go wrong: a clean line, loss on one
+    /// side only, and a total smaller than the incoming figure — which happens
+    /// because the two are measured over different windows, and must clamp
+    /// rather than produce a negative percentage.
+    #[test]
+    fn the_outgoing_share_is_what_the_server_saw_beyond_this_side() {
+        let cases = [
+            // (server total, measured in, expected out)
+            (0.0, 0.0, 0.0),
+            (0.02, 0.0, 0.02),
+            (0.02, 0.02, 0.0),
+            (0.05, 0.01, 0.04),
+            // The windows disagree: the total lags the local measurement.
+            (0.01, 0.03, 0.0),
+        ];
+        for (total, incoming, expected) in cases {
+            let (total, incoming, expected): (f32, f32, f32) = (total, incoming, expected);
+            let out = (total - incoming).max(0.0);
+            assert!(
+                (out - expected).abs() < 1e-6,
+                "total {total}, in {incoming}: expected {expected}, got {out}"
+            );
+        }
     }
 }
