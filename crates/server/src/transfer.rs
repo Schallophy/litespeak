@@ -42,6 +42,16 @@ struct Slot {
     created: std::time::Instant,
 }
 
+/// One live transfer, as `ftlist` reports it.
+#[derive(Debug, Clone)]
+pub struct TransferEntry {
+    pub client_id: u16,
+    pub channel: u64,
+    pub path: String,
+    pub size: u64,
+    pub upload: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Direction {
     Upload,
@@ -121,6 +131,26 @@ impl Transfers {
     /// Takes a slot by key, removing it so a key cannot be reused.
     fn take(&self, key: &str) -> Option<Slot> {
         self.lock().remove(key)
+    }
+
+    /// The live transfers, for `ftlist`.
+    ///
+    /// A slot is a transfer that has been announced but not yet served; once the
+    /// TCP connection takes it, it is gone from this table. That is the honest
+    /// answer for a server that does not track an in-flight transfer's progress.
+    pub fn list(&self) -> Vec<TransferEntry> {
+        let mut slots = self.lock();
+        slots.retain(|_, slot| slot.created.elapsed() < SLOT_TTL);
+        slots
+            .values()
+            .map(|slot| TransferEntry {
+                client_id: slot.client_id,
+                channel: slot.channel,
+                path: slot.path.clone(),
+                size: slot.size,
+                upload: slot.direction == Direction::Upload,
+            })
+            .collect()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Slot>> {
