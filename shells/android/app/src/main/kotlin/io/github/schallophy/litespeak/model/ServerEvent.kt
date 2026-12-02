@@ -1003,6 +1003,57 @@ sealed interface ServerEvent {
         override val type = "who_am_i"
     }
 
+    data class ServerVersion(
+        val version: String = "",
+        val build: Int = 0,
+        val platform: String = "",
+    ) : ServerEvent {
+        override val type = "server_version"
+    }
+
+    data class HostInfo(
+        val uptime: Long = 0L,
+        val timestamp: Long = 0L,
+        val serversRunning: Long = 0L,
+        val totalMaxClients: Long = 0L,
+        val totalClientsOnline: Long = 0L,
+        val totalChannelsOnline: Long = 0L,
+    ) : ServerEvent {
+        override val type = "host_info"
+    }
+
+    data class InstanceInfo(
+        val databaseVersion: Long = 0L,
+        val filetransferPort: Int = 0,
+        val maxDownloadBandwidth: Long = 0L,
+        val maxUploadBandwidth: Long = 0L,
+        val guestServerqueryGroup: Long = 0L,
+        val serverqueryFloodCommands: Long = 0L,
+        val serverqueryFloodTime: Long = 0L,
+        val serverqueryBanTime: Long = 0L,
+        val templateServeradminGroup: Long = 0L,
+        val templateServerdefaultGroup: Long = 0L,
+        val templateChanneladminGroup: Long = 0L,
+        val templateChanneldefaultGroup: Long = 0L,
+        val permissionsVersion: Long = 0L,
+        val pendingConnectionsPerIp: Long = 0L,
+    ) : ServerEvent {
+        override val type = "instance_info"
+    }
+
+    data class ServerIdResolved(
+        val serverId: Long = 0L,
+    ) : ServerEvent {
+        override val type = "server_id_resolved"
+    }
+
+    data class PermissionIdResolved(
+        val name: String = "",
+        val permissionId: Long = 0L,
+    ) : ServerEvent {
+        override val type = "permission_id_resolved"
+    }
+
     data class ChatClosed(
         val clientId: Int = 0,
         val uid: String = "",
@@ -1914,6 +1965,47 @@ sealed interface ServerEvent {
                     serverUid = str(map, "server_uid"),
                     port = int(map, "port"),
                     serverStatus = str(map, "server_status"),
+                )
+
+                "server_version" -> ServerVersion(
+                    version = str(map, "version"),
+                    build = int(map, "build"),
+                    platform = str(map, "platform"),
+                )
+
+                "host_info" -> HostInfo(
+                    uptime = long(map, "uptime"),
+                    timestamp = long(map, "timestamp"),
+                    serversRunning = long(map, "servers_running"),
+                    totalMaxClients = long(map, "total_max_clients"),
+                    totalClientsOnline = long(map, "total_clients_online"),
+                    totalChannelsOnline = long(map, "total_channels_online"),
+                )
+
+                "instance_info" -> InstanceInfo(
+                    databaseVersion = long(map, "database_version"),
+                    filetransferPort = int(map, "filetransfer_port"),
+                    maxDownloadBandwidth = long(map, "max_download_bandwidth"),
+                    maxUploadBandwidth = long(map, "max_upload_bandwidth"),
+                    guestServerqueryGroup = long(map, "guest_serverquery_group"),
+                    serverqueryFloodCommands = long(map, "serverquery_flood_commands"),
+                    serverqueryFloodTime = long(map, "serverquery_flood_time"),
+                    serverqueryBanTime = long(map, "serverquery_ban_time"),
+                    templateServeradminGroup = long(map, "template_serveradmin_group"),
+                    templateServerdefaultGroup = long(map, "template_serverdefault_group"),
+                    templateChanneladminGroup = long(map, "template_channeladmin_group"),
+                    templateChanneldefaultGroup = long(map, "template_channeldefault_group"),
+                    permissionsVersion = long(map, "permissions_version"),
+                    pendingConnectionsPerIp = long(map, "pending_connections_per_ip"),
+                )
+
+                "server_id_resolved" -> ServerIdResolved(
+                    serverId = long(map, "server_id"),
+                )
+
+                "permission_id_resolved" -> PermissionIdResolved(
+                    name = str(map, "name"),
+                    permissionId = long(map, "permission_id"),
                 )
 
                 "chat_closed" -> ChatClosed(
