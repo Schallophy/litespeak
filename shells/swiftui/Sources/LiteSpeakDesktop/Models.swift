@@ -166,7 +166,12 @@ struct ServerInfo: Decodable {
 struct NetworkInfo: Decodable {
     var rttMs = 0
     var rttDevMs = 0
-    var packetLoss = 0.0
+    /// Packets the server sent that did not arrive. Measured on this side.
+    var packetLossIn = 0.0
+    /// Packets this client sent that the server did not receive.
+    var packetLossOut = 0.0
+    /// The server's combined figure for this connection.
+    var packetLossServer = 0.0
     var measured = false
     var bytesSent: UInt64 = 0
     var bytesReceived: UInt64 = 0
@@ -174,14 +179,17 @@ struct NetworkInfo: Decodable {
     init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case rttMs, rttDevMs, packetLoss, measured, bytesSent, bytesReceived
+        case rttMs, rttDevMs, packetLossIn, packetLossOut, packetLossServer
+        case measured, bytesSent, bytesReceived
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         rttMs = c.value(.rttMs, 0)
         rttDevMs = c.value(.rttDevMs, 0)
-        packetLoss = c.value(.packetLoss, 0.0)
+        packetLossIn = c.value(.packetLossIn, 0.0)
+        packetLossOut = c.value(.packetLossOut, 0.0)
+        packetLossServer = c.value(.packetLossServer, 0.0)
         measured = c.value(.measured, false)
         bytesSent = c.value(.bytesSent, UInt64(0))
         bytesReceived = c.value(.bytesReceived, UInt64(0))
