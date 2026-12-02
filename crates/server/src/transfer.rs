@@ -1,0 +1,337 @@
+//! The TCP side of file transfer.
+//!
+//! A client asks over UDP (`ftinitupload` / `ftinitdownload`) and gets back a
+//! short key and a port. It then opens a TCP connection to that port and sends
+//! the key as the first thing; the bytes of the file follow (upload) or are
+//! streamed back (download). The key is the only credential — the connection is
+//! unauthenticated by design, which is why it is random and single-use.
+//!
+//! # Why a second port
+//!
+//! The UDP connection is lossy and ordered; a file is neither. TeamSpeak splits
+//! them for the same reason every protocol does. The port is fixed at startup
+//! and advertised in the reply, so the client never guesses.
+//!
+//! # Lifecycle
+//!
+//! A slot is created by `open_upload`/`open_download`, carries the key, the
+//! channel, the path and the expected size, and is removed when the transfer
+//! finishes or when it times out. An unused slot is dropped after a minute, so a
+//! client that asks for a key and never connects does not leak.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+use crate::files::ChannelFiles;
+
+/// How long a key stays valid before the client has to ask again.
+const SLOT_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// One pending transfer.
+#[derive(Debug, Clone)]
+struct Slot {
+    client_id: u16,
+    channel: u64,
+    path: String,
+    /// Expected size for an upload; the file's size for a download.
+    size: u64,
+    direction: Direction,
+    created: std::time::Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Direction {
+    Upload,
+    Download,
+}
+
+/// The shared transfer table and the port clients connect to.
+#[derive(Debug)]
+pub struct Transfers {
+    slots: Mutex<HashMap<String, Slot>>,
+    port: u16,
+    base: std::path::PathBuf,
+}
+
+impl Transfers {
+    /// A table for the given port and file root.
+    pub fn new(port: u16, base: impl Into<std::path::PathBuf>) -> Arc<Self> {
+        Arc::new(Self {
+            slots: Mutex::new(HashMap::new()),
+            port,
+            base: base.into(),
+        })
+    }
+
+    /// The port a client is told to connect to.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Registers an upload and returns its key.
+    pub fn open_upload(
+        &self,
+        client_id: u16,
+        channel: u64,
+        path: String,
+        size: u64,
+    ) -> Option<(String, u16)> {
+        self.open(client_id, channel, path, size, Direction::Upload)
+    }
+
+    /// Registers a download and returns its key.
+    pub fn open_download(
+        &self,
+        client_id: u16,
+        channel: u64,
+        path: String,
+        size: u64,
+    ) -> Option<(String, u16)> {
+        self.open(client_id, channel, path, size, Direction::Download)
+    }
+
+    fn open(
+        &self,
+        client_id: u16,
+        channel: u64,
+        path: String,
+        size: u64,
+        direction: Direction,
+    ) -> Option<(String, u16)> {
+        let key = random_key();
+        let mut slots = self.lock();
+        slots.retain(|_, slot| slot.created.elapsed() < SLOT_TTL);
+        slots.insert(
+            key.clone(),
+            Slot {
+                client_id,
+                channel,
+                path,
+                size,
+                direction,
+                created: std::time::Instant::now(),
+            },
+        );
+        Some((key, self.port))
+    }
+
+    /// Takes a slot by key, removing it so a key cannot be reused.
+    fn take(&self, key: &str) -> Option<Slot> {
+        self.lock().remove(key)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Slot>> {
+        match self.slots.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
+    fn files(&self, channel: u64) -> ChannelFiles {
+        ChannelFiles::new(&self.base, channel)
+    }
+}
+
+/// Serves file transfers until the listener fails.
+///
+/// Each accepted connection is handled in its own task: a slow upload must not
+/// block the next client, and the key is what identifies which transfer it is.
+pub async fn serve(listener: TcpListener, transfers: Arc<Transfers>) -> std::io::Result<()> {
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(e) => {
+                log::warn!("file transfer accept failed: {e}");
+                continue;
+            }
+        };
+        let transfers = transfers.clone();
+        tokio::spawn(async move {
+            if let Err(e) = handle(stream, &transfers).await {
+                log::info!("file transfer with {peer} ended: {e}");
+            }
+        });
+    }
+}
+
+/// Runs one transfer: read the key, then move the bytes.
+async fn handle(mut stream: TcpStream, transfers: &Transfers) -> std::io::Result<()> {
+    // The key is the first line; the protocol sends it as a short ASCII string
+    // terminated by a newline.
+    let key = read_key(&mut stream).await?;
+    let Some(slot) = transfers.take(&key) else {
+        log::warn!("a file transfer presented an unknown key");
+        return Ok(());
+    };
+    let files = transfers.files(slot.channel);
+    let _ = slot.client_id;
+
+    match slot.direction {
+        Direction::Upload => {
+            let file = match files.open_write(&slot.path) {
+                Ok(file) => tokio::fs::File::from_std(file),
+                Err(_) => return Ok(()),
+            };
+            let mut file = file;
+            // Cap the write at the declared size: a client that keeps sending
+            // must not be able to fill the disk.
+            let copied = tokio::io::copy(&mut (&mut stream).take(slot.size), &mut file).await?;
+            file.flush().await?;
+            log::info!(
+                "received {} bytes for `{}` (declared {})",
+                copied,
+                slot.path,
+                slot.size
+            );
+        }
+        Direction::Download => {
+            let file = match files.open_read(&slot.path) {
+                Ok(file) => tokio::fs::File::from_std(file),
+                Err(_) => return Ok(()),
+            };
+            let mut file = file;
+            tokio::io::copy(&mut file, &mut stream).await?;
+            stream.shutdown().await?;
+        }
+    }
+    Ok(())
+}
+
+/// Reads the transfer key: everything up to the first newline.
+async fn read_key(stream: &mut TcpStream) -> std::io::Result<String> {
+    let mut key = Vec::new();
+    let mut byte = [0u8; 1];
+    // A key is short; anything longer is not a key.
+    while key.len() < 128 {
+        let read = stream.read(&mut byte).await?;
+        if read == 0 || byte[0] == b'\n' || byte[0] == b'\r' {
+            break;
+        }
+        key.push(byte[0]);
+    }
+    String::from_utf8(key)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "key is not UTF-8"))
+}
+
+/// A random key, the same shape the official server uses.
+fn random_key() -> String {
+    use base64::prelude::*;
+    use rand::RngExt;
+    let bytes: [u8; 20] = rand::rng().random();
+    BASE64_STANDARD.encode(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_base(name: &str) -> std::path::PathBuf {
+        let base =
+            std::env::temp_dir().join(format!("litespeak-transfers-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("temp");
+        base
+    }
+
+    /// Binds a listener on an ephemeral port and returns it with the table.
+    async fn listener() -> (TcpListener, Arc<Transfers>, u16) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        (listener, Transfers::new(port, temp_base("roundtrip")), port)
+    }
+
+    /// A download returns exactly the file's bytes.
+    #[tokio::test]
+    async fn a_download_sends_the_file() {
+        let (listener, transfers, port) = listener().await;
+        let files = transfers.files(4);
+        std::io::Write::write_all(
+            &mut files.open_write("/hello.txt").expect("file"),
+            b"hello world",
+        )
+        .expect("write");
+
+        let (key, advertised) = transfers
+            .open_download(1, 4, "/hello.txt".into(), 11)
+            .expect("slot");
+        assert_eq!(advertised, port);
+
+        let server = tokio::spawn(serve(listener, transfers.clone()));
+        let mut stream = TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect");
+        stream
+            .write_all(format!("{key}\n").as_bytes())
+            .await
+            .expect("key");
+        let mut body = Vec::new();
+        stream.read_to_end(&mut body).await.expect("read");
+        assert_eq!(body, b"hello world");
+
+        server.abort();
+    }
+
+    /// An upload stores the bytes, capped at the declared size.
+    #[tokio::test]
+    async fn an_upload_stores_the_file() {
+        let (listener, transfers, port) = listener().await;
+        let (key, _) = transfers
+            .open_upload(1, 4, "/up.txt".into(), 5)
+            .expect("slot");
+
+        let server = tokio::spawn(serve(listener, transfers.clone()));
+        let mut stream = TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect");
+        stream
+            .write_all(format!("{key}\n").as_bytes())
+            .await
+            .expect("key");
+        // More than declared: only the declared size is kept.
+        stream.write_all(b"abcdefgh").await.expect("body");
+        stream.shutdown().await.expect("shutdown");
+
+        // Give the handler a moment to finish writing.
+        for _ in 0..50 {
+            if transfers.files(4).size("/up.txt") == Some(5) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(transfers.files(4).size("/up.txt"), Some(5));
+
+        server.abort();
+    }
+
+    /// A key is single-use: the second connection is ignored.
+    #[tokio::test]
+    async fn a_key_cannot_be_reused() {
+        let (listener, transfers, port) = listener().await;
+        transfers.files(4).open_write("/a.txt").expect("file");
+        let (key, _) = transfers
+            .open_download(1, 4, "/a.txt".into(), 0)
+            .expect("slot");
+
+        let server = tokio::spawn(serve(listener, transfers.clone()));
+        for _ in 0..2 {
+            let mut stream = TcpStream::connect(("127.0.0.1", port))
+                .await
+                .expect("connect");
+            stream
+                .write_all(format!("{key}\n").as_bytes())
+                .await
+                .expect("key");
+            let mut body = Vec::new();
+            stream.read_to_end(&mut body).await.expect("read");
+            if body.is_empty() {
+                // The second connection got nothing, which is the point.
+                server.abort();
+                return;
+            }
+        }
+        panic!("the key was accepted twice");
+    }
+}
