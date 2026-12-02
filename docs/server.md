@@ -154,18 +154,21 @@ Settings that change behaviour are not decorative:
   `file_size` and the lines, so a shell can page and detect whether it has
   everything.
 
-## Settings that are reported but not enforced
+## Settings the client acts on
 
-These are stored, written to the state file and reported by `serverinfo` /
-`initserver`, but nothing reads them to change behaviour. That is a deliberate,
-bounded list: a setting is here because enforcing it would need something this
-server does not have, not because the work was left undone. Everything not on
-this list is enforced somewhere.
+Two groups of settings are stored, persisted and reported, and the *client* is
+what gives them meaning. They are not unenforced work: the server's whole job
+for them is to hold the value and hand it over, and each is pinned by a test
+that edits it and reads it back.
 
-| Setting | Why it is informational |
+| Setting | Who acts on it |
 | --- | --- |
-| `priority_speaker_dimm_modificator` | This is the *amount* to dim other speakers by while a priority speaker talks. The server relays encoded audio packets, so it cannot scale one stream's volume; the client does that. The flag itself is relayed: a client that sets `client_is_priority_speaker` has it stored and reported, and other clients dim it using this value from `serverinfo`. |
-| `weblist_enabled`, `hostmessage`, `hostbanner_*`, `hostbutton_*`, `icon_id`, `nickname`, `name_phonetic` | Presentation fields: the client renders them, the server has nothing to enforce. They are not dead, though — `serveredit` stores them and `serverinfo` / `initserver` report them, pinned by a test that round-trips the whole set. |
+| `priority_speaker_dimm_modificator` | The client. This is the amount to dim other speakers by while a priority speaker talks, and dimming means scaling a *decoded* audio stream. The server relays encoded packets, so it cannot apply the factor; what it owes the client is the value in `serverinfo` and the `client_is_priority_speaker` flag, and it delivers both. |
+| `weblist_enabled`, `hostmessage`, `hostbanner_*`, `hostbutton_*`, `icon_id`, `nickname`, `name_phonetic` | The client. Banners, buttons, the host message, the icon and the phonetic name are drawn by the client from what `serverinfo` / `initserver` report. `serveredit` stores the whole set and a test round-trips every field, so a property added to one side and forgotten in the other fails there. |
+
+There is no third category. A setting that changes what the *server* does is
+enforced, and the list above is only the settings where the server is a
+store-and-forward for the client.
 
 `servernotifyregister` / `servernotifyunregister` are enforced on the query
 transport. A query connection starts with no subscriptions, registers a
@@ -391,6 +394,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/persistence_live.rs` | A channel, a server setting and the identity survive a restart |
 | `tests/files_live.rs` | An upload lands on disk, a download returns it, the byte counter moves, the download quota refuses an over-quota transfer, and a moved file port serves the next upload |
 | `tests/query_live.rs` | ServerQuery login and a listing; `servernotifyregister` delivers only the registered categories, and unregistering stops them |
+| `tests/command_coverage.rs` | Every command the generated parser declares reaches a handler, and no dispatch arm is a silent `ok` |
 | `tests/reply_contract.rs` | Every reply parses with the client's own parser |
 | `tests/error_contract.rs` | Every error code matches `Errors.csv` |
 | `tests/kick_live.rs` | A kicked session ends and its owner is told |
