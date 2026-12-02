@@ -737,33 +737,52 @@ fn initserver(
     cmd.arg("virtualserver_version", env!("CARGO_PKG_VERSION"));
     cmd.arg("virtualserver_maxclients", config.max_clients);
     cmd.arg("virtualserver_created", created);
-    cmd.arg("virtualserver_codec_encryption_mode", 0);
-    cmd.arg("virtualserver_hostmessage", "");
-    cmd.arg("virtualserver_hostmessage_mode", 0);
+    let settings = &config.settings;
+    cmd.arg(
+        "virtualserver_codec_encryption_mode",
+        settings.codec_encryption_mode,
+    );
+    cmd.arg("virtualserver_hostmessage", &settings.hostmessage);
+    cmd.arg("virtualserver_hostmessage_mode", settings.hostmessage_mode);
     cmd.arg(
         "virtualserver_default_server_group",
-        crate::world::GUEST_SERVER_GROUP,
+        settings.default_server_group,
     );
     cmd.arg(
         "virtualserver_default_channel_group",
-        crate::world::GUEST_CHANNEL_GROUP,
+        settings.default_channel_group,
     );
     cmd.arg("virtualserver_id", server_id);
     cmd.arg("virtualserver_ask_for_privilegekey", 0);
-    cmd.arg("virtualserver_hostbanner_url", "");
-    cmd.arg("virtualserver_hostbanner_gfx_url", "");
-    cmd.arg("virtualserver_hostbanner_gfx_interval", 0);
+    cmd.arg("virtualserver_hostbanner_url", &settings.hostbanner_url);
+    cmd.arg(
+        "virtualserver_hostbanner_gfx_url",
+        &settings.hostbanner_gfx_url,
+    );
+    cmd.arg(
+        "virtualserver_hostbanner_gfx_interval",
+        settings.hostbanner_gfx_interval,
+    );
     cmd.arg(
         "virtualserver_priority_speaker_dimm_modificator",
-        "-18.0000",
+        format!("{:.4}", settings.priority_speaker_dimm_modificator),
     );
-    cmd.arg("virtualserver_hostbutton_tooltip", "");
-    cmd.arg("virtualserver_hostbutton_url", "");
-    cmd.arg("virtualserver_hostbutton_gfx_url", "");
-    cmd.arg("virtualserver_name_phonetic", "");
-    cmd.arg("virtualserver_icon_id", 0);
-    cmd.arg("virtualserver_hostbanner_mode", 0);
-    cmd.arg("virtualserver_channel_temp_delete_delay_default", 0);
+    cmd.arg(
+        "virtualserver_hostbutton_tooltip",
+        &settings.hostbutton_tooltip,
+    );
+    cmd.arg("virtualserver_hostbutton_url", &settings.hostbutton_url);
+    cmd.arg(
+        "virtualserver_hostbutton_gfx_url",
+        &settings.hostbutton_gfx_url,
+    );
+    cmd.arg("virtualserver_name_phonetic", &settings.name_phonetic);
+    cmd.arg("virtualserver_icon_id", settings.icon_id);
+    cmd.arg("virtualserver_hostbanner_mode", settings.hostbanner_mode);
+    cmd.arg(
+        "virtualserver_channel_temp_delete_delay_default",
+        settings.channel_temp_delete_delay_default,
+    );
     // This client's own state, echoed back. The client stores these and shows
     // them until the book catches up.
     cmd.arg("acn", nickname);
