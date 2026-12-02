@@ -41,6 +41,7 @@ pub mod handshake;
 pub mod licence;
 pub mod perm;
 pub mod permissions;
+pub mod query;
 pub mod session;
 pub mod socket;
 pub mod store;

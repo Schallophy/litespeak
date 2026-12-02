@@ -70,12 +70,14 @@ pub struct Dispatcher {
 
 /// A command body, split into its name and its arguments.
 ///
-/// Values are kept raw: an argument may be a number, a flag with no value, or
-/// text that the parser already unescaped, and only the handler knows which it
-/// is expecting.
+/// Values are stored **unescaped**. The wire escapes `\s`, `\/`, `\p` and the
+/// rest, and a handler that saw the raw bytes would compare a channel path
+/// against `\/` and never match. `get` is therefore the unescaped value;
+/// `get_raw` is the escape-preserving form for the rare caller that needs the
+/// exact bytes.
 pub struct Command<'a> {
     pub name: &'a [u8],
-    pub args: Vec<(&'a [u8], &'a [u8])>,
+    pub args: Vec<(&'a [u8], Vec<u8>)>,
 }
 
 impl<'a> Command<'a> {
@@ -84,17 +86,18 @@ impl<'a> Command<'a> {
         let mut args = Vec::new();
         for item in &mut items {
             if let CommandItem::Argument(arg) = item {
-                args.push((arg.name(), arg.value().get_raw()));
+                args.push((arg.name(), arg.value().get().into_owned()));
             }
         }
         Self { name, args }
     }
 
-    pub fn get(&self, name: &str) -> Option<&'a [u8]> {
+    /// An argument's unescaped bytes.
+    pub fn get(&self, name: &str) -> Option<&[u8]> {
         self.args
             .iter()
             .find(|(k, _)| *k == name.as_bytes())
-            .map(|(_, v)| *v)
+            .map(|(_, v)| v.as_slice())
     }
 
     /// An argument as text, empty when absent.
@@ -1876,6 +1879,8 @@ impl Dispatcher {
         }
 
         let mut cmd = new_command("notifyfilelist");
+        // The reply echoes the directory, not each entry's path; the client
+        // joins them. Sending the entry path here doubles the name.
         for (i, entry) in entries.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();

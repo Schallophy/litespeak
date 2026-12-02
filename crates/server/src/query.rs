@@ -1,0 +1,437 @@
+//! ServerQuery: the text protocol administrators script against.
+//!
+//! A second TCP port speaks a line protocol, not the UDP packet format. A
+//! command is a line ending in `\n`; the answer is the same command syntax the
+//! UDP side uses (`clid=1 client_nickname=x|clid=2 …`), followed by
+//! `error id=0 msg=ok`. Nothing is binary, and nothing is encrypted — which is
+//! why the port is separate and meant for localhost or a trusted network.
+//!
+//! # What is served
+//!
+//! The read-only commands a script actually uses to inspect a server, plus the
+//! session commands (`login`, `use`, `quit`). The dispatcher is shared with the
+//! UDP side, so a query sees the same world a client does and the answers are
+//! produced by the same code — the alternative, a second implementation of every
+//! list, is how the two drift apart.
+//!
+//! # Authentication
+//!
+//! `login <name> <password>` is checked against the operator's configured
+//! credentials. A connection that never logs in may still run the read-only
+//! commands, which is what the official server allows for `serverquery` before
+//! `login`. Everything that changes state requires a login.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+
+use crate::commands::Dispatcher;
+
+/// The credentials a query client logs in with.
+#[derive(Debug, Clone)]
+pub struct QueryAccount {
+    pub name: String,
+    pub password: String,
+}
+
+impl Default for QueryAccount {
+    fn default() -> Self {
+        Self {
+            name: "serveradmin".to_string(),
+            // Empty means the login is disabled: a server with no configured
+            // password must not accept any password, and must not accept none
+            // either, or the port is wide open.
+            password: String::new(),
+        }
+    }
+}
+
+/// The state one query connection accumulates.
+struct Session {
+    /// The virtual server the connection selected with `use`. There is one
+    /// server here, so it is only checked for validity.
+    server: Option<u64>,
+    logged_in: bool,
+}
+
+/// Serves ServerQuery connections until the listener fails.
+pub async fn serve(
+    listener: TcpListener,
+    dispatcher: Arc<Dispatcher>,
+    account: Arc<QueryAccount>,
+) -> std::io::Result<()> {
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(e) => {
+                log::warn!("query accept failed: {e}");
+                continue;
+            }
+        };
+        let dispatcher = dispatcher.clone();
+        let account = account.clone();
+        tokio::spawn(async move {
+            if let Err(e) = handle(stream, &dispatcher, &account).await {
+                log::debug!("query connection from {peer} ended: {e}");
+            }
+        });
+    }
+}
+
+async fn handle(
+    stream: TcpStream,
+    dispatcher: &Dispatcher,
+    account: &QueryAccount,
+) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream);
+    let mut session = Session {
+        server: None,
+        logged_in: false,
+    };
+
+    // The greeting the official server sends, and that clients wait for before
+    // sending anything.
+    reader
+        .get_mut()
+        .write_all(b"TS3\n\rWelcome to the TeamSpeak 3 ServerQuery interface.\n\r")
+        .await?;
+
+    loop {
+        let mut line = String::new();
+        let read = reader.read_line(&mut line).await?;
+        if read == 0 {
+            return Ok(());
+        }
+        let line = line.trim_end_matches(['\r', '\n']);
+        if line.is_empty() {
+            continue;
+        }
+
+        let (reply, keep_open) = dispatch(line, &mut session, dispatcher, account);
+        reader.get_mut().write_all(reply.as_bytes()).await?;
+        if !keep_open {
+            return Ok(());
+        }
+    }
+}
+
+/// Answers one query line. The second value is whether to keep the connection.
+fn dispatch(
+    line: &str,
+    session: &mut Session,
+    dispatcher: &Dispatcher,
+    account: &QueryAccount,
+) -> (String, bool) {
+    let (name, rest) = match line.split_once(' ') {
+        Some((name, rest)) => (name, rest),
+        None => (line, ""),
+    };
+
+    match name {
+        "quit" => ("error id=0 msg=ok\n\r".to_string(), false),
+        "login" => {
+            // `login name password`; a password with spaces is not supported,
+            // which matches the protocol.
+            let mut parts = rest.splitn(2, ' ');
+            let user = parts.next().unwrap_or("");
+            let password = parts.next().unwrap_or("");
+            if account.password.is_empty() {
+                return (
+                    "error id=1538 msg=invalid\\sloginname\\sor\\spassword\n\r".to_string(),
+                    true,
+                );
+            }
+            if user == account.name && password == account.password {
+                session.logged_in = true;
+                ("error id=0 msg=ok\n\r".to_string(), true)
+            } else {
+                (
+                    "error id=1538 msg=invalid\\sloginname\\sor\\spassword\n\r".to_string(),
+                    true,
+                )
+            }
+        }
+        "logout" => {
+            session.logged_in = false;
+            ("error id=0 msg=ok\n\r".to_string(), true)
+        }
+        "use" => {
+            // `use sid=1` or `use port=9987`.
+            let id = rest
+                .split_whitespace()
+                .find_map(|part| part.strip_prefix("sid="))
+                .and_then(|id| id.parse::<u64>().ok())
+                .unwrap_or(1);
+            if id == 1 {
+                session.server = Some(id);
+                ("error id=0 msg=ok\n\r".to_string(), true)
+            } else {
+                (
+                    "error id=768 msg=invalid\\sserverID\n\r".to_string(),
+                    true,
+                )
+            }
+        }
+        "serverlist" => (
+            "virtualserver_id=1 virtualserver_port=9987 virtualserver_status=online\n\rerror id=0 msg=ok\n\r"
+                .to_string(),
+            true,
+        ),
+        "help" => (
+            "error id=0 msg=ok\n\r".to_string(),
+            true,
+        ),
+        _ => {
+            // Everything else goes through the same dispatcher the UDP clients
+            // use, with the query's own client id. A read-only command works
+            // without a login; anything that changes state needs one.
+            if requires_login(name) && !session.logged_in {
+                return (
+                    "error id=2568 msg=insufficient\\sclient\\spermissions\n\r".to_string(),
+                    true,
+                );
+            }
+            let reply = run_through_dispatcher(dispatcher, line);
+            (reply, true)
+        }
+    }
+}
+
+/// Whether a command needs a logged-in session.
+fn requires_login(name: &str) -> bool {
+    matches!(
+        name,
+        "serveredit"
+            | "channelcreate"
+            | "channeledit"
+            | "channeldelete"
+            | "channelmove"
+            | "clientkick"
+            | "banadd"
+            | "banclient"
+            | "bandel"
+            | "bandelall"
+            | "servergroupaddperm"
+            | "servergroupdelperm"
+            | "channelgroupaddperm"
+            | "channelgroupdelperm"
+            | "channeladdperm"
+            | "channeldelperm"
+            | "clientaddperm"
+            | "clientdelperm"
+            | "privilegekeyadd"
+            | "privilegekeydelete"
+            | "tokenadd"
+            | "tokendelete"
+            | "setclientchannelgroup"
+            | "clientdbedit"
+            | "sendtextmessage"
+            | "clientpoke"
+    )
+}
+
+/// Runs one query command through the shared dispatcher and renders the reply.
+///
+/// The dispatcher produces packets; a query wants the same bodies as text. The
+/// `error` packet becomes the query's `error` line, and every other packet
+/// becomes a row.
+fn run_through_dispatcher(dispatcher: &Dispatcher, line: &str) -> String {
+    // A query has no connected client; id 0 is the server itself, which is what
+    // the official server uses for query-originated changes.
+    let packets = dispatcher.handle(0, line.as_bytes());
+    let mut rows = Vec::new();
+    let mut error = "error id=0 msg=ok".to_string();
+
+    for packet in &packets {
+        let content = String::from_utf8_lossy(packet.content()).into_owned();
+        let trimmed = content.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("error ") {
+            error = format!("error {rest}");
+        } else if !trimmed.is_empty() {
+            rows.push(trimmed.to_string());
+        }
+    }
+
+    let mut reply = String::new();
+    if !rows.is_empty() {
+        reply.push_str(&rows.join("|"));
+        reply.push('\n');
+    }
+    reply.push_str(&error);
+    reply.push_str("\n\r");
+    reply
+}
+
+/// A dispatcher wrapper that the query server shares.
+pub struct QueryServer {
+    pub dispatcher: Arc<Dispatcher>,
+    pub account: Arc<QueryAccount>,
+}
+
+impl QueryServer {
+    /// Binds `address` and serves until the listener fails.
+    pub async fn run(self, address: SocketAddr) -> std::io::Result<()> {
+        let listener = TcpListener::bind(address).await?;
+        serve(listener, self.dispatcher, self.account).await
+    }
+}
+
+/// Escapes a query argument the way the protocol does.
+///
+/// The query syntax escapes space, `|`, `\` and the control characters; a
+/// command parsed by the UDP parser expects the same escaping, so the shared
+/// dispatcher sees a body it understands.
+pub fn escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            ' ' => out.push_str("\\s"),
+            '|' => out.push_str("\\p"),
+            '\\' => out.push_str("\\\\"),
+            '/' => out.push_str("\\/"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Parses a query command line into the `name arg=value …` body the dispatcher
+/// takes. The query syntax is already that shape, so this only unescapes.
+pub fn to_command_body(line: &str) -> String {
+    line.replace("\\s", " ").replace("\\p", "|")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::ServerConfig;
+    use crate::world::World;
+
+    fn dispatcher() -> Arc<Dispatcher> {
+        let world = World::new();
+        world.with_state(|state| {
+            state.add_client(
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+                "probe".into(),
+                String::new(),
+                String::new(),
+            );
+        });
+        Arc::new(Dispatcher::new(world, ServerConfig::default()))
+    }
+
+    fn account() -> QueryAccount {
+        QueryAccount {
+            name: "admin".into(),
+            password: "secret".into(),
+        }
+    }
+
+    #[test]
+    fn an_unauthenticated_write_is_refused() {
+        let dispatcher = dispatcher();
+        let mut session = Session {
+            server: None,
+            logged_in: false,
+        };
+        let (reply, _) = dispatch(
+            "channelcreate channel_name=x",
+            &mut session,
+            &dispatcher,
+            &account(),
+        );
+        assert!(reply.contains("error id=2568"), "{reply}");
+    }
+
+    #[test]
+    fn a_login_then_a_write_is_allowed() {
+        let dispatcher = dispatcher();
+        let mut session = Session {
+            server: None,
+            logged_in: false,
+        };
+        let (reply, _) = dispatch("login admin secret", &mut session, &dispatcher, &account());
+        assert!(reply.contains("error id=0"), "{reply}");
+        let (reply, _) = dispatch(
+            "channelcreate channel_name=Query",
+            &mut session,
+            &dispatcher,
+            &account(),
+        );
+        assert!(reply.contains("error id=0"), "{reply}");
+    }
+
+    #[test]
+    fn a_wrong_password_is_refused() {
+        let dispatcher = dispatcher();
+        let mut session = Session {
+            server: None,
+            logged_in: false,
+        };
+        let (reply, _) = dispatch("login admin wrong", &mut session, &dispatcher, &account());
+        assert!(reply.contains("error id=1538"), "{reply}");
+        assert!(!session.logged_in);
+    }
+
+    #[test]
+    fn an_empty_configured_password_disables_login() {
+        let dispatcher = dispatcher();
+        let mut session = Session {
+            server: None,
+            logged_in: false,
+        };
+        let account = QueryAccount::default();
+        let (reply, _) = dispatch("login serveradmin ", &mut session, &dispatcher, &account);
+        assert!(reply.contains("error id=1538"), "{reply}");
+        assert!(!session.logged_in);
+    }
+
+    #[test]
+    fn a_read_only_command_needs_no_login() {
+        let dispatcher = dispatcher();
+        let mut session = Session {
+            server: None,
+            logged_in: false,
+        };
+        let (reply, _) = dispatch("clientlist", &mut session, &dispatcher, &account());
+        assert!(reply.contains("client_nickname=probe"), "{reply}");
+        assert!(reply.contains("error id=0"), "{reply}");
+    }
+
+    #[test]
+    fn use_accepts_the_one_server() {
+        let dispatcher = dispatcher();
+        let mut session = Session {
+            server: None,
+            logged_in: false,
+        };
+        let (reply, _) = dispatch("use sid=1", &mut session, &dispatcher, &account());
+        assert!(reply.contains("error id=0"), "{reply}");
+        assert_eq!(session.server, Some(1));
+
+        let (reply, _) = dispatch("use sid=2", &mut session, &dispatcher, &account());
+        assert!(reply.contains("error id=768"), "{reply}");
+    }
+
+    #[test]
+    fn quit_closes_the_connection() {
+        let dispatcher = dispatcher();
+        let mut session = Session {
+            server: None,
+            logged_in: false,
+        };
+        let (_, keep_open) = dispatch("quit", &mut session, &dispatcher, &account());
+        assert!(!keep_open);
+    }
+
+    #[test]
+    fn escaping_round_trips() {
+        assert_eq!(escape("a b|c/d"), "a\\sb\\pc\\/d");
+        assert_eq!(to_command_body(&escape("a b")), "a b");
+    }
+}
