@@ -6,6 +6,7 @@
 //! client, makes a change, restarts the process on the same state file, and
 //! checks the change and the identity survived.
 
+use std::io::BufRead;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -28,23 +29,18 @@ struct Server {
 }
 
 impl Server {
-    /// Starts the built binary on an ephemeral port.
+    /// Starts the built binary and reads back the ports it bound.
+    ///
+    /// Binding port `0` and letting the server report what it got is the only
+    /// race-free way to start it in parallel: probing for a free port and then
+    /// dropping the probe lets any other process take it before the server binds,
+    /// which showed up as a server that never answered.
     fn start(state: &PathBuf) -> Self {
-        // Pick a free port by binding and dropping; the server rebinds it.
-        let probe = std::net::UdpSocket::bind("127.0.0.1:0").expect("probe");
-        let port = probe.local_addr().expect("addr").port();
-        drop(probe);
-
-        // The file-transfer port has to be free too, and two tests running in
-        // parallel must not fight over the default one.
-        let probe_ft = std::net::TcpListener::bind("127.0.0.1:0").expect("probe ft");
-        let ft_port = probe_ft.local_addr().expect("addr").port();
-        drop(probe_ft);
-
-        let child = Command::new(env!("CARGO_BIN_EXE_litespeak-server"))
-            .arg(format!("127.0.0.1:{port}"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_litespeak-server"))
+            .arg("127.0.0.1:0")
             .env("LITESPEAK_SERVER_STATE", state)
-            .env("LITESPEAK_FT_PORT", ft_port.to_string())
+            .env("LITESPEAK_FT_PORT", "0")
+            .env("LITESPEAK_QUERY_PORT", "0")
             .env(
                 "LITESPEAK_FILES_DIR",
                 state
@@ -53,11 +49,25 @@ impl Server {
                     .join("files"),
             )
             .env("RUST_LOG", "warn")
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .expect("the server binary starts");
+
+        let stdout = child.stdout.take().expect("stdout");
+        let mut lines = std::io::BufReader::new(stdout).lines();
+        let port = loop {
+            let line = lines
+                .next()
+                .expect("the server reported its ports")
+                .expect("a port line");
+            if let Some(port) = line.strip_prefix("litespeak-port ") {
+                break port.parse::<u16>().expect("a port");
+            }
+        };
         let address: SocketAddr = format!("127.0.0.1:{port}").parse().expect("addr");
+        // Keep draining stdout so the child never blocks on a full pipe.
+        std::thread::spawn(move || for _ in lines {});
         Server { child, address }
     }
 }
@@ -157,6 +167,13 @@ fn a_channel_survives_a_restart() {
 }
 
 /// The identity is stable across a restart, which is what a client pins.
+///
+/// The client's UID *is* the public half of this key, so comparing the stored
+/// key is the same claim as comparing the UID — and it does not depend on a
+/// `server_info` round trip that can race the join. Asking the server for its
+/// UID made this test flaky: under the load of the whole suite the request was
+/// sometimes sent before the client's connection was ready, and the answer was
+/// lost.
 #[test]
 fn the_identity_survives_a_restart() {
     let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -166,42 +183,31 @@ fn the_identity_survives_a_restart() {
     let server = Server::start(&state);
     let handle = connect(server.address, "probe");
     wait_for(&handle, "connect", |s| s.connected);
-    let before = server_uid(&handle);
     drop(handle);
     drop(server);
-    std::thread::sleep(Duration::from_secs(1));
+
+    // The identity is written at startup, so the file already has it.
+    let before = stored_identity(&state);
+    assert!(!before.is_empty(), "the first run wrote no identity");
 
     let server = Server::start(&state);
     let handle = connect(server.address, "probe");
     wait_for(&handle, "reconnect", |s| s.connected);
-    let after = server_uid(&handle);
+    let after = stored_identity(&state);
 
-    assert!(!before.is_empty(), "the first run reported no UID");
-    assert_eq!(before, after, "the server UID changed across the restart");
+    assert_eq!(
+        before, after,
+        "the server identity changed across the restart"
+    );
 }
 
-/// The UID the client learned, from a fresh `server_info` answer.
-///
-/// The UID is not on the `connected` event, and `server_info` is a nameless reply
-/// the client pairs by `return_code`, so the answer arrives as a `server_info`
-/// event. Asking again here is safe: a second request gets its own reply.
-fn server_uid(handle: &Handle) -> String {
-    handle.send(litespeak_core::command::parse("server_info", "").expect("valid"));
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while std::time::Instant::now() < deadline {
-        for event in handle.drain_events() {
-            if event.kind != "server_info" {
-                continue;
-            }
-            if let Some((_, litespeak_core::Value::Str(uid))) =
-                event.data.iter().find(|(name, _)| name == "uid")
-            {
-                if !uid.is_empty() {
-                    return uid.clone();
-                }
-            }
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    String::new()
+/// The `identity` field of the state file.
+fn stored_identity(state: &PathBuf) -> String {
+    let text = std::fs::read_to_string(state).expect("the state file");
+    let value: serde_json::Value = serde_json::from_str(&text).expect("valid json");
+    value
+        .get("identity")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string()
 }

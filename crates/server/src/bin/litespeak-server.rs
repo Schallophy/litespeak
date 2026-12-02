@@ -51,6 +51,11 @@ async fn main() -> std::io::Result<()> {
     let socket = Arc::new(UdpSocket::bind(&address).await?);
     let local = socket.local_addr()?;
     log::info!("listening on {local}");
+    // The bound port, on stdout, for a supervisor that asked the OS to choose
+    // one (port 0). A test that probes for a free port and then drops it races
+    // every other process on the machine; reading the port back is the only
+    // way to know which one this server actually got.
+    println!("litespeak-port {}", local.port());
 
     // The file-transfer port. It is advertised in every `ftinit*` reply, so it
     // has to be known before the first command; a fixed default keeps a client's
@@ -62,12 +67,16 @@ async fn main() -> std::io::Result<()> {
     let files_dir = std::env::var("LITESPEAK_FILES_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| std::path::PathBuf::from("files"));
-    let transfers = Transfers::new(transfer_port, files_dir.clone());
     let transfer_listener = tokio::net::TcpListener::bind(("0.0.0.0", transfer_port)).await?;
+    // With `LITESPEAK_FT_PORT=0` the OS picks; the advertised port has to be the
+    // one actually bound, or every `ftinit*` reply points at nothing.
+    let transfer_port = transfer_listener.local_addr()?.port();
+    let transfers = Transfers::new(transfer_port, files_dir.clone());
     log::info!(
         "file transfer on port {transfer_port}, files in {}",
         files_dir.display()
     );
+    println!("litespeak-ft-port {transfer_port}");
     let transfer_table = transfers.clone();
     tokio::spawn(async move {
         if let Err(e) = litespeak_server::transfer::serve(transfer_listener, transfer_table).await {
@@ -134,11 +143,10 @@ async fn main() -> std::io::Result<()> {
     let query_address: std::net::SocketAddr = format!("0.0.0.0:{query_port}")
         .parse()
         .expect("query address");
-    tokio::spawn(async move {
-        if let Err(e) = query.run(query_address).await {
-            log::error!("ServerQuery listener stopped: {e}");
-        }
-    });
+    match query.run_on(query_address).await {
+        Ok(port) => println!("litespeak-query-port {port}"),
+        Err(e) => log::error!("ServerQuery listener stopped: {e}"),
+    }
 
     let accept_udp = socket.clone();
     litespeak_server::socket::dispatch(socket, move |peer, incoming| {
