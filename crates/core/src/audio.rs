@@ -685,7 +685,7 @@ impl AudioEngine {
         // A music channel therefore sends every frame. The official client
         // does the same and says so: "Opus Music is not intended for general
         // voice chat and no preprocessing is done when opus music is used".
-        let is_music = self.codec.map_or(false, |c| c.stereo);
+        let is_music = self.codec.is_some_and(|c| c.stereo);
         let gated: Vec<Vec<i16>>;
         let frames: Vec<&[i16]> = if is_music {
             // A music channel sends every frame; see above.

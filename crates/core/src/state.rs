@@ -2441,8 +2441,6 @@ mod own_group_tests {
 
 #[cfg(test)]
 mod network_split_tests {
-    use super::*;
-
     /// The outgoing share is the server's total minus what was measured coming
     /// in. The subtraction is the whole implementation, so the cases worth
     /// pinning are the ones where it could go wrong: a clean line, loss on one

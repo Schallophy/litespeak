@@ -4323,7 +4323,7 @@ fn move_into_requested_channel(
         .channel_move_deadline
         .get_or_insert_with(|| Instant::now() + Duration::from_secs(10));
 
-    let target = resolve_channel(&book, &requested);
+    let target = resolve_channel(book, &requested);
     let Some(target) = target else {
         if Instant::now() < deadline {
             // Still waiting for the list.
@@ -4436,9 +4436,7 @@ fn resolve_channel_in(channels: &[(i64, String, i64)], requested: &str) -> Optio
             .collect();
         // Several channels can share a name under different parents; the first
         // match is as good a guess as the tree allows.
-        let Some((id, _, _)) = candidates.first() else {
-            return None;
-        };
+        let (id, _, _) = candidates.first()?;
         parent = Some(*id);
         found = Some(*id);
     }
