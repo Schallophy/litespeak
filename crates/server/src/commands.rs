@@ -435,7 +435,8 @@ impl Dispatcher {
             b"clientdbdelete" => self.client_db_delete(command),
             b"complainlist" => self.complain_list(out),
             b"complainadd" => self.complain_add(client_id, command),
-            b"complaindel" | b"complaindelall" => self.complain_del(command),
+            b"complaindel" => self.complain_del(client_id, command),
+            b"complaindelall" => self.complain_del_all(command),
             b"messageadd" => self.offline_add(command, out),
             b"messagedel" => self.offline_del(command),
             b"messageget" => self.offline_get(command, out),
@@ -3941,13 +3942,50 @@ impl Dispatcher {
         0
     }
 
-    fn complain_del(&self, command: &Command) -> u32 {
-        let target = command.number::<i64>("tcldbid");
-        let from = command.number::<i64>("fcldbid");
+    /// `complaindel` — remove one complaint.
+    ///
+    /// Both ids are required: a delete with no target used to wipe *every*
+    /// complaint, because the `retain` predicate was false for all of them when
+    /// neither id was given. That is `complaindelall`'s job, and a command that
+    /// silently deletes more than it names is how a list disappears.
+    fn complain_del(&self, client_id: u16, command: &Command) -> u32 {
+        let Some(target) = command.number::<i64>("tcldbid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        // `fcldbid=0` is the protocol's "the caller's own complaint". The
+        // official client sends 0, so treating it as a literal author would
+        // match nothing and the delete would look broken.
+        let from = match command.number::<i64>("fcldbid") {
+            Some(0) | None => self.world.with_state(|state| {
+                state
+                    .clients
+                    .get(&client_id)
+                    .map(|c| c.database_id)
+                    .unwrap_or(0)
+            }),
+            Some(from) => from,
+        };
+        let removed = self.world.with_state(|state| {
+            let before = state.complaints.len();
+            state
+                .complaints
+                .retain(|c| !(c.target == target && c.from == from));
+            state.complaints.len() != before
+        });
+        if removed {
+            0
+        } else {
+            ERROR_DATABASE_EMPTY_RESULT
+        }
+    }
+
+    /// `complaindelall` — remove every complaint about one client.
+    fn complain_del_all(&self, command: &Command) -> u32 {
+        let Some(target) = command.number::<i64>("tcldbid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
         self.world.with_state(|state| {
-            state.complaints.retain(|c| {
-                target.is_some_and(|t| c.target != t) || from.is_some_and(|f| c.from != f)
-            });
+            state.complaints.retain(|c| c.target != target);
         });
         0
     }
@@ -4945,6 +4983,71 @@ mod tests {
         // Deleting another server removes it.
         assert!(ok(dispatcher.handle(1, b"serverdelete sid=2")));
         assert_eq!(registry.len(), 1);
+    }
+
+    /// `complaindel` removes one complaint and `complaindelall` removes them
+    /// all; neither may widen into the other.
+    #[test]
+    fn complaint_deletes_are_scoped() {
+        let world = World::new();
+        world.with_state(|state| {
+            state.complaints.push(crate::world::Complaint {
+                target: 7,
+                target_name: "target".into(),
+                from: 2,
+                from_name: "a".into(),
+                message: "one".into(),
+                timestamp: 1,
+            });
+            state.complaints.push(crate::world::Complaint {
+                target: 7,
+                target_name: "target".into(),
+                from: 3,
+                from_name: "b".into(),
+                message: "two".into(),
+                timestamp: 2,
+            });
+            state.complaints.push(crate::world::Complaint {
+                target: 8,
+                target_name: "other".into(),
+                from: 2,
+                from_name: "a".into(),
+                message: "three".into(),
+                timestamp: 3,
+            });
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+
+        // No ids: refused, and nothing is deleted.
+        let reply = dispatcher.handle(0, b"complaindel");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("missing"),
+            "an empty delete was accepted: {body}"
+        );
+        assert_eq!(world.with_state(|state| state.complaints.len()), 3);
+
+        // One target, one author: exactly that row.
+        dispatcher.handle(0, b"complaindel tcldbid=7 fcldbid=2");
+        let left = world.with_state(|state| {
+            state
+                .complaints
+                .iter()
+                .map(|c| (c.target, c.from))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(left, vec![(7, 3), (8, 2)]);
+
+        // `delall` for one target removes both of its complaints, not the third.
+        dispatcher.handle(0, b"complaindelall tcldbid=7");
+        let left = world.with_state(|state| {
+            state
+                .complaints
+                .iter()
+                .map(|c| (c.target, c.from))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(left, vec![(8, 2)]);
     }
 
     /// `messageadd` bumps the recipient's unread count, and the flag lowers it.
