@@ -315,21 +315,21 @@ impl Dispatcher {
             b"ftcreatedir" => self.file_create_dir(command),
             b"ftdeletefile" => self.file_delete(command),
             b"ftrenamefile" => self.file_rename(command),
-            b"ftlist" => 0,
+            b"ftlist" => self.filetransfer_list(out),
             b"ftinitupload" => self.file_init_upload(client_id, command, out),
             b"ftinitdownload" => self.file_init_download(client_id, command, out),
             b"ftstop" => 0,
             b"servergroupadd" => self.server_group_add(command, out),
-            b"servergroupdel" => self.server_group_del(command),
-            b"servergrouprename" => self.server_group_rename(command),
+            b"servergroupdel" => self.server_group_del(command, out),
+            b"servergrouprename" => self.server_group_rename(command, out),
             b"servergroupcopy" => self.server_group_copy(command, out),
             b"servergroupaddclient" => self.server_group_add_client(command),
             b"servergroupdelclient" => self.server_group_del_client(command),
             b"servergroupclientlist" => self.server_group_client_list(command, out),
             b"servergroupsbyclientid" => self.server_groups_by_client(command, out),
             b"channelgroupadd" => self.channel_group_add(command, out),
-            b"channelgroupdel" => self.channel_group_del(command),
-            b"channelgrouprename" => self.channel_group_rename(command),
+            b"channelgroupdel" => self.channel_group_del(command, out),
+            b"channelgrouprename" => self.channel_group_rename(command, out),
             b"channelgroupcopy" => self.channel_group_copy(command, out),
             b"channelgroupclientlist" => self.channel_group_client_list(command, out),
             b"custominfo" => self.custom_info(command, out),
@@ -855,7 +855,6 @@ impl Dispatcher {
             .get("channel_description")
             .map(|v| String::from_utf8_lossy(v).into_owned());
         let order = command.number::<u64>("channel_order");
-        let parent = command.number::<u64>("cpid");
         // A password set here replaces the old one; an empty one clears it, which
         // is how a channel is unlocked.
         let password = command
@@ -883,9 +882,6 @@ impl Dispatcher {
             }
             if let Some(order) = order {
                 channel.order = order;
-            }
-            if let Some(parent) = parent {
-                channel.parent = parent;
             }
             if let Some(password) = password {
                 channel.password = password;
@@ -1026,17 +1022,25 @@ impl Dispatcher {
     }
 
     fn client_db_id_from_uid(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
-        let uid = command.text("client_uid");
-        let client = self
+        // The database id outlives the connection, so this looks in the client
+        // database, not the live list: an admin looking up someone who has
+        // disconnected still needs the id, and a live-only lookup answered
+        // "empty" for a uid the server has known for months.
+        // The request carries `cluid`, not `client_uid`: the field is named for
+        // the wire, not the Rust struct. Reading the wrong one made this answer
+        // "empty result" for every uid, which is why a client could not resolve
+        // its own database id.
+        let uid = command.text("cluid");
+        let row = self
             .world
-            .with_state(|state| state.clients.values().find(|c| c.uid == uid).cloned());
-        let Some(client) = client else {
+            .with_state(|state| state.database.get(&uid).cloned());
+        let Some(row) = row else {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
 
         let mut cmd = new_command("notifyclientdbidfromuid");
-        cmd.arg("cluid", &client.uid);
-        cmd.arg("cldbid", client.database_id);
+        cmd.arg("cluid", &row.uid);
+        cmd.arg("cldbid", row.database_id);
         out.push(cmd.into_packet());
         0
     }
@@ -1072,21 +1076,23 @@ impl Dispatcher {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_CLIENT_INVALID_ID;
         };
-        let client = self.world.with_state(|state| {
+        // The database row, not the live list: a name is known for a client that
+        // is offline, which is the case an admin most often needs it.
+        let row = self.world.with_state(|state| {
             state
-                .clients
+                .database
                 .values()
                 .find(|c| c.database_id == database_id)
                 .cloned()
         });
-        let Some(client) = client else {
+        let Some(row) = row else {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
 
         let mut cmd = new_command("notifyclientnamefromdbid");
-        cmd.arg("cldbid", client.database_id);
-        cmd.arg("cluid", &client.uid);
-        cmd.arg("name", &client.nickname);
+        cmd.arg("cldbid", row.database_id);
+        cmd.arg("cluid", &row.uid);
+        cmd.arg("name", &row.nickname);
         out.push(cmd.into_packet());
         0
     }
@@ -1818,6 +1824,9 @@ impl Dispatcher {
 
         let token = random_token();
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        // A token is single-use unless the caller says otherwise; `0` means
+        // unlimited, which is the recovery-key case.
+        let uses = command.number::<u32>("uses").unwrap_or(1);
         self.world.with_state(|state| {
             state.tokens.push(crate::store::StoredToken {
                 token: token.clone(),
@@ -1825,7 +1834,7 @@ impl Dispatcher {
                 group,
                 channel_group: if token_type == 1 { group } else { channel },
                 created_at: now,
-                uses_left: 1,
+                uses_left: uses,
             });
         });
 
@@ -1841,8 +1850,10 @@ impl Dispatcher {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
         let mut cmd = new_command("notifytokenlist");
-        for token in &tokens {
-            cmd.start_new_part();
+        for (i, token) in tokens.iter().enumerate() {
+            if i > 0 {
+                cmd.start_new_part();
+            }
             cmd.arg("token", &token.token);
             cmd.arg("token_type", 0);
             cmd.arg("token_id1", token.group);
@@ -2192,6 +2203,10 @@ impl Dispatcher {
             cmd.arg("client_lastconnected", row.last_connected);
             cmd.arg("client_totalconnections", row.total_connections);
             cmd.arg("client_description", &row.description);
+            // Required by the declaration. The last address is not stored (a
+            // client's IP is not durable state), so this is empty rather than
+            // absent — an absent required field drops the whole reply.
+            cmd.arg("client_lastip", "");
         }
         out.push(cmd.into_packet());
         0
@@ -2321,6 +2336,38 @@ impl Dispatcher {
         }
     }
 
+    /// `ftlist` — the transfers the server has announced but not yet served.
+    fn filetransfer_list(&self, out: &mut Vec<OutPacket>) -> u32 {
+        let transfers = self.transfers.list();
+        // No transfers means no list: an empty `notifyfiletransferlist` is not a
+        // valid message (its rows are required), and a real server answers `ok`
+        // with no data instead.
+        if transfers.is_empty() {
+            return 0;
+        }
+        let mut cmd = new_command("notifyfiletransferlist");
+        for (i, transfer) in transfers.iter().enumerate() {
+            if i > 0 {
+                cmd.start_new_part();
+            }
+            cmd.arg("clid", transfer.client_id);
+            cmd.arg("path", &transfer.path);
+            cmd.arg("name", &transfer.path);
+            cmd.arg("size", transfer.size);
+            cmd.arg("sizedone", 0);
+            cmd.arg("clientftfid", 0);
+            cmd.arg("serverftfid", 1);
+            cmd.arg("sender", 0);
+            // `status@ft`: 0 upload, 1 download.
+            cmd.arg("status", u32::from(!transfer.upload));
+            cmd.arg("current_speed", "0.0000");
+            cmd.arg("average_speed", "0.0000");
+            cmd.arg("runtime", 0);
+        }
+        out.push(cmd.into_packet());
+        0
+    }
+
     /// `ftinitupload` — open a TCP upload slot and hand the client its key.
     fn file_init_upload(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(channel) = command.number::<u64>("cid") else {
@@ -2405,13 +2452,16 @@ impl Dispatcher {
             });
             id
         });
-        let mut cmd = nameless();
-        cmd.arg("sgid", id);
-        out.push(cmd.into_packet());
+        // A real server answers `servergroupadd` with the whole group list, not
+        // a single `sgid`. The client's book folds that list in and emits the
+        // "created" event from the diff; a one-row reply leaves it thinking
+        // nothing was added.
+        let _ = id;
+        self.server_group_list(out);
         0
     }
 
-    fn server_group_del(&self, command: &Command) -> u32 {
+    fn server_group_del(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(id) = command.number::<u64>("sgid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -2429,14 +2479,18 @@ impl Dispatcher {
             }
             true
         });
-        if found {
-            0
-        } else {
-            ERROR_DATABASE_EMPTY_RESULT
+        if !found {
+            // A group that does not exist is an invalid id, not an empty
+            // result: "empty" means "there are none", which is a different
+            // answer and the wrong one for a delete of one specific group.
+            return ERROR_INVALID_GROUP_ID;
         }
+        // The updated list, so the book drops the group and emits the removal.
+        self.server_group_list(out);
+        0
     }
 
-    fn server_group_rename(&self, command: &Command) -> u32 {
+    fn server_group_rename(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(id) = command.number::<u64>("sgid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -2448,11 +2502,11 @@ impl Dispatcher {
             group.name = name;
             true
         });
-        if found {
-            0
-        } else {
-            ERROR_DATABASE_EMPTY_RESULT
+        if !found {
+            return ERROR_DATABASE_EMPTY_RESULT;
         }
+        self.server_group_list(out);
+        0
     }
 
     fn server_group_copy(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
@@ -2472,12 +2526,10 @@ impl Dispatcher {
             });
             Some(id)
         });
-        let Some(id) = id else {
+        let Some(_id) = id else {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
-        let mut cmd = nameless();
-        cmd.arg("sgid", id);
-        out.push(cmd.into_packet());
+        self.server_group_list(out);
         0
     }
 
@@ -2615,13 +2667,14 @@ impl Dispatcher {
             });
             id
         });
-        let mut cmd = nameless();
-        cmd.arg("cgid", id);
-        out.push(cmd.into_packet());
+        // The same shape as `servergroupadd`: the full list, which is what the
+        // client's book consumes.
+        let _ = id;
+        self.channel_group_list(out);
         0
     }
 
-    fn channel_group_del(&self, command: &Command) -> u32 {
+    fn channel_group_del(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(id) = command.number::<u64>("cgid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -2641,14 +2694,14 @@ impl Dispatcher {
             }
             true
         });
-        if found {
-            0
-        } else {
-            ERROR_DATABASE_EMPTY_RESULT
+        if !found {
+            return ERROR_INVALID_GROUP_ID;
         }
+        self.channel_group_list(out);
+        0
     }
 
-    fn channel_group_rename(&self, command: &Command) -> u32 {
+    fn channel_group_rename(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(id) = command.number::<u64>("cgid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -2660,11 +2713,11 @@ impl Dispatcher {
             group.name = name;
             true
         });
-        if found {
-            0
-        } else {
-            ERROR_DATABASE_EMPTY_RESULT
+        if !found {
+            return ERROR_INVALID_GROUP_ID;
         }
+        self.channel_group_list(out);
+        0
     }
 
     fn channel_group_copy(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
@@ -2688,12 +2741,10 @@ impl Dispatcher {
             });
             Some(id)
         });
-        let Some(id) = id else {
+        let Some(_id) = id else {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
-        let mut cmd = nameless();
-        cmd.arg("cgid", id);
-        out.push(cmd.into_packet());
+        self.channel_group_list(out);
         0
     }
 
@@ -2967,12 +3018,14 @@ impl Dispatcher {
 
     /// `serverrequestconnectioninfo` — the instance's counters.
     fn server_connection_info(&self, out: &mut Vec<OutPacket>) -> u32 {
-        let (clients, channels) = self
-            .world
-            .with_state(|state| (state.clients.len() as u32, state.channels.len() as u32));
-        let mut cmd = nameless();
+        // This reply is declared with a `notify` name, so it is sent named. A
+        // nameless body is only for `response=true` messages without one; the
+        // client's parser has no way to match a nameless `ServerConnectionInfo`.
+        let mut cmd = new_command("notifyserverconnectioninfo");
         cmd.arg("connection_filetransfer_bandwidth_sent", 0);
         cmd.arg("connection_filetransfer_bandwidth_received", 0);
+        cmd.arg("connection_filetransfer_bytes_sent_total", 0);
+        cmd.arg("connection_filetransfer_bytes_received_total", 0);
         cmd.arg("connection_packets_sent_total", 0);
         cmd.arg("connection_bytes_sent_total", 0);
         cmd.arg("connection_packets_received_total", 0);
@@ -2981,8 +3034,12 @@ impl Dispatcher {
         cmd.arg("connection_bandwidth_received_last_second_total", 0);
         cmd.arg("connection_bandwidth_sent_last_minute_total", 0);
         cmd.arg("connection_bandwidth_received_last_minute_total", 0);
-        cmd.arg("virtualserver_clientsonline", clients);
-        cmd.arg("virtualserver_channelsonline", channels);
+        cmd.arg("connection_connected_time", 0);
+        // `connection_packetloss_total` is a float and `connection_ping` is a
+        // duration in seconds; sending an integer for either makes the parser
+        // reject the whole reply.
+        cmd.arg("connection_packetloss_total", "0.0000");
+        cmd.arg("connection_ping", "0.0000");
         out.push(cmd.into_packet());
         0
     }
@@ -3450,6 +3507,7 @@ fn error_packet(code: u32, return_code: &str) -> OutPacket {
             ERROR_CHANNEL_INVALID_PASSWORD => "invalid channel password",
             ERROR_CHANNEL_MAX_CLIENTS => "channel maxclient reached",
             ERROR_CHANNEL_INSUFFICIENT_TALK_POWER => "insufficient client permissions",
+            ERROR_INVALID_GROUP_ID => "invalid group ID",
             ERROR_PARAMETER_MISSING => "missing required parameter",
             _ => "invalid id",
         },
@@ -3792,7 +3850,7 @@ fn push_perm_list(
 
 /// A random privilege key: 20 bytes, base64, no padding — the shape the client
 /// expects to paste.
-fn random_token() -> String {
+pub fn random_token() -> String {
     use base64::prelude::*;
     use rand::RngExt;
     let bytes: [u8; 20] = rand::rng().random();
