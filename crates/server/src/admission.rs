@@ -31,6 +31,8 @@ pub mod error {
     pub const CHANNEL_INVALID: u32 = 0x0300;
     /// The channel password is wrong.
     pub const INVALID_CHANNEL_PASSWORD: u32 = 0x030d;
+    /// The channel is at its client limit.
+    pub const CHANNEL_FULL: u32 = 0x0309;
     /// The client is banned.
     pub const BANNED: u32 = 0x0d01;
     /// A required parameter is missing.
@@ -266,6 +268,16 @@ pub fn admit(
         if target.has_password && request.channel_password.as_deref() != Some(&target.password) {
             return Err(Refused(error::INVALID_CHANNEL_PASSWORD));
         }
+        // A channel limit is the same check on the way in as on a move; a join
+        // that ignored it would be a way around the limit.
+        let occupants = state
+            .clients
+            .values()
+            .filter(|c| c.channel == channel)
+            .count();
+        if target.max_clients >= 0 && occupants as i64 >= target.max_clients {
+            return Err(Refused(error::CHANNEL_FULL));
+        }
     }
 
     let (server_groups, channel_group) = state
@@ -312,7 +324,7 @@ mod tests {
             channel.id = id;
             channel.name = name.into();
             channel.is_default = false;
-            channel.has_password = true;
+            channel.has_password = !password.is_empty();
             channel.password = password.into();
             self.channels.insert(id, channel);
         }
@@ -502,6 +514,36 @@ mod tests {
         assert_eq!(
             admit(&mut state, &req, |_| false),
             Err(Refused(error::INVALID_SERVER_PASSWORD))
+        );
+    }
+
+    #[test]
+    fn a_full_channel_is_refused() {
+        let mut state = state();
+        let mut req = request("probe");
+        req.uid = "uid".into();
+
+        state.with_protected_channel("Small", "");
+        // The helper sets no password; give it a limit of one.
+        let small_id = {
+            let small = state
+                .channels
+                .values_mut()
+                .find(|c| c.name == "Small")
+                .expect("channel");
+            small.max_clients = 1;
+            small.id
+        };
+
+        // Someone is already there.
+        let (id, _) =
+            state.add_client("other".into(), "other".into(), String::new(), String::new());
+        state.clients.get_mut(&id).expect("client").channel = small_id;
+
+        req.default_channel = Some("Small".into());
+        assert_eq!(
+            admit(&mut state, &req, |_| false),
+            Err(Refused(error::CHANNEL_FULL))
         );
     }
 
