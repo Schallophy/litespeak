@@ -165,6 +165,14 @@ pub mod known {
         id("b_serverinstance_info_view")
     }
     /// May edit the server instance.
+    pub fn b_virtualserver_snapshot_create() -> u32 {
+        id("b_virtualserver_snapshot_create")
+    }
+
+    pub fn b_virtualserver_snapshot_deploy() -> u32 {
+        id("b_virtualserver_snapshot_deploy")
+    }
+
     pub fn b_serverinstance_modify_settings() -> u32 {
         id("b_serverinstance_modify_settings")
     }

@@ -297,6 +297,24 @@ socket out, accepts once, and puts it back; a move installs the replacement and
 bumps a generation, which the loop notices after the pending accept returns or is
 woken by it.
 
+## Snapshots
+
+`serversnapshotcreate` writes the server as one escaped document: the header
+line (name, client limit, port) then one row per channel, separated by `\p` and
+with `\s` for spaces. `serversnapshotdeploy` reads exactly that back, so a
+create followed by a deploy is a real round trip rather than two unrelated
+commands.
+
+A deploy keeps every channel id it can. Renumbering is only for a missing or
+already-taken id — deploying a snapshot onto the server it came from must not
+move `cid=1` out from under a client that is holding it. When something *does*
+move, `-mapping` reports the `ocid`/`ncid` pairs so a caller can follow the
+change.
+
+Unlike the official server, which the docs warn deploys without a permission
+check, this one requires `b_virtualserver_snapshot_deploy` — a snapshot is the
+obvious way to hand yourself a group you were not given.
+
 ## Getting in
 
 The first client ever to join is promoted to Server Admin. After that, the
@@ -393,8 +411,8 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
 | `tests/persistence_live.rs` | A channel, a server setting and the identity survive a restart |
 | `tests/files_live.rs` | An upload lands on disk, a download returns it, the byte counter moves, the download quota refuses an over-quota transfer, and a moved file port serves the next upload |
-| `tests/query_live.rs` | ServerQuery login and a listing; `servernotifyregister` delivers only the registered categories, and unregistering stops them |
-| `tests/command_coverage.rs` | Every command the generated parser declares reaches a handler, and no dispatch arm is a silent `ok` |
+| `tests/query_live.rs` | ServerQuery login and a listing; `servernotifyregister` delivers only the registered categories, and unregistering stops them; a snapshot round-trips through `serversnapshotdeploy` over TCP |
+| `tests/command_coverage.rs` | Every command the generated parser declares *and* every command the ServerQuery docs list reaches a handler; no dispatch arm is a silent `ok` |
 | `tests/reply_contract.rs` | Every reply parses with the client's own parser |
 | `tests/error_contract.rs` | Every error code matches `Errors.csv` |
 | `tests/kick_live.rs` | A kicked session ends and its owner is told |

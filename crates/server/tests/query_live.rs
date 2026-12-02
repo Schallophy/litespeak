@@ -354,3 +354,60 @@ async fn registrations_accumulate_and_unknown_channels_are_refused() {
     let reply = ask(&mut stream, "servernotifyregister event=channel id=999");
     assert!(reply.contains("error id=768"), "got {reply:?}");
 }
+
+/// `serversnapshotcreate` then `serversnapshotdeploy` restores the layout over
+/// the real query transport, keeping channel ids so a client holding `cid=1`
+/// still points at the default channel.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_snapshot_round_trips_over_the_query_port() {
+    let (address, dispatcher) = spawn_query(Some("secret")).await;
+    let mut stream = connect(address);
+    let mut line = String::new();
+    stream.read_line(&mut line).expect("greeting");
+    stream.read_line(&mut line).expect("greeting");
+
+    let reply = ask(&mut stream, "login admin secret");
+    assert!(reply.contains("error id=0"), "got {reply:?}");
+    let reply = ask(&mut stream, "channelcreate channel_name=Alpha");
+    assert!(reply.contains("error id=0"), "got {reply:?}");
+
+    // The snapshot is one escaped value; the reply's `data=` is exactly what a
+    // deploy reads back.
+    let reply = ask(&mut stream, "serversnapshotcreate");
+    let data = reply
+        .split("data=")
+        .nth(1)
+        .expect("the snapshot is in the reply")
+        .trim()
+        .to_string();
+    assert!(!data.is_empty(), "the snapshot was empty");
+
+    // Delete the channel, then deploy: it comes back.
+    let reply = ask(&mut stream, "channeldelete cid=2 force=1");
+    assert!(reply.contains("error id=0"), "got {reply:?}");
+    let channels = dispatcher.world.with_state(|state| state.channels.len());
+    assert_eq!(channels, 1, "the delete did not take");
+
+    let reply = ask(&mut stream, &format!("serversnapshotdeploy data={data}"));
+    assert!(
+        reply.contains("error id=0"),
+        "the deploy was refused: {reply:?}"
+    );
+
+    let names = dispatcher.world.with_state(|state| {
+        state
+            .channels
+            .values()
+            .map(|c| c.name.clone())
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        names.iter().any(|n| n == "Alpha"),
+        "Alpha did not return: {names:?}"
+    );
+    // The default channel kept its id, so a client holding `cid=1` is intact.
+    let default_id = dispatcher
+        .world
+        .with_state(|state| state.channels.values().find(|c| c.is_default).map(|c| c.id));
+    assert_eq!(default_id, Some(1), "the default channel was renumbered");
+}
