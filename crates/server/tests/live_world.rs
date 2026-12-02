@@ -197,3 +197,91 @@ async fn a_channel_keeps_its_codec_and_phonetic_name() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+
+/// Deleting an occupied channel is refused unless `force` is set.
+///
+/// The client shows "channel not empty" and asks to confirm; without the check
+/// the channel vanished and everyone in it was moved with no warning.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleting_an_occupied_channel_needs_force() {
+    let _ = env_logger::builder().is_test(true).try_init();
+
+    let addr = spawn_server().await;
+    let (handle, _) =
+        connect_until(addr, "probe", |s| s.connected && !s.channels.is_empty()).await;
+
+    // The client sits in the default channel, so deleting it is refused for two
+    // reasons at once (default and occupied). Create a channel, move into it,
+    // and delete that one.
+    handle.send(
+        litespeak_core::command::parse("channel_create", r#"{"name":"Occupied"}"#)
+            .expect("a valid command"),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let created = loop {
+        for _ in handle.drain_events() {}
+        if let Some(channel) = handle
+            .snapshot()
+            .channels
+            .iter()
+            .find(|c| c.name == "Occupied")
+        {
+            break channel.id;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the channel was never created"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    handle.send(
+        litespeak_core::command::parse("join_channel", &format!(r#"{{"channelId":{created}}}"#))
+            .expect("a valid command"),
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    handle.send(
+        litespeak_core::command::parse("channel_delete", &format!(r#"{{"channelId":{created}}}"#))
+            .expect("a valid command"),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut refused = false;
+    while std::time::Instant::now() < deadline && !refused {
+        for event in handle.drain_events() {
+            if event.kind == "command_error" {
+                let message = event
+                    .data
+                    .iter()
+                    .find(|(k, _)| k == "message")
+                    .map(|(_, v)| format!("{v:?}"))
+                    .unwrap_or_default();
+                if message.contains("channel not empty") {
+                    refused = true;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(refused, "deleting an occupied channel was not refused");
+
+    // With `force` it goes through.
+    handle.send(
+        litespeak_core::command::parse(
+            "channel_delete",
+            &format!(r#"{{"channelId":{created},"force":true}}"#),
+        )
+        .expect("a valid command"),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        for _ in handle.drain_events() {}
+        if !handle.snapshot().channels.iter().any(|c| c.id == created) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a forced delete did not remove the channel"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}

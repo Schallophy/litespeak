@@ -1292,6 +1292,16 @@ impl Dispatcher {
         if channel_id == crate::world::DEFAULT_CHANNEL {
             return ERROR_CHANNEL_INVALID_ID;
         }
+        // Without `force`, a channel someone is sitting in is refused rather
+        // than emptied: the client expects to have to confirm, and silently
+        // moving its occupants is how a delete loses people.
+        let force = command.flag("force").unwrap_or(false);
+        let occupied = self
+            .world
+            .with_state(|state| state.clients.values().any(|c| c.channel == channel_id));
+        if occupied && !force {
+            return ERROR_CHANNEL_NOT_EMPTY;
+        }
 
         let deleted = self.world.with_state(|state| {
             let channel = state.channels.remove(&channel_id)?;
@@ -4196,6 +4206,9 @@ pub const ERROR_CLIENT_INVALID_ID: u32 = 0x0200;
 pub const ERROR_CHANNEL_INVALID_ID: u32 = 0x0300;
 pub const ERROR_CHANNEL_INVALID_PASSWORD: u32 = 0x030d;
 pub const ERROR_CHANNEL_MAX_CLIENTS: u32 = 0x0309;
+/// A channel that still has clients (or children) cannot be deleted without
+/// `force`.
+pub const ERROR_CHANNEL_NOT_EMPTY: u32 = 0x0304;
 /// The client's talk power is below the channel's requirement.
 ///
 /// The error table has no dedicated talk-power code; talk power *is* a
@@ -4254,6 +4267,7 @@ fn error_packet(code: u32, return_code: &str) -> OutPacket {
             ERROR_CHANNEL_INVALID_ID => "invalid channelID",
             ERROR_CHANNEL_INVALID_PASSWORD => "invalid channel password",
             ERROR_CHANNEL_MAX_CLIENTS => "channel maxclient reached",
+            ERROR_CHANNEL_NOT_EMPTY => "channel not empty",
             ERROR_CHANNEL_INSUFFICIENT_TALK_POWER => "insufficient client permissions",
             ERROR_INVALID_GROUP_ID => "invalid group ID",
             ERROR_SERVER_INVALID_ID => "invalid serverID",
