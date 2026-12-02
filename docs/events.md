@@ -325,7 +325,7 @@ has no case for, and silently discarding it is how a shipped feature goes quiet.
 | `channel_info` | `parent_id` int64, `name` str, `topic` str, `description` str, `has_password` bool, `codec` str, `codec_quality` int, `max_clients` int, `max_family_clients` int, `order` int64, `is_permanent` bool, `is_default` bool, `needed_talk_power` int, `forced_silence` bool, `icon_id` int64, `delete_delay` int64 |
 | `channel_found` | `channel_id` int64, `name` str |
 | `channel_find_done` | — |
-| `client_listed` | `client_id` int, `channel_id` int64, `client_db_id` int64, `nickname` str, `uid` str, `client_type` int, `away` bool, `away_message` str, `talking` bool, `input_muted` bool, `output_muted` bool, `recording` bool, `talk_power` int, `channel_group_id` int64, `platform` str, `version` str, `country` str |
+| `client_listed` | `client_id` int, `channel_id` int64, `client_db_id` int64, `nickname` str, `uid` str, `client_type` int, `away` bool, `away_message` str, `talking` bool, `input_muted` bool, `output_muted` bool, `recording` bool, `talk_power` int, `channel_group_id` int64, `platform` str, `version` str, `country` str, `ip` str |
 | `client_list_done` | — |
 | `virtual_server_listed` | `server_id` int64, `port` int, `status` str, `clients_online` int, `query_clients_online` int, `max_clients` int, `uptime` int64, `autostart` bool, `machine_id` str, `name` str, `uid` str |
 | `virtual_server_list_done` | — |

@@ -1562,7 +1562,12 @@ fn handle_message(
                         )
                         .str("platform", part.platform.clone().unwrap_or_default())
                         .str("version", part.version.clone().unwrap_or_default())
-                        .str("country", part.country_code.clone().unwrap_or_default()),
+                        .str("country", part.country_code.clone().unwrap_or_default())
+                        // `-ip` was parsed and then dropped: the field reached
+                        // this point and no event carried it, so asking for the
+                        // option did nothing. Empty when the option was not
+                        // requested or the server withheld it.
+                        .str("ip", part.ip.clone().unwrap_or_default()),
                 );
             }
             if recorded {
@@ -4898,6 +4903,12 @@ fn empty_result_event(name: &str) -> Option<QueuedEvent> {
         "permfind" => QueuedEvent::new("perm_find_done"),
         "permissionlist" => QueuedEvent::new("perm_list_done"),
         "tokenlist" => QueuedEvent::new("token_list_done"),
+        // `privilegekeylist` answers with the same `notifytokenlist` body, so an
+        // empty key list is the same `error 1281` as an empty token list. It was
+        // missing here, which meant a server with no privilege keys answered a
+        // `command_error` and a caller waiting for `token_list_done` waited
+        // forever.
+        "privilegekeylist" => QueuedEvent::new("token_list_done"),
         "ftlist" => QueuedEvent::new("filetransfer_list_done"),
         _ => return None,
     })
@@ -5024,6 +5035,22 @@ fn describe_stream_error(error: &tsclientlib::Error) -> (String, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An empty list is answered with `error 1281`, not an empty body.
+    ///
+    /// The mapping matters because a caller waits for the `*_done` event; if
+    /// the code is missing from the table the error is reported instead and the
+    /// caller waits out its timeout. `privilegekeylist` was the one missing.
+    #[test]
+    fn an_empty_privilege_key_list_still_finishes() {
+        let event = empty_result_event("privilegekeylist").expect("privilegekeylist is mapped");
+        assert_eq!(event.kind, "token_list_done");
+        // The two commands answer with the same body, so they share the event.
+        assert_eq!(
+            empty_result_event("tokenlist").map(|e| e.kind),
+            Some("token_list_done".to_string())
+        );
+    }
 
     /// The path of an entry is the directory that was listed plus the name of
     /// the entry in it.
