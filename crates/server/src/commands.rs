@@ -209,13 +209,7 @@ impl Dispatcher {
             registry.clone(),
             server.id,
             server.world.clone(),
-            ServerConfig {
-                name: server.stored.name.clone(),
-                welcome_message: server.stored.welcome_message.clone(),
-                port: self.config.port,
-                max_clients: server.stored.max_clients,
-                identity: server.stored.identity_key(),
-            },
+            server.config(self.config.port),
             self.files_dir.clone(),
             self.transfers.clone(),
         );
@@ -1257,17 +1251,24 @@ impl Dispatcher {
             cmd.arg("virtualserver_port", self.config.port);
             cmd.arg(
                 "virtualserver_status",
-                if server.running { "online" } else { "offline" },
+                if server.is_running() {
+                    "online"
+                } else {
+                    "offline"
+                },
             );
             // Optional in the declaration, but a shell's server picker reads
-            // the name and the counts; sending them costs one line each.
-            let (clients, channels, max_clients) = server
+            // the name and the counts; sending them costs one line each. The
+            // name and limit come from the *live* world, not the stored
+            // template: `serveredit` changes the live state, and the template is
+            // only refreshed on save. Reading the template showed the old name
+            // until a restart.
+            let (clients, max_clients, name) = server
                 .world
-                .with_state(|state| (state.clients.len(), state.channels.len(), state.max_clients));
-            let _ = channels;
+                .with_state(|state| (state.clients.len(), state.max_clients, state.name.clone()));
             cmd.arg("virtualserver_clientsonline", clients);
             cmd.arg("virtualserver_maxclients", max_clients);
-            cmd.arg("virtualserver_name", &server.stored.name);
+            cmd.arg("virtualserver_name", &name);
             cmd.arg(
                 "virtualserver_unique_identifier",
                 server.stored.identity_key().to_pub().get_uid(),
@@ -2191,7 +2192,26 @@ impl Dispatcher {
             .get("virtualserver_password")
             .map(|v| String::from_utf8_lossy(v).into_owned());
 
-        let updated = self.world.with_state(|state| {
+        // `sid` names a *different* virtual server to edit. Without it the
+        // command edits the one the caller is connected to, which is what a
+        // client sends by default.
+        let target_sid = command.number::<u64>("sid");
+        let target_world = match target_sid {
+            None => self.world.clone(),
+            Some(sid) if sid == self.server_id => self.world.clone(),
+            Some(sid) => {
+                let Some(registry) = &self.registry else {
+                    // A single-server dispatcher knows no other server.
+                    return ERROR_SERVER_INVALID_ID;
+                };
+                let Some(server) = registry.get(sid) else {
+                    return ERROR_SERVER_INVALID_ID;
+                };
+                server.world.clone()
+            }
+        };
+
+        let updated = target_world.with_state(|state| {
             if let Some(name) = name {
                 if !name.is_empty() {
                     state.name = name;
@@ -2215,7 +2235,10 @@ impl Dispatcher {
         cmd.arg("reasonid", 1);
         cmd.arg("virtualserver_name", &updated.0);
         cmd.arg("virtualserver_welcomemessage", &updated.1);
-        self.world.broadcast(None, &cmd.into_packet());
+        // Announce to the edited server's clients, not the caller's: a client on
+        // the other server has to learn its name changed, and a client here must
+        // not hear about a server it is not on.
+        target_world.broadcast(None, &cmd.into_packet());
         0
     }
 
@@ -4289,9 +4312,9 @@ mod tests {
             String::from_utf8_lossy(last.content()).starts_with("error id=0")
         };
         assert!(ok(dispatcher.handle(1, b"serverstop sid=2")));
-        assert!(!registry.get(2).expect("server").running);
+        assert!(!registry.get(2).expect("server").is_running());
         assert!(ok(dispatcher.handle(1, b"serverstart sid=2")));
-        assert!(registry.get(2).expect("server").running);
+        assert!(registry.get(2).expect("server").is_running());
 
         // Deleting the server this dispatcher serves is refused.
         let refused = dispatcher.handle(1, b"serverdelete sid=1");
@@ -4303,6 +4326,77 @@ mod tests {
         // Deleting another server removes it.
         assert!(ok(dispatcher.handle(1, b"serverdelete sid=2")));
         assert_eq!(registry.len(), 1);
+    }
+
+    /// `serveredit sid=` edits the named server, not the caller's.
+    #[test]
+    fn serveredit_with_a_sid_edits_the_other_server() {
+        let stored = crate::store::Stored::fresh(9987);
+        let registry = crate::registry::Registry::with_initial(stored);
+        let default = registry.default_server().expect("one server");
+        let first_world = default.world.clone();
+        // A client with the edit permission, so the command is not refused
+        // before it runs.
+        first_world.with_state(|state| {
+            // A database row is what carries the groups the permission check
+            // reads; `add_client` alone gives a connection with no row and so no
+            // permissions.
+            let database_id = state.next_database_id;
+            state.database.insert(
+                "admin-uid".into(),
+                crate::store::StoredClient {
+                    database_id,
+                    uid: "admin-uid".into(),
+                    nickname: "admin".into(),
+                    description: String::new(),
+                    server_groups: vec![crate::world::GUEST_SERVER_GROUP],
+                    channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                    first_connected: 0,
+                    last_connected: 0,
+                    total_connections: 1,
+                    permissions: Vec::new(),
+                },
+            );
+            state.promote_to_admin(database_id);
+            let (id, _) = state.add_client(
+                "admin-uid".into(),
+                "admin".into(),
+                String::new(),
+                String::new(),
+            );
+            state.clients.get_mut(&id).expect("client").database_id = database_id;
+        });
+        let dispatcher = Dispatcher::for_server(
+            registry.clone(),
+            default.id,
+            first_world.clone(),
+            ServerConfig::default(),
+            std::path::PathBuf::from("files"),
+            crate::transfer::Transfers::new(30033, std::path::PathBuf::from("files")),
+        );
+
+        // Create a second server and rename it by sid.
+        dispatcher.handle(1, b"servercreate virtualserver_name=Second");
+        dispatcher.handle(1, b"serveredit sid=2 virtualserver_name=Renamed");
+
+        let second = registry.get(2).expect("the second server");
+        let second_name = second.world.with_state(|state| state.name.clone());
+        assert_eq!(second_name, "Renamed", "the second server was not renamed");
+
+        // The first server is untouched.
+        let first_name = first_world.with_state(|state| state.name.clone());
+        assert_eq!(first_name, "litespeak", "the first server changed too");
+
+        // An id no server has is refused rather than silently editing the
+        // caller's server.
+        let refused = dispatcher.handle(1, b"serveredit sid=99 virtualserver_name=X");
+        let body = String::from_utf8_lossy(refused[0].content()).into_owned();
+        assert!(body.contains("invalid\\sserverID"), "got {body}");
+        assert_eq!(
+            first_world.with_state(|state| state.name.clone()),
+            "litespeak",
+            "a refused edit must not touch the caller's server"
+        );
     }
 
     /// A plugin command reaches the clients it names, with the invoker's identity.

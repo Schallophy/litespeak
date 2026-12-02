@@ -258,10 +258,18 @@ see each other.
 - `servercreate virtualserver_name=X` adds one and answers its `sid`.
 - `serverdelete sid=N` removes one. The server you are connected to, and the last
   remaining server, are refused with `invalid serverID`.
-- `serverstart` / `serverstop sid=N` flip whether it accepts new joins.
-- `serverlist` reports every server with its name, counts and UID.
+- `serverstart` / `serverstop sid=N` flip whether it accepts new joins. The flag
+  is updated on the live server, so channels, clients and a `serveredit` name
+  survive the flip.
+- `serveredit sid=N` edits another server's name, welcome message, limit or
+  password; without `sid` it edits the server you are on. The announcement goes
+  to that server's clients only.
+- `serverlist` reports every server with its name, counts and UID, read from the
+  live world so a rename shows up without a restart.
 
-A client lands on the first running server, because `Init0` carries no server id.
+A client lands on the first server that accepts joins, because `Init0` carries no
+server id. The session then describes *that* server: `initserver`, `whoami` and
+`serverinfo` carry its name, identity and limit, not the first server's.
 ServerQuery picks one with `use sid=N`, and every command after that runs against
 that server's world.
 
@@ -289,7 +297,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/kick_live.rs` | A kicked session ends and its owner is told |
 | `tests/direct_message_live.rs` | A direct message reaches its target only |
 | `tests/voice.rs` | Voice, whisper targeting, and the whisper permission check |
-| `tests/multi_server_live.rs` | A second virtual server is created, listed and deleted |
+| `tests/multi_server_live.rs` | A second server is created, edited by `sid`, listed and deleted; a client lands on a running one and sees its name |
 
 The live tests run the real `litespeak-core` client against the server. A mock
 would encode the same assumptions as the server and agree with it; the real
