@@ -226,16 +226,35 @@ LITESPEAK_TEST_DESTRUCTIVE=1 \
   cargo test -p litespeak-core --test live_parallel -- --ignored --test-threads=1
 ```
 
+## Whisper
+
+A whisper is addressed to specific clients, channels or groups by the speaker, so
+the server resolves the targets rather than forwarding the packet. Classic
+whispers carry client and channel ids; a *group* whisper carries only the group
+and a scope, because membership changes — the speaker cannot know who is in the
+group when the packet is sent, and a member who joins a second later should still
+hear it.
+
+Every listener is checked against `i_client_whisper_power` (the speaker's) and
+`i_client_needed_whisper_power` (the listener's), and the speaker is never echoed.
+An unknown group type or scope reaches nobody rather than everyone, so a client
+cannot invent a scope that fans out to the whole server.
+
+## Plugins
+
+`plugincmd` is relayed, not refused. The protocol's plugin command is a transport:
+the server forwards it to the target clients (current channel, whole server,
+named clients, or the channel's subscribers) with the invoker's identity, and
+each client's own plugin decides what to do. There is no plugin *host* to run,
+and the transport does not need one.
+
 ## What is deliberately not here
 
 - **Multiple virtual servers.** `servercreate`/`serverdelete`/`serverstart`/
   `serverstop` answer `not implemented`. This server runs one; pretending to
-  create a second would be worse than saying so.
-- **Whisper audio.** A whisper names its own targets, and relaying it unchanged
-  would let a speaker reach clients the server never checked. It is dropped until
-  the permission model can decide.
-- **Plugin commands.** `plugincmd` is answered with `not implemented`; there is
-  no plugin host.
+  create a second would be worse than saying so. This is an architecture choice,
+  not a gap: the world, the store and the query port are all shaped around one
+  server.
 
 ## Tests
 
