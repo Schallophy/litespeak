@@ -2043,11 +2043,18 @@ impl Dispatcher {
         let Some((permid, grant)) = self.parse_grant(command) else {
             return ERROR_PARAMETER_MISSING;
         };
-        self.world.with_state(|state| {
-            if let Some(g) = state.server_groups.iter_mut().find(|g| g.id == group) {
-                g.permissions.insert(permid, grant);
-            }
+        let found = self.world.with_state(|state| {
+            let Some(g) = state.server_groups.iter_mut().find(|g| g.id == group) else {
+                return false;
+            };
+            g.permissions.insert(permid, grant);
+            true
         });
+        if !found {
+            // A permission on a group that does not exist is written nowhere
+            // and the caller would believe it was granted.
+            return ERROR_INVALID_GROUP_ID;
+        }
         let _ = out;
         0
     }
@@ -2059,11 +2066,16 @@ impl Dispatcher {
         let Some(permid) = self.resolve_permid(command) else {
             return ERROR_PARAMETER_MISSING;
         };
-        self.world.with_state(|state| {
-            if let Some(g) = state.server_groups.iter_mut().find(|g| g.id == group) {
-                g.permissions.remove(&permid);
-            }
+        let found = self.world.with_state(|state| {
+            let Some(g) = state.server_groups.iter_mut().find(|g| g.id == group) else {
+                return false;
+            };
+            g.permissions.remove(&permid);
+            true
         });
+        if !found {
+            return ERROR_INVALID_GROUP_ID;
+        }
         let _ = out;
         0
     }
@@ -2075,11 +2087,16 @@ impl Dispatcher {
         let Some((permid, grant)) = self.parse_grant(command) else {
             return ERROR_PARAMETER_MISSING;
         };
-        self.world.with_state(|state| {
-            if let Some(g) = state.channel_groups.iter_mut().find(|g| g.id == group) {
-                g.permissions.insert(permid, grant);
-            }
+        let found = self.world.with_state(|state| {
+            let Some(g) = state.channel_groups.iter_mut().find(|g| g.id == group) else {
+                return false;
+            };
+            g.permissions.insert(permid, grant);
+            true
         });
+        if !found {
+            return ERROR_INVALID_GROUP_ID;
+        }
         let _ = out;
         0
     }
@@ -2091,11 +2108,16 @@ impl Dispatcher {
         let Some(permid) = self.resolve_permid(command) else {
             return ERROR_PARAMETER_MISSING;
         };
-        self.world.with_state(|state| {
-            if let Some(g) = state.channel_groups.iter_mut().find(|g| g.id == group) {
-                g.permissions.remove(&permid);
-            }
+        let found = self.world.with_state(|state| {
+            let Some(g) = state.channel_groups.iter_mut().find(|g| g.id == group) else {
+                return false;
+            };
+            g.permissions.remove(&permid);
+            true
         });
+        if !found {
+            return ERROR_INVALID_GROUP_ID;
+        }
         let _ = out;
         0
     }
@@ -2128,11 +2150,16 @@ impl Dispatcher {
         let Some(permid) = self.resolve_permid(command) else {
             return ERROR_PARAMETER_MISSING;
         };
-        self.world.with_state(|state| {
-            if let Some(c) = state.channels.get_mut(&channel) {
-                c.permissions.remove(&permid);
-            }
+        let found = self.world.with_state(|state| {
+            let Some(c) = state.channels.get_mut(&channel) else {
+                return false;
+            };
+            c.permissions.remove(&permid);
+            true
         });
+        if !found {
+            return ERROR_CHANNEL_INVALID_ID;
+        }
         let _ = out;
         0
     }
@@ -2172,15 +2199,20 @@ impl Dispatcher {
         let Some(permid) = self.resolve_permid(command) else {
             return ERROR_PARAMETER_MISSING;
         };
-        self.world.with_state(|state| {
-            if let Some(row) = state
+        let found = self.world.with_state(|state| {
+            let Some(row) = state
                 .database
                 .values_mut()
                 .find(|c| c.database_id == database_id)
-            {
-                row.permissions.retain(|(id, ..)| *id != permid);
-            }
+            else {
+                return false;
+            };
+            row.permissions.retain(|(id, ..)| *id != permid);
+            true
         });
+        if !found {
+            return ERROR_DATABASE_EMPTY_RESULT;
+        }
         let _ = out;
         0
     }
@@ -2195,13 +2227,27 @@ impl Dispatcher {
         let Some((permid, grant)) = self.parse_grant(command) else {
             return ERROR_PARAMETER_MISSING;
         };
-        self.world.with_state(|state| {
+        let found = self.world.with_state(|state| {
+            if !state.channels.contains_key(&channel) {
+                return false;
+            }
+            if !state
+                .database
+                .values()
+                .any(|c| c.database_id == database_id)
+            {
+                return false;
+            }
             state
                 .channel_client_permissions
                 .entry((channel, database_id))
                 .or_default()
                 .insert(permid, grant);
+            true
         });
+        if !found {
+            return ERROR_CHANNEL_INVALID_ID;
+        }
         let _ = out;
         0
     }
@@ -5392,6 +5438,19 @@ mod tests {
                 row.server_groups
             );
         });
+    }
+
+    /// A permission on a group that does not exist is refused, not dropped.
+    #[test]
+    fn a_permission_on_an_unknown_group_is_refused() {
+        let world = World::new();
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        let reply = dispatcher.handle(0, b"servergroupaddperm sgid=4242 permid=1 permvalue=1");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("invalid\\sgroup\\sID"),
+            "the grant was silently dropped: {body}"
+        );
     }
 
     /// An upload over the configured quota is refused before a key is issued.
