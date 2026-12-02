@@ -30,12 +30,24 @@ async fn spawn_server(files: std::path::PathBuf) -> SocketAddr {
     let ft_port = listener.local_addr().expect("addr").port();
     let transfers = Transfers::new(ft_port, files.clone());
 
+    // The world owns the byte counters; wire them the way the binary does.
+    let world = World::new();
+    let counter = world.clone();
+    transfers.set_on_transfer(Arc::new(move |upload, bytes| {
+        counter.with_state(|state| {
+            if upload {
+                state.bytes_uploaded = state.bytes_uploaded.saturating_add(bytes);
+            } else {
+                state.bytes_downloaded = state.bytes_downloaded.saturating_add(bytes);
+            }
+        });
+    }));
+
     let served = transfers.clone();
     tokio::spawn(async move {
         let _ = litespeak_server::transfer::serve(listener, served).await;
     });
 
-    let world = World::new();
     let config = ServerConfig::default();
     let udp = socket.clone();
     tokio::spawn(async move {
@@ -201,4 +213,68 @@ async fn a_tcp_download_with_the_key_returns_the_bytes() {
     let mut body = Vec::new();
     stream.read_to_end(&mut body).await.expect("read");
     assert_eq!(body, b"0123456789");
+}
+
+/// A finished upload and download are counted, which is what the quota and
+/// `serverinfo` read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_transfer_updates_the_byte_counters() {
+    let _ = env_logger::builder().is_test(true).try_init();
+    let files = temp_files("counters");
+    let address = spawn_server(files.clone()).await;
+    let handle = connect(address, "probe");
+    wait_connected(&handle);
+
+    let local = files.join("count.txt");
+    std::fs::write(&local, b"12345678").expect("source");
+    handle.send(
+        litespeak_core::command::parse(
+            "upload",
+            &format!(
+                r#"{{"channelId":1,"path":"/count.txt","local":"{}"}}"#,
+                local.display()
+            ),
+        )
+        .expect("a valid command"),
+    );
+
+    // The file appearing on disk means the transfer finished; the hook that
+    // counts it runs right after the write.
+    let target = files
+        .join("virtualserver_1")
+        .join("channel_1")
+        .join("count.txt");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0) != 8 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the upload never finished"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+
+    handle.send(litespeak_core::command::parse("server_info", "").expect("valid"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        for event in handle.drain_events() {
+            if event.kind == "server_info" {
+                let uploaded = event
+                    .data
+                    .iter()
+                    .find(|(k, _)| k == "bytes_uploaded_total")
+                    .map(|(_, v)| v.clone());
+                assert!(
+                    matches!(uploaded, Some(litespeak_core::Value::Long(n)) if n >= 8),
+                    "the upload was not counted: {uploaded:?}"
+                );
+                return;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "serverinfo never answered"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
