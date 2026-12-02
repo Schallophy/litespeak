@@ -331,7 +331,11 @@ impl Dispatcher {
             b"channelinfo" => self.channel_info(client_id, command, out),
             b"clientinfo" => self.client_info(command, out),
             b"serverinfo" => self.server_info(out),
-            b"servervariables" => self.server_info(out),
+            // `servervariables` and `servergetvariables` ask for the subset the
+            // `notifyserverupdated` notification carries, not the full
+            // `serverinfo` reply. A client that parses the answer with the
+            // notification's shape drops a `serverinfo` reply as a bad packet.
+            b"servervariables" | b"servergetvariables" => self.server_updated(out),
             b"servergrouplist" => self.server_group_list(out),
             b"channelgrouplist" => self.channel_group_list(out),
             b"clientupdate" => self.client_update(client_id, command, out),
@@ -417,7 +421,6 @@ impl Dispatcher {
             b"permidgetbyname" => self.perm_id_by_name(command, out),
             b"permfind" => self.perm_find(out),
             b"serverrequestconnectioninfo" => self.server_connection_info(out),
-            b"servergetvariables" => self.server_info(out),
             b"clientgetvariables" => self.client_info(command, out),
             b"serverprocessstop" => {
                 // A real server stops its process. This one raises a flag the
@@ -598,6 +601,131 @@ impl Dispatcher {
         write_client_info_part(&mut cmd, &client);
         out.push(cmd.into_packet());
         0
+    }
+
+    /// `servervariables` / `servergetvariables` — the fields a
+    /// `notifyserverupdated` notification carries.
+    ///
+    /// This is a different message from `serverinfo`: it is declared with a
+    /// `notify` name (`notifyserverupdated`), and its field set is the mutable
+    /// half of the server rather than the full info. Answering `serverinfo` to
+    /// this command is a reply the client cannot parse with the shape it
+    /// expects, which is why the command looked broken.
+    fn server_updated(&self, out: &mut Vec<OutPacket>) -> u32 {
+        out.push(Self::server_updated_packet(&self.world, self.config.port));
+        0
+    }
+
+    /// Builds the `notifyserverupdated` body for one world.
+    ///
+    /// A method rather than inline code because `serveredit sid=` announces the
+    /// change to the *edited* server's clients, which is a different world than
+    /// the caller's.
+    fn server_updated_packet(world: &World, port: u16) -> OutPacket {
+        let (clients, channels, welcome, max_clients, has_password, settings) =
+            world.with_state(|state| {
+                (
+                    state.clients.len() as u32,
+                    state.channels.len() as u64,
+                    state.welcome_message.clone(),
+                    state.max_clients,
+                    !state.password.is_empty(),
+                    state.settings.clone(),
+                )
+            });
+
+        let mut cmd = new_command("notifyserverupdated");
+        cmd.arg("virtualserver_welcomemessage", &welcome);
+        cmd.arg("virtualserver_maxclients", max_clients);
+        cmd.arg("virtualserver_clientsonline", clients);
+        cmd.arg("virtualserver_channelsonline", channels);
+        cmd.arg("virtualserver_uptime", 0);
+        cmd.arg("virtualserver_hostmessage", &settings.hostmessage);
+        cmd.arg("virtualserver_hostmessage_mode", settings.hostmessage_mode);
+        cmd.arg("virtualserver_flag_password", bool_int(has_password));
+        cmd.arg(
+            "virtualserver_default_channel_admin_group",
+            settings.default_channel_admin_group,
+        );
+        cmd.arg(
+            "virtualserver_max_download_total_bandwidth",
+            settings.max_download_bandwidth_total,
+        );
+        cmd.arg(
+            "virtualserver_max_upload_total_bandwidth",
+            settings.max_upload_bandwidth_total,
+        );
+        cmd.arg(
+            "virtualserver_complain_autoban_count",
+            settings.complain_autoban_count,
+        );
+        cmd.arg(
+            "virtualserver_complain_autoban_time",
+            settings.complain_autoban_time,
+        );
+        cmd.arg(
+            "virtualserver_complain_remove_time",
+            settings.complain_remove_time,
+        );
+        cmd.arg(
+            "virtualserver_min_clients_in_channel_before_forced_silence",
+            settings.min_clients_in_channel_before_forced_silence,
+        );
+        cmd.arg(
+            "virtualserver_antiflood_points_tick_reduce",
+            settings.antiflood_points_tick_reduce,
+        );
+        cmd.arg(
+            "virtualserver_antiflood_points_needed_command_block",
+            settings.antiflood_points_to_command_block,
+        );
+        cmd.arg(
+            "virtualserver_antiflood_points_needed_ip_block",
+            settings.antiflood_points_to_ip_block,
+        );
+        cmd.arg("virtualserver_client_connections", 0);
+        cmd.arg("virtualserver_query_client_connections", 0);
+        cmd.arg("virtualserver_queryclientsonline", 0);
+        cmd.arg("virtualserver_download_quota", settings.download_quota);
+        cmd.arg("virtualserver_upload_quota", settings.upload_quota);
+        cmd.arg("virtualserver_month_bytes_downloaded", 0);
+        cmd.arg("virtualserver_month_bytes_uploaded", 0);
+        cmd.arg("virtualserver_total_bytes_downloaded", 0);
+        cmd.arg("virtualserver_total_bytes_uploaded", 0);
+        cmd.arg("virtualserver_port", port);
+        cmd.arg("virtualserver_autostart", 0);
+        cmd.arg("virtualserver_machine_id", "");
+        cmd.arg(
+            "virtualserver_needed_identity_security_level",
+            settings.needed_identity_security_level,
+        );
+        cmd.arg("virtualserver_log_client", bool_int(settings.log_client));
+        cmd.arg("virtualserver_log_query", bool_int(settings.log_query));
+        cmd.arg("virtualserver_log_channel", bool_int(settings.log_channel));
+        cmd.arg(
+            "virtualserver_log_permissions",
+            bool_int(settings.log_permissions),
+        );
+        cmd.arg("virtualserver_log_server", bool_int(settings.log_server));
+        cmd.arg(
+            "virtualserver_log_filetransfer",
+            bool_int(settings.log_filetransfer),
+        );
+        cmd.arg("virtualserver_min_client_version", 0);
+        cmd.arg("virtualserver_reserved_slots", settings.reserved_slots);
+        cmd.arg("virtualserver_total_packetloss_speech", "0.0000");
+        cmd.arg("virtualserver_total_packetloss_keepalive", "0.0000");
+        cmd.arg("virtualserver_total_packetloss_control", "0.0000");
+        cmd.arg("virtualserver_total_packetloss_total", "0.0000");
+        cmd.arg("virtualserver_total_ping", "0.0000");
+        cmd.arg(
+            "virtualserver_weblist_enabled",
+            bool_int(settings.weblist_enabled),
+        );
+        cmd.arg("virtualserver_min_android_version", 0);
+        cmd.arg("virtualserver_min_ios_version", 0);
+        cmd.arg("virtualserver_antiflood_points_needed_plugin_block", 0);
+        cmd.into_packet()
     }
 
     fn server_info(&self, out: &mut Vec<OutPacket>) -> u32 {
@@ -2447,6 +2575,15 @@ impl Dispatcher {
         // the other server has to learn its name changed, and a client here must
         // not hear about a server it is not on.
         target_world.broadcast(None, &cmd.into_packet());
+
+        // The settings half has its own notification. A client that shows the
+        // host message or the client limit has to learn they changed; without
+        // this it keeps the values from `initserver` until it reconnects.
+        let mut updated = Vec::new();
+        self.server_updated(&mut updated);
+        if let Some(packet) = updated.first() {
+            target_world.broadcast(None, packet);
+        }
         0
     }
 
