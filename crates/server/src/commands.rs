@@ -27,6 +27,7 @@ use tsproto_packets::commands::{CommandItem, CommandParser};
 use tsproto_packets::packets::{OutCommand, OutPacket};
 use tsproto_types::crypto::EccKeyPrivP256;
 
+use crate::permissions;
 use crate::wire::{command as new_command, nameless, WriteArg};
 use crate::world::{Channel, Client, Group, State, World};
 
@@ -167,10 +168,45 @@ impl Dispatcher {
             b"clientgetnamefromdbid" => self.client_name_from_db_id(command, out),
             b"serverlist" => self.server_list(out),
             b"sendtextmessage" => self.send_text(client_id, command, out),
+            b"permget" => self.perm_get(client_id, command, out),
+            b"permidbyname" => self.perm_id_by_name(command, out),
+            b"servergrouppermlist" => self.server_group_perm_list(command, out),
+            b"channelgrouppermlist" => self.channel_group_perm_list(command, out),
+            b"channelpermlist" => self.channel_perm_list(command, out),
+            b"clientpermlist" => self.client_perm_list(command, out),
+            b"channelclientpermlist" => self.channel_client_perm_list(command, out),
+            b"permoverview" => self.perm_overview(client_id, command, out),
+            b"servergroupaddperm" => self.server_group_add_perm(command, out),
+            b"servergroupdelperm" => self.server_group_del_perm(command, out),
+            b"channelgroupaddperm" => self.channel_group_add_perm(command, out),
+            b"channelgroupdelperm" => self.channel_group_del_perm(command, out),
+            b"channeladdperm" => self.channel_add_perm(command, out),
+            b"channeldelperm" => self.channel_del_perm(command, out),
+            b"clientaddperm" => self.client_add_perm(command, out),
+            b"clientdelperm" => self.client_del_perm(command, out),
+            b"channelclientaddperm" => self.channel_client_add_perm(command, out),
+            b"channelclientdelperm" => self.channel_client_del_perm(command, out),
+            b"banlist" => self.ban_list(out),
+            b"banadd" => self.ban_add(command, out),
+            b"bandel" => self.ban_del(command, out),
+            b"bandelall" => self.ban_del_all(),
+            b"banclient" => self.ban_client(client_id, command, out),
+            b"privilegekeyadd" | b"tokenadd" => self.token_add(command, out),
+            b"privilegekeylist" | b"tokenlist" => self.token_list(out),
+            b"privilegekeydelete" | b"tokendelete" => self.token_delete(command),
+            b"privilegekeyuse" | b"tokenuse" => self.token_use(client_id, command),
+            b"clientkick" => self.client_kick(client_id, command, out),
+            b"clientpoke" => self.client_poke(client_id, command, out),
+            b"setclientchannelgroup" => self.set_channel_group(command, out),
+            b"serveredit" => self.server_edit(command),
+            b"channelmove" => self.channel_move(client_id, command, out),
+            b"clientdbedit" => self.client_db_edit(command),
+            b"clientdbfind" => self.client_db_find(command, out),
+            b"clientdblist" => self.client_db_list(out),
+            b"channelgetdescription" => self.channel_description(command, out),
             b"clientfind" => self.client_find(command, out),
             b"channelfind" => self.channel_find(command, out),
             b"complainlist" => 0,
-            b"banlist" => 0,
             b"bindinglist" => 0,
             b"quit" => 0,
             _ => ERROR_COMMAND_NOT_FOUND,
@@ -291,26 +327,37 @@ impl Dispatcher {
     }
 
     fn server_info(&self, out: &mut Vec<OutPacket>) -> u32 {
-        let (clients_online, channels_online, created) = self.world.with_state(|state| {
-            let created = state
-                .channels
-                .get(&crate::world::DEFAULT_CHANNEL)
-                .map(|c| c.created_at)
-                .unwrap_or(0);
-            (
-                state.clients.len() as u32,
-                state.channels.len() as u32,
-                created,
-            )
-        });
+        let (clients_online, channels_online, created, name, welcome, max_clients, password) =
+            self.world.with_state(|state| {
+                let created = state
+                    .channels
+                    .get(&crate::world::DEFAULT_CHANNEL)
+                    .map(|c| c.created_at)
+                    .unwrap_or(0);
+                (
+                    state.clients.len() as u32,
+                    state.channels.len() as u32,
+                    created,
+                    state.name.clone(),
+                    state.welcome_message.clone(),
+                    state.max_clients,
+                    !state.password.is_empty(),
+                )
+            });
 
         let mut cmd = nameless();
-        cmd.arg("virtualserver_name", &self.config.name);
-        cmd.arg("virtualserver_welcomemessage", &self.config.welcome_message);
+        // Optional in the declaration, but every real server sends it and it is
+        // how a client pins the server it connected to.
+        cmd.arg(
+            "virtualserver_unique_identifier",
+            self.config.identity.to_pub().get_uid(),
+        );
+        cmd.arg("virtualserver_name", &name);
+        cmd.arg("virtualserver_welcomemessage", &welcome);
         cmd.arg("virtualserver_platform", std::env::consts::OS);
         cmd.arg("virtualserver_version", env!("CARGO_PKG_VERSION"));
-        cmd.arg("virtualserver_maxclients", self.config.max_clients);
-        cmd.arg("virtualserver_password", 0);
+        cmd.arg("virtualserver_maxclients", max_clients);
+        cmd.arg("virtualserver_password", bool_int(password));
         cmd.arg("virtualserver_clientsonline", clients_online);
         cmd.arg("virtualserver_channelsonline", channels_online);
         cmd.arg("virtualserver_created", created);
@@ -327,7 +374,7 @@ impl Dispatcher {
             "virtualserver_default_channel_group",
             crate::world::GUEST_CHANNEL_GROUP,
         );
-        cmd.arg("virtualserver_flag_password", 0);
+        cmd.arg("virtualserver_flag_password", bool_int(password));
         cmd.arg("virtualserver_default_channel_admin_group", 0);
         cmd.arg("virtualserver_max_download_total_bandwidth", 0);
         cmd.arg("virtualserver_max_upload_total_bandwidth", 0);
@@ -524,6 +571,7 @@ impl Dispatcher {
                 .unwrap_or(0);
             let channel = Channel {
                 id,
+                permissions: BTreeMap::new(),
                 parent,
                 name,
                 topic,
@@ -895,6 +943,877 @@ impl Dispatcher {
         0
     }
 
+    /// `permget` — the value of one permission for this client.
+    ///
+    /// Answers with `permid`, `permsid` and `permvalue`, which is what the
+    /// client's permission editor reads.
+    fn perm_get(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(permid) = self.resolve_permid(command) else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let Some(value) = self
+            .world
+            .with_state(|state| state.effective_permission(client_id, permid))
+        else {
+            return ERROR_CLIENT_INVALID_ID;
+        };
+
+        let mut cmd = nameless();
+        cmd.arg("permid", permid);
+        cmd.arg("permsid", permissions::name(permid));
+        cmd.arg("permvalue", value);
+        out.push(cmd.into_packet());
+        0
+    }
+
+    /// `permidbyname` — the numeric id of a named permission.
+    fn perm_id_by_name(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let name = command.text("permsid");
+        let Some(permid) = permissions::id(&name) else {
+            return ERROR_DATABASE_EMPTY_RESULT;
+        };
+        let mut cmd = nameless();
+        cmd.arg("permsid", &name);
+        cmd.arg("permid", permid);
+        out.push(cmd.into_packet());
+        0
+    }
+
+    fn server_group_perm_list(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(group) = command.number::<u64>("sgid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let grants = self.world.with_state(|state| {
+            state
+                .server_groups
+                .iter()
+                .find(|g| g.id == group)
+                .map(|g| g.permissions.clone())
+        });
+        let Some(grants) = grants else {
+            return ERROR_DATABASE_EMPTY_RESULT;
+        };
+        push_perm_list("notifyservergrouppermlist", "sgid", group, &grants, out);
+        0
+    }
+
+    fn channel_group_perm_list(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(group) = command.number::<u64>("cgid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let grants = self.world.with_state(|state| {
+            state
+                .channel_groups
+                .iter()
+                .find(|g| g.id == group)
+                .map(|g| g.permissions.clone())
+        });
+        let Some(grants) = grants else {
+            return ERROR_DATABASE_EMPTY_RESULT;
+        };
+        push_perm_list("notifychannelgrouppermlist", "cgid", group, &grants, out);
+        0
+    }
+
+    fn channel_perm_list(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(channel) = command.number::<u64>("cid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let grants = self
+            .world
+            .with_state(|state| state.channels.get(&channel).map(|c| c.permissions.clone()));
+        let Some(grants) = grants else {
+            return ERROR_CHANNEL_INVALID_ID;
+        };
+        push_perm_list("notifychannelpermlist", "cid", channel, &grants, out);
+        0
+    }
+
+    fn client_perm_list(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(database_id) = command.number::<i64>("cldbid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let grants = self.world.with_state(|state| {
+            state
+                .database
+                .values()
+                .find(|c| c.database_id == database_id)
+                .map(|c| stored_permissions(&c.permissions))
+        });
+        let Some(grants) = grants else {
+            return ERROR_DATABASE_EMPTY_RESULT;
+        };
+        push_perm_list(
+            "notifyclientpermlist",
+            "cldbid",
+            database_id as u64,
+            &grants,
+            out,
+        );
+        0
+    }
+
+    fn channel_client_perm_list(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(channel) = command.number::<u64>("cid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let Some(database_id) = command.number::<i64>("cldbid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let grants = self.world.with_state(|state| {
+            state
+                .channel_client_permissions
+                .get(&(channel, database_id))
+                .cloned()
+        });
+        let grants = grants.unwrap_or_default();
+        let mut cmd = new_command("notifychannelclientpermlist");
+        for (id, grant) in grants {
+            cmd.start_new_part();
+            write_perm_part(&mut cmd, id, grant);
+            cmd.arg("cid", channel);
+            cmd.arg("cldbid", database_id);
+        }
+        out.push(cmd.into_packet());
+        0
+    }
+
+    /// `permoverview` — every permission that has a value for a client in a
+    /// channel, with its source.
+    fn perm_overview(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(database_id) = command.number::<i64>("cldbid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let channel = command.number::<u64>("cid").unwrap_or_default();
+        let entries = self
+            .world
+            .with_state(|state| state.permission_overview(database_id, channel, client_id));
+
+        let mut cmd = new_command("notifypermoverview");
+        for (i, entry) in entries.iter().enumerate() {
+            if i > 0 {
+                cmd.start_new_part();
+            }
+            cmd.arg("cldbid", database_id);
+            cmd.arg("cid", channel);
+            cmd.arg("t", entry.perm_type);
+            cmd.arg("id1", entry.id1);
+            cmd.arg("id2", entry.id2);
+            cmd.arg("p", entry.permid);
+            cmd.arg("v", entry.value);
+            cmd.arg("n", bool_int(entry.negated));
+            cmd.arg("s", bool_int(entry.skip));
+        }
+        out.push(cmd.into_packet());
+        0
+    }
+
+    fn server_group_add_perm(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(group) = command.number::<u64>("sgid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let Some((permid, grant)) = self.parse_grant(command) else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        self.world.with_state(|state| {
+            if let Some(g) = state.server_groups.iter_mut().find(|g| g.id == group) {
+                g.permissions.insert(permid, grant);
+            }
+        });
+        let _ = out;
+        0
+    }
+
+    fn server_group_del_perm(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(group) = command.number::<u64>("sgid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let Some(permid) = self.resolve_permid(command) else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        self.world.with_state(|state| {
+            if let Some(g) = state.server_groups.iter_mut().find(|g| g.id == group) {
+                g.permissions.remove(&permid);
+            }
+        });
+        let _ = out;
+        0
+    }
+
+    fn channel_group_add_perm(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(group) = command.number::<u64>("cgid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let Some((permid, grant)) = self.parse_grant(command) else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        self.world.with_state(|state| {
+            if let Some(g) = state.channel_groups.iter_mut().find(|g| g.id == group) {
+                g.permissions.insert(permid, grant);
+            }
+        });
+        let _ = out;
+        0
+    }
+
+    fn channel_group_del_perm(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(group) = command.number::<u64>("cgid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let Some(permid) = self.resolve_permid(command) else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        self.world.with_state(|state| {
+            if let Some(g) = state.channel_groups.iter_mut().find(|g| g.id == group) {
+                g.permissions.remove(&permid);
+            }
+        });
+        let _ = out;
+        0
+    }
+
+    fn channel_add_perm(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(channel) = command.number::<u64>("cid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let Some((permid, grant)) = self.parse_grant(command) else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let found = self.world.with_state(|state| {
+            let Some(c) = state.channels.get_mut(&channel) else {
+                return false;
+            };
+            c.permissions.insert(permid, grant);
+            true
+        });
+        if !found {
+            return ERROR_CHANNEL_INVALID_ID;
+        }
+        let _ = out;
+        0
+    }
+
+    fn channel_del_perm(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(channel) = command.number::<u64>("cid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let Some(permid) = self.resolve_permid(command) else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        self.world.with_state(|state| {
+            if let Some(c) = state.channels.get_mut(&channel) {
+                c.permissions.remove(&permid);
+            }
+        });
+        let _ = out;
+        0
+    }
+
+    fn client_add_perm(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(database_id) = command.number::<i64>("cldbid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let Some((permid, grant)) = self.parse_grant(command) else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let found = self.world.with_state(|state| {
+            let Some(row) = state
+                .database
+                .values_mut()
+                .find(|c| c.database_id == database_id)
+            else {
+                return false;
+            };
+            row.permissions.retain(|(id, ..)| *id != permid);
+            row.permissions
+                .push((permid, grant.value, grant.negated, grant.skip));
+            true
+        });
+        if !found {
+            return ERROR_DATABASE_EMPTY_RESULT;
+        }
+        let _ = out;
+        0
+    }
+
+    fn client_del_perm(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(database_id) = command.number::<i64>("cldbid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let Some(permid) = self.resolve_permid(command) else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        self.world.with_state(|state| {
+            if let Some(row) = state
+                .database
+                .values_mut()
+                .find(|c| c.database_id == database_id)
+            {
+                row.permissions.retain(|(id, ..)| *id != permid);
+            }
+        });
+        let _ = out;
+        0
+    }
+
+    fn channel_client_add_perm(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(channel) = command.number::<u64>("cid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let Some(database_id) = command.number::<i64>("cldbid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let Some((permid, grant)) = self.parse_grant(command) else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        self.world.with_state(|state| {
+            state
+                .channel_client_permissions
+                .entry((channel, database_id))
+                .or_default()
+                .insert(permid, grant);
+        });
+        let _ = out;
+        0
+    }
+
+    fn channel_client_del_perm(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(channel) = command.number::<u64>("cid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let Some(database_id) = command.number::<i64>("cldbid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let Some(permid) = self.resolve_permid(command) else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        self.world.with_state(|state| {
+            if let Some(grants) = state
+                .channel_client_permissions
+                .get_mut(&(channel, database_id))
+            {
+                grants.remove(&permid);
+            }
+        });
+        let _ = out;
+        0
+    }
+
+    /// The `permid` a permission command names, by id or by name.
+    fn resolve_permid(&self, command: &Command) -> Option<u32> {
+        if let Some(id) = command.number::<u32>("permid") {
+            return Some(id);
+        }
+        permissions::id(&command.text("permsid"))
+    }
+
+    /// The grant a permission command describes.
+    fn parse_grant(&self, command: &Command) -> Option<(u32, crate::perm::Grant)> {
+        let permid = self.resolve_permid(command)?;
+        let value = command.number::<i32>("permvalue").unwrap_or(0);
+        let negated = command.flag("permnegated").unwrap_or(false);
+        let skip = command.flag("permskip").unwrap_or(false);
+        Some((
+            permid,
+            crate::perm::Grant {
+                value,
+                negated,
+                skip,
+            },
+        ))
+    }
+
+    /// `banlist` — every active ban.
+    fn ban_list(&self, out: &mut Vec<OutPacket>) -> u32 {
+        let bans = self.world.with_state(|state| state.bans.clone());
+        if bans.is_empty() {
+            return ERROR_DATABASE_EMPTY_RESULT;
+        }
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+
+        let mut cmd = new_command("notifybanlist");
+        cmd.arg("count", bans.len());
+        for ban in &bans {
+            cmd.start_new_part();
+            cmd.arg("banid", ban.id);
+            cmd.arg("ip", &ban.ip);
+            cmd.arg("name", "");
+            cmd.arg("uid", &ban.uid);
+            cmd.arg("lastnickname", &ban.nickname);
+            cmd.arg("created", ban.created_at);
+            let duration = if ban.expires_at == 0 {
+                0
+            } else {
+                (ban.expires_at - now).max(0)
+            };
+            cmd.arg("duration", duration);
+            cmd.arg("invokercldbid", 0);
+            cmd.arg("invokername", "");
+            cmd.arg("reason", &ban.reason);
+            cmd.arg("enforcements", 0);
+        }
+        out.push(cmd.into_packet());
+        0
+    }
+
+    /// `banadd` — add a ban on an ip, a uid, or both.
+    fn ban_add(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let ip = command.text("ip");
+        let uid = command.text("uid");
+        if ip.is_empty() && uid.is_empty() {
+            return ERROR_PARAMETER_MISSING;
+        }
+        // `time` is seconds; 0 means permanent.
+        let seconds = command.number::<i64>("time").unwrap_or(0);
+        let reason = command.text("banreason");
+        let nickname = command.text("name");
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+
+        self.world.with_state(|state| {
+            let id = state.next_ban_id;
+            state.next_ban_id += 1;
+            state.bans.push(crate::store::StoredBan {
+                id,
+                ip,
+                uid,
+                nickname,
+                reason,
+                created_at: now,
+                expires_at: if seconds > 0 { now + seconds } else { 0 },
+            });
+        });
+        let _ = out;
+        0
+    }
+
+    fn ban_del(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(id) = command.number::<u64>("banid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let removed = self.world.with_state(|state| {
+            let before = state.bans.len();
+            state.bans.retain(|ban| ban.id != id);
+            state.bans.len() != before
+        });
+        let _ = out;
+        if removed {
+            0
+        } else {
+            ERROR_DATABASE_EMPTY_RESULT
+        }
+    }
+
+    fn ban_del_all(&self) -> u32 {
+        self.world.with_state(|state| state.bans.clear());
+        0
+    }
+
+    /// `banclient` — ban the ip and uid of a connected client, then drop it.
+    fn ban_client(&self, _invoker: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(id) = command.number::<u16>("clid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let client = self
+            .world
+            .with_state(|state| state.clients.get(&id).cloned());
+        let Some(client) = client else {
+            return ERROR_CLIENT_INVALID_ID;
+        };
+        let seconds = command.number::<i64>("time").unwrap_or(0);
+        let reason = command.text("banreason");
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+
+        self.world.with_state(|state| {
+            let ban_id = state.next_ban_id;
+            state.next_ban_id += 1;
+            state.bans.push(crate::store::StoredBan {
+                id: ban_id,
+                // The ip is not known here (it lives on the connection), so the
+                // uid is the durable part; a reconnect with the same identity is
+                // refused.
+                ip: String::new(),
+                uid: client.uid.clone(),
+                nickname: client.nickname.clone(),
+                reason,
+                created_at: now,
+                expires_at: if seconds > 0 { now + seconds } else { 0 },
+            });
+        });
+
+        // The banned client is told why and dropped by the session loop.
+        let mut kick = new_command("notifyclientleftview");
+        kick.arg("reasonid", 6);
+        kick.arg("reasonmsg", "you are banned");
+        kick.arg("clid", client.id);
+        kick.arg("cfid", client.channel);
+        kick.arg("ctid", 0);
+        out.push(kick.into_packet());
+        self.world.disconnect(client.id);
+        0
+    }
+
+    /// `privilegekeyadd` / `tokenadd` — create a key that grants a group.
+    fn token_add(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let group = command.number::<u64>("tokenid1").unwrap_or(0);
+        let channel = command.number::<u64>("tokenid2").unwrap_or(0);
+        // `tokentype`: 0 server group, 1 channel group.
+        let token_type = command.number::<u32>("tokentype").unwrap_or(0);
+        let description = command.text("tokendescription");
+
+        let token = random_token();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        self.world.with_state(|state| {
+            state.tokens.push(crate::store::StoredToken {
+                token: token.clone(),
+                description,
+                group,
+                channel_group: if token_type == 1 { group } else { channel },
+                created_at: now,
+                uses_left: 1,
+            });
+        });
+
+        let mut cmd = new_command("notifytokenadd");
+        cmd.arg("token", &token);
+        out.push(cmd.into_packet());
+        0
+    }
+
+    fn token_list(&self, out: &mut Vec<OutPacket>) -> u32 {
+        let tokens = self.world.with_state(|state| state.tokens.clone());
+        if tokens.is_empty() {
+            return ERROR_DATABASE_EMPTY_RESULT;
+        }
+        let mut cmd = new_command("notifytokenlist");
+        for token in &tokens {
+            cmd.start_new_part();
+            cmd.arg("token", &token.token);
+            cmd.arg("token_type", 0);
+            cmd.arg("token_id1", token.group);
+            cmd.arg("token_id2", token.channel_group);
+            cmd.arg("token_created", token.created_at);
+            cmd.arg("token_description", &token.description);
+        }
+        out.push(cmd.into_packet());
+        0
+    }
+
+    fn token_delete(&self, command: &Command) -> u32 {
+        let token = command.text("token");
+        let removed = self.world.with_state(|state| {
+            let before = state.tokens.len();
+            state.tokens.retain(|t| t.token != token);
+            state.tokens.len() != before
+        });
+        if removed {
+            0
+        } else {
+            ERROR_DATABASE_EMPTY_RESULT
+        }
+    }
+
+    fn token_use(&self, client_id: u16, command: &Command) -> u32 {
+        let token = command.text("token");
+        let uid = self
+            .world
+            .with_state(|state| state.clients.get(&client_id).map(|c| c.uid.clone()));
+        let Some(uid) = uid else {
+            return ERROR_CLIENT_INVALID_ID;
+        };
+        let request = crate::admission::Request {
+            uid,
+            token: Some(token),
+            ..Default::default()
+        };
+        let result = self
+            .world
+            .with_state(|state| crate::admission::admit(state, &request, |_| false));
+        match result {
+            Ok(_) => 0,
+            Err(refused) => refused.0,
+        }
+    }
+
+    /// `clientkick` — remove a client from the server.
+    fn client_kick(&self, invoker: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(id) = command.number::<u16>("clid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let target = self
+            .world
+            .with_state(|state| state.clients.get(&id).cloned());
+        let Some(target) = target else {
+            return ERROR_CLIENT_INVALID_ID;
+        };
+        // `reasonid`: 5 kicked from server, 6 banned, 4 kicked from channel.
+        let reason = command.number::<u32>("reasonid").unwrap_or(5);
+        let message = command.text("reasonmsg");
+
+        let mut cmd = new_command("notifyclientleftview");
+        cmd.arg("reasonid", reason);
+        cmd.arg("reasonmsg", &message);
+        cmd.arg("clid", target.id);
+        cmd.arg("cfid", target.channel);
+        cmd.arg("ctid", 0);
+        cmd.arg("invokerid", invoker);
+        out.push(cmd.into_packet());
+
+        self.world.disconnect(target.id);
+        0
+    }
+
+    /// `clientpoke` — send a poke to one client.
+    fn client_poke(&self, invoker: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(id) = command.number::<u16>("clid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let message = command.text("msg");
+        let (sender, exists) = self.world.with_state(|state| {
+            (
+                state.clients.get(&invoker).cloned(),
+                state.clients.contains_key(&id),
+            )
+        });
+        let Some(sender) = sender else {
+            return ERROR_CLIENT_INVALID_ID;
+        };
+        if !exists {
+            return ERROR_CLIENT_INVALID_ID;
+        }
+
+        let mut cmd = new_command("notifyclientpoke");
+        cmd.arg("invokerid", sender.id);
+        cmd.arg("invokername", &sender.nickname);
+        cmd.arg("invokeruid", &sender.uid);
+        cmd.arg("msg", &message);
+        self.world.send_to(id, &cmd.into_packet());
+        let _ = out;
+        0
+    }
+
+    /// `setclientchannelgroup` — move a client into another channel group.
+    fn set_channel_group(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(database_id) = command.number::<i64>("cldbid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let Some(group) = command.number::<u64>("cgid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let found = self.world.with_state(|state| {
+            let known = state.channel_groups.iter().any(|g| g.id == group);
+            if !known {
+                return false;
+            }
+            let Some(row) = state
+                .database
+                .values_mut()
+                .find(|c| c.database_id == database_id)
+            else {
+                return false;
+            };
+            row.channel_group = group;
+            for client in state.clients.values_mut() {
+                if client.database_id == database_id {
+                    client.channel_group = group;
+                }
+            }
+            true
+        });
+        if !found {
+            return ERROR_DATABASE_EMPTY_RESULT;
+        }
+        let _ = out;
+        0
+    }
+
+    /// `serveredit` — change the server's name, welcome message, client limit
+    /// or password.
+    fn server_edit(&self, command: &Command) -> u32 {
+        let name = command
+            .get("virtualserver_name")
+            .map(|v| String::from_utf8_lossy(v).into_owned());
+        let welcome = command
+            .get("virtualserver_welcomemessage")
+            .map(|v| String::from_utf8_lossy(v).into_owned());
+        let max_clients = command.number::<u16>("virtualserver_maxclients");
+        // An empty password clears it, which is a real operation: a server that
+        // was locked has to be unlockable.
+        let password = command
+            .get("virtualserver_password")
+            .map(|v| String::from_utf8_lossy(v).into_owned());
+
+        let updated = self.world.with_state(|state| {
+            if let Some(name) = name {
+                if !name.is_empty() {
+                    state.name = name;
+                }
+            }
+            if let Some(welcome) = welcome {
+                state.welcome_message = welcome;
+            }
+            if let Some(limit) = max_clients {
+                state.max_clients = u32::from(limit);
+            }
+            if let Some(password) = password {
+                state.password = password;
+            }
+            (state.name.clone(), state.welcome_message.clone())
+        });
+
+        let mut cmd = new_command("notifyserveredited");
+        cmd.arg("invokerid", 0);
+        cmd.arg("invokername", "");
+        cmd.arg("reasonid", 1);
+        cmd.arg("virtualserver_name", &updated.0);
+        cmd.arg("virtualserver_welcomemessage", &updated.1);
+        self.world.broadcast(None, &cmd.into_packet());
+        0
+    }
+
+    /// `channelmove` — reparent or reorder a channel.
+    fn channel_move(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(channel) = command.number::<u64>("cid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let parent = command.number::<u64>("cpid").unwrap_or(0);
+        let order = command.number::<u64>("order").unwrap_or(0);
+
+        let moved = self.world.with_state(|state| {
+            if parent != 0 && !state.channels.contains_key(&parent) {
+                return None;
+            }
+            let channel = state.channels.get_mut(&channel)?;
+            channel.parent = parent;
+            channel.order = order;
+            Some((channel.id, channel.parent, channel.order))
+        });
+        let Some((id, parent, order)) = moved else {
+            return ERROR_CHANNEL_INVALID_ID;
+        };
+
+        let mut cmd = new_command("notifychannelmoved");
+        cmd.arg("cid", id);
+        cmd.arg("cpid", parent);
+        cmd.arg("order", order);
+        cmd.arg("reasonid", 1);
+        cmd.arg("invokerid", client_id);
+        let packet = cmd.into_packet();
+        out.push(packet.clone());
+        self.world.broadcast(Some(client_id), &packet);
+        0
+    }
+
+    /// `clientdbedit` — change a client's database row.
+    fn client_db_edit(&self, command: &Command) -> u32 {
+        let Some(database_id) = command.number::<i64>("cldbid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let description = command
+            .get("client_description")
+            .map(|v| String::from_utf8_lossy(v).into_owned());
+        let nickname = command
+            .get("client_nickname")
+            .map(|v| String::from_utf8_lossy(v).into_owned());
+
+        let found = self.world.with_state(|state| {
+            let Some(row) = state
+                .database
+                .values_mut()
+                .find(|c| c.database_id == database_id)
+            else {
+                return false;
+            };
+            if let Some(description) = description {
+                row.description = description;
+            }
+            if let Some(nickname) = nickname {
+                if !nickname.is_empty() {
+                    row.nickname = nickname;
+                }
+            }
+            true
+        });
+        if found {
+            0
+        } else {
+            ERROR_DATABASE_EMPTY_RESULT
+        }
+    }
+
+    /// `clientdbfind` — search the client database.
+    fn client_db_find(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let pattern = command.text("pattern").to_lowercase();
+        let rows = self.world.with_state(|state| {
+            state
+                .database
+                .values()
+                .filter(|c| {
+                    c.nickname.to_lowercase().contains(&pattern) || c.uid.contains(&pattern)
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        if rows.is_empty() {
+            return ERROR_DATABASE_EMPTY_RESULT;
+        }
+        let mut cmd = new_command("notifyclientdbfind");
+        for (i, row) in rows.iter().enumerate() {
+            if i > 0 {
+                cmd.start_new_part();
+            }
+            cmd.arg("cldbid", row.database_id);
+            cmd.arg("client_nickname", &row.nickname);
+            cmd.arg("client_unique_identifier", &row.uid);
+            cmd.arg("client_lastconnected", row.last_connected);
+            cmd.arg("client_totalconnections", row.total_connections);
+        }
+        out.push(cmd.into_packet());
+        0
+    }
+
+    /// `clientdblist` — every row of the client database.
+    fn client_db_list(&self, out: &mut Vec<OutPacket>) -> u32 {
+        let rows = self
+            .world
+            .with_state(|state| state.database.values().cloned().collect::<Vec<_>>());
+        if rows.is_empty() {
+            return ERROR_DATABASE_EMPTY_RESULT;
+        }
+        let mut cmd = new_command("notifyclientdblist");
+        for (i, row) in rows.iter().enumerate() {
+            if i > 0 {
+                cmd.start_new_part();
+            }
+            cmd.arg("cldbid", row.database_id);
+            cmd.arg("client_nickname", &row.nickname);
+            cmd.arg("client_unique_identifier", &row.uid);
+            cmd.arg("client_created", row.first_connected);
+            cmd.arg("client_lastconnected", row.last_connected);
+            cmd.arg("client_totalconnections", row.total_connections);
+            cmd.arg("client_description", &row.description);
+        }
+        out.push(cmd.into_packet());
+        0
+    }
+
+    /// `channelgetdescription` — answers with `notifychanneledited`.
+    fn channel_description(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(channel) = command.number::<u64>("cid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let description = self
+            .world
+            .with_state(|state| state.channels.get(&channel).map(|c| c.description.clone()));
+        let Some(description) = description else {
+            return ERROR_CHANNEL_INVALID_ID;
+        };
+        let mut cmd = new_command("notifychanneledited");
+        cmd.arg("cid", channel);
+        cmd.arg("channel_description", &description);
+        out.push(cmd.into_packet());
+        0
+    }
+
     /// The nickname and uid of a client, for invoker fields.
     fn invoker(&self, client_id: u16) -> (String, String) {
         self.world.with_state(|state| {
@@ -953,7 +1872,7 @@ fn push_group_list(name: &str, id_field: &str, groups: &[Group], out: &mut Vec<O
             cmd.start_new_part();
         }
         cmd.arg(id_field, group.id);
-        cmd.arg("name", group.name);
+        cmd.arg("name", &group.name);
         cmd.arg("type", group.kind);
         cmd.arg("iconid", group.icon_id);
         cmd.arg("savedb", 1);
@@ -1220,6 +2139,61 @@ pub fn client_enter_view(client: &Client) -> OutPacket {
     cmd.arg("client_integrations", "");
     cmd.arg("client_signed_badges", &client.signed_badges);
     cmd.into_packet()
+}
+
+/// A stored permission list as the live map.
+fn stored_permissions(rows: &[(u32, i32, bool, bool)]) -> crate::perm::Grants {
+    rows.iter()
+        .map(|&(id, value, negated, skip)| {
+            (
+                id,
+                crate::perm::Grant {
+                    value,
+                    negated,
+                    skip,
+                },
+            )
+        })
+        .collect()
+}
+
+/// One permission row: `permid` (or `permsid` when asked) plus its value.
+fn write_perm_part(cmd: &mut OutCommand, permid: u32, grant: crate::perm::Grant) {
+    cmd.arg("permid", permid);
+    cmd.arg("permvalue", grant.value);
+    cmd.arg("permnegated", bool_int(grant.negated));
+    cmd.arg("permskip", bool_int(grant.skip));
+}
+
+/// A permission list reply, one part per grant.
+fn push_perm_list(
+    name: &str,
+    id_field: &str,
+    owner: u64,
+    grants: &crate::perm::Grants,
+    out: &mut Vec<OutPacket>,
+) {
+    let mut cmd = new_command(name);
+    for (i, (&permid, &grant)) in grants.iter().enumerate() {
+        if i > 0 {
+            cmd.start_new_part();
+        }
+        write_perm_part(&mut cmd, permid, grant);
+        cmd.arg(id_field, owner);
+    }
+    out.push(cmd.into_packet());
+}
+
+/// A random privilege key: 20 bytes, base64, no padding — the shape the client
+/// expects to paste.
+fn random_token() -> String {
+    use base64::prelude::*;
+    use rand::RngExt;
+    let bytes: [u8; 20] = rand::rng().random();
+    BASE64_STANDARD
+        .encode(bytes)
+        .trim_end_matches('=')
+        .to_string()
 }
 
 fn join_ids(ids: &[u64]) -> String {

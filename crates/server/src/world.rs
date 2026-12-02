@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::store::{Stored, StoredBan, StoredChannel, StoredClient, StoredGroup, StoredToken};
 use crate::wire::{command, WriteArg};
 use tsproto_packets::packets::OutPacket;
 
@@ -37,11 +38,15 @@ pub const DEFAULT_CHANNEL: u64 = 1;
 pub const GUEST_SERVER_GROUP: u64 = 8;
 /// The channel group a fresh client joins.
 pub const GUEST_CHANNEL_GROUP: u64 = 8;
+/// The server group with every permission.
+pub const SERVER_ADMIN_GROUP: u64 = 9;
 
 /// One channel on the server.
 #[derive(Debug, Clone)]
 pub struct Channel {
     pub id: u64,
+    /// Channel-specific grants, `permid -> Grant`.
+    pub permissions: BTreeMap<u32, crate::perm::Grant>,
     pub parent: u64,
     pub name: String,
     pub topic: String,
@@ -64,6 +69,7 @@ impl Channel {
     pub fn default_channel() -> Self {
         Self {
             id: DEFAULT_CHANNEL,
+            permissions: BTreeMap::new(),
             parent: 0,
             name: "Default Channel".to_string(),
             topic: String::new(),
@@ -163,79 +169,148 @@ impl Client {
 #[derive(Debug, Clone)]
 pub struct Group {
     pub id: u64,
-    pub name: &'static str,
+    pub name: String,
     pub kind: u32,
     pub icon_id: i64,
+    /// Grants attached to this group, `permid -> Grant`.
+    pub permissions: BTreeMap<u32, crate::perm::Grant>,
 }
 
-fn default_server_groups() -> Vec<Group> {
+pub fn default_server_groups() -> Vec<Group> {
     vec![
         Group {
             id: 6,
-            name: "Channel Admin",
+            name: "Channel Admin".to_string(),
             kind: 1,
             icon_id: 0,
+            permissions: BTreeMap::new(),
         },
         Group {
             id: 7,
-            name: "Operator",
+            name: "Operator".to_string(),
             kind: 1,
             icon_id: 0,
+            permissions: BTreeMap::new(),
         },
         Group {
             id: 8,
-            name: "Guest",
+            name: "Guest".to_string(),
             kind: 0,
             icon_id: 0,
+            permissions: BTreeMap::new(),
         },
         Group {
             id: 9,
-            name: "Server Admin",
+            name: "Server Admin".to_string(),
             kind: 2,
             icon_id: 300,
+            // Everything this server checks, so a promoted client can actually
+            // administer it. The stock server grants far more; these are the
+            // ones a command here consults.
+            permissions: crate::perm::admin_grants(),
         },
         Group {
             id: 10,
-            name: "Normal",
+            name: "Normal".to_string(),
             kind: 1,
             icon_id: 0,
+            permissions: BTreeMap::new(),
         },
     ]
 }
 
-fn default_channel_groups() -> Vec<Group> {
+pub fn default_channel_groups() -> Vec<Group> {
     vec![
         Group {
             id: 5,
-            name: "Channel Admin",
+            name: "Channel Admin".to_string(),
             kind: 2,
             icon_id: 100,
+            permissions: BTreeMap::new(),
         },
         Group {
             id: 6,
-            name: "Operator",
+            name: "Operator".to_string(),
             kind: 2,
             icon_id: 200,
+            permissions: BTreeMap::new(),
         },
         Group {
             id: 8,
-            name: "Guest",
+            name: "Guest".to_string(),
             kind: 0,
             icon_id: 0,
+            permissions: BTreeMap::new(),
         },
         Group {
             id: 9,
-            name: "Channel Admin",
+            name: "Channel Admin".to_string(),
             kind: 1,
             icon_id: 100,
+            permissions: BTreeMap::new(),
         },
         Group {
             id: 10,
-            name: "Operator",
+            name: "Operator".to_string(),
             kind: 1,
             icon_id: 200,
+            permissions: BTreeMap::new(),
         },
     ]
+}
+
+impl From<&StoredGroup> for Group {
+    fn from(stored: &StoredGroup) -> Self {
+        Self {
+            id: stored.id,
+            name: stored.name.clone(),
+            kind: stored.kind,
+            icon_id: stored.icon_id,
+            permissions: stored
+                .permissions
+                .iter()
+                .map(|&(id, value, negated, skip)| {
+                    (
+                        id,
+                        crate::perm::Grant {
+                            value,
+                            negated,
+                            skip,
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+/// One row of `permoverview`: a grant and where it came from.
+#[derive(Debug, Clone)]
+pub struct OverviewEntry {
+    pub permid: u32,
+    pub value: i32,
+    pub negated: bool,
+    pub skip: bool,
+    /// 0 client, 1 server group, 2 channel group, 3 channel.
+    pub perm_type: u32,
+    pub id1: u64,
+    pub id2: u64,
+}
+
+/// A stored permission list as the live map.
+fn stored_grants(rows: &[(u32, i32, bool, bool)]) -> crate::perm::Grants {
+    rows.iter()
+        .map(|&(id, value, negated, skip)| {
+            (
+                id,
+                crate::perm::Grant {
+                    value,
+                    negated,
+                    skip,
+                },
+            )
+        })
+        .collect()
 }
 
 /// The mutable state, always behind the world's mutex.
@@ -244,28 +319,326 @@ pub struct State {
     pub clients: BTreeMap<u16, Client>,
     pub server_groups: Vec<Group>,
     pub channel_groups: Vec<Group>,
+    /// The persistent client database, keyed by uid.
+    ///
+    /// A reconnecting client keeps its database id, nickname and groups from
+    /// here; the connection id in `clients` is new every time.
+    pub database: BTreeMap<String, StoredClient>,
+    /// Unredeemed privilege keys.
+    pub tokens: Vec<StoredToken>,
+    pub bans: Vec<StoredBan>,
+    /// The server's name, as `serveredit` changes it.
+    pub name: String,
+    /// The welcome message shown on connect.
+    pub welcome_message: String,
+    /// The server password; empty means open.
+    pub password: String,
+    /// The client limit; 0 means unlimited.
+    pub max_clients: u32,
     /// Where the next client id comes from. Ids are reused only after a
     /// reconnect, and never while the old connection is still registered.
-    next_client_id: u16,
-    next_database_id: i64,
-    next_channel_id: u64,
+    pub next_client_id: u16,
+    pub next_database_id: i64,
+    pub next_channel_id: u64,
+    pub next_ban_id: u64,
+    /// Channel-and-client specific grants, keyed by `(channel, database id)`.
+    pub channel_client_permissions: BTreeMap<(u64, i64), crate::perm::Grants>,
 }
 
 impl State {
-    fn new() -> Self {
-        let mut channels = BTreeMap::new();
-        let default = Channel::default_channel();
-        channels.insert(default.id, default);
+    /// Builds the live state from what was on disk.
+    pub fn from_stored(stored: &Stored) -> Self {
+        let channels: BTreeMap<u64, Channel> = stored
+            .channels
+            .iter()
+            .cloned()
+            .map(|c| {
+                let channel = Channel::from(c);
+                (channel.id, channel)
+            })
+            .collect();
+        // A file without a default channel would leave the server with nowhere
+        // to put a client; repair rather than refuse.
+        let mut channels = channels;
+        if !channels.values().any(|c| c.is_default) {
+            let default = Channel::default_channel();
+            channels.entry(default.id).or_insert(default);
+        }
+
+        let server_groups = if stored.server_groups.is_empty() {
+            default_server_groups()
+        } else {
+            stored.server_groups.iter().map(Group::from).collect()
+        };
+        let channel_groups = if stored.channel_groups.is_empty() {
+            default_channel_groups()
+        } else {
+            stored.channel_groups.iter().map(Group::from).collect()
+        };
+
         Self {
             channels,
             clients: BTreeMap::new(),
-            server_groups: default_server_groups(),
-            channel_groups: default_channel_groups(),
+            server_groups,
+            channel_groups,
+            database: stored
+                .clients
+                .iter()
+                .cloned()
+                .map(|c| (c.uid.clone(), c))
+                .collect(),
+            tokens: stored.tokens.clone(),
+            bans: stored.bans.clone(),
+            name: stored.name.clone(),
+            welcome_message: stored.welcome_message.clone(),
+            password: stored.password.clone(),
+            max_clients: u32::from(stored.max_clients),
             // 0 is reserved for the server itself in TeamSpeak's id space.
-            next_client_id: 1,
-            next_database_id: 1,
-            next_channel_id: DEFAULT_CHANNEL + 1,
+            next_client_id: stored.next_client_id.max(1),
+            next_database_id: stored.next_database_id.max(1),
+            next_channel_id: stored.next_channel_id.max(2),
+            next_ban_id: stored.bans.iter().map(|b| b.id + 1).max().unwrap_or(1),
+            channel_client_permissions: BTreeMap::new(),
         }
+    }
+
+    /// The grants that apply to one database client in one channel, highest
+    /// precedence first.
+    ///
+    /// The order is the documented one: the client's own grants, its server
+    /// groups, its channel group, then the channel's own. The channel-client
+    /// grants are folded in with the client's, because they are the same
+    /// "specifically about this client" level.
+    pub fn permission_sources(&self, database_id: i64, channel: u64) -> Vec<crate::perm::Grants> {
+        let mut sources = Vec::new();
+
+        // 1. Grants attached to this client.
+        if let Some(row) = self
+            .database
+            .values()
+            .find(|c| c.database_id == database_id)
+        {
+            let own = stored_grants(&row.permissions);
+            if !own.is_empty() {
+                sources.push(own);
+            }
+            // 1b. Grants attached to this client *in this channel*.
+            if let Some(in_channel) = self.channel_client_permissions.get(&(channel, database_id)) {
+                if !in_channel.is_empty() {
+                    sources.push(in_channel.clone());
+                }
+            }
+            // 2. The client's server groups.
+            for group in &row.server_groups {
+                if let Some(group) = self.server_groups.iter().find(|g| g.id == *group) {
+                    if !group.permissions.is_empty() {
+                        sources.push(group.permissions.clone());
+                    }
+                }
+            }
+            // 3. The client's channel group.
+            if let Some(group) = self
+                .channel_groups
+                .iter()
+                .find(|g| g.id == row.channel_group)
+            {
+                if !group.permissions.is_empty() {
+                    sources.push(group.permissions.clone());
+                }
+            }
+        }
+
+        // 4. The channel's own grants.
+        if let Some(channel) = self.channels.get(&channel) {
+            if !channel.permissions.is_empty() {
+                sources.push(channel.permissions.clone());
+            }
+        }
+
+        sources
+    }
+
+    /// The resolved value of one permission for a client in a channel.
+    pub fn permission(&self, database_id: i64, channel: u64, permid: u32) -> i32 {
+        let sources = self.permission_sources(database_id, channel);
+        let refs: Vec<&crate::perm::Grants> = sources.iter().collect();
+        crate::perm::resolve(&refs, permid)
+    }
+
+    /// The resolved value of one permission for a live client.
+    pub fn effective_permission(&self, client_id: u16, permid: u32) -> Option<i32> {
+        let client = self.clients.get(&client_id)?;
+        Some(self.permission(client.database_id, client.channel, permid))
+    }
+
+    /// Whether a live client passes a boolean permission.
+    pub fn client_allows(&self, client_id: u16, permid: u32) -> bool {
+        self.effective_permission(client_id, permid)
+            .map(|value| value >= 1)
+            .unwrap_or(false)
+    }
+
+    /// Every permission with a non-zero value for a client in a channel, with the
+    /// source it came from. This is what `permoverview` lists.
+    pub fn permission_overview(
+        &self,
+        database_id: i64,
+        channel: u64,
+        _requester: u16,
+    ) -> Vec<OverviewEntry> {
+        let mut entries = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+
+        let client_channel = if channel == 0 {
+            self.clients
+                .values()
+                .find(|c| c.database_id == database_id)
+                .map(|c| c.channel)
+                .unwrap_or(DEFAULT_CHANNEL)
+        } else {
+            channel
+        };
+
+        // Walk the same sources the resolver uses, recording where each value
+        // came from so the client can show it.
+        let push = |entries: &mut Vec<OverviewEntry>,
+                    seen: &mut std::collections::BTreeSet<u32>,
+                    grants: &crate::perm::Grants,
+                    perm_type: u32,
+                    id1: u64,
+                    id2: u64| {
+            for (&permid, &grant) in grants {
+                seen.insert(permid);
+                entries.push(OverviewEntry {
+                    permid,
+                    value: grant.value,
+                    negated: grant.negated,
+                    skip: grant.skip,
+                    perm_type,
+                    id1,
+                    id2,
+                });
+            }
+        };
+
+        if let Some(row) = self
+            .database
+            .values()
+            .find(|c| c.database_id == database_id)
+        {
+            push(
+                &mut entries,
+                &mut seen,
+                &stored_grants(&row.permissions),
+                0,
+                database_id as u64,
+                0,
+            );
+            if let Some(in_channel) = self
+                .channel_client_permissions
+                .get(&(client_channel, database_id))
+            {
+                push(
+                    &mut entries,
+                    &mut seen,
+                    in_channel,
+                    0,
+                    database_id as u64,
+                    client_channel,
+                );
+            }
+            for group in &row.server_groups {
+                if let Some(group) = self.server_groups.iter().find(|g| g.id == *group) {
+                    push(&mut entries, &mut seen, &group.permissions, 1, group.id, 0);
+                }
+            }
+            if let Some(group) = self
+                .channel_groups
+                .iter()
+                .find(|g| g.id == row.channel_group)
+            {
+                push(
+                    &mut entries,
+                    &mut seen,
+                    &group.permissions,
+                    2,
+                    group.id,
+                    client_channel,
+                );
+            }
+        }
+        if let Some(channel) = self.channels.get(&client_channel) {
+            push(
+                &mut entries,
+                &mut seen,
+                &channel.permissions,
+                3,
+                client_channel,
+                0,
+            );
+        }
+
+        entries
+    }
+
+    /// Makes `database_id` a Server Admin.
+    ///
+    /// A fresh server has no one who may administer it, so the first client to
+    /// join is promoted. This is the decision a stock server makes; the
+    /// alternative — a server nobody can configure — is worse than the security
+    /// question, which the operator answers by setting a password.
+    pub fn promote_to_admin(&mut self, database_id: i64) {
+        if let Some(row) = self
+            .database
+            .values_mut()
+            .find(|c| c.database_id == database_id)
+        {
+            if !row.server_groups.contains(&SERVER_ADMIN_GROUP) {
+                row.server_groups.push(SERVER_ADMIN_GROUP);
+            }
+            // The live connection, if there is one, must see the new group too.
+            for client in self.clients.values_mut() {
+                if client.database_id == database_id
+                    && !client.server_groups.contains(&SERVER_ADMIN_GROUP)
+                {
+                    client.server_groups.push(SERVER_ADMIN_GROUP);
+                }
+            }
+        }
+    }
+
+    /// Whether anyone is a Server Admin yet.
+    pub fn has_admin(&self) -> bool {
+        self.database
+            .values()
+            .any(|row| row.server_groups.contains(&SERVER_ADMIN_GROUP))
+    }
+
+    /// The configured client limit, `0` meaning unlimited.
+    pub fn max_clients(&self) -> u32 {
+        self.max_clients
+    }
+
+    /// The state as it should be written to disk.
+    ///
+    /// Live connections are not included: a restart means everyone reconnects.
+    /// The database rows are, which is what keeps a client's groups.
+    pub fn to_stored(&self, template: &Stored) -> Stored {
+        let mut stored = template.clone();
+        stored.channels = self.channels.values().map(StoredChannel::from).collect();
+        stored.server_groups = self.server_groups.iter().map(StoredGroup::from).collect();
+        stored.channel_groups = self.channel_groups.iter().map(StoredGroup::from).collect();
+        stored.clients = self.database.values().cloned().collect();
+        stored.tokens = self.tokens.clone();
+        stored.bans = self.bans.clone();
+        stored.name = self.name.clone();
+        stored.welcome_message = self.welcome_message.clone();
+        stored.password = self.password.clone();
+        stored.max_clients = self.max_clients.min(u32::from(u16::MAX)) as u16;
+        stored.next_client_id = self.next_client_id;
+        stored.next_database_id = self.next_database_id;
+        stored.next_channel_id = self.next_channel_id;
+        stored
     }
 
     /// Adds a client and returns the id and database id it was given.
@@ -313,9 +686,15 @@ pub struct World {
 }
 
 impl World {
+    /// A world with a fresh state, for tests and a first start.
     pub fn new() -> Arc<Self> {
+        Self::from_stored(&Stored::fresh(9987))
+    }
+
+    /// A world built from persisted state.
+    pub fn from_stored(stored: &Stored) -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new((State::new(), Vec::new())),
+            state: Mutex::new((State::from_stored(stored), Vec::new())),
         })
     }
 
@@ -376,6 +755,19 @@ impl World {
                 // harmless.
                 let _ = peer.sender.send(packet.clone());
             }
+        });
+    }
+
+    /// Tells a session to end.
+    ///
+    /// The session loop owns its `Connection`, so this cannot close it; it drops
+    /// the peer from the broadcast table, and the session notices on its next
+    /// send or when the socket reports the peer gone. The kick/ban packet has
+    /// already been sent by then, which is what the client acts on.
+    pub fn disconnect(&self, client_id: u16) {
+        self.with_peers(|peers| peers.retain(|p| p.client_id != client_id));
+        self.with_state(|state| {
+            state.clients.remove(&client_id);
         });
     }
 
