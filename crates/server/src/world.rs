@@ -186,6 +186,15 @@ pub struct Client {
     pub is_priority_speaker: bool,
     pub is_channel_commander: bool,
     pub is_talker: bool,
+    /// Whether the client is asking for talk power (`client_talk_request`).
+    ///
+    /// A request is a *statement* the client makes, not a permission the server
+    /// grants: it appears in the member list so an operator can see who wants to
+    /// speak. Stored and reported rather than acted on, because the decision
+    /// belongs to whoever holds `i_client_talk_power`.
+    pub talk_request: bool,
+    /// The message that goes with the request.
+    pub talk_request_message: String,
     pub talk_power: i32,
     pub needed_view_power: i32,
     pub channel_group: u64,
@@ -248,6 +257,8 @@ impl Client {
             is_priority_speaker: false,
             is_channel_commander: false,
             is_talker: false,
+            talk_request: false,
+            talk_request_message: String::new(),
             talk_power: 75,
             needed_view_power: 75,
             channel_group: GUEST_CHANNEL_GROUP,

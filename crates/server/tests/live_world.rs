@@ -19,10 +19,16 @@ use litespeak_server::world::World;
 
 /// Starts a server on an ephemeral port.
 async fn spawn_server() -> SocketAddr {
+    spawn_server_with_world().await.0
+}
+
+/// The same server, with its world so a test can read what the client did.
+async fn spawn_server_with_world() -> (SocketAddr, Arc<World>) {
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
     let addr = socket.local_addr().expect("local addr");
     let world = World::new();
     let config = ServerConfig::default();
+    let returned = world.clone();
 
     let udp = socket.clone();
     tokio::spawn(async move {
@@ -43,7 +49,7 @@ async fn spawn_server() -> SocketAddr {
         .await;
     });
 
-    addr
+    (addr, returned)
 }
 
 /// Connects a client and drives it until `done` is true or the deadline passes.
@@ -333,4 +339,54 @@ async fn clientinfo_answers_every_requested_id() {
         seen.len()
     );
     drop(first);
+}
+
+/// A real client's `talk_power_request` reaches the server and is stored.
+///
+/// The client library sends it as `clientupdate` with
+/// `client_talk_request@clientupdate`, not as a `client_is_talker` field — the
+/// two are different things, and the wire name is the one that matters. This
+/// proves the form the client actually writes is the form the server reads: a
+/// wrong field name would be silently ignored and the request would vanish.
+///
+/// The core does not surface `notifyclientupdated`, so the assertion is on the
+/// server's stored client. That is the stronger half anyway: it is the state the
+/// member list is built from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_real_client_talk_power_request_is_accepted() {
+    let _ = env_logger::builder().is_test(true).try_init();
+    let (addr, world) = spawn_server_with_world().await;
+
+    let (handle, _) =
+        connect_until(addr, "talker", |snapshot| snapshot.own_client_id.is_some()).await;
+
+    // The shell-facing JSON form, which is the path a shell takes; it parses
+    // into the client's `TalkPowerRequest` and goes out as `clientupdate`.
+    handle.send(
+        litespeak_core::command::parse("talk_power_request", r#"{"message":"may I speak"}"#)
+            .expect("a valid command"),
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        for _ in handle.drain_events() {}
+        let stored = world.with_state(|state| {
+            state
+                .clients
+                .values()
+                .find(|c| c.nickname == "talker")
+                .map(|c| (c.talk_request, c.talk_request_message.clone()))
+        });
+        if let Some((true, message)) = stored {
+            assert_eq!(
+                message, "may I speak",
+                "the request arrived but its message did not"
+            );
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            panic!("the talk request never reached the server: {stored:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
