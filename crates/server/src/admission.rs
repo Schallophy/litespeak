@@ -175,10 +175,20 @@ pub fn admit(
     }
 
     // A full server refuses before doing any other work, and the count includes
-    // the connection asking.
+    // the connection asking. `virtualserver_reserved_slots` keeps a few extra
+    // seats for clients holding `b_client_use_reserved_slot`: they may fill the
+    // reserved seats after the ordinary ones are gone, which is what a reserved
+    // slot is for.
     let capacity = state.max_clients();
     if capacity > 0 && state.clients.len() as u32 >= capacity {
-        return Err(Refused(error::SERVER_FULL));
+        let reserved = state.settings.reserved_slots;
+        let may_reserve = state.uid_allows(
+            &request.uid,
+            crate::perm::known::b_client_use_reserved_slot(),
+        );
+        if !may_reserve || state.clients.len() as u32 >= capacity.saturating_add(reserved) {
+            return Err(Refused(error::SERVER_FULL));
+        }
     }
 
     // The nickname has to be unique among *live* connections. Two clients may
@@ -232,8 +242,11 @@ pub fn admit(
                     uid: request.uid.clone(),
                     nickname: request.nickname.clone(),
                     description: request.description.clone(),
-                    server_groups: vec![crate::world::GUEST_SERVER_GROUP],
-                    channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                    // The server's default groups, which `serveredit` can
+                    // change. A new client joins whatever group the operator
+                    // chose, not always the stock Guest one.
+                    server_groups: vec![state.settings.default_server_group],
+                    channel_group: state.settings.default_channel_group,
                     first_connected: now,
                     last_connected: now,
                     total_connections: 1,
@@ -310,8 +323,8 @@ pub fn admit(
         .get(&request.uid)
         .map(|row| (row.server_groups.clone(), row.channel_group))
         .unwrap_or((
-            vec![crate::world::GUEST_SERVER_GROUP],
-            crate::world::GUEST_CHANNEL_GROUP,
+            vec![state.settings.default_server_group],
+            state.settings.default_channel_group,
         ));
 
     Ok(Admission {
@@ -410,6 +423,62 @@ mod tests {
             admit(&mut state, &req, |_| false),
             Err(Refused(error::SERVER_FULL))
         );
+    }
+
+    /// Reserved slots are extra seats, not free ones: a client without
+    /// `b_client_use_reserved_slot` is still refused when the ordinary seats are
+    /// full.
+    #[test]
+    fn reserved_slots_are_only_for_clients_that_may_use_them() {
+        let mut state = state();
+        state.max_clients = 1;
+        state.settings.reserved_slots = 2;
+        state.add_client("a".into(), "one".into(), String::new(), String::new());
+
+        let mut guest = request("two");
+        guest.uid = "b".into();
+        assert_eq!(
+            admit(&mut state, &guest, |_| false),
+            Err(Refused(error::SERVER_FULL))
+        );
+
+        // A returning client whose group grants the permission gets the
+        // reserved seat.
+        let admin_group = crate::world::SERVER_ADMIN_GROUP;
+        state.database.insert(
+            "privileged".into(),
+            crate::store::StoredClient {
+                database_id: 99,
+                uid: "privileged".into(),
+                nickname: "privileged".into(),
+                description: String::new(),
+                server_groups: vec![admin_group],
+                channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                first_connected: 0,
+                last_connected: 0,
+                total_connections: 1,
+                permissions: Vec::new(),
+            },
+        );
+        let mut privileged = request("privileged");
+        privileged.uid = "privileged".into();
+        admit(&mut state, &privileged, |_| false).expect("a reserved seat is used");
+    }
+
+    /// A new client joins the server's configured default group, not always the
+    /// stock Guest group.
+    #[test]
+    fn a_new_client_joins_the_configured_default_group() {
+        let mut state = state();
+        state.settings.default_server_group = 9;
+        state.settings.default_channel_group = 7;
+
+        let mut req = request("probe");
+        req.uid = "uid".into();
+        admit(&mut state, &req, |_| false).expect("admitted");
+        let row = state.database.get("uid").expect("the row was created");
+        assert_eq!(row.server_groups, vec![9]);
+        assert_eq!(row.channel_group, 7);
     }
 
     #[test]

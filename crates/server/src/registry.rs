@@ -79,11 +79,12 @@ impl VirtualServer {
     /// `serveredit` changes them, and a session that used the stored template
     /// would hand the next client a name the server no longer has.
     pub fn config(&self, port: u16) -> crate::commands::ServerConfig {
-        let (name, welcome_message, max_clients) = self.world.with_state(|state| {
+        let (name, welcome_message, max_clients, settings) = self.world.with_state(|state| {
             (
                 state.name.clone(),
                 state.welcome_message.clone(),
                 state.max_clients.min(u32::from(u16::MAX)) as u16,
+                state.settings.clone(),
             )
         });
         crate::commands::ServerConfig {
@@ -92,6 +93,7 @@ impl VirtualServer {
             port,
             max_clients,
             identity: self.stored.identity_key(),
+            settings,
         }
     }
 }
