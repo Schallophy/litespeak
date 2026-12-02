@@ -170,6 +170,12 @@ pub struct StoredClient {
     pub nickname: String,
     #[serde(default)]
     pub description: String,
+    /// The client's icon id, or 0.
+    #[serde(default)]
+    pub icon_id: i64,
+    /// The phonetic spelling of the nickname.
+    #[serde(default)]
+    pub name_phonetic: String,
     #[serde(default)]
     pub server_groups: Vec<u64>,
     #[serde(default)]
