@@ -73,6 +73,15 @@ struct Session {
     /// is therefore an explicit `clientmove` once the channel list has arrived
     /// and the name can be resolved to an id.
     requested_channel: Option<(String, Option<String>)>,
+    /// The `clid`s of the outstanding `clientinfo` request, by `return_code`.
+    ///
+    /// The reply carries no client id — the protocol does not echo `clid` — so
+    /// a single-id request could be matched by "the only answer in flight".
+    /// Asking for several ids at once makes that ambiguous, and the answers are
+    /// indistinguishable. The request's own `return_code` is the only thing that
+    /// ties a reply to the question, so the ids are kept against it and the
+    /// answers are handed out in the order the server sent them.
+    client_info_requests: HashMap<u16, Vec<i32>>,
     /// Whether the last file listing had any entries.
     ///
     /// An empty directory sends no entries at all, so the end of the listing
@@ -268,6 +277,7 @@ pub async fn run(
         requested_channel: channel
             .as_ref()
             .map(|name| (name.clone(), channel_password.clone())),
+        client_info_requests: HashMap::new(),
         channel_move_tried: false,
         channel_move_deadline: None,
     };
@@ -1346,47 +1356,60 @@ fn handle_message(
         }
 
         InMessage::ClientInfo(info) => {
-            for part in info.iter() {
-                inner.push_event(
-                    QueuedEvent::new("client_info")
-                        // The reply carries no client id: the protocol answers
-                        // `clientinfo` without echoing `clid`, so a shell
-                        // matches the answer to the request it made.
-                        .long("client_db_id", part.database_id.0 as i64)
-                        .str("uid", part.uid.to_string())
-                        .str("nickname", &part.name)
-                        .long("channel_id", part.channel_id.0 as i64)
-                        .str("platform", &part.platform)
-                        .str("version", &part.version)
-                        .str("version_sign", &part.version_sign)
-                        .str("login_name", &part.login_name)
-                        .str("ip", &part.ip)
-                        .str("country", &part.country_code)
-                        .str("description", &part.description)
-                        .str("avatar_hash", &part.avatar_hash)
-                        .long("icon_id", part.icon.0 as i64)
-                        .str("badges", &part.badges)
-                        .long("idle_time", part.client_idle_time.whole_seconds())
-                        .long("connected_time", part.connected_time.whole_seconds())
-                        .long("packets_sent", part.packets_sent_total as i64)
-                        .long("packets_received", part.packets_received_total as i64)
-                        .long("bytes_sent", part.bytes_sent_total as i64)
-                        .long("bytes_received", part.bytes_received_total as i64)
-                        .long(
-                            "filetransfer_bytes_sent",
-                            part.filetransfer_bandwidth_sent as i64,
-                        )
-                        .long(
-                            "filetransfer_bytes_received",
-                            part.filetransfer_bandwidth_received as i64,
-                        )
-                        .int("client_type", client_type_code(part.client_type))
-                        .bool("recording", part.is_recording)
-                        .bool("away", part.is_away)
-                        .str("away_message", &part.away_message)
-                        .int("talk_power", part.talk_power)
-                        .long("channel_group_id", part.channel_group.0 as i64),
-                );
+            // The reply carries no client id: the protocol answers `clientinfo`
+            // without echoing `clid`. The request's `return_code` is what ties
+            // the answer to the question, and the ids are handed out in the
+            // order the parts arrived. When the request was not recorded — an
+            // answer to something the core did not send — the ids are simply
+            // absent rather than guessed at.
+            let requested = take_client_info_ids(
+                &mut session.client_info_requests,
+                info.return_code.as_deref(),
+            );
+            for (index, part) in info.iter().enumerate() {
+                let mut event = QueuedEvent::new("client_info");
+                // The id the caller asked for, in the order the parts arrived.
+                // Absent when the request was not recorded, which is honest:
+                // the protocol gives nothing to match on.
+                if let Some(id) = requested.as_ref().and_then(|ids| ids.get(index)) {
+                    event = event.int("client_id", *id);
+                }
+                event = event
+                    .long("client_db_id", part.database_id.0 as i64)
+                    .str("uid", part.uid.to_string())
+                    .str("nickname", &part.name)
+                    .long("channel_id", part.channel_id.0 as i64)
+                    .str("platform", &part.platform)
+                    .str("version", &part.version)
+                    .str("version_sign", &part.version_sign)
+                    .str("login_name", &part.login_name)
+                    .str("ip", &part.ip)
+                    .str("country", &part.country_code)
+                    .str("description", &part.description)
+                    .str("avatar_hash", &part.avatar_hash)
+                    .long("icon_id", part.icon.0 as i64)
+                    .str("badges", &part.badges)
+                    .long("idle_time", part.client_idle_time.whole_seconds())
+                    .long("connected_time", part.connected_time.whole_seconds())
+                    .long("packets_sent", part.packets_sent_total as i64)
+                    .long("packets_received", part.packets_received_total as i64)
+                    .long("bytes_sent", part.bytes_sent_total as i64)
+                    .long("bytes_received", part.bytes_received_total as i64)
+                    .long(
+                        "filetransfer_bytes_sent",
+                        part.filetransfer_bandwidth_sent as i64,
+                    )
+                    .long(
+                        "filetransfer_bytes_received",
+                        part.filetransfer_bandwidth_received as i64,
+                    )
+                    .int("client_type", client_type_code(part.client_type))
+                    .bool("recording", part.is_recording)
+                    .bool("away", part.is_away)
+                    .str("away_message", &part.away_message)
+                    .int("talk_power", part.talk_power)
+                    .long("channel_group_id", part.channel_group.0 as i64);
+                inner.push_event(event);
             }
         }
 
@@ -3551,13 +3574,17 @@ fn handle_command(
                 })
                 .collect::<Vec<_>>()
                 .into_iter();
-            send_expecting_packet(
+            if let Some(code) = send_expecting_packet(
                 inner,
                 connection,
                 c2s::OutClientInfoRequestMessage::new(&mut parts),
                 "ClientInfo",
                 "clientinfo",
-            );
+            ) {
+                // The answer carries no `clid`, so the ids are kept against the
+                // request's code and handed out in the order the parts arrive.
+                session.client_info_requests.insert(code, client_ids);
+            }
         }
 
         Command::ChannelInfo { channel_id } => {
@@ -4364,7 +4391,9 @@ fn resolve_channel_in(channels: &[(i64, String, i64)], requested: &str) -> Optio
             .collect();
         // Several channels can share a name under different parents; the first
         // match is as good a guess as the tree allows.
-        let (id, _, _) = candidates.first()?;
+        let Some((id, _, _)) = candidates.first() else {
+            return None;
+        };
         parent = Some(*id);
         found = Some(*id);
     }
@@ -4758,15 +4787,26 @@ fn send_expecting<P>(
 }
 
 /// [`send_expecting`] for a message that takes no parts.
+///
+/// Returns the request's `return_code`, which the caller needs when the reply
+/// has to be matched against more than "the only request in flight" — a
+/// multi-part `clientinfo` answer carries no id of its own.
 fn send_expecting_packet(
     inner: &Arc<Inner>,
     connection: &mut Connection,
     packet: OutCommand,
     reply: &'static str,
     name: &str,
-) {
-    if let Err(e) = connection.send_expecting(packet, reply) {
-        push_command_error(inner, &format!("{name} failed: {e}"));
+) -> Option<u16> {
+    match connection.send_expecting(packet, reply) {
+        Ok(handle) => {
+            inner.record_command_name(handle.0, name);
+            Some(handle.0)
+        }
+        Err(e) => {
+            push_command_error(inner, &format!("{name} failed: {e}"));
+            None
+        }
     }
 }
 
@@ -4776,6 +4816,19 @@ where
 {
     let packet = part.to_packet();
     send_packet(inner, connection, packet, name);
+}
+
+/// The ids a `clientinfo` answer belongs to, taken out by its `return_code`.
+///
+/// The reply carries no `clid`, so the request's own code is the only thing that
+/// ties an answer to the question. `None` means the answer was not asked for —
+/// the ids are then absent rather than guessed at.
+fn take_client_info_ids(
+    pending: &mut HashMap<u16, Vec<i32>>,
+    return_code: Option<&str>,
+) -> Option<Vec<i32>> {
+    let code = return_code.and_then(|code| code.parse::<u16>().ok())?;
+    pending.remove(&code)
 }
 
 fn empty_result_event(name: &str) -> Option<QueuedEvent> {
@@ -5477,4 +5530,26 @@ mod tests {
         assert_eq!(body, "servergroupclientlist sgid=6 -names");
     }
 
+    /// The ids a `clientinfo` answer is handed back to, in arrival order.
+    ///
+    /// The reply carries no `clid`, so several answers are indistinguishable.
+    /// The request's own `return_code` is what ties them, and the ids come back
+    /// in the order the parts did — pairing the first answer with the first id
+    /// is the only reading the protocol supports.
+    #[test]
+    fn client_info_ids_pair_by_return_code_and_arrival_order() {
+        let mut pending: HashMap<u16, Vec<i32>> = HashMap::new();
+        pending.insert(11, vec![7, 8]);
+
+        let ids = take_client_info_ids(&mut pending, Some("11"));
+        assert_eq!(ids, Some(vec![7, 8]));
+
+        // The code is consumed, so a duplicate answer pairs with nothing.
+        assert_eq!(take_client_info_ids(&mut pending, Some("11")), None);
+
+        // An answer to a request the core never sent has nothing to pair with.
+        assert_eq!(take_client_info_ids(&mut pending, Some("99")), None);
+        // A reply that carries no code at all is the same case.
+        assert_eq!(take_client_info_ids(&mut pending, None), None);
+    }
 }
