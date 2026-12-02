@@ -130,6 +130,33 @@ Settings that change behaviour are not decorative:
 - `upload_quota` refuses an upload that would exceed it with
   `file transfer server quota exceeded`, and the byte totals it is checked
   against are reported by `serverinfo`.
+- `download_quota` refuses a download the same way, checked against the download
+  total.
+
+## Settings that are reported but not enforced
+
+These are stored, written to the state file and reported by `serverinfo` /
+`initserver`, but nothing reads them to change behaviour. That is a deliberate,
+bounded list: a setting is here because enforcing it would need something this
+server does not have, not because the work was left undone. Everything not on
+this list is enforced somewhere.
+
+| Setting | Why it is informational |
+| --- | --- |
+| `priority_speaker_dimm_modificator` | The server relays audio packets without decoding them, so it cannot scale one speaker's volume relative to another's. A mixer would have to decode and re-encode every codec. |
+| `min_clients_in_channel_before_forced_silence` | A stock server reports 100 and still carries voice in a two-person channel, so it is not a plain "below this, silence" threshold — that reading muted every normal channel. Its real semantics are undocumented, so guessing would be worse than reporting the value. `channel_forced_silence` is reported as 0 for the same reason. |
+| `max_download_bandwidth_total` / `max_upload_bandwidth_total` | Throttling needs the TCP file-transfer loop to pace itself, which it does not do; the values are per-second caps, and a transfer that ignores them is honest about not applying them. |
+| `log_client` / `log_query` / `log_channel` / `log_permissions` / `log_server` / `log_filetransfer` | This server logs through `env_logger` with no per-category file backend to switch on. `logview` answers from that log. |
+| `weblist_enabled`, `hostmessage`, `hostbanner_*`, `hostbutton_*`, `icon_id`, `nickname`, `name_phonetic` | Presentation fields: the client renders them, the server has nothing to enforce. |
+| `channel_temp_delete_delay_default` | A default copied into new temporary channels; deletion itself is not timed because a session's end is what removes a client, not a timer. |
+
+`servernotifyregister` / `servernotifyunregister` and `setconnectioninfo` are
+handled rather than ignored: the first two are accepted (a connected client
+already receives every broadcast, which is the superset any registration asks
+for), and the third stores the client's own connection measurements so
+`getconnectioninfo` reports them.
+
+## Replies
 
 `serveredit` answers with `notifyserveredited` for the name and welcome message
 and a `notifyserverupdated` for the settings half, both broadcast to the edited

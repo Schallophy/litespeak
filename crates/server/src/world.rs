@@ -99,6 +99,45 @@ impl Channel {
     }
 }
 
+/// The connection statistics a client measures about itself.
+///
+/// The protocol's `setconnectioninfo` carries these and `getconnectioninfo`
+/// answers with them; the values are the client's own measurements, so the
+/// server stores what it is told rather than inventing a number.
+#[derive(Debug, Clone, Default)]
+pub struct ConnectionStats {
+    pub ping: f32,
+    pub ping_deviation: f32,
+    pub packets_sent_speech: u64,
+    pub packets_sent_keepalive: u64,
+    pub packets_sent_control: u64,
+    pub bytes_sent_speech: u64,
+    pub bytes_sent_keepalive: u64,
+    pub bytes_sent_control: u64,
+    pub packets_received_speech: u64,
+    pub packets_received_keepalive: u64,
+    pub packets_received_control: u64,
+    pub bytes_received_speech: u64,
+    pub bytes_received_keepalive: u64,
+    pub bytes_received_control: u64,
+    pub packetloss_s2c_speech: f32,
+    pub packetloss_s2c_keepalive: f32,
+    pub packetloss_s2c_control: f32,
+    pub packetloss_s2c_total: f32,
+    pub bandwidth_sent_second_speech: u64,
+    pub bandwidth_sent_second_keepalive: u64,
+    pub bandwidth_sent_second_control: u64,
+    pub bandwidth_sent_minute_speech: u64,
+    pub bandwidth_sent_minute_keepalive: u64,
+    pub bandwidth_sent_minute_control: u64,
+    pub bandwidth_received_second_speech: u64,
+    pub bandwidth_received_second_keepalive: u64,
+    pub bandwidth_received_second_control: u64,
+    pub bandwidth_received_minute_speech: u64,
+    pub bandwidth_received_minute_keepalive: u64,
+    pub bandwidth_received_minute_control: u64,
+}
+
 /// One connected client.
 #[derive(Debug, Clone)]
 pub struct Client {
@@ -140,6 +179,13 @@ pub struct Client {
     /// Kept on the connection because both `clientinfo` and the join view report
     /// it, and they only have the `Client` in hand.
     pub unread_messages: usize,
+    /// The connection statistics the client reported with `setconnectioninfo`.
+    ///
+    /// The client measures its own round trip and packet counts and pushes them
+    /// here; `getconnectioninfo` answers with them instead of zeros, which is
+    /// what a shell's connection panel reads. Empty until the client has sent a
+    /// sample.
+    pub connection: crate::world::ConnectionStats,
     /// The peer address this connection came from.
     ///
     /// Kept on the connection because `banclient` has to record an IP to ban,
@@ -189,6 +235,7 @@ impl Client {
             icon_id: 0,
             name_phonetic: String::new(),
             unread_messages: 0,
+            connection: ConnectionStats::default(),
             ip: String::new(),
         }
     }
