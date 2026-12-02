@@ -1,0 +1,36 @@
+[package]
+name = "litespeak-server"
+description = "A TeamSpeak 3 server: the other end of the protocol litespeak speaks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# No platform dependencies, same rule as the core: this crate has to build for
+# every target a server might run on.
+[dependencies]
+# The protocol engine, not the client session. `tsproto` is direction-agnostic
+# (`Connection::new(is_client, …)`), so the packet codec, resender, encryption
+# and licence code are used as-is. `tsclientlib` is deliberately *not* a
+# dependency: its `Connection` is a client state machine, and a server needs the
+# opposite one.
+tsproto.workspace = true
+tsproto-packets.workspace = true
+tsproto-types.workspace = true
+tokio.workspace = true
+futures.workspace = true
+log.workspace = true
+rand.workspace = true
+base64.workspace = true
+num-bigint.workspace = true
+thiserror = "2"
+time = "0.3"
+
+[dev-dependencies]
+# The real client. The point of these tests is that the *actual* litespeak
+# connection completes the handshake against this server, not a reimplementation
+# of it — a mock client would only prove the mock agrees with itself.
+litespeak-core = { path = "../core" }
+env_logger = "0.11"
