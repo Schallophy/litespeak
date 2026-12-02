@@ -4101,16 +4101,72 @@ impl Dispatcher {
         let Some(target_name) = target_name else {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
-        self.world.with_state(|state| {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let autoban = self.world.with_state(|state| {
+            // Drop complaints older than the removal window first: the
+            // autoban count is "complaints still standing", not "ever filed".
+            let window = i64::from(state.settings.complain_remove_time);
+            if window > 0 {
+                state.complaints.retain(|c| now - c.timestamp < window);
+            }
             state.complaints.push(crate::world::Complaint {
                 target,
-                target_name,
+                target_name: target_name.clone(),
                 from: from.database_id,
                 from_name: from.nickname.clone(),
                 message,
-                timestamp: time::OffsetDateTime::now_utc().unix_timestamp(),
+                timestamp: now,
             });
+            let count = state
+                .complaints
+                .iter()
+                .filter(|c| c.target == target)
+                .count();
+            let threshold = state.settings.complain_autoban_count as usize;
+            // A threshold of 0 disables the autoban.
+            if threshold > 0 && count >= threshold {
+                // The ban lasts as long as the complaints would have: the
+                // autoban window, so it lifts on its own.
+                let ban_seconds = i64::from(state.settings.complain_autoban_time);
+                state.complaints.retain(|c| c.target != target);
+                state.bans.push(crate::store::StoredBan {
+                    id: state.next_ban_id,
+                    ip: String::new(),
+                    uid: state
+                        .database
+                        .values()
+                        .find(|c| c.database_id == target)
+                        .map(|c| c.uid.clone())
+                        .unwrap_or_default(),
+                    nickname: target_name,
+                    reason: "too many complaints".to_string(),
+                    created_at: now,
+                    expires_at: if ban_seconds > 0 {
+                        now + ban_seconds
+                    } else {
+                        0
+                    },
+                });
+                state.next_ban_id += 1;
+                return true;
+            }
+            false
         });
+        if autoban {
+            // The target is dropped by its session on the next send; the world
+            // has already removed it from the client list.
+            let clients = self.world.with_state(|state| {
+                state
+                    .clients
+                    .values()
+                    .filter(|c| c.database_id == target)
+                    .map(|c| c.id)
+                    .collect::<Vec<_>>()
+            });
+            for id in clients {
+                self.world.disconnect(id);
+            }
+        }
         0
     }
 
@@ -5315,6 +5371,65 @@ mod tests {
                 row.server_groups
             );
         });
+    }
+
+    /// Complaints accumulate into an automatic ban at the configured count.
+    #[test]
+    fn complaints_autoban_at_the_threshold() {
+        let world = World::new();
+        world.with_state(|state| {
+            state.settings.complain_autoban_count = 2;
+            state.settings.complain_autoban_time = 60;
+            state.settings.complain_remove_time = 3600;
+            // The target and an admin to file the complaints.
+            for (database_id, uid, nickname) in [(1, "target", "victim"), (2, "admin", "admin")] {
+                state.database.insert(
+                    uid.into(),
+                    crate::store::StoredClient {
+                        database_id,
+                        uid: uid.into(),
+                        nickname: nickname.into(),
+                        description: String::new(),
+                        icon_id: 0,
+                        name_phonetic: String::new(),
+                        server_groups: vec![crate::world::GUEST_SERVER_GROUP],
+                        channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                        first_connected: 0,
+                        last_connected: 0,
+                        total_connections: 1,
+                        permissions: Vec::new(),
+                    },
+                );
+                state.add_client(uid.into(), nickname.into(), String::new(), String::new());
+            }
+            for client in state.clients.values_mut() {
+                if client.uid == "admin" {
+                    client.database_id = 2;
+                } else {
+                    client.database_id = 1;
+                }
+            }
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        let admin_id = world.with_state(|state| {
+            state
+                .clients
+                .values()
+                .find(|c| c.uid == "admin")
+                .map(|c| c.id)
+                .expect("admin")
+        });
+
+        dispatcher.handle(admin_id, b"complainadd tcldbid=1 message=one");
+        assert!(world.with_state(|state| state.bans.is_empty()));
+        dispatcher.handle(admin_id, b"complainadd tcldbid=1 message=two");
+
+        let bans = world.with_state(|state| state.bans.clone());
+        assert_eq!(bans.len(), 1, "the autoban did not fire");
+        assert_eq!(bans[0].uid, "target");
+        assert!(bans[0].expires_at > 0, "the autoban was permanent");
+        // The complaints were cleared with the ban.
+        assert!(world.with_state(|state| state.complaints.is_empty()));
     }
 
     /// `clientdbedit` stores the icon and phonetic name it declares.
