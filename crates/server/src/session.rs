@@ -1,10 +1,10 @@
-//! One accepted connection, from the first UDP packet to `initserver`.
+//! One accepted connection: the handshake, then the command loop.
 //!
 //! This is the server-side counterpart of `tsproto::client::Client`. It drives
 //! the same [`Connection`] the client uses — that type is direction-agnostic —
-//! and adds the steps that only a server performs: answering `Init0` and `Init2`
-//! with `Init1` and `Init3`, building the licence, answering `clientek` with the
-//! shared IV, and replying to `clientinit` with `initserver`.
+//! and adds the steps that only a server performs: answering the init exchange,
+//! building the licence, deriving the shared IV, and then dispatching commands
+//! against the world.
 //!
 //! # Why the handshake lives outside `Connection`
 //!
@@ -22,29 +22,36 @@
 //! and `clientek` is what closes the exchange. Getting this order wrong is not a
 //! compile error — it silently derives an IV the client never agrees with, and
 //! every later packet dies on its MAC.
+//!
+//! The same is true of `c_id`: the client stamps 0 on everything until
+//! `initserver` tells it its id, so the header check must not start before that
+//! packet has been sent.
+//!
+//! # Broadcasts
+//!
+//! A session owns its `Connection`, so the world cannot send on it. The session
+//! registers a channel with the world and selects on it alongside the
+//! connection's own stream; packets arriving there are forwarded into the
+//! connection. That is the only place a `Connection` is touched, which is what
+//! keeps the borrowing honest.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use futures::StreamExt;
 use tokio::net::UdpSocket;
+use tokio::sync::mpsc::{self, UnboundedReceiver};
 use tsproto::connection::{Connection, StreamItem};
 use tsproto::resend::ResenderState;
 use tsproto_packets::commands::CommandParser;
-use tsproto_packets::packets::{C2SInitData, Direction, Flags, OutCommand, PacketType};
+use tsproto_packets::packets::{C2SInitData, Direction, Flags, OutCommand, OutPacket, PacketType};
 use tsproto_types::crypto::EccKeyPubP256;
 
+use crate::commands::{client_enter_view, join, Dispatcher, ServerConfig};
 use crate::handshake::Handshake;
-
-/// What the session knows about a client once it has finished the handshake.
-#[derive(Debug, Clone)]
-pub struct ClientInfo {
-    /// The id assigned in `ConnectedParams`, echoed in every packet header.
-    pub client_id: u16,
-    /// The nickname the client asked for in `clientinit`.
-    pub nickname: String,
-    /// The client's long-term public key, as its `clientinitiv` reported it.
-    pub key: EccKeyPubP256,
-}
+use crate::socket::ClientSocket;
+use crate::wire::WriteArg;
+use crate::world::World;
 
 /// The result of serving one connection.
 #[derive(Debug, thiserror::Error)]
@@ -63,27 +70,35 @@ pub enum SessionError {
     Connection(#[from] tsproto::Error),
 }
 
-/// Serves one client until it sends `clientinit`, then returns what it said.
+/// Serves one peer from the first `Init0` until it disconnects.
 ///
-/// The connection is left open: a caller that wants to keep talking to this
-/// client takes the [`Connection`] and continues, which is what the world state
-/// will do. Keeping the handshake separate from the session loop is what lets
-/// this be tested without a world.
-pub async fn accept(
-    socket: UdpSocket,
+/// `incoming` is the queue the dispatcher fills with this peer's datagrams; the
+/// session owns it for the rest of its life. The socket is shared with every
+/// other peer, so this function never reads from it directly.
+pub async fn serve(
+    udp: Arc<UdpSocket>,
     peer: SocketAddr,
-    client_id: u16,
-) -> Result<(Connection, ClientInfo), SessionError> {
+    local: SocketAddr,
+    incoming: UnboundedReceiver<Vec<u8>>,
+    world: Arc<World>,
+    config: ServerConfig,
+) -> Result<(), SessionError> {
+    let socket = ClientSocket::new(udp, peer, incoming, local);
     let mut connection = Connection::new(false, peer, Box::new(socket));
     connection.resender.set_state(ResenderState::Connecting);
 
     let mut handshake = Handshake::new(peer);
     let mut client_key: Option<EccKeyPubP256> = None;
-    // Set once `clientek` has been verified; `clientinit` is only answered after
-    // both sides share the IV.
     let mut negotiated = false;
 
-    loop {
+    // Created before the loop so the session is ready to receive broadcasts the
+    // moment it registers, which happens while the handshake's last packet is
+    // still in flight.
+    let (broadcast_tx, mut broadcasts) = mpsc::unbounded_channel();
+
+    // Handshake. The loop ends when `clientinit` arrives, which is also the first
+    // point at which the client has an identity and a nickname.
+    let (client_id, nickname) = loop {
         let Some(item) = connection.next().await else {
             return Err(SessionError::Ended);
         };
@@ -91,19 +106,15 @@ pub async fn accept(
 
         match item {
             StreamItem::C2SInit(init) => match init.data().data().get_step() {
-                // The client opened the exchange; answer with Init1.
                 0 => {
                     let C2SInitData::Init0 { random0, .. } = init.data().data() else {
                         return Err(SessionError::Unexpected("Init0"));
                     };
                     connection.send_packet(handshake.answer_init0(random0))?;
                 }
-                // The client echoed random1; the puzzle is next.
                 2 => {
                     connection.send_packet(handshake.answer_init2())?;
                 }
-                // The client solved the puzzle and sent its key. The reply is
-                // `initivexpand2`; the IV is still unknown.
                 4 => {
                     let result = handshake.answer_init4(init.data())?;
                     client_key = Some(result.client_key);
@@ -118,16 +129,8 @@ pub async fn accept(
                 let content = command.data().packet().content();
                 let (name, _) = CommandParser::new(content);
                 match name {
-                    // The client's ephemeral key. Verifying it and deriving the
-                    // IV is the last step before the connection can carry
-                    // encrypted commands.
                     b"clientek" => {
                         let params = handshake.answer_clientek(content)?;
-                        // `c_id` stays 0 here on purpose. The client only learns
-                        // its id from `initserver`'s `aclid`, so everything it
-                        // sends up to and including `clientinit` carries 0; the
-                        // server checks the header against `params.c_id`, so
-                        // assigning the id now would reject the very next packet.
                         connection.params = Some(params);
                         negotiated = true;
                     }
@@ -136,34 +139,134 @@ pub async fn accept(
                             return Err(SessionError::Unexpected("clientinit"));
                         }
                         let nickname = argument_of(content, b"client_nickname").unwrap_or_default();
-                        let key = client_key.clone().ok_or(SessionError::Ended)?;
+                        let version = argument_of(content, b"client_version").unwrap_or_default();
+                        let platform = argument_of(content, b"client_platform").unwrap_or_default();
+                        let _ = client_key.as_ref().ok_or(SessionError::Ended)?;
 
-                        connection.send_packet(initserver(client_id, &nickname).into_packet())?;
+                        // The client id is allocated now, not when the socket was
+                        // accepted: nothing before `clientinit` identifies the
+                        // client, and allocating early would burn ids on peers
+                        // that never finish the handshake.
+                        let (client, enter) = join(
+                            &world,
+                            client_key_uid(&client_key),
+                            nickname.clone(),
+                            version.clone(),
+                            platform.clone(),
+                        );
+                        let client_id = client.id;
 
-                        // The client now knows its id and will stamp it on every
-                        // packet from here on, so the check has to start agreeing
-                        // with it.
+                        connection
+                            .send_packet(initserver(client_id, &client, &nickname, &config))?;
                         if let Some(params) = connection.params.as_mut() {
                             params.c_id = client_id;
                         }
 
-                        return Ok((
-                            connection,
-                            ClientInfo {
-                                client_id,
-                                nickname,
-                                key,
-                            },
-                        ));
+                        // A client that joined while another was mid-handshake
+                        // missed that one's announcement, because broadcasts only
+                        // reach registered sessions. Replaying the current
+                        // members closes that window; the client ignores a
+                        // duplicate it already has.
+                        for other in world.others(client_id) {
+                            connection.send_packet(client_enter_view(&other))?;
+                        }
+
+                        // Register before announcing: the joining client needs
+                        // its own `notifycliententerview` to fill its book, and
+                        // the others need to hear about it.
+                        world.register(client_id, broadcast_tx);
+                        world.broadcast(None, &enter);
+
+                        break (client_id, nickname);
                     }
-                    // The client may send `clientupdate`-style noise early; it is
-                    // harmless before `clientinit` and the world answers it later.
                     _ => {}
                 }
             }
             StreamItem::Error(error) => {
-                // A MAC failure lands here, which is what a wrong IV looks like.
                 return Err(SessionError::Connection(error));
+            }
+            _ => {}
+        }
+    };
+
+    log::info!("client {client_id} (`{nickname}`) joined from {peer}");
+
+    // Command loop. `broadcasts` carries what other sessions did; the connection
+    // stream carries what this client did.
+    let dispatcher = Dispatcher::new(world.clone(), config);
+
+    let result = run_command_loop(
+        &mut connection,
+        &mut broadcasts,
+        &dispatcher,
+        client_id,
+        &world,
+    )
+    .await;
+
+    // Leaving is announced whether the loop ended cleanly or not: the other
+    // clients must not keep a member who is gone.
+    if let Some(left) = world.remove(client_id) {
+        world.broadcast(None, &left);
+    }
+    log::info!("client {client_id} (`{nickname}`) left");
+
+    result
+}
+
+/// The uid a client's key hashes to, which is what other clients store.
+///
+/// Empty when the key never arrived, which cannot happen for a session that got
+/// this far — but the uid is a display value, so an empty one is better than a
+/// panic on a path that has already been validated.
+fn client_key_uid(key: &Option<EccKeyPubP256>) -> String {
+    key.as_ref().map(|k| k.get_uid()).unwrap_or_default()
+}
+
+/// Reads commands until the connection ends.
+async fn run_command_loop(
+    connection: &mut Connection,
+    broadcasts: &mut UnboundedReceiver<OutPacket>,
+    dispatcher: &Dispatcher,
+    client_id: u16,
+    _world: &Arc<World>,
+) -> Result<(), SessionError> {
+    loop {
+        let item = tokio::select! {
+            item = connection.next() => item,
+            // A packet another session produced for this one. Sending it here is
+            // the only way it reaches this connection.
+            packet = broadcasts.recv() => {
+                if let Some(packet) = packet {
+                    connection.send_packet(packet)?;
+                }
+                continue;
+            }
+        };
+
+        let Some(item) = item else {
+            return Ok(());
+        };
+
+        match item? {
+            StreamItem::Command(command) => {
+                let content = command.data().packet().content().to_vec();
+                let (name, _) = CommandParser::new(&content);
+
+                if name == b"clientdisconnect" || name == b"quit" {
+                    return Ok(());
+                }
+
+                let packets = dispatcher.handle(client_id, &content);
+                for packet in packets {
+                    connection.send_packet(packet)?;
+                }
+            }
+            StreamItem::Error(error) => {
+                // A MAC failure is worth reporting; a stray packet from an old
+                // generation is not. The resender already knows about losses, so
+                // only a hard error ends the session.
+                log::debug!("client {client_id}: {error}");
             }
             _ => {}
         }
@@ -179,7 +282,12 @@ pub async fn accept(
 ///
 /// The field set is pinned by `crates/core/tests/handshake_contract.rs`, which
 /// parses bodies captured from 3.11 and 3.13 servers.
-fn initserver(client_id: u16, nickname: &str) -> OutCommand {
+fn initserver(
+    client_id: u16,
+    client: &crate::world::Client,
+    nickname: &str,
+    config: &ServerConfig,
+) -> OutPacket {
     let created = time::OffsetDateTime::now_utc().unix_timestamp();
 
     let mut cmd = OutCommand::new(
@@ -189,40 +297,50 @@ fn initserver(client_id: u16, nickname: &str) -> OutCommand {
         "initserver",
     );
     // Server identity.
-    cmd.write_arg("virtualserver_name", &"litespeak");
-    cmd.write_arg("virtualserver_welcomemessage", &"");
-    cmd.write_arg("virtualserver_platform", &std::env::consts::OS);
-    cmd.write_arg("virtualserver_version", &env!("CARGO_PKG_VERSION"));
-    cmd.write_arg("virtualserver_maxclients", &32);
-    cmd.write_arg("virtualserver_created", &created);
-    cmd.write_arg("virtualserver_codec_encryption_mode", &0);
-    cmd.write_arg("virtualserver_hostmessage", &"");
-    cmd.write_arg("virtualserver_hostmessage_mode", &0);
-    cmd.write_arg("virtualserver_default_server_group", &8);
-    cmd.write_arg("virtualserver_default_channel_group", &8);
-    cmd.write_arg("virtualserver_id", &1);
-    cmd.write_arg("virtualserver_ask_for_privilegekey", &0);
-    cmd.write_arg("virtualserver_hostbanner_url", &"");
-    cmd.write_arg("virtualserver_hostbanner_gfx_url", &"");
-    cmd.write_arg("virtualserver_hostbanner_gfx_interval", &0);
-    cmd.write_arg(
-        "virtualserver_priority_speaker_dimm_modificator",
-        &"-18.0000",
+    cmd.arg("virtualserver_name", &config.name);
+    cmd.arg("virtualserver_welcomemessage", &config.welcome_message);
+    cmd.arg("virtualserver_platform", std::env::consts::OS);
+    cmd.arg("virtualserver_version", env!("CARGO_PKG_VERSION"));
+    cmd.arg("virtualserver_maxclients", config.max_clients);
+    cmd.arg("virtualserver_created", created);
+    cmd.arg("virtualserver_codec_encryption_mode", 0);
+    cmd.arg("virtualserver_hostmessage", "");
+    cmd.arg("virtualserver_hostmessage_mode", 0);
+    cmd.arg(
+        "virtualserver_default_server_group",
+        crate::world::GUEST_SERVER_GROUP,
     );
-    cmd.write_arg("virtualserver_hostbutton_tooltip", &"");
-    cmd.write_arg("virtualserver_hostbutton_url", &"");
-    cmd.write_arg("virtualserver_hostbutton_gfx_url", &"");
-    cmd.write_arg("virtualserver_name_phonetic", &"");
-    cmd.write_arg("virtualserver_icon_id", &0);
-    cmd.write_arg("virtualserver_hostbanner_mode", &0);
-    cmd.write_arg("virtualserver_channel_temp_delete_delay_default", &0);
-    // This client's own state, echoed back.
-    cmd.write_arg("acn", &nickname);
-    cmd.write_arg("aclid", &client_id);
-    cmd.write_arg("pv", &7);
-    cmd.write_arg("client_talk_power", &75);
-    cmd.write_arg("client_needed_serverquery_view_power", &75);
-    cmd
+    cmd.arg(
+        "virtualserver_default_channel_group",
+        crate::world::GUEST_CHANNEL_GROUP,
+    );
+    cmd.arg("virtualserver_id", 1);
+    cmd.arg("virtualserver_ask_for_privilegekey", 0);
+    cmd.arg("virtualserver_hostbanner_url", "");
+    cmd.arg("virtualserver_hostbanner_gfx_url", "");
+    cmd.arg("virtualserver_hostbanner_gfx_interval", 0);
+    cmd.arg(
+        "virtualserver_priority_speaker_dimm_modificator",
+        "-18.0000",
+    );
+    cmd.arg("virtualserver_hostbutton_tooltip", "");
+    cmd.arg("virtualserver_hostbutton_url", "");
+    cmd.arg("virtualserver_hostbutton_gfx_url", "");
+    cmd.arg("virtualserver_name_phonetic", "");
+    cmd.arg("virtualserver_icon_id", 0);
+    cmd.arg("virtualserver_hostbanner_mode", 0);
+    cmd.arg("virtualserver_channel_temp_delete_delay_default", 0);
+    // This client's own state, echoed back. The client stores these and shows
+    // them until the book catches up.
+    cmd.arg("acn", nickname);
+    cmd.arg("aclid", client_id);
+    cmd.arg("pv", 7);
+    cmd.arg("client_talk_power", client.talk_power);
+    cmd.arg(
+        "client_needed_serverquery_view_power",
+        client.needed_view_power,
+    );
+    cmd.into_packet()
 }
 
 /// Reads one string argument out of a command body.
