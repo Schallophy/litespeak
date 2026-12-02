@@ -247,16 +247,21 @@ mod tests {
     }
 
     /// Binds a listener on an ephemeral port and returns it with the table.
-    async fn listener() -> (TcpListener, Arc<Transfers>, u16) {
+    /// A listener with its own file tree.
+    ///
+    /// The name keeps the tests apart: they run in parallel, and a shared
+    /// directory means one test's setup deletes another's file.
+    async fn listener(name: &str) -> (TcpListener, Arc<Transfers>, u16) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("addr").port();
-        (listener, Transfers::new(port, temp_base("roundtrip")), port)
+        (listener, Transfers::new(port, temp_base(name)), port)
     }
 
     /// A download returns exactly the file's bytes.
     #[tokio::test]
     async fn a_download_sends_the_file() {
-        let (listener, transfers, port) = listener().await;
+        const TEST_NAME: &str = "download";
+        let (listener, transfers, port) = listener(TEST_NAME).await;
         let files = transfers.files(4);
         std::io::Write::write_all(
             &mut files.open_write("/hello.txt").expect("file"),
@@ -284,7 +289,8 @@ mod tests {
     /// An upload stores the bytes, capped at the declared size.
     #[tokio::test]
     async fn an_upload_stores_the_file() {
-        let (listener, transfers, port) = listener().await;
+        const TEST_NAME: &str = "upload";
+        let (listener, transfers, port) = listener(TEST_NAME).await;
         let (key, _) = transfers
             .open_upload(1, 4, "/up.txt".into(), 5)
             .expect("slot");
@@ -313,7 +319,8 @@ mod tests {
     /// A key is single-use: the second connection is ignored.
     #[tokio::test]
     async fn a_key_cannot_be_reused() {
-        let (listener, transfers, port) = listener().await;
+        const TEST_NAME: &str = "reuse";
+        let (listener, transfers, port) = listener(TEST_NAME).await;
         transfers.files(4).open_write("/a.txt").expect("file");
         let (key, _) = transfers
             .open_download(1, 4, "/a.txt".into(), 0)
