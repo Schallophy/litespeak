@@ -225,7 +225,17 @@ pub async fn serve_with_files(
                                 // because the client must not believe it joined.
                                 let mut error = new_command("error");
                                 error.arg("id", refused.0);
-                                error.arg("msg", refusal_message(refused.0));
+                                // The identity-level refusal puts the needed
+                                // level in `msg`; the client parses it as a
+                                // number and raises its own key to that level.
+                                if refused.0 == crate::admission::error::IDENTITY_LEVEL {
+                                    let needed = world.with_state(|state| {
+                                        state.settings.needed_identity_security_level
+                                    });
+                                    error.arg("msg", needed);
+                                } else {
+                                    error.arg("msg", refusal_message(refused.0));
+                                }
                                 connection.send_packet(error.into_packet())?;
                                 return Err(SessionError::Refused(refused.0));
                             }
