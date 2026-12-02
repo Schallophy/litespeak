@@ -122,6 +122,19 @@ async fn main() -> std::io::Result<()> {
             }
         })
     }));
+    // The log switches start from the stored settings, the same values
+    // `serverinfo` reports, so `logview` shows what the operator configured.
+    let enabled = world.with_state(|state| {
+        let settings = &state.settings;
+        litespeak_server::log::Enabled {
+            server: settings.log_server,
+            client: settings.log_client,
+            query: settings.log_query,
+            channel: settings.log_channel,
+            permissions: settings.log_permissions,
+            filetransfer: settings.log_filetransfer,
+        }
+    });
     log::info!(
         "file transfer on port {transfer_port}, files in {}",
         files_dir.display()
@@ -182,6 +195,9 @@ async fn main() -> std::io::Result<()> {
         files_dir.clone(),
         transfers.clone(),
     ));
+    // One log for the whole process: a query connection watching server 2 reads
+    // the lines its own handlers wrote, not a separate buffer.
+    query_dispatcher.log.set_enabled(enabled);
     let query = QueryServer {
         dispatcher: query_dispatcher,
         account: Arc::new(query_account),

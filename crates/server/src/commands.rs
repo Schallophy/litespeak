@@ -72,6 +72,8 @@ pub struct Dispatcher {
     pub files_dir: std::path::PathBuf,
     /// The pending TCP transfers and the port they listen on.
     pub transfers: Arc<crate::transfer::Transfers>,
+    /// The lines `logview` reads, and the switches that decide what is recorded.
+    pub log: Arc<crate::log::Log>,
     /// Set by `serverprocessstop`, so the process can shut down.
     ///
     /// A dispatcher cannot end its own process — it is called from inside a
@@ -157,6 +159,7 @@ impl Dispatcher {
             config,
             files_dir,
             transfers,
+            log: crate::log::Log::new(),
             shutdown: None,
             registry: None,
             server_id: 1,
@@ -177,6 +180,7 @@ impl Dispatcher {
             config,
             files_dir,
             transfers,
+            log: crate::log::Log::new(),
             shutdown: None,
             registry: Some(registry),
             server_id,
@@ -195,6 +199,7 @@ impl Dispatcher {
             config,
             files_dir,
             transfers,
+            log: crate::log::Log::new(),
             shutdown: None,
             registry: None,
             server_id: 1,
@@ -461,7 +466,7 @@ impl Dispatcher {
             b"servertemppasswordlist" => self.temp_password_list(out),
             b"servertemppasswordadd" => self.temp_password_add(command),
             b"servertemppassworddel" => self.temp_password_del(command),
-            b"logview" => self.log_view(out),
+            b"logview" => self.log_view(command, out),
             b"logadd" => self.log_add(command),
             b"gm" => self.global_message(client_id, command, out),
             // A connected client is not a query session: it subscribes with
@@ -545,7 +550,18 @@ impl Dispatcher {
                     *acc.entry(c.channel).or_insert(0) += 1;
                     acc
                 });
-            (state.channels.values().cloned().collect::<Vec<_>>(), counts)
+            let threshold = state.settings.min_clients_in_channel_before_forced_silence;
+            let channels = state
+                .channels
+                .values()
+                .map(|channel| {
+                    let mut channel = channel.clone();
+                    let occupants = counts.get(&channel.id).copied().unwrap_or(0);
+                    channel.forced_silence = crate::world::forced_silence(threshold, occupants);
+                    channel
+                })
+                .collect::<Vec<_>>();
+            (channels, counts)
         });
         if channels.is_empty() {
             return ERROR_DATABASE_EMPTY_RESULT;
@@ -571,9 +587,19 @@ impl Dispatcher {
         let Some(channel_id) = command.number::<u64>("cid") else {
             return ERROR_CHANNEL_INVALID_ID;
         };
-        let channel = self
-            .world
-            .with_state(|state| state.channels.get(&channel_id).cloned());
+        let channel = self.world.with_state(|state| {
+            let mut channel = state.channels.get(&channel_id)?.clone();
+            let occupants = state
+                .clients
+                .values()
+                .filter(|c| c.channel == channel_id)
+                .count();
+            channel.forced_silence = crate::world::forced_silence(
+                state.settings.min_clients_in_channel_before_forced_silence,
+                occupants as u32,
+            );
+            Some(channel)
+        });
         let Some(channel) = channel else {
             return ERROR_CHANNEL_INVALID_ID;
         };
@@ -1265,6 +1291,9 @@ impl Dispatcher {
         let output_hardware = command.flag("client_output_hardware");
         let is_recording = command.flag("client_is_recording");
         let is_channel_commander = command.flag("client_is_channel_commander");
+        // A client marks itself as a priority speaker; the server relays the flag
+        // so other clients can dim it. It is not a permission here.
+        let is_priority_speaker = command.flag("client_is_priority_speaker");
         let badges = Self::optional_text(command, "client_badges");
         let name_phonetic = Self::optional_text(command, "client_nickname_phonetic");
 
@@ -1302,6 +1331,9 @@ impl Dispatcher {
             if let Some(v) = is_channel_commander {
                 client.is_channel_commander = v;
             }
+            if let Some(v) = is_priority_speaker {
+                client.is_priority_speaker = v;
+            }
             if let Some(v) = badges {
                 client.badges = v;
             }
@@ -1331,6 +1363,10 @@ impl Dispatcher {
         cmd.arg(
             "client_is_channel_commander",
             bool_int(client.is_channel_commander),
+        );
+        cmd.arg(
+            "client_is_priority_speaker",
+            bool_int(client.is_priority_speaker),
         );
         cmd.arg("client_badges", &client.badges);
         cmd.arg("client_nickname_phonetic", &client.name_phonetic);
@@ -1396,6 +1432,13 @@ impl Dispatcher {
         let packet = cmd.into_packet();
 
         out.push(packet.clone());
+        self.log.record(
+            crate::log::Category::Client,
+            format!(
+                "client `{}` ({}) moved from channel {from} to {target}",
+                client.nickname, client.id
+            ),
+        );
         // A move concerns both channels: the one left and the one entered.
         self.world
             .broadcast_event(Some(client_id), &packet, EventCategory::Channel(target));
@@ -1427,7 +1470,11 @@ impl Dispatcher {
         // values it had asked for — which then vanished on the next listing.
         let codec = command.number::<u32>("channel_codec").unwrap_or(5);
         let codec_quality = command.number::<u32>("channel_codec_quality").unwrap_or(10);
-        let delete_delay = command.number::<u32>("channel_delete_delay").unwrap_or(0);
+        // `channel_delete_delay` is optional; a temporary channel that does not
+        // name one gets the server's default, which is what
+        // `virtualserver_channel_temp_delete_delay_default` is for. A permanent
+        // channel has no delay to inherit.
+        let requested_delay = command.number::<u32>("channel_delete_delay");
         let name_phonetic = command.text("channel_name_phonetic");
         let requested_order = command.number::<u64>("channel_order");
 
@@ -1435,6 +1482,11 @@ impl Dispatcher {
             if parent != 0 && !state.channels.contains_key(&parent) {
                 return None;
             }
+            let delete_delay = requested_delay.unwrap_or(if is_permanent {
+                0
+            } else {
+                state.settings.channel_temp_delete_delay_default
+            });
             let id = state.next_channel_id();
             // An explicit `channel_order` places the channel; without one it
             // goes after its siblings, which is what a create with no order
@@ -1468,6 +1520,9 @@ impl Dispatcher {
                 created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
                 delete_delay,
                 name_phonetic,
+                // Filled in by the reply, which knows the population and the
+                // server setting.
+                forced_silence: false,
             };
             state.channels.insert(id, channel.clone());
             Some(channel)
@@ -1526,6 +1581,10 @@ impl Dispatcher {
         out.push(packet.clone());
         self.world
             .broadcast_event(Some(client_id), &packet, EventCategory::Channel(channel.id));
+        self.log.record(
+            crate::log::Category::Channel,
+            format!("channel `{}` ({}) created", channel.name, channel.id),
+        );
         0
     }
 
@@ -1722,6 +1781,10 @@ impl Dispatcher {
         out.push(packet.clone());
         self.world
             .broadcast_event(Some(client_id), &packet, EventCategory::Channel(channel.id));
+        self.log.record(
+            crate::log::Category::Channel,
+            format!("channel `{}` ({}) deleted", channel.name, channel.id),
+        );
         0
     }
 
@@ -2056,6 +2119,10 @@ impl Dispatcher {
         );
 
         let packet = cmd.into_packet();
+        self.log.record(
+            crate::log::Category::Client,
+            format!("`{}` said: {message}", sender.nickname),
+        );
         out.push(packet.clone());
 
         match target_mode {
@@ -2342,6 +2409,15 @@ impl Dispatcher {
             // and the caller would believe it was granted.
             return ERROR_INVALID_GROUP_ID;
         }
+        self.log.record(
+            crate::log::Category::Permissions,
+            format!(
+                "server group {group} granted {} ({}) = {}",
+                permissions::name(permid),
+                permid,
+                grant.value
+            ),
+        );
         let _ = out;
         0
     }
@@ -2723,6 +2799,10 @@ impl Dispatcher {
         kick.arg("ctid", 0);
         let packet = kick.into_packet();
         out.push(packet.clone());
+        self.log.record(
+            crate::log::Category::Server,
+            format!("client `{}` ({}) banned", client.nickname, client.id),
+        );
         // Told first, then dropped: the drop closes its broadcast channel, which
         // is what ends its session.
         self.world.send_to(client.id, &packet);
@@ -3159,6 +3239,22 @@ impl Dispatcher {
             (state.name.clone(), state.welcome_message.clone())
         });
 
+        // The switches are read from the settings, so turning one on has to
+        // reach the log as well; otherwise `logview` would keep the categories
+        // that were on at startup.
+        let enabled = target_world.with_state(|state| {
+            let settings = &state.settings;
+            crate::log::Enabled {
+                server: settings.log_server,
+                client: settings.log_client,
+                query: settings.log_query,
+                channel: settings.log_channel,
+                permissions: settings.log_permissions,
+                filetransfer: settings.log_filetransfer,
+            }
+        });
+        self.log.set_enabled(enabled);
+
         let mut cmd = new_command("notifyserveredited");
         cmd.arg("invokerid", 0);
         cmd.arg("invokername", "");
@@ -3573,9 +3669,16 @@ impl Dispatcher {
             return code;
         }
 
-        let Some((key, port)) = self.transfers.open_upload(client_id, channel, path, size) else {
+        let Some((key, port)) = self
+            .transfers
+            .open_upload(client_id, channel, path.clone(), size)
+        else {
             return ERROR_FILE_INVALID_TRANSFER_ID;
         };
+        self.log.record(
+            crate::log::Category::FileTransfer,
+            format!("upload of `{path}` ({size} bytes) started in channel {channel}"),
+        );
         let clientftfid = command.number::<u32>("clientftfid").unwrap_or(0);
 
         let mut cmd = new_command("notifystartupload");
@@ -3614,9 +3717,16 @@ impl Dispatcher {
             return ERROR_FILE_SERVER_QUOTA;
         }
 
-        let Some((key, port)) = self.transfers.open_download(client_id, channel, path, size) else {
+        let Some((key, port)) =
+            self.transfers
+                .open_download(client_id, channel, path.clone(), size)
+        else {
             return ERROR_FILE_INVALID_TRANSFER_ID;
         };
+        self.log.record(
+            crate::log::Category::FileTransfer,
+            format!("download of `{path}` ({size} bytes) started in channel {channel}"),
+        );
         let clientftfid = command.number::<u32>("clientftfid").unwrap_or(0);
 
         let mut cmd = new_command("notifystartdownload");
@@ -4813,12 +4923,44 @@ impl Dispatcher {
     /// `logview` — the server log. This server keeps none, so the answer is an
     /// empty list rather than a refusal: a shell that draws a log pane should
     /// see "nothing" and not an error.
-    fn log_view(&self, out: &mut Vec<OutPacket>) -> u32 {
+    /// `logview` — a window on the server log.
+    ///
+    /// The reply is the official shape: `last_pos`, `file_size`, `loglevel`, and
+    /// one `lines` entry per line, with `\n` separating them. `file_size` is the
+    /// byte length of that body, which is what a client uses to decide whether it
+    /// already has everything.
+    ///
+    /// `lines` and `begin_pos` come from the query command. A client that has
+    /// read up to `last_pos` asks from there; without them it gets the whole
+    /// retained log, which is what a first read wants.
+    fn log_view(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let begin = command.number::<usize>("begin_pos").unwrap_or(0);
+        let count = command.number::<usize>("lines").unwrap_or(0);
+        let window = self.log.window(begin, count);
+        let body = window
+            .iter()
+            .map(|line| {
+                format!(
+                    "{} | {} | {}",
+                    time::OffsetDateTime::from_unix_timestamp(line.timestamp)
+                        .map(|t| t
+                            .format(&time::format_description::well_known::Rfc3339)
+                            .unwrap_or_default())
+                        .unwrap_or_default(),
+                    category_name(line.category),
+                    line.text
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
         let mut cmd = new_command("notifylogview");
-        cmd.arg("last_pos", 0);
-        cmd.arg("file_size", 0);
+        cmd.arg("last_pos", begin + window.len());
+        cmd.arg("file_size", body.len());
+        // 0 = the log the operator configured; the protocol's other values are
+        // per-category files this server does not have.
         cmd.arg("loglevel", 0);
-        cmd.arg("lines", 0);
+        cmd.arg("lines", &body);
         out.push(cmd.into_packet());
         0
     }
@@ -5027,6 +5169,19 @@ impl Dispatcher {
                 .map(|c| (c.nickname.clone(), c.uid.clone()))
                 .unwrap_or_default()
         })
+    }
+}
+
+/// The label `logview` writes for a category.
+fn category_name(category: crate::log::Category) -> &'static str {
+    use crate::log::Category;
+    match category {
+        Category::Server => "SERVER",
+        Category::Client => "CLIENT",
+        Category::Query => "QUERY",
+        Category::Channel => "CHANNEL",
+        Category::Permissions => "PERMISSIONS",
+        Category::FileTransfer => "FILETRANSFER",
     }
 }
 
@@ -5240,7 +5395,7 @@ fn write_channel_list_part(
     );
     cmd.arg("channel_flag_maxfamilyclients_inherited", 0);
     cmd.arg("channel_needed_talk_power", channel.needed_talk_power);
-    cmd.arg("channel_forced_silence", 0);
+    cmd.arg("channel_forced_silence", bool_int(channel.forced_silence));
     cmd.arg("channel_name_phonetic", &channel.name_phonetic);
     cmd.arg("channel_icon_id", 0);
     cmd.arg("total_clients", clients);
@@ -5291,7 +5446,7 @@ fn write_channel_info_part(cmd: &mut OutCommand, channel: &Channel, encryption_m
     cmd.arg("channel_flag_maxfamilyclients_inherited", 0);
     cmd.arg("channel_filepath", "");
     cmd.arg("channel_needed_talk_power", channel.needed_talk_power);
-    cmd.arg("channel_forced_silence", 0);
+    cmd.arg("channel_forced_silence", bool_int(channel.forced_silence));
     cmd.arg("channel_name_phonetic", &channel.name_phonetic);
     cmd.arg("channel_icon_id", 0);
     cmd.arg("channel_banner_gfx_url", "");
@@ -5896,6 +6051,144 @@ mod tests {
         let reply = dispatcher.handle(0, b"channellist");
         let body = String::from_utf8_lossy(reply[0].content()).into_owned();
         assert!(body.contains("channel_codec_is_unencrypted=0"), "{body}");
+    }
+
+    /// A client that marks itself a priority speaker has the flag stored and
+    /// reported back.
+    #[test]
+    fn a_priority_speaker_flag_is_stored_and_reported() {
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, _) =
+                state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            id
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        dispatcher.handle(id, b"clientupdate clid=1 client_is_priority_speaker=1");
+
+        let stored = world.with_state(|state| state.clients[&id].is_priority_speaker);
+        assert!(stored, "the flag was not stored");
+
+        let reply = dispatcher.handle(0, b"clientinfo clid=1");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("client_is_priority_speaker=1"),
+            "the flag was not reported: {body}"
+        );
+    }
+
+    /// `logview` answers with the lines the server recorded, and a category that
+    /// is switched off is not among them.
+    #[test]
+    fn logview_reports_what_was_recorded() {
+        let world = World::new();
+        let dispatcher = Dispatcher::new(world, ServerConfig::default());
+        // Only channel logging on; a client change must not appear.
+        dispatcher.log.set_enabled(crate::log::Enabled {
+            channel: true,
+            ..crate::log::Enabled::default()
+        });
+
+        dispatcher.handle(0, b"channelcreate channel_name=Logged");
+        dispatcher.handle(1, b"clientupdate clid=1 client_nickname=x");
+
+        let reply = dispatcher.handle(0, b"logview");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        // The wire escapes spaces and pipes; the text is what matters.
+        let unescaped = crate::query::to_command_body(&body);
+        assert!(
+            unescaped.contains("channel `Logged`"),
+            "the channel change was not logged: {unescaped}"
+        );
+        assert!(
+            unescaped.contains("CHANNEL"),
+            "the line does not name its category: {unescaped}"
+        );
+        assert!(
+            body.contains("last_pos="),
+            "the reply must report how far it read: {body}"
+        );
+
+        // Turning the switch off stops further recording.
+        dispatcher.log.set_enabled(crate::log::Enabled::default());
+        dispatcher.handle(0, b"channelcreate channel_name=Silent");
+        let reply = dispatcher.handle(0, b"logview");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            !body.contains("Silent"),
+            "a disabled category was still recorded: {body}"
+        );
+    }
+
+    /// A temporary channel with no explicit delay inherits the server default;
+    /// a permanent one does not.
+    #[test]
+    fn a_temporary_channel_inherits_the_delete_delay_default() {
+        let world = World::new();
+        world.with_state(|state| {
+            state.settings.channel_temp_delete_delay_default = 120;
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+
+        dispatcher.handle(
+            0,
+            b"channelcreate channel_name=Temp channel_flag_permanent=0",
+        );
+        dispatcher.handle(0, b"channelcreate channel_name=Kept");
+
+        let delays = world.with_state(|state| {
+            state
+                .channels
+                .values()
+                .map(|c| (c.name.clone(), c.delete_delay))
+                .collect::<Vec<_>>()
+        });
+        let temp = delays
+            .iter()
+            .find(|(name, _)| name == "Temp")
+            .expect("the temporary channel");
+        assert_eq!(temp.1, 120, "the default was not copied");
+        let kept = delays
+            .iter()
+            .find(|(name, _)| name == "Kept")
+            .expect("the permanent channel");
+        assert_eq!(kept.1, 0, "a permanent channel inherited a delay");
+    }
+
+    /// The forced-silence flag follows the channel's population and the server
+    /// setting, in both replies.
+    #[test]
+    fn forced_silence_reaches_the_channel_replies() {
+        let world = World::new();
+        world.with_state(|state| {
+            state.settings.min_clients_in_channel_before_forced_silence = 1;
+            // Two clients in the default channel is one over the limit of one.
+            state.add_client("a".into(), "a".into(), String::new(), String::new());
+            state.add_client("b".into(), "b".into(), String::new(), String::new());
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+
+        let reply = dispatcher.handle(0, b"channelinfo cid=1");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("channel_forced_silence=1"),
+            "an over-limit channel was not silenced: {body}"
+        );
+
+        let reply = dispatcher.handle(0, b"channellist");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(body.contains("channel_forced_silence=1"), "{body}");
+
+        // Raising the limit to 100 (the stock value) clears it.
+        world.with_state(|state| {
+            state.settings.min_clients_in_channel_before_forced_silence = 100;
+        });
+        let reply = dispatcher.handle(0, b"channelinfo cid=1");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("channel_forced_silence=0"),
+            "a two-person channel was silenced under the stock limit: {body}"
+        );
     }
 
     /// `setconnectioninfo` stores what the client measured, and
