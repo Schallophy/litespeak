@@ -2318,6 +2318,7 @@ impl Dispatcher {
                 description,
                 group,
                 channel_group: if token_type == 1 { group } else { channel },
+                token_type,
                 created_at: now,
                 uses_left: uses,
             });
@@ -2340,9 +2341,16 @@ impl Dispatcher {
                 cmd.start_new_part();
             }
             cmd.arg("token", &token.token);
-            cmd.arg("token_type", 0);
-            cmd.arg("token_id1", token.group);
-            cmd.arg("token_id2", token.channel_group);
+            cmd.arg("token_type", token.token_type);
+            // For a channel token the two ids swap roles: `token_id1` is the
+            // channel group and `token_id2` the channel it applies in.
+            if token.token_type == 1 {
+                cmd.arg("token_id1", token.channel_group);
+                cmd.arg("token_id2", 0);
+            } else {
+                cmd.arg("token_id1", token.group);
+                cmd.arg("token_id2", token.channel_group);
+            }
             cmd.arg("token_created", token.created_at);
             cmd.arg("token_description", &token.description);
         }
@@ -2366,20 +2374,34 @@ impl Dispatcher {
 
     fn token_use(&self, client_id: u16, command: &Command) -> u32 {
         let token = command.text("token");
+        if token.is_empty() {
+            return ERROR_PARAMETER_MISSING;
+        }
         let uid = self
             .world
             .with_state(|state| state.clients.get(&client_id).map(|c| c.uid.clone()));
         let Some(uid) = uid else {
             return ERROR_CLIENT_INVALID_ID;
         };
-        let request = crate::admission::Request {
-            uid,
-            token: Some(token),
-            ..Default::default()
-        };
-        let result = self
-            .world
-            .with_state(|state| crate::admission::admit(state, &request, |_| false));
+        let result = self.world.with_state(|state| {
+            let redeemed = crate::admission::redeem_token(state, &uid, &token);
+            if redeemed.is_ok() {
+                // The live connection carries its own copy of the groups;
+                // without this the client holds the new group only after a
+                // reconnect.
+                let row = state
+                    .database
+                    .get(&uid)
+                    .map(|row| (row.server_groups.clone(), row.channel_group));
+                if let (Some((groups, channel_group)), Some(client)) =
+                    (row, state.clients.get_mut(&client_id))
+                {
+                    client.server_groups = groups;
+                    client.channel_group = channel_group;
+                }
+            }
+            redeemed
+        });
         match result {
             Ok(_) => 0,
             Err(refused) => refused.0,
@@ -4983,6 +5005,115 @@ mod tests {
         // Deleting another server removes it.
         assert!(ok(dispatcher.handle(1, b"serverdelete sid=2")));
         assert_eq!(registry.len(), 1);
+    }
+
+    /// `tokenuse` redeems a key for a client that is already connected.
+    ///
+    /// It used to call `admit` with an empty nickname, which was refused for a
+    /// missing parameter before the token was ever looked at, so the command
+    /// could never succeed.
+    #[test]
+    fn tokenuse_grants_a_group_to_a_connected_client() {
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, database_id) =
+                state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            state.database.insert(
+                "uid".into(),
+                crate::store::StoredClient {
+                    database_id,
+                    uid: "uid".into(),
+                    nickname: "probe".into(),
+                    description: String::new(),
+                    server_groups: vec![crate::world::GUEST_SERVER_GROUP],
+                    channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                    first_connected: 0,
+                    last_connected: 0,
+                    total_connections: 1,
+                    permissions: Vec::new(),
+                },
+            );
+            state.clients.get_mut(&id).expect("client").database_id = database_id;
+            state.tokens.push(crate::store::StoredToken {
+                token: "key".into(),
+                description: String::new(),
+                group: crate::world::SERVER_ADMIN_GROUP,
+                channel_group: 0,
+                token_type: 0,
+                created_at: 0,
+                uses_left: 1,
+            });
+            id
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+
+        let reply = dispatcher.handle(id, b"tokenuse token=key");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(body.contains("id=0"), "the token was refused: {body}");
+
+        let groups = world.with_state(|state| state.clients[&id].server_groups.clone());
+        assert!(
+            groups.contains(&crate::world::SERVER_ADMIN_GROUP),
+            "the live client did not get the group: {groups:?}"
+        );
+        // Single use: the key is gone.
+        let left = world.with_state(|state| state.tokens.len());
+        assert_eq!(left, 0);
+    }
+
+    /// A channel token is reported as one, and grants only a channel group.
+    #[test]
+    fn a_channel_token_grants_a_channel_group() {
+        let world = World::new();
+        world.with_state(|state| {
+            state.database.insert(
+                "uid".into(),
+                crate::store::StoredClient {
+                    database_id: 1,
+                    uid: "uid".into(),
+                    nickname: "probe".into(),
+                    description: String::new(),
+                    server_groups: vec![crate::world::GUEST_SERVER_GROUP],
+                    channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                    first_connected: 0,
+                    last_connected: 0,
+                    total_connections: 1,
+                    permissions: Vec::new(),
+                },
+            );
+            state.tokens.push(crate::store::StoredToken {
+                token: "chan".into(),
+                description: String::new(),
+                group: 3,
+                channel_group: 5,
+                token_type: 1,
+                created_at: 0,
+                uses_left: 1,
+            });
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+
+        // `tokenlist` reports the type.
+        let reply = dispatcher.handle(0, b"tokenlist");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("token_type=1"),
+            "a channel token was listed as a server token: {body}"
+        );
+
+        // Redeeming it changes the channel group and adds no server group.
+        world.with_state(|state| {
+            crate::admission::redeem_token(state, "uid", "chan").expect("redeemed");
+        });
+        world.with_state(|state| {
+            let row = state.database.get("uid").expect("row");
+            assert_eq!(row.channel_group, 5);
+            assert!(
+                !row.server_groups.contains(&3),
+                "the channel id was added as a server group: {:?}",
+                row.server_groups
+            );
+        });
     }
 
     /// `complaindel` removes one complaint and `complaindelall` removes them
