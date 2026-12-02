@@ -17,8 +17,12 @@
 //! round. Everything above that — the world state, permissions, channels,
 //! ServerQuery — is built on top of [`Handshake`] once it is proven.
 
+pub mod commands;
 pub mod handshake;
 pub mod licence;
 pub mod session;
+pub mod socket;
+pub mod wire;
+pub mod world;
 
 pub use handshake::{Handshake, HandshakeError, HandshakeResult};
