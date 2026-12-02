@@ -3957,19 +3957,24 @@ impl Dispatcher {
         let uid = command.text("cluid");
         let subject = command.text("subject");
         let message = command.text("message");
-        let id = self.world.with_state(|state| {
+        // An empty uid would store a message nobody can ever receive.
+        if uid.is_empty() {
+            return ERROR_PARAMETER_MISSING;
+        }
+        let (id, unread) = self.world.with_state(|state| {
             let id = state.next_message_id;
             state.next_message_id += 1;
             state.messages.push(crate::store::StoredMessage {
                 id,
-                uid,
+                uid: uid.clone(),
                 subject,
                 message,
                 timestamp: time::OffsetDateTime::now_utc().unix_timestamp(),
                 read: false,
             });
-            id
+            (id, state.unread_for(&uid))
         });
+        self.notify_unread(&uid, unread);
         let mut cmd = nameless();
         cmd.arg("msgid", id);
         out.push(cmd.into_packet());
@@ -3980,8 +3985,19 @@ impl Dispatcher {
         let Some(id) = command.number::<u64>("msgid") else {
             return ERROR_PARAMETER_MISSING;
         };
-        self.world
-            .with_state(|state| state.messages.retain(|m| m.id != id));
+        let uid = self.world.with_state(|state| {
+            let uid = state
+                .messages
+                .iter()
+                .find(|m| m.id == id)
+                .map(|m| m.uid.clone())?;
+            state.messages.retain(|m| m.id != id);
+            Some(uid)
+        });
+        if let Some(uid) = uid {
+            let unread = self.world.with_state(|state| state.unread_for(&uid));
+            self.notify_unread(&uid, unread);
+        }
         0
     }
 
@@ -4037,13 +4053,55 @@ impl Dispatcher {
         let Some(id) = command.number::<u64>("msgid") else {
             return ERROR_PARAMETER_MISSING;
         };
-        let read = command.flag("flag_read").unwrap_or(true);
+        // The protocol spells the argument `flag` on the wire and `flag_read`
+        // in the reply; accept both.
+        let read = command
+            .flag("flag")
+            .or_else(|| command.flag("flag_read"))
+            .unwrap_or(true);
+        let uid = self.world.with_state(|state| {
+            let message = state.messages.iter_mut().find(|m| m.id == id)?;
+            message.read = read;
+            Some(message.uid.clone())
+        });
+        if let Some(uid) = uid {
+            let unread = self.world.with_state(|state| state.unread_for(&uid));
+            self.notify_unread(&uid, unread);
+        }
+        0
+    }
+
+    /// Tells a connected client how many messages are still unread.
+    ///
+    /// `messageadd`, `messagedel` and `messageupdateflag` all answer with
+    /// `notifyclientupdated` carrying `client_unread_messages`, which is what a
+    /// shell badges. A client that is not connected has nothing to tell; the
+    /// count is sent on its next join.
+    fn notify_unread(&self, uid: &str, unread: usize) {
+        let target = self.world.with_state(|state| {
+            state
+                .clients
+                .values()
+                .find(|c| c.uid == uid)
+                .map(|c| (c.id, c.nickname.clone(), c.uid.clone()))
+        });
+        let Some((id, nickname, uid)) = target else {
+            return;
+        };
+        // The count lives on the connection too, or `clientinfo` would keep
+        // reporting the value from when the client joined.
         self.world.with_state(|state| {
-            if let Some(message) = state.messages.iter_mut().find(|m| m.id == id) {
-                message.read = read;
+            if let Some(client) = state.clients.get_mut(&id) {
+                client.unread_messages = unread;
             }
         });
-        0
+        let mut cmd = new_command("notifyclientupdated");
+        cmd.arg("clid", id);
+        cmd.arg("invokerid", id);
+        cmd.arg("invokername", &nickname);
+        cmd.arg("invokeruid", &uid);
+        cmd.arg("client_unread_messages", unread);
+        self.world.send_to(id, &cmd.into_packet());
     }
 
     /// Temporary passwords: a password that works for a window of time.
@@ -4592,7 +4650,7 @@ fn write_client_info_part(cmd: &mut OutCommand, client: &Client) {
         "client_is_priority_speaker",
         bool_int(client.is_priority_speaker),
     );
-    cmd.arg("client_unread_messages", 0);
+    cmd.arg("client_unread_messages", client.unread_messages);
     cmd.arg("client_nickname_phonetic", "");
     cmd.arg(
         "client_needed_serverquery_view_power",
@@ -4658,7 +4716,7 @@ pub fn client_enter_view(client: &Client) -> OutPacket {
         "client_is_priority_speaker",
         bool_int(client.is_priority_speaker),
     );
-    cmd.arg("client_unread_messages", 0);
+    cmd.arg("client_unread_messages", client.unread_messages);
     cmd.arg("client_nickname_phonetic", "");
     cmd.arg(
         "client_needed_serverquery_view_power",
@@ -4887,6 +4945,52 @@ mod tests {
         // Deleting another server removes it.
         assert!(ok(dispatcher.handle(1, b"serverdelete sid=2")));
         assert_eq!(registry.len(), 1);
+    }
+
+    /// `messageadd` bumps the recipient's unread count, and the flag lowers it.
+    #[test]
+    fn an_offline_message_updates_the_unread_count() {
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, _) =
+                state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            id
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+
+        let reply = dispatcher.handle(1, b"messageadd cluid=uid subject=s message=m");
+        let message_id = String::from_utf8_lossy(reply[0].content())
+            .split("msgid=")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|id| id.parse::<u64>().ok())
+            .expect("the reply names the message id");
+
+        let unread = world.with_state(|state| state.clients[&id].unread_messages);
+        assert_eq!(unread, 1, "the unread count was not bumped");
+
+        // Marking it read lowers the count again.
+        dispatcher.handle(
+            1,
+            format!("messageupdateflag msgid={message_id} flag=1").as_bytes(),
+        );
+        let unread = world.with_state(|state| state.clients[&id].unread_messages);
+        assert_eq!(unread, 0, "marking a message read did not lower the count");
+    }
+
+    /// `messageadd` refuses a message with no recipient.
+    #[test]
+    fn an_offline_message_needs_a_recipient() {
+        let world = World::new();
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        let reply = dispatcher.handle(0, b"messageadd subject=s message=m");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("missing"),
+            "a message with no uid was stored: {body}"
+        );
+        let stored = world.with_state(|state| state.messages.len());
+        assert_eq!(stored, 0);
     }
 
     /// Deleting a group that still has members needs `force`.
