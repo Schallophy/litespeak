@@ -3374,7 +3374,7 @@ impl Dispatcher {
         }
         // `type` 0 regular, 1 query, 2 template; a missing type is regular.
         let kind = command.number::<u32>("type").unwrap_or(1);
-        let id = self.world.with_state(|state| {
+        self.world.with_state(|state| {
             let id = state.server_groups.iter().map(|g| g.id).max().unwrap_or(0) + 1;
             state.server_groups.push(Group {
                 id,
@@ -3383,13 +3383,11 @@ impl Dispatcher {
                 icon_id: 0,
                 permissions: BTreeMap::new(),
             });
-            id
         });
         // A real server answers `servergroupadd` with the whole group list, not
         // a single `sgid`. The client's book folds that list in and emits the
         // "created" event from the diff; a one-row reply leaves it thinking
         // nothing was added.
-        let _ = id;
         self.server_group_list(out);
         0
     }
@@ -3637,7 +3635,7 @@ impl Dispatcher {
         }
         // `type` 0 regular, 1 query, 2 template; a missing type is regular.
         let kind = command.number::<u32>("type").unwrap_or(1);
-        let id = self.world.with_state(|state| {
+        self.world.with_state(|state| {
             let id = state.channel_groups.iter().map(|g| g.id).max().unwrap_or(0) + 1;
             state.channel_groups.push(Group {
                 id,
@@ -3646,11 +3644,9 @@ impl Dispatcher {
                 icon_id: 0,
                 permissions: BTreeMap::new(),
             });
-            id
         });
         // The same shape as `servergroupadd`: the full list, which is what the
         // client's book consumes.
-        let _ = id;
         self.channel_group_list(out);
         0
     }
