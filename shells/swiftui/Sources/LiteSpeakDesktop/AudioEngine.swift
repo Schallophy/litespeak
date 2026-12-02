@@ -61,10 +61,22 @@ final class AudioEngine {
     /// engine and still reports success, so "it started" proves nothing.
     private(set) var renderedSamples = 0
 
+    /// How many samples the render callback took from the core, and how many of
+    /// those were audible. `--audio-check` cannot see this: it puts its tone
+    /// into the buffer directly, so it proves the device works without proving
+    /// the core's audio reaches it.
+    private(set) var coreSamples: Int = 0
+    private(set) var corePeak: Int = 0
+
     private let engine = AVAudioEngine()
     private var bridge: Bridge?
     private var isTapInstalled = false
     private var sourceNode: AVAudioSourceNode?
+    private var configurationObserver: NSObjectProtocol?
+
+    /// True while the engine is being rebuilt on purpose, so the configuration
+    /// notification it causes is not mistaken for a device change.
+    private var isRebuilding = false
 
     /// Playback samples taken from the core but not yet rendered. The render
     /// callback runs on a real-time thread, so the lock is held only for a
@@ -122,6 +134,7 @@ final class AudioEngine {
             return
         }
         isRunning = true
+        observeConfigurationChanges()
 
         if access.needsPrompt {
             captureError = AudioError.permissionRequested.message
@@ -186,7 +199,6 @@ final class AudioEngine {
     /// Set when the permission prompt was answered, granted or not. The model
     /// polls this and retries capture.
     private(set) var permissionResolved = false
-
     /// Whether the user refused the microphone.
     private(set) var permissionDenied = false
 
@@ -196,13 +208,61 @@ final class AudioEngine {
         permissionDenied = false
     }
 
-    func stop() {
-        guard isRunning || engine.isRunning else {
-            bridge?.audioReset()
-            bridge = nil
-            return
-        }
+    // MARK: - Device changes
 
+    /// Rebuilds the graph when the system reconfigures the audio hardware.
+    ///
+    /// **This is what makes a Bluetooth headset work.** A headset plays over
+    /// A2DP at 44.1 or 48 kHz while it only listens, then switches the whole
+    /// device to the hands-free profile — 16 kHz mono — as soon as a client
+    /// opens its microphone. `AVAudioEngine` cannot follow that: the hardware
+    /// changes format under a running graph, the render callback stops being
+    /// called, and the app goes silent while still believing it is playing.
+    ///
+    /// The fix is the one the notification asks for: tear the graph down and
+    /// build it again against the new format. Capture and playback are rebuilt
+    /// together because after the switch both live on the same 16 kHz device.
+    private func observeConfigurationChanges() {
+        guard configurationObserver == nil else { return }
+        configurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: .main
+        ) { [weak self] _ in
+            self?.rebuildAfterConfigurationChange()
+        }
+    }
+
+    private func rebuildAfterConfigurationChange() {
+        // The notification also fires for changes this class causes itself.
+        guard isRunning, !isRebuilding else { return }
+        isRebuilding = true
+        defer { isRebuilding = false }
+
+        // Nothing here is best-effort: the engine is already stopped by the
+        // system, so there is no working state to lose. A failure to rebuild
+        // is reported the same way a failure to start is.
+        let wasCapturing = isTapInstalled
+        tearDownGraph()
+        do {
+            if wasCapturing {
+                try installCaptureTap()
+            }
+            try startPlayback()
+            isRunning = true
+            lastError = nil
+        } catch {
+            isRunning = false
+            lastError = describe(error)
+        }
+    }
+
+    /// Removes the nodes and the tap without resetting the playback buffer.
+    ///
+    /// `stop` does more than this on purpose — it drops the core's queue as
+    /// well, because a session is over. A rebuild is the opposite: the session
+    /// continues, so whatever was queued is still wanted.
+    private func tearDownGraph() {
         if isTapInstalled {
             engine.inputNode.removeTap(onBus: 0)
             isTapInstalled = false
@@ -212,6 +272,20 @@ final class AudioEngine {
             self.sourceNode = nil
         }
         engine.stop()
+    }
+
+    func stop() {
+        guard isRunning || engine.isRunning else {
+            bridge?.audioReset()
+            bridge = nil
+            return
+        }
+
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
+            self.configurationObserver = nil
+        }
+        tearDownGraph()
         isRunning = false
         level = 0
         captureError = nil
@@ -226,9 +300,24 @@ final class AudioEngine {
         bridge = nil
     }
 
+    /// The output node's live format, for the probes.
+    ///
+    /// Reported because "the render callback ran" and "the device was in a
+    /// format that can carry it" are different claims. A Bluetooth headset in
+    /// the hands-free profile is 16 kHz mono; a graph still wired for 44.1 kHz
+    /// looks healthy from the counters and is silent in the room.
+    var outputDescription: String {
+        let format = engine.outputNode.outputFormat(forBus: 0)
+        return String(
+            format: "%.0f Hz, %d ch (engine %@)",
+            format.sampleRate,
+            format.channelCount,
+            engine.isRunning ? "running" : "stopped"
+        )
+    }
+
     /// Re-applies the mic gain after a settings change.
-    func refresh() {
-        guard isRunning else { return }
+    func refresh() {        guard isRunning else { return }
         try? bridge?.exec("set_mic_gain", ["gain": micGain])
     }
 
@@ -371,7 +460,21 @@ final class AudioEngine {
         lock.lock()
         renderedSamples += count
         if let bridge {
-            buffer.fill(wanted: count, read: { bridge.audioRead(into: &$0) }, scratch: &scratch)
+            // The counters are written here, on the render thread, so they are
+            // plain arithmetic: allocating in this callback is what turns a
+            // dropout into a stutter.
+            buffer.fill(wanted: count, read: { scratch in
+                let read = bridge.audioRead(into: &scratch)
+                if read > 0 {
+                    self.coreSamples += read
+                    for index in 0..<read {
+                        let sample = scratch[index]
+                        let magnitude = sample < 0 ? -Int(sample) : Int(sample)
+                        if magnitude > self.corePeak { self.corePeak = magnitude }
+                    }
+                }
+                return read
+            }, scratch: &scratch)
         }
         let muted = isOutputMuted
         let hadAudio = buffer.render(into: out, count: count, muted: muted, gain: outputGain)
