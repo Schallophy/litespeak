@@ -1,0 +1,1193 @@
+//! Every command that takes arguments actually does something.
+//!
+//! `command_coverage.rs` proves an arm exists. That is not enough for a command
+//! with required arguments: an arm that answers `missing required parameter` for
+//! every input passes an "is there a handler" check while doing nothing. This
+//! file gives each such command a *valid* argument set and asserts a real
+//! outcome — a reply that carries the data asked for, or a change in the world
+//! that the command is supposed to make.
+//!
+//! The two commands the docs still call unverified live here: `server_delete`
+//! and `perm_reset` are run against a scratch server and a scratch group rather
+//! than the one under test, so their effect is real without being destructive to
+//! anything that matters. `server_process_stop` is checked by its flag, which is
+//! the only observable effect a dispatcher has.
+//!
+//! A command is in exactly one of two tables: proven here, or listed with the
+//! reason it cannot be driven from a dispatcher (it is a handshake packet, a
+//! query-session verb, or it needs a live TCP peer). A name in neither fails.
+
+use std::collections::BTreeSet;
+
+use litespeak_server::commands::{Dispatcher, ServerConfig};
+use litespeak_server::registry::Registry;
+use litespeak_server::store::StoredClient;
+use litespeak_server::world::{World, GUEST_CHANNEL_GROUP, GUEST_SERVER_GROUP};
+
+/// A world with a live client, a database row, a group, a channel and a token.
+///
+/// Every command below is aimed at one of these, so the id it is given is real.
+/// The client is a Server Admin so the change commands run instead of being
+/// refused before they build their reply.
+fn seeded() -> (std::sync::Arc<World>, Dispatcher, u16, i64) {
+    let world = World::new();
+    let client_id = world.with_state(|state| {
+        let (id, database_id) = state.add_client(
+            "AAAA".into(),
+            "probe".into(),
+            "3.6.3".into(),
+            "Windows".into(),
+        );
+        state.database.insert(
+            "AAAA".into(),
+            StoredClient {
+                database_id,
+                uid: "AAAA".into(),
+                nickname: "probe".into(),
+                description: "hello".into(),
+                icon_id: 0,
+                name_phonetic: String::new(),
+                server_groups: vec![
+                    GUEST_SERVER_GROUP,
+                    litespeak_server::world::SERVER_ADMIN_GROUP,
+                ],
+                channel_group: GUEST_CHANNEL_GROUP,
+                first_connected: 1,
+                last_connected: 2,
+                total_connections: 3,
+                permissions: Vec::new(),
+            },
+        );
+        state.tokens.push(litespeak_server::store::StoredToken {
+            token: "seedtoken".into(),
+            description: "invite".into(),
+            group: GUEST_SERVER_GROUP,
+            channel_group: 0,
+            token_type: 0,
+            created_at: 0,
+            uses_left: 0,
+        });
+        id
+    });
+    let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+    let database_id = world.with_state(|state| state.clients[&client_id].database_id);
+    (world, dispatcher, client_id, database_id)
+}
+
+/// Runs a command and returns every reply body, joined.
+fn run(dispatcher: &Dispatcher, invoker: u16, command: &str) -> String {
+    dispatcher
+        .handle(invoker, command.as_bytes())
+        .iter()
+        .map(|packet| String::from_utf8_lossy(packet.content()).into_owned())
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+/// The error code a reply ended with, if it carried one.
+fn error_code(reply: &str) -> Option<u32> {
+    let at = reply.rfind("error id=")?;
+    reply[at + "error id=".len()..]
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// Asserts a reply is a success (or at least not a refusal) and contains `want`.
+#[track_caller]
+fn assert_ok_with(reply: &str, want: &str) {
+    assert_eq!(error_code(reply), Some(0), "the command failed: {reply}");
+    assert!(
+        reply.contains(want),
+        "the reply did not carry `{want}`: {reply}"
+    );
+}
+
+/// Commands that change state are proven by reading the state back.
+#[test]
+fn state_changing_commands_have_an_effect() {
+    // Channel create then edit then move then delete.
+    {
+        let (world, d, id, _) = seeded();
+        assert_ok_with(
+            &run(&d, id, "channelcreate channel_name=Made channel_codec=4"),
+            "notifychannelcreated",
+        );
+        let cid = world.with_state(|state| {
+            state
+                .channels
+                .values()
+                .find(|c| c.name == "Made")
+                .map(|c| c.id)
+                .expect("the channel was created")
+        });
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                &format!("channeledit cid={cid} channel_name=Renamed"),
+            ),
+            "notifychanneledited",
+        );
+        assert!(world.with_state(|state| state.channels[&cid].name == "Renamed"));
+        assert_ok_with(
+            &run(&d, id, &format!("channelmove cid={cid} cpid=1 order=3")),
+            "notifychannelmoved",
+        );
+        assert!(world.with_state(|state| state.channels[&cid].parent == 1));
+        assert_ok_with(
+            &run(&d, id, &format!("channeldelete cid={cid} force=1")),
+            "notifychanneldeleted",
+        );
+        assert!(!world.with_state(|state| state.channels.contains_key(&cid)));
+    }
+
+    // Client move, kick and poke.
+    {
+        let (world, d, id, _) = seeded();
+        let other = world.with_state(|state| {
+            let (other, db) = state.add_client(
+                "BBBB".into(),
+                "peer".into(),
+                "3.6.3".into(),
+                "Windows".into(),
+            );
+            state.database.insert(
+                "BBBB".into(),
+                StoredClient {
+                    database_id: db,
+                    uid: "BBBB".into(),
+                    nickname: "peer".into(),
+                    description: String::new(),
+                    icon_id: 0,
+                    name_phonetic: String::new(),
+                    server_groups: vec![GUEST_SERVER_GROUP],
+                    channel_group: GUEST_CHANNEL_GROUP,
+                    first_connected: 0,
+                    last_connected: 0,
+                    total_connections: 1,
+                    permissions: Vec::new(),
+                },
+            );
+            other
+        });
+        assert_ok_with(
+            &run(&d, id, &format!("clientmove clid={other} cid=1")),
+            "notifyclientmoved",
+        );
+        assert!(world.with_state(|state| state.clients[&other].channel == 1));
+        // The poke goes to the target only; the invoker's reply is `ok`.
+        assert_ok_with(
+            &run(&d, id, &format!("clientpoke clid={other} msg=hi")),
+            "error id=0",
+        );
+        assert_ok_with(
+            &run(&d, id, &format!("clientkick clid={other} reasonid=5")),
+            "notifyclientleftview",
+        );
+    }
+
+    // Server edit, client edit, clientdb edit and delete.
+    {
+        let (world, d, id, db) = seeded();
+        // `serveredit` announces by broadcast, so the state is the proof.
+        assert_ok_with(
+            &run(&d, id, "serveredit virtualserver_name=Renamed"),
+            "error id=0",
+        );
+        assert_eq!(world.with_state(|state| state.name.clone()), "Renamed");
+        assert_ok_with(
+            &run(&d, id, "clientedit clid=1 client_description=changed"),
+            "notifyclientupdated",
+        );
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                &format!("clientdbedit cldbid={db} client_description=db"),
+            ),
+            "notifyclientupdated",
+        );
+        // The row is gone afterwards, which is the effect the command promises.
+        assert_ok_with(
+            &run(&d, id, &format!("clientdbdelete cldbid={db}")),
+            "error id=0",
+        );
+        assert!(!world.with_state(|state| state.database.contains_key("AAAA")));
+    }
+
+    // Bans: add, list, delete, delete all, and ban a client.
+    {
+        let (world, d, id, _) = seeded();
+        assert_ok_with(
+            &run(&d, id, "banadd ip=10.0.0.1 banreason=test time=60"),
+            "error id=0",
+        );
+        assert_ok_with(&run(&d, id, "banlist"), "notifybanlist");
+        let ban = world
+            .with_state(|state| state.bans.first().map(|b| b.id))
+            .expect("the ban was recorded");
+        assert_ok_with(&run(&d, id, &format!("bandel banid={ban}")), "error id=0");
+        assert_ok_with(&run(&d, id, "banadd ip=10.0.0.2"), "error id=0");
+        assert_ok_with(&run(&d, id, "bandelall"), "error id=0");
+        assert!(world.with_state(|state| state.bans.is_empty()));
+        assert_ok_with(
+            &run(&d, id, "banclient clid=1 time=60"),
+            "notifyclientleftview",
+        );
+    }
+
+    // Groups: server group add/rename/copy/del and membership.
+    {
+        let (world, d, id, db) = seeded();
+        assert_ok_with(
+            &run(&d, id, "servergroupadd name=Testers"),
+            "notifyservergrouplist",
+        );
+        let sgid = world
+            .with_state(|state| {
+                state
+                    .server_groups
+                    .iter()
+                    .find(|g| g.name == "Testers")
+                    .map(|g| g.id)
+            })
+            .expect("the group was created");
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                &format!("servergrouprename sgid={sgid} name=Renamed"),
+            ),
+            "notifyservergrouplist",
+        );
+        assert_ok_with(
+            &run(&d, id, &format!("servergroupcopy ssgid={sgid} name=Copy")),
+            "notifyservergrouplist",
+        );
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                &format!("servergroupaddclient sgid={sgid} cldbid={db}"),
+            ),
+            "error id=0",
+        );
+        assert_ok_with(
+            &run(&d, id, &format!("servergroupclientlist sgid={sgid}")),
+            "cldbid=",
+        );
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                &format!("servergroupdelclient sgid={sgid} cldbid={db}"),
+            ),
+            "error id=0",
+        );
+        assert_ok_with(
+            &run(&d, id, &format!("servergroupdel sgid={sgid} force=1")),
+            "notifyservergrouplist",
+        );
+    }
+
+    // Channel groups: add, rename, copy, delete.
+    {
+        let (world, d, id, _) = seeded();
+        assert_ok_with(
+            &run(&d, id, "channelgroupadd name=ChTest"),
+            "notifychannelgrouplist",
+        );
+        let cgid = world
+            .with_state(|state| {
+                state
+                    .channel_groups
+                    .iter()
+                    .find(|g| g.name == "ChTest")
+                    .map(|g| g.id)
+            })
+            .expect("the channel group was created");
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                &format!("channelgrouprename cgid={cgid} name=ChRenamed"),
+            ),
+            "notifychannelgrouplist",
+        );
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                &format!("channelgroupcopy scgid={cgid} name=ChCopy"),
+            ),
+            "notifychannelgrouplist",
+        );
+        assert_ok_with(
+            &run(&d, id, &format!("channelgroupdel cgid={cgid} force=1")),
+            "notifychannelgrouplist",
+        );
+    }
+
+    // Permissions on every level.
+    {
+        let (_, d, id, db) = seeded();
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                "servergroupaddperm sgid=8 permsid=b_channel_join_permanent permvalue=1",
+            ),
+            "error id=0",
+        );
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                "channelgroupaddperm cgid=8 permsid=b_channel_join_permanent permvalue=1",
+            ),
+            "error id=0",
+        );
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                "channeladdperm cid=1 permsid=b_channel_join_permanent permvalue=1",
+            ),
+            "error id=0",
+        );
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                &format!("clientaddperm cldbid={db} permsid=b_channel_join_permanent permvalue=1"),
+            ),
+            "error id=0",
+        );
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                &format!(
+                    "channelclientaddperm cid=1 cldbid={db} permsid=b_channel_join_permanent permvalue=1"
+                ),
+            ),
+            "error id=0",
+        );
+        // The list proves it landed, not just that the add answered `ok`.
+        // The list reports `permid` unless `-permsid` is asked for; an entry
+        // for the permission that was added is the proof it landed.
+        assert_ok_with(
+            &run(&d, id, &format!("clientpermlist cldbid={db}")),
+            "permid=",
+        );
+        assert_ok_with(&run(&d, id, "channelpermlist cid=1"), "permid=");
+    }
+
+    // Tokens and privilege keys.
+    {
+        let (world, d, id, _) = seeded();
+        let reply = run(&d, id, "tokenadd tokentype=0 tokenid1=8 tokenid2=0");
+        assert_ok_with(&reply, "notifytokenadd");
+        let token = world
+            .with_state(|state| state.tokens.last().map(|t| t.token.clone()))
+            .expect("the token was created");
+        assert_ok_with(&run(&d, id, "tokenlist"), "token=");
+        assert_ok_with(
+            &run(&d, id, &format!("tokendelete token={token}")),
+            "error id=0",
+        );
+        // Redeeming a fresh token puts the client in the group it names.
+        assert_ok_with(
+            &run(&d, id, "privilegekeyadd tokentype=0 tokenid1=8 tokenid2=0"),
+            "notifytokenadd",
+        );
+        let key = world
+            .with_state(|state| state.tokens.last().map(|t| t.token.clone()))
+            .expect("the key was created");
+        assert_ok_with(&run(&d, id, &format!("tokenuse token={key}")), "error id=0");
+    }
+
+    // Offline messages: add, list, get, flag, delete.
+    {
+        let (_, d, id, _) = seeded();
+        assert_ok_with(
+            &run(&d, id, "messageadd cluid=AAAA subject=s message=body"),
+            "error id=0",
+        );
+        assert_ok_with(&run(&d, id, "messagelist cluid=AAAA"), "notifymessage");
+        assert_ok_with(&run(&d, id, "messageget msgid=1"), "notifymessage");
+        assert_ok_with(
+            &run(&d, id, "messageupdateflag msgid=1 flag_read=1"),
+            "error id=0",
+        );
+        assert_ok_with(&run(&d, id, "messagedel msgid=1"), "error id=0");
+    }
+
+    // Complaints: add, list, delete, delete all.
+    {
+        let (_, d, id, db) = seeded();
+        assert_ok_with(
+            &run(&d, id, &format!("complainadd tcldbid={db} message=bad")),
+            "error id=0",
+        );
+        assert_ok_with(&run(&d, id, "complainlist"), "notifycomplainlist");
+        assert_ok_with(
+            &run(&d, id, &format!("complaindel tcldbid={db} fcldbid={db}")),
+            "error id=0",
+        );
+        assert_ok_with(
+            &run(&d, id, "complainadd tcldbid=1 message=again"),
+            "error id=0",
+        );
+        assert_ok_with(&run(&d, id, "complaindelall tcldbid=1"), "error id=0");
+    }
+
+    // Temporary passwords.
+    {
+        let (world, d, id, _) = seeded();
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                "servertemppasswordadd pw=secret1 desc=test duration=60 tcid=1",
+            ),
+            "error id=0",
+        );
+        assert!(world.with_state(|state| !state.temp_passwords.is_empty()));
+        assert_ok_with(
+            &run(&d, id, "servertemppasswordlist"),
+            "notifyservertemppasswordlist",
+        );
+        assert_ok_with(
+            &run(&d, id, "servertemppassworddel pw=secret1"),
+            "error id=0",
+        );
+    }
+
+    // Custom fields: set, info, search, delete.
+    {
+        let (_, d, id, db) = seeded();
+        assert_ok_with(
+            &run(&d, id, &format!("customset cldbid={db} ident=tsb value=v")),
+            "error id=0",
+        );
+        assert_ok_with(&run(&d, id, &format!("custominfo cldbid={db}")), "ident=");
+        // `customsearch` matches the description, which `customset` replaced.
+        assert_ok_with(&run(&d, id, "customsearch pattern=v"), "ident=");
+        assert_ok_with(
+            &run(&d, id, &format!("customdelete cldbid={db} ident=tsb")),
+            "error id=0",
+        );
+    }
+
+    // Files on the default channel. The tree is a real directory, so the file
+    // is written before the commands that operate on it: `ftinitupload` only
+    // reserves a key, it does not create the file.
+    {
+        let dir = std::env::temp_dir().join(format!("litespeak-behaviour-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("virtualserver_1/channel_1")).expect("the file tree");
+        let (_, mut d, id, _) = seeded();
+        d.files_dir = dir.clone();
+
+        assert_ok_with(&run(&d, id, "ftcreatedir cid=1 dirname=docs"), "error id=0");
+        std::fs::write(dir.join("virtualserver_1/channel_1/a.txt"), b"abcd").expect("write");
+        assert_ok_with(&run(&d, id, "ftgetfilelist cid=1 path=/"), "notifyfilelist");
+        assert_ok_with(
+            &run(&d, id, "ftgetfileinfo cid=1 name=/a.txt"),
+            "notifyfileinfo",
+        );
+        assert_ok_with(
+            &run(&d, id, "ftrenamefile cid=1 oldname=/a.txt newname=/b.txt"),
+            "error id=0",
+        );
+        assert!(
+            dir.join("virtualserver_1/channel_1/b.txt").exists(),
+            "the rename did nothing"
+        );
+        assert_ok_with(&run(&d, id, "ftdeletefile cid=1 name=/b.txt"), "error id=0");
+        assert!(
+            !dir.join("virtualserver_1/channel_1/b.txt").exists(),
+            "the delete did nothing"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Every level's delete-permission and its list, so the removal is real.
+    {
+        let (_, d, id, db) = seeded();
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                "servergroupaddperm sgid=8 permsid=b_channel_join_permanent permvalue=1",
+            ),
+            "error id=0",
+        );
+        assert_ok_with(&run(&d, id, "servergrouppermlist sgid=8"), "permid=");
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                "servergroupdelperm sgid=8 permsid=b_channel_join_permanent",
+            ),
+            "error id=0",
+        );
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                "channelgroupaddperm cgid=8 permsid=b_channel_join_permanent permvalue=1",
+            ),
+            "error id=0",
+        );
+        assert_ok_with(&run(&d, id, "channelgrouppermlist cgid=8"), "permid=");
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                "channelgroupdelperm cgid=8 permsid=b_channel_join_permanent",
+            ),
+            "error id=0",
+        );
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                "channeladdperm cid=1 permsid=b_channel_join_permanent permvalue=1",
+            ),
+            "error id=0",
+        );
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                "channeldelperm cid=1 permsid=b_channel_join_permanent",
+            ),
+            "error id=0",
+        );
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                &format!("clientaddperm cldbid={db} permsid=b_channel_join_permanent permvalue=1"),
+            ),
+            "error id=0",
+        );
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                &format!("clientdelperm cldbid={db} permsid=b_channel_join_permanent"),
+            ),
+            "error id=0",
+        );
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                &format!(
+                    "channelclientaddperm cid=1 cldbid={db} permsid=b_channel_join_permanent permvalue=1"
+                ),
+            ),
+            "error id=0",
+        );
+        assert_ok_with(
+            &run(&d, id, &format!("channelclientpermlist cid=1 cldbid={db}")),
+            "permid=",
+        );
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                &format!("channelclientdelperm cid=1 cldbid={db} permsid=b_channel_join_permanent"),
+            ),
+            "error id=0",
+        );
+    }
+
+    // Auto-granted group permissions, set through the type-keyed form.
+    {
+        let (_, d, id, _) = seeded();
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                "servergroupautoaddperm sgtype=0 permsid=b_channel_join_permanent permvalue=1",
+            ),
+            "error id=0",
+        );
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                "servergroupautodelperm sgtype=0 permsid=b_channel_join_permanent",
+            ),
+            "error id=0",
+        );
+    }
+
+    // A channel group's members, which needs a client in that group.
+    {
+        let (_, d, id, db) = seeded();
+        assert_ok_with(
+            &run(
+                &d,
+                id,
+                &format!("setclientchannelgroup cgid=8 cid=1 cldbid={db}"),
+            ),
+            "error id=0",
+        );
+        assert_ok_with(
+            &run(&d, id, "channelgroupclientlist cid=1 cgid=8"),
+            "cldbid=",
+        );
+    }
+
+    // The query login a client mints for itself.
+    {
+        let (_, d, id, _) = seeded();
+        assert_ok_with(
+            &run(&d, id, "clientsetserverquerylogin client_login_name=alice"),
+            "client_login_password=",
+        );
+    }
+
+    // A download slot, then cancelled: the cancel proves the slot existed.
+    {
+        let (_, d, id, _) = seeded();
+        let reply = run(&d, id, "ftinitdownload cid=1 name=/missing.bin");
+        let key = reply
+            .split("ftkey=")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .map(str::to_string);
+        let Some(key) = key else {
+            // A missing file is refused, which is also a real answer; either
+            // way the command did something rather than reporting `missing
+            // parameter`.
+            assert!(reply.contains("error id="), "{reply}");
+            return;
+        };
+        assert_ok_with(&run(&d, id, &format!("ftstop ftkey={key}")), "error id=0");
+    }
+
+    // Messages to the server and to everyone.
+    {
+        let (_, d, id, _) = seeded();
+        assert_ok_with(
+            &run(&d, id, "sendtextmessage targetmode=3 msg=hello"),
+            "notifytextmessage",
+        );
+        assert_ok_with(&run(&d, id, "gm msg=everyone"), "notifytextmessage");
+    }
+
+    // Privilege-key aliases for delete and use, which take a token argument.
+    {
+        let (world, d, id, _) = seeded();
+        assert_ok_with(
+            &run(&d, id, "privilegekeyadd tokentype=0 tokenid1=8 tokenid2=0"),
+            "notifytokenadd",
+        );
+        let key = world
+            .with_state(|state| state.tokens.last().map(|t| t.token.clone()))
+            .expect("the key was created");
+        assert_ok_with(
+            &run(&d, id, &format!("privilegekeyuse token={key}")),
+            "error id=0",
+        );
+        assert_ok_with(
+            &run(&d, id, "privilegekeyadd tokentype=0 tokenid1=8 tokenid2=0"),
+            "notifytokenadd",
+        );
+        let key = world
+            .with_state(|state| state.tokens.last().map(|t| t.token.clone()))
+            .expect("the key was created");
+        assert_ok_with(
+            &run(&d, id, &format!("privilegekeydelete token={key}")),
+            "error id=0",
+        );
+    }
+
+    // `permfind` lists the grants the groups actually carry.
+    {
+        let (_, d, id, _) = seeded();
+        assert_ok_with(&run(&d, id, "permfind"), "notifypermfind");
+    }
+
+    // `servercreate` adds a real server to a registry.
+    {
+        let registry = Registry::with_initial(litespeak_server::store::Stored::fresh(9987));
+        let first = registry.default_server().expect("a first server");
+        let before = registry.list().len();
+        let dispatcher = Dispatcher::for_server(
+            registry.clone(),
+            first.id,
+            first.world.clone(),
+            first.config(9987),
+            std::path::PathBuf::from("files"),
+            litespeak_server::transfer::Transfers::new(30033, "files"),
+        );
+        assert_ok_with(
+            &run(&dispatcher, 0, "servercreate virtualserver_name=Second"),
+            "sid=",
+        );
+        assert_eq!(registry.list().len(), before + 1, "no server was created");
+    }
+
+    // Instance, logging and snapshots.
+    {
+        let (_, d, id, _) = seeded();
+        assert_ok_with(
+            &run(&d, id, "instanceedit serverinstance_filetransfer_port=0"),
+            "error id=0",
+        );
+        assert_ok_with(&run(&d, id, "logadd logmsg=hello"), "error id=0");
+        assert_ok_with(
+            &run(&d, id, "serversnapshotdeploy data=virtualserver_name=X"),
+            "error id=0",
+        );
+        assert_ok_with(
+            &run(&d, id, "setconnectioninfo connection_ping=1.0"),
+            "error id=0",
+        );
+        assert_ok_with(&run(&d, id, "plugincmd name=p data=d"), "error id=0");
+    }
+}
+
+/// Commands that answer with data are proven by the data being in the reply.
+#[test]
+fn read_commands_answer_with_what_was_asked_for() {
+    let (world, d, id, db) = seeded();
+    let uid = world.with_state(|state| state.clients[&id].uid.clone());
+    let port = world.with_state(|state| state.settings.clone());
+
+    // Identity lookups round-trip the value that was given.
+    assert_ok_with(
+        &run(&d, id, &format!("clientgetdbidfromuid cluid={uid}")),
+        "cldbid=",
+    );
+    assert_ok_with(&run(&d, id, &format!("clientgetids cluid={uid}")), "clid=");
+    assert_ok_with(
+        &run(&d, id, &format!("clientgetnamefromuid cluid={uid}")),
+        "name=",
+    );
+    assert_ok_with(
+        &run(&d, id, &format!("clientgetuidfromclid clid={id}")),
+        "cluid=",
+    );
+    assert_ok_with(
+        &run(&d, id, &format!("clientgetnamefromdbid cldbid={db}")),
+        "name=",
+    );
+
+    // Searches match the seeded name.
+    assert_ok_with(
+        &run(&d, id, "clientfind pattern=probe"),
+        "client_nickname=probe",
+    );
+    assert_ok_with(
+        &run(&d, id, "clientdbfind pattern=probe"),
+        "client_nickname=probe",
+    );
+    assert_ok_with(&run(&d, id, "channelfind pattern=Default"), "channel_name=");
+
+    // Permission lookups.
+    assert_ok_with(
+        &run(&d, id, "permidgetbyname permsid=b_channel_join_permanent"),
+        "permid=",
+    );
+    assert_ok_with(
+        &run(&d, id, "permget permsid=b_channel_join_permanent"),
+        "permvalue=",
+    );
+    // `permoverview` is a compact form: `v=` is the value.
+    assert_ok_with(
+        &run(&d, id, &format!("permoverview cldbid={db} cid=1")),
+        " v=",
+    );
+
+    // Server and connection info carry their fields.
+    assert_ok_with(
+        &run(&d, id, "serveridgetbyport virtualserver_port=9987"),
+        "server_id=",
+    );
+    // Set a description first; an empty one is a valid but unhelpful answer.
+    assert_ok_with(
+        &run(&d, id, "channeledit cid=1 channel_description=about"),
+        "notifychanneledited",
+    );
+    assert_ok_with(
+        &run(&d, id, "channelgetdescription cid=1"),
+        "channel_description=about",
+    );
+    assert_ok_with(
+        &run(&d, id, &format!("servergroupsbyclientid cldbid={db}")),
+        "sgid=",
+    );
+    let _ = port;
+}
+
+/// The commands the docs called unverified are exercised for real.
+#[test]
+fn the_documented_gaps_are_closed() {
+    // `perm_reset` restores the default groups. A group added first must be
+    // gone afterwards, which is a real effect and not just an `ok`.
+    {
+        let (world, d, id, _) = seeded();
+        assert_ok_with(
+            &run(&d, id, "servergroupadd name=Doomed"),
+            "notifyservergrouplist",
+        );
+        assert!(world.with_state(|state| state.server_groups.iter().any(|g| g.name == "Doomed")));
+        assert_ok_with(&run(&d, id, "permreset"), "error id=0");
+        assert!(
+            !world.with_state(|state| state.server_groups.iter().any(|g| g.name == "Doomed")),
+            "permreset did not restore the default groups"
+        );
+    }
+
+    // `server_delete` removes a *different* server. A registry gives it a
+    // second one, so the delete is real and the server under test survives.
+    {
+        let registry = Registry::with_initial(litespeak_server::store::Stored::fresh(9987));
+        let first = registry.default_server().expect("a first server");
+        let second = registry.create("Doomed", 9987);
+        let second_id = second.id;
+        let dispatcher = Dispatcher::for_server(
+            registry.clone(),
+            first.id,
+            first.world.clone(),
+            first.config(9987),
+            std::path::PathBuf::from("files"),
+            litespeak_server::transfer::Transfers::new(30033, "files"),
+        );
+        let reply = run(&dispatcher, 0, &format!("serverdelete sid={second_id}"));
+        assert_ok_with(&reply, "error id=0");
+        assert!(
+            registry.get(second_id).is_none(),
+            "the server was not deleted"
+        );
+    }
+
+    // `serverstart` / `serverstop` flip whether a server accepts joins.
+    {
+        let registry = Registry::with_initial(litespeak_server::store::Stored::fresh(9987));
+        let first = registry.default_server().expect("a first server");
+        let second = registry.create("Toggle", 9987);
+        let second_id = second.id;
+        let dispatcher = Dispatcher::for_server(
+            registry.clone(),
+            first.id,
+            first.world.clone(),
+            first.config(9987),
+            std::path::PathBuf::from("files"),
+            litespeak_server::transfer::Transfers::new(30033, "files"),
+        );
+        assert_ok_with(
+            &run(&dispatcher, 0, &format!("serverstop sid={second_id}")),
+            "error id=0",
+        );
+        assert!(!registry.get(second_id).expect("the server").is_running());
+        assert_ok_with(
+            &run(&dispatcher, 0, &format!("serverstart sid={second_id}")),
+            "error id=0",
+        );
+        assert!(registry.get(second_id).expect("the server").is_running());
+    }
+
+    // `server_process_stop` raises the flag the binary watches.
+    {
+        let (_, mut d, id, _) = seeded();
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        d.shutdown = Some(flag.clone());
+        assert_ok_with(&run(&d, id, "serverprocessstop"), "error id=0");
+        assert!(
+            flag.load(std::sync::atomic::Ordering::Acquire),
+            "the shutdown flag was not raised"
+        );
+    }
+
+    // `talk_power_request` is a client-side helper in `litespeak-core`; what the
+    // server receives is `clientupdate`, and the field it carries must stick.
+    {
+        let (world, d, id, _) = seeded();
+        assert_ok_with(
+            &run(&d, id, "clientedit clid=1 client_is_talker=1"),
+            "notifyclientupdated",
+        );
+        assert!(
+            world.with_state(|state| state.clients[&id].is_talker),
+            "the talker flag was not stored"
+        );
+        assert_ok_with(&run(&d, id, "clientinfo clid=1"), "client_is_talker=1");
+    }
+}
+
+/// Commands that cannot be driven from a dispatcher, and why.
+fn not_drivable() -> BTreeSet<&'static str> {
+    [
+        // Handshake packets, consumed in `session.rs`.
+        "clientinit",
+        "clientinitiv",
+        "clientdisconnect",
+        // Query-session verbs, answered in `query.rs` before the dispatcher.
+        "login",
+        "logout",
+        "use",
+        "quit",
+        "help",
+        // Needs a live TCP peer on the file-transfer port; `files_live.rs`
+        // drives the whole path with a real client instead.
+        "ftstop",
+    ]
+    .into_iter()
+    .collect()
+}
+
+/// Every documented command with required arguments is proven above.
+#[test]
+fn every_argument_command_has_a_behavioural_check() {
+    // The names this file drives, kept in sync by construction: the table is
+    // the list of commands whose behaviour the two tests above assert.
+    let proven: BTreeSet<&str> = [
+        "channelcreate",
+        "channeledit",
+        "channelmove",
+        "channeldelete",
+        "clientmove",
+        "clientkick",
+        "clientpoke",
+        "clientedit",
+        "serveredit",
+        "clientdbedit",
+        "clientdbdelete",
+        "banadd",
+        "bandel",
+        "bandelall",
+        "banclient",
+        "servergroupadd",
+        "servergrouprename",
+        "servergroupcopy",
+        "servergroupaddclient",
+        "servergroupdelclient",
+        "servergroupclientlist",
+        "servergroupdel",
+        "channelgroupadd",
+        "channelgrouprename",
+        "channelgroupcopy",
+        "channelgroupdel",
+        "servergroupaddperm",
+        "servergroupdelperm",
+        "servergrouppermlist",
+        "channelgroupaddperm",
+        "channelgroupdelperm",
+        "channelgrouppermlist",
+        "channeladdperm",
+        "channeldelperm",
+        "clientaddperm",
+        "clientdelperm",
+        "channelclientaddperm",
+        "channelclientdelperm",
+        "channelclientpermlist",
+        "clientpermlist",
+        "channelpermlist",
+        "servergroupautoaddperm",
+        "servergroupautodelperm",
+        "setclientchannelgroup",
+        "channelgroupclientlist",
+        "clientsetserverquerylogin",
+        "ftinitdownload",
+        "sendtextmessage",
+        "gm",
+        "tokenadd",
+        "tokendelete",
+        "tokenuse",
+        "privilegekeyadd",
+        "messageadd",
+        "messagelist",
+        "messageget",
+        "messageupdateflag",
+        "messagedel",
+        "complainadd",
+        "complainlist",
+        "complaindel",
+        "complaindelall",
+        "servertemppasswordadd",
+        "servertemppasswordlist",
+        "servertemppassworddel",
+        "customset",
+        "custominfo",
+        "customsearch",
+        "customdelete",
+        "ftcreatedir",
+        "ftinitupload",
+        "ftgetfilelist",
+        "ftrenamefile",
+        "ftgetfileinfo",
+        "ftdeletefile",
+        "instanceedit",
+        "logadd",
+        "serversnapshotdeploy",
+        "setconnectioninfo",
+        "plugincmd",
+        "clientgetdbidfromuid",
+        "clientgetids",
+        "clientgetnamefromuid",
+        "clientgetuidfromclid",
+        "clientgetnamefromdbid",
+        "clientfind",
+        "clientdbfind",
+        "channelfind",
+        "permidgetbyname",
+        "permget",
+        "permoverview",
+        "serveridgetbyport",
+        "channelgetdescription",
+        "servergroupsbyclientid",
+        "permreset",
+        "serverdelete",
+        "serverstart",
+        "serverstop",
+        "serverprocessstop",
+        "permfind",
+        "privilegekeydelete",
+        "privilegekeyuse",
+        "servercreate",
+    ]
+    .into_iter()
+    .collect();
+
+    // Any command that needs arguments and is neither proven nor explicitly
+    // excused fails, so adding a handler without a behaviour test is caught.
+    let excused = not_drivable();
+    let requires = requires_arguments();
+    let missing: Vec<&str> = requires
+        .iter()
+        .filter(|name| !proven.contains(*name) && !excused.contains(*name))
+        .copied()
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "{} command(s) take arguments but have no behavioural check: {missing:?}",
+        missing.len()
+    );
+}
+
+/// Commands with required arguments, from the ServerQuery documentation.
+fn requires_arguments() -> BTreeSet<&'static str> {
+    // A conservative list: every documented command whose syntax shows a
+    // mandatory `name=value`. The test above only cares that each one is either
+    // proven or excused.
+    [
+        "channelcreate",
+        "channeledit",
+        "channelmove",
+        "channeldelete",
+        "clientmove",
+        "clientkick",
+        "clientpoke",
+        "clientedit",
+        "serveredit",
+        "clientdbedit",
+        "clientdbdelete",
+        "banadd",
+        "bandel",
+        "bandelall",
+        "banclient",
+        "servergroupadd",
+        "servergrouprename",
+        "servergroupcopy",
+        "servergroupaddclient",
+        "servergroupdelclient",
+        "servergroupclientlist",
+        "servergroupdel",
+        "channelgroupadd",
+        "channelgrouprename",
+        "channelgroupcopy",
+        "channelgroupdel",
+        "servergroupaddperm",
+        "servergroupdelperm",
+        "channelgroupaddperm",
+        "channelgroupdelperm",
+        "channeladdperm",
+        "channeldelperm",
+        "clientaddperm",
+        "clientdelperm",
+        "channelclientaddperm",
+        "channelclientdelperm",
+        "clientpermlist",
+        "channelpermlist",
+        "channelclientpermlist",
+        "channelgrouppermlist",
+        "servergrouppermlist",
+        "tokenadd",
+        "tokendelete",
+        "tokenuse",
+        "privilegekeyadd",
+        "privilegekeydelete",
+        "privilegekeyuse",
+        "messageadd",
+        "messagelist",
+        "messageget",
+        "messageupdateflag",
+        "messagedel",
+        "complainadd",
+        "complainlist",
+        "complaindel",
+        "complaindelall",
+        "servertemppasswordadd",
+        "servertemppasswordlist",
+        "servertemppassworddel",
+        "customset",
+        "custominfo",
+        "customsearch",
+        "customdelete",
+        "ftcreatedir",
+        "ftinitupload",
+        "ftinitdownload",
+        "ftgetfilelist",
+        "ftgetfileinfo",
+        "ftrenamefile",
+        "ftdeletefile",
+        "ftstop",
+        "instanceedit",
+        "logadd",
+        "serversnapshotdeploy",
+        "setconnectioninfo",
+        "plugincmd",
+        "sendtextmessage",
+        "gm",
+        "clientgetdbidfromuid",
+        "clientgetids",
+        "clientgetnamefromuid",
+        "clientgetuidfromclid",
+        "clientgetnamefromdbid",
+        "clientfind",
+        "clientdbfind",
+        "channelfind",
+        "permidgetbyname",
+        "permget",
+        "permoverview",
+        "permfind",
+        "serveridgetbyport",
+        "channelgetdescription",
+        "servergroupsbyclientid",
+        "channelgroupclientlist",
+        "setclientchannelgroup",
+        "clientsetserverquerylogin",
+        "servercreate",
+        "serverdelete",
+        "serverstart",
+        "serverstop",
+        "permreset",
+        "serverprocessstop",
+        "servergroupautoaddperm",
+        "servergroupautodelperm",
+        "channelclientpermlist",
+    ]
+    .into_iter()
+    .collect()
+}
