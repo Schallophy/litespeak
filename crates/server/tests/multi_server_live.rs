@@ -22,7 +22,7 @@ async fn spawn_server() -> SocketAddr {
 
     let udp = socket.clone();
     tokio::spawn(async move {
-        let _ = litespeak_server::socket::dispatch(udp, |peer, incoming| {
+        let _ = litespeak_server::socket::dispatch(udp, |peer, incoming, finished| {
             let udp = socket.clone();
             let registry = registry.clone();
             tokio::spawn(async move {
@@ -49,6 +49,7 @@ async fn spawn_server() -> SocketAddr {
                     server.id,
                 )
                 .await;
+                let _ = finished.send(true);
             });
         })
         .await;

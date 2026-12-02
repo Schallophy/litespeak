@@ -218,7 +218,7 @@ async fn main() -> std::io::Result<()> {
     let accept_udp = socket.clone();
     tokio::spawn(litespeak_server::socket::dispatch(
         socket,
-        move |peer, incoming| {
+        move |peer, incoming, finished| {
             let udp = accept_udp.clone();
             let files_dir = files_dir.clone();
             let transfers = transfers.clone();
@@ -238,7 +238,7 @@ async fn main() -> std::io::Result<()> {
             // second virtual server would be told it joined the first.
             let config = server.config(local.port());
             tokio::spawn(async move {
-                if let Err(e) = litespeak_server::session::serve_with_files(
+                let result = litespeak_server::session::serve_with_files(
                     udp,
                     peer,
                     local,
@@ -251,8 +251,11 @@ async fn main() -> std::io::Result<()> {
                     Some(registry),
                     server_id,
                 )
-                .await
-                {
+                .await;
+                // Tells the dispatcher this peer is free, so its next packet
+                // starts a new session rather than joining a dead queue.
+                let _ = finished.send(true);
+                if let Err(e) = result {
                     log::info!("session for {peer} ended: {e}");
                 }
             });

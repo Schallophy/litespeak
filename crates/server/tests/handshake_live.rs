@@ -32,15 +32,16 @@ async fn spawn_server() -> SocketAddr {
 
     let udp = socket.clone();
     tokio::spawn(async move {
-        let _ = litespeak_server::socket::dispatch(udp, |peer, incoming| {
+        let _ = litespeak_server::socket::dispatch(udp, |peer, incoming, finished| {
             let udp = socket.clone();
             let world = world.clone();
             let config = config.clone();
             tokio::spawn(async move {
-                if let Err(e) =
+                let result =
                     litespeak_server::session::serve(udp, peer, local, incoming, world, config)
-                        .await
-                {
+                        .await;
+                let _ = finished.send(true);
+                if let Err(e) = result {
                     log::info!("session for {peer} ended: {e}");
                 }
             });
@@ -185,4 +186,72 @@ async fn two_clients_see_each_other() {
             "client {i} sees {names:?}, expected both members"
         );
     }
+}
+
+/// A client whose nickname is taken reconnects under a suffixed name.
+///
+/// The server finishes the handshake and `clientek`, then refuses only
+/// `clientinit` — so the refusal arrives as a *stream* error after `connect()`
+/// already returned success, not from the connect call. Two bugs lived there:
+/// the refusal packet was queued but never written (the session returned
+/// before the connection was polled), so the client saw a timeout and never
+/// learned the name was taken; and the retry only wrapped `connect()`, so even
+/// a received refusal ended the session. Either one leaves the second client
+/// dead, which is what this asserts against.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_with_a_taken_nickname_reconnects_under_another() {
+    let _ = env_logger::builder().is_test(true).try_init();
+    let addr = spawn_server().await;
+
+    let first = litespeak_core::Handle::create(litespeak_core::ConnectParams {
+        address: addr.to_string(),
+        identity: String::new(),
+        nickname: "holder".to_string(),
+        ..Default::default()
+    })
+    .expect("the first client starts");
+    wait_connected(&first).await;
+
+    // The second asks for the same name. It must not simply fail: the client
+    // retries with a numeric suffix, the way the desktop client does.
+    let second = litespeak_core::Handle::create(litespeak_core::ConnectParams {
+        address: addr.to_string(),
+        identity: String::new(),
+        nickname: "holder".to_string(),
+        ..Default::default()
+    })
+    .expect("the second client starts");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
+        for _ in second.drain_events() {}
+        if second.is_connected() {
+            let snapshot = second.snapshot();
+            let nickname = snapshot
+                .users
+                .iter()
+                .find(|u| Some(u.id) == snapshot.own_client_id)
+                .map(|u| u.nickname.clone());
+            assert!(
+                nickname.as_deref().is_some_and(|n| n != "holder"),
+                "the retry kept the taken name: {nickname:?}"
+            );
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("a client whose nickname was taken never reconnected under another");
+}
+
+/// Drives a handle until it reports connected.
+async fn wait_connected(handle: &litespeak_core::Handle) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        for _ in handle.drain_events() {}
+        if handle.is_connected() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the client never connected");
 }
