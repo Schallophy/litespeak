@@ -26,6 +26,22 @@ final class SessionModel: ObservableObject {
     @Published private(set) var identity: String?
     @Published private(set) var unhandledEventTypes: [String] = []
 
+    /// How much of the last window of playback the core could not supply.
+    ///
+    /// This is the client's own answer to "is audio arriving", independent of
+    /// what the server thinks: the render callback asks for samples, and this
+    /// is the share it did not get. A packet lost in the network, one that
+    /// arrived too late for the jitter buffer, and one the buffer refused all
+    /// end here, because from the device's side they are the same thing.
+    ///
+    /// Measured over a rolling window rather than since connect, so a bad
+    /// minute early in a call does not mark the rest of it.
+    @Published private(set) var playbackStarvation: Double = 0
+
+    /// The window `playbackStarvation` is measured over.
+    private var starvationWindow = (rendered: 0, starved: 0)
+    private var lastStarvationSample = Date.distantPast
+
     /// The secrets the connect form collected, keyed by kind.
     ///
     /// Published because the form binds to them, and because the Keychain read
@@ -342,6 +358,35 @@ final class SessionModel: ObservableObject {
         for fields in bridge.pollEvents() {
             apply(CoreEvent(fields: fields))
         }
+
+        samplePlaybackHealth()
+    }
+
+    /// Turns the engine's counters into a loss percentage, once a second.
+    ///
+    /// The counters are cumulative, so the percentage has to come from the
+    /// difference between two readings. Sampling at 1 Hz keeps it cheap and
+    /// still reacts fast enough to be useful while listening.
+    private func samplePlaybackHealth() {
+        guard audio.isRunning else {
+            playbackStarvation = 0
+            starvationWindow = (0, 0)
+            lastStarvationSample = .distantPast
+            return
+        }
+        let now = Date()
+        guard now.timeIntervalSince(lastStarvationSample) >= 1 else { return }
+        lastStarvationSample = now
+
+        let rendered = audio.renderedSamples
+        let starved = audio.starvedSamples
+        let renderedDelta = rendered - starvationWindow.rendered
+        let starvedDelta = starved - starvationWindow.starved
+        starvationWindow = (rendered, starved)
+
+        // The first sample has nothing to compare against.
+        guard renderedDelta > 0 else { return }
+        playbackStarvation = Double(starvedDelta) / Double(renderedDelta)
     }
 
     private func apply(_ next: Snapshot) {
