@@ -96,6 +96,19 @@ async fn main() -> std::io::Result<()> {
     // one actually bound, or every `ftinit*` reply points at nothing.
     let transfer_port = transfer_listener.local_addr()?.port();
     let transfers = Transfers::new(transfer_port, files_dir.clone());
+    // The world owns the byte counters `serverinfo` reports and the upload
+    // quota is checked against, so a finished transfer adds to them here. The
+    // world is built later, so the hook is installed once it exists.
+    let counter_world = world.clone();
+    transfers.set_on_transfer(std::sync::Arc::new(move |upload, bytes| {
+        counter_world.with_state(|state| {
+            if upload {
+                state.bytes_uploaded = state.bytes_uploaded.saturating_add(bytes);
+            } else {
+                state.bytes_downloaded = state.bytes_downloaded.saturating_add(bytes);
+            }
+        });
+    }));
     log::info!(
         "file transfer on port {transfer_port}, files in {}",
         files_dir.display()
