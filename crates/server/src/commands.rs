@@ -29,7 +29,7 @@ use tsproto_types::crypto::EccKeyPrivP256;
 
 use crate::permissions;
 use crate::wire::{command as new_command, nameless, WriteArg};
-use crate::world::{Channel, Client, Group, State, World};
+use crate::world::{Channel, Client, EventCategory, Group, State, World};
 
 /// What the server calls itself.
 #[derive(Debug, Clone)]
@@ -464,8 +464,11 @@ impl Dispatcher {
             b"logview" => self.log_view(out),
             b"logadd" => self.log_add(command),
             b"gm" => self.global_message(client_id, command, out),
-            b"servernotifyregister" => 0,
-            b"servernotifyunregister" => 0,
+            // A connected client is not a query session: it subscribes with
+            // `channelsubscribe`, and its book already receives every broadcast.
+            // Accepting these here would claim a registration that does not
+            // exist, so they are refused the way a real server refuses them.
+            b"servernotifyregister" | b"servernotifyunregister" => ERROR_CLIENT_INVALID_TYPE,
             b"getconnectioninfo" => self.connection_info(client_id, command, out),
             b"setconnectioninfo" => self.set_connection_info(client_id, command),
             b"instanceedit" => self.instance_edit(command),
@@ -1393,7 +1396,11 @@ impl Dispatcher {
         let packet = cmd.into_packet();
 
         out.push(packet.clone());
-        self.world.broadcast(Some(client_id), &packet);
+        // A move concerns both channels: the one left and the one entered.
+        self.world
+            .broadcast_event(Some(client_id), &packet, EventCategory::Channel(target));
+        self.world
+            .broadcast_event(Some(client_id), &packet, EventCategory::Channel(from));
         0
     }
 
@@ -1517,7 +1524,8 @@ impl Dispatcher {
         // The creator learns the id from this notification, so it is sent to
         // everyone including them.
         out.push(packet.clone());
-        self.world.broadcast(Some(client_id), &packet);
+        self.world
+            .broadcast_event(Some(client_id), &packet, EventCategory::Channel(channel.id));
         0
     }
 
@@ -1651,7 +1659,8 @@ impl Dispatcher {
         let packet = cmd.into_packet();
 
         out.push(packet.clone());
-        self.world.broadcast(Some(client_id), &packet);
+        self.world
+            .broadcast_event(Some(client_id), &packet, EventCategory::Channel(channel.id));
 
         if password_changed {
             // `notifychannelpasswordchanged` is its own notification; the client
@@ -1661,7 +1670,11 @@ impl Dispatcher {
             changed.arg("cid", channel.id);
             let changed = changed.into_packet();
             out.push(changed.clone());
-            self.world.broadcast(Some(client_id), &changed);
+            self.world.broadcast_event(
+                Some(client_id),
+                &changed,
+                EventCategory::Channel(channel.id),
+            );
         }
         0
     }
@@ -1707,7 +1720,8 @@ impl Dispatcher {
         let packet = cmd.into_packet();
 
         out.push(packet.clone());
-        self.world.broadcast(Some(client_id), &packet);
+        self.world
+            .broadcast_event(Some(client_id), &packet, EventCategory::Channel(channel.id));
         0
     }
 
@@ -2058,9 +2072,16 @@ impl Dispatcher {
                 for id in recipients {
                     self.world.send_to(id, &packet);
                 }
+                // A query watching the channel's text also hears it. Only
+                // queries: the channel members already got it by id, and a
+                // broadcast would hand it to clients in other channels.
+                self.world
+                    .notify_queries(&packet, EventCategory::TextChannel(sender.channel));
             }
             // Server chat reaches everyone.
-            3 => self.world.broadcast(Some(client_id), &packet),
+            3 => self
+                .world
+                .broadcast_event(Some(client_id), &packet, EventCategory::TextServer),
             // A direct message reaches only its recipient. A missing or unknown
             // target is refused rather than echoed: the sender would otherwise
             // believe it was delivered.
@@ -2077,6 +2098,8 @@ impl Dispatcher {
                 if target != sender.id {
                     self.world.send_to(target, &packet);
                 }
+                self.world
+                    .notify_queries(&packet, EventCategory::TextPrivate);
             }
             _ => {}
         }
@@ -3204,7 +3227,8 @@ impl Dispatcher {
         cmd.arg("invokeruid", &invoker_uid);
         let packet = cmd.into_packet();
         out.push(packet.clone());
-        self.world.broadcast(Some(client_id), &packet);
+        self.world
+            .broadcast_event(Some(client_id), &packet, EventCategory::Channel(id));
         0
     }
 
@@ -5015,6 +5039,7 @@ pub mod error {
 pub const ERROR_OK: u32 = 0;
 pub const ERROR_COMMAND_NOT_FOUND: u32 = 0x0100;
 pub const ERROR_CLIENT_INVALID_ID: u32 = 0x0200;
+pub const ERROR_CLIENT_INVALID_TYPE: u32 = 0x0204;
 pub const ERROR_CHANNEL_INVALID_ID: u32 = 0x0300;
 pub const ERROR_CHANNEL_INVALID_PASSWORD: u32 = 0x030d;
 pub const ERROR_CHANNEL_MAX_CLIENTS: u32 = 0x0309;
@@ -5080,6 +5105,7 @@ fn error_packet(code: u32, return_code: &str) -> OutPacket {
             ERROR_COMMAND_NOT_FOUND => "command not found",
             ERROR_DATABASE_EMPTY_RESULT => "database empty result set",
             ERROR_CLIENT_INVALID_ID => "invalid clientID",
+            ERROR_CLIENT_INVALID_TYPE => "invalid client type",
             ERROR_CHANNEL_INVALID_ID => "invalid channelID",
             ERROR_CHANNEL_INVALID_PASSWORD => "invalid channel password",
             ERROR_CHANNEL_MAX_CLIENTS => "channel maxclient reached",
