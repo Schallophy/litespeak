@@ -87,7 +87,7 @@ pub async fn serve(
     let mut connection = Connection::new(false, peer, Box::new(socket));
     connection.resender.set_state(ResenderState::Connecting);
 
-    let mut handshake = Handshake::new(peer);
+    let mut handshake = Handshake::with_identity(peer, config.identity.clone());
     let mut client_key: Option<EccKeyPubP256> = None;
     let mut negotiated = false;
 

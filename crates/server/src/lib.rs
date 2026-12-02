@@ -10,12 +10,29 @@
 //! (connect, follow the book, send commands). A server needs the opposite, so the
 //! session lives here.
 //!
+//! # The pieces
+//!
+//! - [`handshake`] — the server half of the init exchange: the RSA puzzle, the
+//!   licence chain, and the shared IV. It is the part that proves the two sides
+//!   agree on a key neither sent.
+//! - [`licence`] — the chain `initivexpand2` carries, and the private key it
+//!   derives to. The client verifies the chain from a root public key, so the
+//!   server has to build a chain it can also derive the private half of.
+//! - [`session`] — one accepted connection: handshake, then the command loop.
+//! - [`world`] — channels, clients and groups, shared behind one lock.
+//! - [`commands`] — what a client's commands mean, and the replies and
+//!   broadcasts they produce.
+//! - [`socket`] — routing one bound UDP port to many sessions.
+//! - [`wire`] — writing command bodies, including the nameless replies a client
+//!   matches by the name it asked for.
+//!
 //! # Scope
 //!
-//! The first goal is a connection a real client completes, because that proves
-//! the handshake, the key derivation and the packet codec are wired the right way
-//! round. Everything above that — the world state, permissions, channels,
-//! ServerQuery — is built on top of [`Handshake`] once it is proven.
+//! A client can connect, see the server and its members, list and join channels,
+//! create and edit them, change its nickname and mute state, and chat. What is
+//! not here yet: permissions (every client is treated as an administrator),
+//! voice forwarding, file transfer and ServerQuery. Those are built on the world
+//! state rather than beside it, which is why the state is one shared struct.
 
 pub mod commands;
 pub mod handshake;
@@ -26,3 +43,4 @@ pub mod wire;
 pub mod world;
 
 pub use handshake::{Handshake, HandshakeError, HandshakeResult};
+pub use world::World;
