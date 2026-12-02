@@ -165,7 +165,7 @@ this list is enforced somewhere.
 | Setting | Why it is informational |
 | --- | --- |
 | `priority_speaker_dimm_modificator` | This is the *amount* to dim other speakers by while a priority speaker talks. The server relays encoded audio packets, so it cannot scale one stream's volume; the client does that. The flag itself is relayed: a client that sets `client_is_priority_speaker` has it stored and reported, and other clients dim it using this value from `serverinfo`. |
-| `weblist_enabled`, `hostmessage`, `hostbanner_*`, `hostbutton_*`, `icon_id`, `nickname`, `name_phonetic` | Presentation fields: the client renders them, the server has nothing to enforce. |
+| `weblist_enabled`, `hostmessage`, `hostbanner_*`, `hostbutton_*`, `icon_id`, `nickname`, `name_phonetic` | Presentation fields: the client renders them, the server has nothing to enforce. They are not dead, though — `serveredit` stores them and `serverinfo` / `initserver` report them, pinned by a test that round-trips the whole set. |
 
 `servernotifyregister` / `servernotifyunregister` are enforced on the query
 transport. A query connection starts with no subscriptions, registers a
