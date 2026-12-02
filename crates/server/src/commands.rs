@@ -715,7 +715,7 @@ impl Dispatcher {
     /// change to the *edited* server's clients, which is a different world than
     /// the caller's.
     fn server_updated_packet(world: &World, port: u16) -> OutPacket {
-        let (clients, channels, welcome, max_clients, has_password, settings) =
+        let (clients, channels, welcome, max_clients, has_password, settings, uploaded, downloaded) =
             world.with_state(|state| {
                 (
                     state.clients.len() as u32,
@@ -724,6 +724,8 @@ impl Dispatcher {
                     state.max_clients,
                     !state.password.is_empty(),
                     state.settings.clone(),
+                    state.bytes_uploaded,
+                    state.bytes_downloaded,
                 )
             });
 
@@ -781,10 +783,10 @@ impl Dispatcher {
         cmd.arg("virtualserver_queryclientsonline", 0);
         cmd.arg("virtualserver_download_quota", settings.download_quota);
         cmd.arg("virtualserver_upload_quota", settings.upload_quota);
-        cmd.arg("virtualserver_month_bytes_downloaded", 0);
-        cmd.arg("virtualserver_month_bytes_uploaded", 0);
-        cmd.arg("virtualserver_total_bytes_downloaded", 0);
-        cmd.arg("virtualserver_total_bytes_uploaded", 0);
+        cmd.arg("virtualserver_month_bytes_downloaded", downloaded);
+        cmd.arg("virtualserver_month_bytes_uploaded", uploaded);
+        cmd.arg("virtualserver_total_bytes_downloaded", downloaded);
+        cmd.arg("virtualserver_total_bytes_uploaded", uploaded);
         cmd.arg("virtualserver_port", port);
         cmd.arg("virtualserver_autostart", 0);
         cmd.arg("virtualserver_machine_id", "");
@@ -831,6 +833,8 @@ impl Dispatcher {
             max_clients,
             password,
             settings,
+            uploaded,
+            downloaded,
         ) = self.world.with_state(|state| {
             let created = state
                 .channels
@@ -846,6 +850,8 @@ impl Dispatcher {
                 state.max_clients,
                 !state.password.is_empty(),
                 state.settings.clone(),
+                state.bytes_uploaded,
+                state.bytes_downloaded,
             )
         });
 
@@ -950,10 +956,10 @@ impl Dispatcher {
         cmd.arg("virtualserver_queryclientsonline", 0);
         cmd.arg("virtualserver_download_quota", settings.download_quota);
         cmd.arg("virtualserver_upload_quota", settings.upload_quota);
-        cmd.arg("virtualserver_month_bytes_downloaded", 0);
-        cmd.arg("virtualserver_month_bytes_uploaded", 0);
-        cmd.arg("virtualserver_total_bytes_downloaded", 0);
-        cmd.arg("virtualserver_total_bytes_uploaded", 0);
+        cmd.arg("virtualserver_month_bytes_downloaded", downloaded);
+        cmd.arg("virtualserver_month_bytes_uploaded", uploaded);
+        cmd.arg("virtualserver_total_bytes_downloaded", downloaded);
+        cmd.arg("virtualserver_total_bytes_uploaded", uploaded);
         cmd.arg("virtualserver_port", self.config.port);
         cmd.arg("virtualserver_autostart", 0);
         cmd.arg("virtualserver_machine_id", "");
@@ -3218,6 +3224,15 @@ impl Dispatcher {
         if !overwrite && files.size(&path).is_some() {
             return ERROR_FILE_ALREADY_EXISTS;
         }
+        // The server-wide upload quota, when one is set. `0` means unlimited,
+        // which is what a stock server reports; a quota the operator set is a
+        // limit, not a display field.
+        let (quota, used) = self
+            .world
+            .with_state(|state| (state.settings.upload_quota, state.bytes_uploaded));
+        if quota > 0 && used.saturating_add(size) > quota {
+            return ERROR_FILE_SERVER_QUOTA;
+        }
         // Validate the path before handing out a key: a refused path must not
         // produce a live transfer that fails later on the TCP side.
         if let Err(code) = files.resolve(&path) {
@@ -4703,6 +4718,8 @@ pub const ERROR_FILE_INVALID_TRANSFER_ID: u32 = 0x0805;
 /// printed as a number, not a sentence.
 pub const ERROR_FILE_NOT_EMPTY: u32 = 0x080a;
 pub const ERROR_FILE_NO_FILES: u32 = 0x0807;
+/// The upload would exceed the server's quota.
+pub const ERROR_FILE_SERVER_QUOTA: u32 = 0x0814;
 /// The group is one of the templates and cannot be removed.
 ///
 /// This is `permission_default_group_forbidden`; there is no separate
@@ -4744,6 +4761,7 @@ fn error_packet(code: u32, return_code: &str) -> OutPacket {
             ERROR_CHANNEL_MAX_CLIENTS => "channel maxclient reached",
             ERROR_CHANNEL_NOT_EMPTY => "channel not empty",
             ERROR_GROUP_NOT_EMPTY => "group is not empty",
+            ERROR_FILE_SERVER_QUOTA => "file transfer server quota exceeded",
             ERROR_CHANNEL_INSUFFICIENT_TALK_POWER => "insufficient client permissions",
             ERROR_INVALID_GROUP_ID => "invalid group ID",
             ERROR_SERVER_INVALID_ID => "invalid serverID",
@@ -5374,6 +5392,41 @@ mod tests {
                 row.server_groups
             );
         });
+    }
+
+    /// An upload over the configured quota is refused before a key is issued.
+    #[test]
+    fn an_upload_over_the_quota_is_refused() {
+        let dir = std::env::temp_dir().join(format!("litespeak-quota-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let world = World::new();
+        world.with_state(|state| {
+            state.settings.upload_quota = 10;
+            state.bytes_uploaded = 8;
+        });
+        let dispatcher = Dispatcher::with_files(
+            world.clone(),
+            ServerConfig::default(),
+            dir.clone(),
+            crate::transfer::Transfers::new(30033, dir),
+        );
+
+        // 8 + 5 is over 10.
+        let reply = dispatcher.handle(0, b"ftinitupload cid=1 name=big.bin size=5");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("quota"),
+            "an over-quota upload was accepted: {body}"
+        );
+
+        // 8 + 2 fits.
+        let reply = dispatcher.handle(0, b"ftinitupload cid=1 name=small.bin size=2");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.starts_with("notifystartupload"),
+            "a within-quota upload was refused: {body}"
+        );
     }
 
     /// Complaints accumulate into an automatic ban at the configured count.

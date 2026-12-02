@@ -442,6 +442,14 @@ pub struct State {
     pub max_clients: u32,
     /// Everything else `serveredit` can change and `serverinfo` reports.
     pub settings: crate::settings::ServerSettings,
+    /// Bytes uploaded and downloaded over the file-transfer port.
+    ///
+    /// Counted here rather than on the transfer table so the totals survive a
+    /// transfer's end and can be compared against `virtualserver_upload_quota`.
+    /// Not persisted: a restart is a new accounting month as far as this server
+    /// is concerned, which is the honest thing for a counter it cannot verify.
+    pub bytes_uploaded: u64,
+    pub bytes_downloaded: u64,
     /// Where the next client id comes from. Ids are reused only after a
     /// reconnect, and never while the old connection is still registered.
     pub next_client_id: u16,
@@ -510,6 +518,8 @@ impl State {
             password: stored.password.clone(),
             max_clients: u32::from(stored.max_clients),
             settings: stored.settings.clone(),
+            bytes_uploaded: 0,
+            bytes_downloaded: 0,
             // 0 is reserved for the server itself in TeamSpeak's id space.
             next_client_id: stored.next_client_id.max(1),
             next_database_id: stored.next_database_id.max(1),
