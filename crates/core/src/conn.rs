@@ -175,9 +175,15 @@ pub async fn run(
     // A taken nickname is a normal server answer, not a dead end: retry with a
     // numeric suffix like the desktop client. The rules live here so every
     // shell gets the same result instead of each inventing its own.
+    //
+    // The retry wraps the whole session, not just the connect call: the server
+    // finishes the handshake and `clientek` and only then refuses
+    // `clientinit`, so the refusal arrives as a *stream* error after
+    // `connect()` already returned success. A retry around `connect()` alone
+    // never runs.
     const MAX_NAME_ATTEMPTS: u32 = 20;
-    let mut connection = None;
-    for attempt in 0..MAX_NAME_ATTEMPTS {
+    let mut reached_session = false;
+    'attempt: for attempt in 0..MAX_NAME_ATTEMPTS {
         let candidate = if attempt == 0 {
             nickname.clone()
         } else {
@@ -225,22 +231,25 @@ pub async fn run(
             options = options.default_token(privilege_key.clone());
         }
 
-        match options.connect() {
+        let mut connection = match options.connect() {
             Ok(open) => {
                 if attempt > 0 {
                     log::warn!("Nickname was taken; connected as `{candidate}`");
                 }
-                connection = Some(open);
-                break;
+                open
             }
-            Err(tsclientlib::Error::ConnectTs(
-                tsproto_types::errors::Error::ClientNicknameInuse,
-            )) if attempt + 1 < MAX_NAME_ATTEMPTS => {
+            // A taken nickname reaches here in one of two shapes: as
+            // `ConnectTs` straight from the connect path, or wrapped in
+            // `CommandError` when the server's refusal arrived as a command.
+            // Matching only the first meant the retry never ran, and a client
+            // whose first choice was taken simply failed.
+            Err(e) if nickname_in_use(&e) && attempt + 1 < MAX_NAME_ATTEMPTS => {
                 log::warn!("Nickname `{candidate}` is in use; retrying");
                 tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
             }
             Err(e) => {
-                log::error!("Connect to {address} failed: {e}");
+                log::error!("Connect to {address} failed: {e:?}");
                 inner.push_event(
                     QueuedEvent::new("error")
                         .str("message", format!("connect failed: {e}"))
@@ -249,235 +258,252 @@ pub async fn run(
                 );
                 return;
             }
-        }
-    }
-    let mut connection = match connection {
-        Some(connection) => connection,
-        None => {
-            inner.push_event(
-                QueuedEvent::new("error")
-                    .str(
-                        "message",
-                        format!("nickname `{nickname}` is still in use after {MAX_NAME_ATTEMPTS} attempts"),
-                    )
-                    .str("kind", "nickname")
-                    .bool("terminal", true),
-            );
-            return;
-        }
-    };
-    log::info!("Connected to {address}; waiting for the first book events");
+        };
+        log::info!("Connected to {address}; waiting for the first book events");
 
-    let mut session = Session {
-        audio: AudioEngine::new(),
-        downloads: HashMap::new(),
-        uploads: HashMap::new(),
-        icon_fetches: HashMap::new(),
-        listing_channel: None,
-        listing_had_entries: false,
-        subscribed: false,
-        last_voice: None,
-        // The channel the connect asked for. The server does not honour the
-        // channel in `clientinit` on its own — the client lands in the default
-        // channel — so the move happens once the channel list has arrived and
-        // the name can be resolved to an id.
-        requested_channel: channel
-            .as_ref()
-            .map(|name| (name.clone(), channel_password.clone())),
-        client_info_requests: HashMap::new(),
-        channel_move_tried: false,
-        channel_move_deadline: None,
-    };
-
-    // 20 ms is one Opus frame: the same clock drives capture and playback, so
-    // there is exactly one place where audio timing is decided.
-    let mut ticker = tokio::time::interval(Duration::from_millis(20));
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-
-    // Set once the goodbye is queued. `disconnect()` only enqueues the packet,
-    // and dropping the connection right after would cancel the write — the
-    // server would never see `clientdisconnect` and keep the client listed
-    // until its timeout. So the loop keeps running until the server closes
-    // the socket, with this as the ceiling.
-    let mut goodbye_deadline: Option<tokio::time::Instant> = None;
-
-    loop {
-        if let Some(deadline) = goodbye_deadline {
-            if tokio::time::Instant::now() >= deadline {
-                log::info!("Disconnect wait timed out; closing anyway");
-                break;
-            }
-        }
-
-        let step = {
-            let mut stream = connection.events();
-            tokio::select! {
-                item = stream.next() => Step::Item(item),
-                command = commands.recv() => match command {
-                    Some(command) => Step::Command(command),
-                    None => Step::CommandsClosed,
-                },
-                _ = ticker.tick() => Step::Tick,
-            }
+        let mut session = Session {
+            audio: AudioEngine::new(),
+            downloads: HashMap::new(),
+            uploads: HashMap::new(),
+            icon_fetches: HashMap::new(),
+            listing_channel: None,
+            listing_had_entries: false,
+            subscribed: false,
+            last_voice: None,
+            // The channel the connect asked for. The server does not honour the
+            // channel in `clientinit` on its own — the client lands in the default
+            // channel — so the move happens once the channel list has arrived and
+            // the name can be resolved to an id.
+            requested_channel: channel
+                .as_ref()
+                .map(|name| (name.clone(), channel_password.clone())),
+            client_info_requests: HashMap::new(),
+            channel_move_tried: false,
+            channel_move_deadline: None,
         };
 
-        match step {
-            Step::CommandsClosed => {
-                log::info!("Handle dropped; closing the connection");
-                break;
+        // 20 ms is one Opus frame: the same clock drives capture and playback, so
+        // there is exactly one place where audio timing is decided.
+        let mut ticker = tokio::time::interval(Duration::from_millis(20));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        // Set once the goodbye is queued. `disconnect()` only enqueues the packet,
+        // and dropping the connection right after would cancel the write — the
+        // server would never see `clientdisconnect` and keep the client listed
+        // until its timeout. So the loop keeps running until the server closes
+        // the socket, with this as the ceiling.
+        let mut goodbye_deadline: Option<tokio::time::Instant> = None;
+
+        // Reaching here means the handshake succeeded and the client is in; a
+        // later nickname refusal is the only way back to the next attempt.
+        reached_session = true;
+
+        'session: loop {
+            if let Some(deadline) = goodbye_deadline {
+                if tokio::time::Instant::now() >= deadline {
+                    log::info!("Disconnect wait timed out; closing anyway");
+                    break 'session;
+                }
             }
-            Step::Command(Command::Disconnect) => match connection
-                .disconnect(DisconnectOptions::new())
-            {
-                Ok(()) => {
-                    log::info!("Goodbye sent; waiting for the server to close");
-                    inner.mark_goodbye_sent();
-                    goodbye_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(1));
-                }
-                Err(e) => {
-                    log::warn!("Disconnect failed: {e}");
-                    break;
-                }
-            },
-            Step::Command(command) => {
-                if !handle_command(&inner, &mut connection, &mut session, command) {
-                    break;
-                }
-            }
-            Step::Tick => {
-                // The channel decides the codec, so it is read before the
-                // capture frame is encoded: a move into a music channel has to
-                // take effect on this tick, not the next one.
-                let channel_codec = inner.with_state(|snapshot| {
-                    let own = snapshot.own_channel_id?;
-                    let channel = snapshot.channels.iter().find(|c| c.id == own)?;
-                    Some(crate::audio::ChannelCodec::from_channel(
-                        &channel.codec,
-                        channel.codec_quality,
-                    ))
-                });
-                if let Some(codec) = channel_codec {
-                    session.audio.apply_channel_codec(codec);
-                }
 
-                let spoke = match inner.take_capture_frame() {
-                    Some(frame) => session.audio.transmit(&mut connection, &frame),
-                    None => false,
-                };
-                let now = Instant::now();
-                if spoke {
-                    session.last_voice = Some(now);
+            let step = {
+                let mut stream = connection.events();
+                tokio::select! {
+                    item = stream.next() => Step::Item(item),
+                    command = commands.recv() => match command {
+                        Some(command) => Step::Command(command),
+                        None => Step::CommandsClosed,
+                    },
+                    _ = ticker.tick() => Step::Tick,
                 }
-                let talking = session
-                    .last_voice
-                    .map(|last| now.duration_since(last) < OWN_TALK_HOLD)
-                    .unwrap_or(false);
-                inner.with_state(|snapshot| snapshot.set_own_talking(talking));
-                session.audio.tick(&inner);
+            };
 
-                // The recorder's elapsed time moves with the tick, so the
-                // snapshot carries it rather than a shell keeping its own clock.
-                let recording = crate::state::RecordingEntry {
-                    active: session.audio.is_recording(),
-                    path: session.audio.recording_path(),
-                    seconds: session.audio.recording_seconds(),
-                };
-                inner.with_state(|snapshot| snapshot.set_recording(recording));
-
-                // A command the server never answers produces neither
-                // `command_ok` nor `command_error`, so the caller waits forever
-                // and the only clue is a spinner. Report it here instead, on the
-                // clock the loop already runs, rather than leaving the shell to
-                // guess.
-                for (id, name) in inner.take_expired_commands(COMMAND_TIMEOUT) {
-                    log::warn!("Command {id} ({name}) was not answered in time");
-                    inner.push_event(
-                        QueuedEvent::new("command_error")
-                            .int("code", 0)
-                            .str(
-                                "message",
-                                format!(
-                                    "`{name}` was not answered within {}s",
-                                    COMMAND_TIMEOUT.as_secs()
-                                ),
-                            )
-                            .str("missing_permission", "")
-                            .int("command_id", i32::from(id)),
-                    );
+            match step {
+                Step::CommandsClosed => {
+                    log::info!("Handle dropped; closing the connection");
+                    break 'session;
                 }
-
-                // The counters move whether or not the server says anything, so
-                // the ping is sampled from the tick rather than from a book
-                // event. `get_network_stats` is cheap: it borrows the resender's
-                // own struct.
-                //
-                // Only the public fields are read. The loss figures come from
-                // the resender's own accessors: `s2c` is measured here, from the
-                // gaps in the incoming sequence numbers, and is the direction
-                // this client can see for itself.
-                if let Ok(stats) = connection.get_network_stats() {
-                    let measured = !stats.rtt.is_zero();
-                    let mut sent = 0u64;
-                    let mut received = 0u64;
-                    for (index, bytes) in stats.total_bytes.iter().enumerate() {
-                        match index {
-                            i if i == PacketStat::OutControl as usize
-                                || i == PacketStat::OutKeepalive as usize
-                                || i == PacketStat::OutSpeech as usize =>
-                            {
-                                sent += bytes
-                            }
-                            i if i == PacketStat::InControl as usize
-                                || i == PacketStat::InKeepalive as usize
-                                || i == PacketStat::InSpeech as usize =>
-                            {
-                                received += bytes
-                            }
-                            _ => {}
+                Step::Command(Command::Disconnect) => {
+                    match connection.disconnect(DisconnectOptions::new()) {
+                        Ok(()) => {
+                            log::info!("Goodbye sent; waiting for the server to close");
+                            inner.mark_goodbye_sent();
+                            goodbye_deadline =
+                                Some(tokio::time::Instant::now() + Duration::from_secs(1));
+                        }
+                        Err(e) => {
+                            log::warn!("Disconnect failed: {e}");
+                            break 'session;
                         }
                     }
-                    // Local measurement, from the gaps in the incoming
-                    // sequence numbers. The server's own figures arrive
-                    // separately and replace this one when they do.
-                    let loss_in = stats.get_packetloss_s2c_total();
-                    inner.with_state(|snapshot| {
-                        let mut network = snapshot.network.clone();
-                        network.rtt_ms = stats.rtt.as_millis().min(i32::MAX as u128) as i32;
-                        network.rtt_dev_ms = stats.rtt_dev.as_millis().min(i32::MAX as u128) as i32;
-                        network.bytes_sent = sent;
-                        network.bytes_received = received;
-                        network.packet_loss_in = loss_in;
-                        network.measured = measured;
-                        snapshot.set_network(network);
-                    });
                 }
-            }
-            Step::Item(None) => {
-                log::info!("Event stream ended");
-                break;
-            }
-            Step::Item(Some(Err(e))) => {
-                log::error!("Event stream failed: {e}");
-                let (message, kind) = describe_stream_error(&e);
-                inner.push_event(
-                    QueuedEvent::new("error")
-                        .str("message", message)
-                        .str("kind", kind)
-                        // The loop breaks next, so no further command will be
-                        // handled; the `disconnected` that follows is the same
-                        // fact in the other vocabulary.
-                        .bool("terminal", true),
-                );
-                break;
-            }
-            Step::Item(Some(Ok(item))) => {
-                if !handle_stream_item(&inner, &mut connection, &mut session, item) {
-                    break;
+                Step::Command(command) => {
+                    if !handle_command(&inner, &mut connection, &mut session, command) {
+                        break 'session;
+                    }
+                }
+                Step::Tick => {
+                    // The channel decides the codec, so it is read before the
+                    // capture frame is encoded: a move into a music channel has to
+                    // take effect on this tick, not the next one.
+                    let channel_codec = inner.with_state(|snapshot| {
+                        let own = snapshot.own_channel_id?;
+                        let channel = snapshot.channels.iter().find(|c| c.id == own)?;
+                        Some(crate::audio::ChannelCodec::from_channel(
+                            &channel.codec,
+                            channel.codec_quality,
+                        ))
+                    });
+                    if let Some(codec) = channel_codec {
+                        session.audio.apply_channel_codec(codec);
+                    }
+
+                    let spoke = match inner.take_capture_frame() {
+                        Some(frame) => session.audio.transmit(&mut connection, &frame),
+                        None => false,
+                    };
+                    let now = Instant::now();
+                    if spoke {
+                        session.last_voice = Some(now);
+                    }
+                    let talking = session
+                        .last_voice
+                        .map(|last| now.duration_since(last) < OWN_TALK_HOLD)
+                        .unwrap_or(false);
+                    inner.with_state(|snapshot| snapshot.set_own_talking(talking));
+                    session.audio.tick(&inner);
+
+                    // The recorder's elapsed time moves with the tick, so the
+                    // snapshot carries it rather than a shell keeping its own clock.
+                    let recording = crate::state::RecordingEntry {
+                        active: session.audio.is_recording(),
+                        path: session.audio.recording_path(),
+                        seconds: session.audio.recording_seconds(),
+                    };
+                    inner.with_state(|snapshot| snapshot.set_recording(recording));
+
+                    // A command the server never answers produces neither
+                    // `command_ok` nor `command_error`, so the caller waits forever
+                    // and the only clue is a spinner. Report it here instead, on the
+                    // clock the loop already runs, rather than leaving the shell to
+                    // guess.
+                    for (id, name) in inner.take_expired_commands(COMMAND_TIMEOUT) {
+                        log::warn!("Command {id} ({name}) was not answered in time");
+                        inner.push_event(
+                            QueuedEvent::new("command_error")
+                                .int("code", 0)
+                                .str(
+                                    "message",
+                                    format!(
+                                        "`{name}` was not answered within {}s",
+                                        COMMAND_TIMEOUT.as_secs()
+                                    ),
+                                )
+                                .str("missing_permission", "")
+                                .int("command_id", i32::from(id)),
+                        );
+                    }
+
+                    // The counters move whether or not the server says anything, so
+                    // the ping is sampled from the tick rather than from a book
+                    // event. `get_network_stats` is cheap: it borrows the resender's
+                    // own struct.
+                    //
+                    // Only the public fields are read. The loss figures come from
+                    // the resender's own accessors: `s2c` is measured here, from the
+                    // gaps in the incoming sequence numbers, and is the direction
+                    // this client can see for itself.
+                    if let Ok(stats) = connection.get_network_stats() {
+                        let measured = !stats.rtt.is_zero();
+                        let mut sent = 0u64;
+                        let mut received = 0u64;
+                        for (index, bytes) in stats.total_bytes.iter().enumerate() {
+                            match index {
+                                i if i == PacketStat::OutControl as usize
+                                    || i == PacketStat::OutKeepalive as usize
+                                    || i == PacketStat::OutSpeech as usize =>
+                                {
+                                    sent += bytes
+                                }
+                                i if i == PacketStat::InControl as usize
+                                    || i == PacketStat::InKeepalive as usize
+                                    || i == PacketStat::InSpeech as usize =>
+                                {
+                                    received += bytes
+                                }
+                                _ => {}
+                            }
+                        }
+                        // Local measurement, from the gaps in the incoming
+                        // sequence numbers. The server's own figures arrive
+                        // separately and replace this one when they do.
+                        let loss_in = stats.get_packetloss_s2c_total();
+                        inner.with_state(|snapshot| {
+                            let mut network = snapshot.network.clone();
+                            network.rtt_ms = stats.rtt.as_millis().min(i32::MAX as u128) as i32;
+                            network.rtt_dev_ms =
+                                stats.rtt_dev.as_millis().min(i32::MAX as u128) as i32;
+                            network.bytes_sent = sent;
+                            network.bytes_received = received;
+                            network.packet_loss_in = loss_in;
+                            network.measured = measured;
+                            snapshot.set_network(network);
+                        });
+                    }
+                }
+                Step::Item(None) => {
+                    log::info!("Event stream ended");
+                    break 'session;
+                }
+                Step::Item(Some(Err(e))) => {
+                    log::error!("Event stream failed: {e}");
+                    if nickname_in_use(&e) && attempt + 1 < MAX_NAME_ATTEMPTS {
+                        // The server finished the handshake and refused only the
+                        // `clientinit`. Reconnect under the next candidate name;
+                        // the whole session is rebuilt by the attempt loop.
+                        log::warn!("Nickname was taken on the server; retrying");
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        continue 'attempt;
+                    }
+                    // Anything else ends the connection; it must not fall
+                    // through to the next nickname attempt.
+                    let (message, kind) = describe_stream_error(&e);
+                    inner.push_event(
+                        QueuedEvent::new("error")
+                            .str("message", message)
+                            .str("kind", kind)
+                            // The loop breaks next, so no further command will be
+                            // handled; the `disconnected` that follows is the same
+                            // fact in the other vocabulary.
+                            .bool("terminal", true),
+                    );
+                    break 'attempt;
+                }
+                Step::Item(Some(Ok(item))) => {
+                    if !handle_stream_item(&inner, &mut connection, &mut session, item) {
+                        break 'session;
+                    }
                 }
             }
         }
     }
 
+    // Falling out of the attempt loop without ever reaching the teardown means
+    // every candidate name was taken.
+    if !reached_session {
+        inner.push_event(
+            QueuedEvent::new("error")
+                .str(
+                    "message",
+                    format!(
+                        "nickname `{nickname}` is still in use after {MAX_NAME_ATTEMPTS} attempts"
+                    ),
+                )
+                .str("kind", "nickname")
+                .bool("terminal", true),
+        );
+        return;
+    }
     inner.set_connected(false);
     inner.set_talking(Vec::new());
     inner.clear_audio();
@@ -4994,6 +5020,21 @@ fn client_version(choice: &crate::VersionChoice) -> tsproto_types::versions::Ver
         platform: resolved.platform,
         version: resolved.version,
         signature: resolved.signature,
+    }
+}
+
+/// Whether a connect failure means the nickname was taken.
+///
+/// The server answers `clientinit` with `error id=513`; depending on where it is
+/// observed, that surfaces as `ConnectTs` or as a `CommandError` wrapping it.
+fn nickname_in_use(error: &tsclientlib::Error) -> bool {
+    use tsproto_types::errors::Error as TsError;
+    match error {
+        tsclientlib::Error::ConnectTs(TsError::ClientNicknameInuse) => true,
+        tsclientlib::Error::CommandError(inner) => {
+            matches!(inner.error, TsError::ClientNicknameInuse)
+        }
+        _ => false,
     }
 }
 

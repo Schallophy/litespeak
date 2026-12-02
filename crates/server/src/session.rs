@@ -237,6 +237,14 @@ pub async fn serve_with_files(
                                     error.arg("msg", refusal_message(refused.0));
                                 }
                                 connection.send_packet(error.into_packet())?;
+                                // `send_packet` only queues the packet; the UDP
+                                // write happens when the connection is polled.
+                                // Returning here would drop the queue with it,
+                                // and the client would see a silent timeout
+                                // instead of the refusal — it would never learn
+                                // the nickname is taken, so it would never retry
+                                // with a different one.
+                                flush(&mut connection).await;
                                 return Err(SessionError::Refused(refused.0));
                             }
                         };
@@ -716,6 +724,24 @@ fn may_hear_whisper(
         .effective_permission(speaker, crate::perm::known::i_client_whisper_power())
         .unwrap_or(0);
     power >= needed
+}
+
+/// Polls a connection until its send queue is empty, or a short deadline passes.
+///
+/// The resender owns the outbound queue and only writes while the connection is
+/// polled, so a session that queues a last packet and returns immediately loses
+/// it. The bound matters: the peer may be gone, and a refusal must not hang the
+/// task waiting for an ack that will never come.
+async fn flush(connection: &mut Connection) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+    while !connection.is_send_queue_empty() {
+        let next = tokio::time::timeout_at(deadline, connection.next()).await;
+        if next.is_err() {
+            // The deadline is the point: the packet was written at least once,
+            // and waiting longer would delay the session's end for no benefit.
+            return;
+        }
+    }
 }
 
 /// The `msg` a client shows for a refusal code.
