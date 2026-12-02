@@ -126,12 +126,66 @@ passing it through would let a speaker reach clients the server never checked)
 and the speaker's own voice (a client plays what it receives, so a loopback would
 double their audio).
 
-## What is not here yet
+## Permissions
 
-- **Permissions.** Every client is treated as an administrator.
-- **ServerQuery.** The TCP protocol, not the UDP one a client uses.
-- **File transfer.** The TCP side of icons and channel files.
-- **Persistence.** The world lives in memory; a restart is a fresh server.
+The table in `permissions.rs` is generated from `Permissions.csv` by
+`tools/gen-permissions.py`, and `permid` is the 0-based data-row index — the same
+number a client sends. Resolution follows the documented order: a client's own
+grants beat its server groups, which beat its channel group, which beats the
+channel's own. Each entry can be negated (subtract) or set to stop resolution.
+
+`Dispatcher::handle` checks a command's permission *before* its handler runs, so
+a refused command never touches the world. The answer is
+`error id=2568 … failed_permid=…`, the shape a client turns into "you need
+permission X". Moving *yourself* is deliberately not gated on
+`i_client_move_power`; otherwise a client could never change channel.
+
+The first client to ever join is promoted to Server Admin. A server nobody can
+administer is unusable, and the operator answers the security question with a
+password.
+
+## Persistence
+
+`store.rs` writes the world to one JSON file, atomically (temp file, then
+rename), every five seconds and at shutdown. A corrupt file is refused rather
+than replaced: starting fresh would silently delete every channel the operator
+built. A newer `format` is refused for the same reason.
+
+Live connections are not stored — a restart means everyone reconnects — but the
+client database (uid → database id, nickname, groups), the channel tree, bans,
+tokens, offline messages and temporary passwords are.
+
+## ServerQuery
+
+`query.rs` speaks the TCP line protocol on its own port: a greeting, one command
+per line, `error id=0 msg=ok` at the end. It shares the UDP dispatcher, so a
+query sees the same world a client does. Read-only commands work without a login;
+anything that changes state needs one. With no `LITESPEAK_QUERY_PASSWORD`, login
+is *disabled* rather than open, so a default install does not expose an
+unauthenticated administrative port.
+
+## Files
+
+`files.rs` owns the per-channel file tree and its path rules. A client path is
+the one place the server writes to disk from untrusted input, so `..` segments,
+absolute paths and symlinks that escape the channel root are refused with an
+error code rather than written somewhere else.
+
+`transfer.rs` is the TCP side: a random, single-use key with a 60-second TTL, an
+upload capped at the declared size. The key is **fixed length** on purpose — the
+client sends it with no terminator and follows immediately with file data, so
+reading until a newline eats the first bytes of the file.
+
+## What is deliberately not here
+
+- **Multiple virtual servers.** `servercreate`/`serverdelete`/`serverstart`/
+  `serverstop` answer `not implemented`. This server runs one; pretending to
+  create a second would be worse than saying so.
+- **Whisper audio.** A whisper names its own targets, and relaying it unchanged
+  would let a speaker reach clients the server never checked. It is dropped until
+  the permission model can decide.
+- **Plugin commands.** `plugincmd` is answered with `not implemented`; there is
+  no plugin host.
 
 ## Tests
 
@@ -139,11 +193,19 @@ double their audio).
 | --- | --- |
 | `handshake.rs` (unit) | Init1 echo, the puzzle, the IV length, identity reuse |
 | `licence.rs` (unit) | The chain derives to the key the server holds |
+| `admission.rs` (unit) | Passwords, capacity, nicknames, bans, tokens, channel limits |
 | `world.rs`, `commands.rs`, `socket.rs` (unit) | Ids, broadcasts, routing, reply shapes |
 | `tests/handshake_live.rs` | A real client completes the handshake |
 | `tests/live_world.rs` | The channel tree, server info and member list reach the client |
 | `tests/broadcast_live.rs` | One client's change reaches another |
+| `tests/kick_live.rs` | A kicked client's session ends, and it is told why |
+| `tests/direct_message_live.rs` | A direct message reaches its target and nobody else |
+| `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
+| `tests/persistence_live.rs` | A channel and the identity survive a restart |
+| `tests/files_live.rs` | An upload lands on disk and a download returns it |
+| `tests/query_live.rs` | ServerQuery login and a listing |
 | `tests/reply_contract.rs` | Every reply parses with the client's own parser |
+| `tests/error_contract.rs` | Every error code matches `Errors.csv` |
 | `tests/voice.rs` | Voice reaches the channel and nothing else |
 
 The live tests run the real `litespeak-core` client against the server. A mock
