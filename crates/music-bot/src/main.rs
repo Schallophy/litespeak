@@ -12,8 +12,13 @@
 //! hears from a person talking.
 //!
 //! ```
-//! cargo run -p litespeak-music-bot -- 127.0.0.1:9987 song.wav [nickname]
+//! cargo run -p litespeak-music-bot -- 127.0.0.1:9987 [audio-file] [nickname]
 //! ```
+//!
+//! The file is optional: with no argument it plays the bundled Bach aria, which
+//! is a clean studio recording rather than the noisy period pressing that used
+//! to be here. Testing a voice path for distortion needs a source that has none
+//! of its own.
 
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -25,22 +30,27 @@ use litespeak_core::{Session, SessionConfig};
 /// The rate the session's capture side expects: 48 kHz, mono, signed 16-bit.
 const SAMPLE_RATE: u32 = 48_000;
 
+/// What plays when no file is given.
+///
+/// Bach's Goldberg Variations, the Aria, played by Kimiko Ishizaka (Teldex
+/// Studio, Berlin, 2012, CC0). Chosen over the period recording that came
+/// before because its noise floor is around -65 LUFS: anything audible under
+/// the music is the path, not the source.
+const DEFAULT_TRACK: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/audio/goldberg-aria.mp3"
+);
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let address = match args.next() {
         Some(value) => value,
         None => {
-            eprintln!("usage: music-bot <host:port> <audio-file> [nickname]");
+            eprintln!("usage: music-bot <host:port> [audio-file] [nickname]");
             std::process::exit(2);
         }
     };
-    let file = match args.next() {
-        Some(value) => value,
-        None => {
-            eprintln!("usage: music-bot <host:port> <audio-file> [nickname]");
-            std::process::exit(2);
-        }
-    };
+    let file = args.next().unwrap_or_else(|| DEFAULT_TRACK.to_string());
     let nickname = args.next().unwrap_or_else(|| "MusicBot".to_string());
 
     // Decode first: a bad file should fail before the bot appears on the server
