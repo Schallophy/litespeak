@@ -142,10 +142,25 @@ struct Puzzle {
 }
 
 impl Handshake {
-    /// Starts a handshake for a client at `addr`.
+    /// Starts a handshake for a client at `addr` with a fresh identity.
+    ///
+    /// The identity is what the client stores as the server's UID, so a real
+    /// server uses one key for its whole lifetime; [`Self::with_identity`] is
+    /// how a caller supplies it. This constructor exists for tests and for a
+    /// throwaway server, where a new UID per connection is harmless.
     pub fn new(client_addr: SocketAddr) -> Self {
+        Self::with_identity(client_addr, EccKeyPrivP256::create())
+    }
+
+    /// Starts a handshake using an identity the caller owns.
+    ///
+    /// `private_key` signs `initivexpand2`'s licence and is what a client
+    /// remembers as the server's key. Generating it per connection makes the
+    /// server look like a different server on every connect, which is why the
+    /// long-running server passes one in.
+    pub fn with_identity(client_addr: SocketAddr, private_key: EccKeyPrivP256) -> Self {
         Self {
-            private_key: EccKeyPrivP256::create(),
+            private_key,
             puzzle: None,
             pending: None,
             client_addr,
@@ -456,5 +471,26 @@ mod tests {
             algs::compute_iv_mac(&alpha, &beta, &our, &other.0.decompress().expect("point"));
         assert_eq!(iv.len(), 10 + BETA_LEN);
         assert_eq!(mac.len(), 8);
+    }
+
+    /// A handshake built with a caller's identity uses that identity.
+    ///
+    /// This is what makes the server's UID stable: the client remembers the key
+    /// that signed `initivexpand2`, so generating a fresh one per connection
+    /// makes the server look like a different server on every connect.
+    #[test]
+    fn a_handshake_can_reuse_an_identity() {
+        let identity = EccKeyPrivP256::create();
+        let expected = identity.to_pub().get_uid();
+
+        for _ in 0..2 {
+            let handshake = Handshake::with_identity(addr(), identity.clone());
+            assert_eq!(handshake.public_key().get_uid(), expected);
+        }
+
+        // A fresh handshake deliberately differs, which is what the test above
+        // is pinning.
+        let fresh = Handshake::new(addr());
+        assert_ne!(fresh.public_key().get_uid(), expected);
     }
 }

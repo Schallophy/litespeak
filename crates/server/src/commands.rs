@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use tsproto_packets::commands::{CommandItem, CommandParser};
 use tsproto_packets::packets::{OutCommand, OutPacket};
+use tsproto_types::crypto::EccKeyPrivP256;
 
 use crate::wire::{command as new_command, nameless, WriteArg};
 use crate::world::{Channel, Client, Group, State, World};
@@ -36,6 +37,12 @@ pub struct ServerConfig {
     pub welcome_message: String,
     pub port: u16,
     pub max_clients: u16,
+    /// The server's long-term identity, the key clients remember as its UID.
+    ///
+    /// Shared across connections on purpose: a fresh key per handshake makes the
+    /// server a different server on every connect, and a client that pinned the
+    /// UID then refuses it.
+    pub identity: EccKeyPrivP256,
 }
 
 impl Default for ServerConfig {
@@ -45,6 +52,7 @@ impl Default for ServerConfig {
             welcome_message: String::new(),
             port: 9987,
             max_clients: 32,
+            identity: EccKeyPrivP256::create(),
         }
     }
 }
@@ -187,7 +195,10 @@ impl Dispatcher {
         cmd.arg("client_login_name", "");
         cmd.arg("client_origin_server_id", 0);
         cmd.arg("virtualserver_id", 1);
-        cmd.arg("virtualserver_unique_identifier", "");
+        cmd.arg(
+            "virtualserver_unique_identifier",
+            self.config.identity.to_pub().get_uid(),
+        );
         cmd.arg("virtualserver_port", self.config.port);
         cmd.arg("virtualserver_status", "online");
         cmd.arg("client_unique_identifier", &client.uid);
