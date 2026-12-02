@@ -104,14 +104,160 @@ fn voice_does_not_cross_channels() {
     );
 }
 
-/// A whisper is not relayed.
+/// A whisper reaches the client it names, and no one else.
 ///
-/// A whisper names its own targets. Passing one through unchanged would let a
-/// speaker reach clients the server never checked they were allowed to reach, so
-/// the packet is dropped until permissions can decide.
+/// The speaker names the target in the packet. The server resolves it and sends
+/// the whisper to exactly those clients — reaching everyone in the channel would
+/// turn a whisper into ordinary talk.
 #[test]
-fn whisper_is_not_relayed() {
+fn a_whisper_reaches_only_the_client_it_names() {
+    let (world, speaker, listener, elsewhere) = world_with_three_clients();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (other_tx, mut other_rx) = tokio::sync::mpsc::unbounded_channel();
+    world.register(listener, tx);
+    world.register(elsewhere, other_tx);
+    let dispatcher = Dispatcher::new(world, ServerConfig::default());
+
+    let audio = AudioData::C2SWhisper {
+        id: 1,
+        codec: CodecType::OpusVoice,
+        channels: Vec::new(),
+        clients: vec![listener],
+        data: &[1, 2],
+    };
+    relay_audio(&dispatcher, speaker, &audio);
+
+    let packet = rx.try_recv().expect("the named client hears the whisper");
+    let parsed = InPacket::try_new(Direction::S2C, packet.data())
+        .expect("a valid server-to-client packet")
+        .into_audio()
+        .expect("an audio packet");
+    match parsed.data() {
+        AudioData::S2CWhisper { from, data, .. } => {
+            assert_eq!(*from, speaker, "the listener must know who whispered");
+            assert_eq!(*data, &[1, 2], "the codec payload passes through");
+        }
+        other => panic!("expected a whisper, got {other:?}"),
+    }
+
+    assert!(
+        other_rx.try_recv().is_err(),
+        "a client the whisper did not name must not hear it"
+    );
+}
+
+/// A whisper to a channel reaches that channel, even one the speaker is not in.
+///
+/// This is what a channel whisper is for: talking to a room you are not standing
+/// in without everyone else hearing it.
+#[test]
+fn a_whisper_reaches_a_named_channel() {
+    let (world, speaker, _, elsewhere) = world_with_three_clients();
+    let channel = world.with_state(|state| state.clients[&elsewhere].channel);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    world.register(elsewhere, tx);
+    let dispatcher = Dispatcher::new(world, ServerConfig::default());
+
+    let audio = AudioData::C2SWhisper {
+        id: 1,
+        codec: CodecType::OpusVoice,
+        channels: vec![channel],
+        clients: Vec::new(),
+        data: &[3],
+    };
+    relay_audio(&dispatcher, speaker, &audio);
+
+    assert!(
+        rx.try_recv().is_ok(),
+        "a client in the named channel hears the whisper"
+    );
+}
+
+/// The speaker does not receive their own whisper back.
+#[test]
+fn the_speaker_does_not_hear_their_own_whisper() {
     let (world, speaker, listener, _) = world_with_three_clients();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    world.register(speaker, tx);
+    let dispatcher = Dispatcher::new(world, ServerConfig::default());
+
+    let audio = AudioData::C2SWhisper {
+        id: 1,
+        codec: CodecType::OpusVoice,
+        channels: Vec::new(),
+        clients: vec![listener, speaker],
+        data: &[1],
+    };
+    relay_audio(&dispatcher, speaker, &audio);
+
+    assert!(
+        rx.try_recv().is_err(),
+        "naming yourself must not echo your own voice"
+    );
+}
+
+/// A group whisper reaches the members of the group, scoped to the channels.
+#[test]
+fn a_group_whisper_reaches_the_group_in_scope() {
+    let (world, speaker, listener, elsewhere) = world_with_three_clients();
+    // Put the listener in the server admin group and the speaker in the same
+    // channel; the third client is elsewhere and not in the group.
+    world.with_state(|state| {
+        state
+            .clients
+            .get_mut(&listener)
+            .expect("listener")
+            .server_groups
+            .push(litespeak_server::world::SERVER_ADMIN_GROUP);
+        // Give the speaker the whisper power a group whisper needs.
+        state.promote_to_admin(state.clients[&speaker].database_id);
+        let _ = elsewhere;
+    });
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    world.register(listener, tx);
+    let dispatcher = Dispatcher::new(world, ServerConfig::default());
+
+    // `whisper_type` 0 is a server group, `target` 0 is all channels.
+    let audio = AudioData::C2SWhisperNew {
+        id: 1,
+        codec: CodecType::OpusVoice,
+        whisper_type: 0,
+        target: 0,
+        target_id: litespeak_server::world::SERVER_ADMIN_GROUP,
+        data: &[5],
+    };
+    relay_audio(&dispatcher, speaker, &audio);
+
+    assert!(
+        rx.try_recv().is_ok(),
+        "a member of the group hears the group whisper"
+    );
+}
+
+/// A speaker without whisper power reaches nobody.
+///
+/// The check is the whole reason the server resolves the targets: without it any
+/// client could whisper to any group it can name. A Guest has whisper power by
+/// default, so this test takes it away to prove the check is actually read.
+#[test]
+fn a_speaker_without_whisper_power_cannot_whisper() {
+    let world = World::new();
+    let (speaker, listener) = world.with_state(|state| {
+        let (speaker, _) =
+            state.add_client("s".into(), "speaker".into(), String::new(), String::new());
+        let (listener, _) =
+            state.add_client("l".into(), "listener".into(), String::new(), String::new());
+        // Strip whisper power from the Guest group every client starts in.
+        let whisper = litespeak_server::perm::known::i_client_whisper_power();
+        if let Some(group) = state
+            .server_groups
+            .iter_mut()
+            .find(|g| g.id == litespeak_server::world::GUEST_SERVER_GROUP)
+        {
+            group.permissions.remove(&whisper);
+        }
+        (speaker, listener)
+    });
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     world.register(listener, tx);
     let dispatcher = Dispatcher::new(world, ServerConfig::default());
@@ -119,13 +265,16 @@ fn whisper_is_not_relayed() {
     let audio = AudioData::C2SWhisper {
         id: 1,
         codec: CodecType::OpusVoice,
-        channels: vec![1],
+        channels: Vec::new(),
         clients: vec![listener],
         data: &[1],
     };
     relay_audio(&dispatcher, speaker, &audio);
 
-    assert!(rx.try_recv().is_err(), "whisper must not be relayed yet");
+    assert!(
+        rx.try_recv().is_err(),
+        "a client with no whisper power must reach nobody"
+    );
 }
 
 /// The speaker does not receive their own voice back.

@@ -435,10 +435,20 @@ async fn run_command_loop(
 
 /// Rewrites one voice packet for the listeners and sends it.
 ///
-/// Only plain channel talk is relayed. Whisper targets are addressed to specific
-/// clients or channels by the speaker, and passing those through unchanged would
-/// let a client talk to people it is not in a channel with — so they are dropped
-/// until the permission model can decide whether that is allowed.
+/// Plain channel talk goes to the speaker's channel. A whisper is addressed to
+/// specific clients, channels or groups by the speaker, so each target is
+/// resolved against the world here — passing the packet through unchanged would
+/// let a client reach anyone it named, including people the server never agreed
+/// it could talk to.
+///
+/// # Why the server resolves the targets
+///
+/// A classic whisper packet carries raw client and channel ids. A *group* whisper
+/// carries only the group and a scope, because the group's members change: the
+/// speaker cannot know who is in it when the packet is sent, and a member who
+/// joins a second later should still hear it. Expanding the group here is what
+/// makes that work, and it is also the only place the server can check the
+/// speaker's `i_client_whisper_power` against the listeners it is about to reach.
 pub fn relay_audio(
     dispatcher: &Dispatcher,
     speaker: u16,
@@ -446,34 +456,227 @@ pub fn relay_audio(
 ) {
     use tsproto_packets::packets::{AudioData, OutAudio};
 
-    let AudioData::C2S { id, codec, data } = audio else {
-        return;
-    };
+    match audio {
+        AudioData::C2S { id, codec, data } => {
+            let Some(listeners) = dispatcher.world.with_state(|state| {
+                let channel = state.clients.get(&speaker)?.channel;
+                Some(
+                    state
+                        .clients
+                        .values()
+                        .filter(|c| c.channel == channel && c.id != speaker)
+                        .map(|c| c.id)
+                        .collect::<Vec<_>>(),
+                )
+            }) else {
+                return;
+            };
+            let packet = OutAudio::new(&AudioData::S2C {
+                id: *id,
+                from: speaker,
+                codec: *codec,
+                data,
+            });
+            for listener in listeners {
+                dispatcher.world.send_to(listener, &packet);
+            }
+        }
+        AudioData::C2SWhisper {
+            id,
+            codec,
+            channels,
+            clients,
+            data,
+        } => {
+            let listeners = dispatcher
+                .world
+                .with_state(|state| whisper_listeners(state, speaker, channels, clients));
+            send_whisper(dispatcher, speaker, *id, *codec, data, listeners);
+        }
+        AudioData::C2SWhisperNew {
+            id,
+            codec,
+            whisper_type,
+            target,
+            target_id,
+            data,
+        } => {
+            let listeners = dispatcher.world.with_state(|state| {
+                group_whisper_listeners(state, speaker, *whisper_type, *target, *target_id)
+            });
+            send_whisper(dispatcher, speaker, *id, *codec, data, listeners);
+        }
+        // Server-to-client audio is not something a client should be sending.
+        _ => {}
+    }
+}
 
-    let Some((channel, listeners)) = dispatcher.world.with_state(|state| {
-        let channel = state.clients.get(&speaker)?.channel;
-        let listeners = state
-            .clients
-            .values()
-            .filter(|c| c.channel == channel && c.id != speaker)
-            .map(|c| c.id)
-            .collect::<Vec<_>>();
-        Some((channel, listeners))
-    }) else {
-        return;
-    };
-    let _ = channel;
+/// Sends one whisper frame to the resolved listeners.
+fn send_whisper(
+    dispatcher: &Dispatcher,
+    speaker: u16,
+    id: u16,
+    codec: tsproto_packets::packets::CodecType,
+    data: &[u8],
+    listeners: Vec<u16>,
+) {
+    use tsproto_packets::packets::{AudioData, OutAudio};
 
-    let packet = OutAudio::new(&AudioData::S2C {
-        id: *id,
+    let packet = OutAudio::new(&AudioData::S2CWhisper {
+        id,
         from: speaker,
-        codec: *codec,
+        codec,
         data,
     });
-
     for listener in listeners {
         dispatcher.world.send_to(listener, &packet);
     }
+}
+
+/// The clients a classic whisper reaches: the named clients, everyone in the
+/// named channels, minus the speaker.
+///
+/// A client only hears a whisper if it passes `i_client_whisper_power` against
+/// the listener's needed whisper power. The speaker is never echoed.
+fn whisper_listeners(
+    state: &crate::world::State,
+    speaker: u16,
+    channels: &[u64],
+    clients: &[u16],
+) -> Vec<u16> {
+    if !may_whisper(state, speaker) {
+        return Vec::new();
+    }
+    state
+        .clients
+        .values()
+        .filter(|c| c.id != speaker)
+        .filter(|c| clients.contains(&c.id) || channels.contains(&c.channel))
+        .filter(|c| may_hear_whisper(state, speaker, c))
+        .map(|c| c.id)
+        .collect()
+}
+
+/// The clients a group whisper reaches.
+///
+/// `whisper_type` is 0 server group, 1 channel group, 2 channel commander, 3 all
+/// clients. `target` narrows by scope: 0 all channels, 1 the current channel, 2
+/// the parent channel, 3 every parent channel, 4 the channel family, 5 the
+/// complete family, 6 the subchannels. An unknown pair reaches nobody rather than
+/// everyone, so a client cannot invent a scope that fans out to the whole server.
+fn group_whisper_listeners(
+    state: &crate::world::State,
+    speaker: u16,
+    whisper_type: u8,
+    target: u8,
+    target_id: u64,
+) -> Vec<u16> {
+    if !may_whisper(state, speaker) {
+        return Vec::new();
+    }
+    let Some(speaker_client) = state.clients.get(&speaker) else {
+        return Vec::new();
+    };
+    let scoped = channel_scope(state, speaker_client.channel, target);
+    state
+        .clients
+        .values()
+        .filter(|c| c.id != speaker)
+        .filter(|c| scoped.contains(&c.channel))
+        .filter(|c| match whisper_type {
+            0 => c.server_groups.contains(&target_id),
+            1 => c.channel_group == target_id,
+            2 => c.is_channel_commander,
+            3 => true,
+            _ => false,
+        })
+        .filter(|c| may_hear_whisper(state, speaker, c))
+        .map(|c| c.id)
+        .collect()
+}
+
+/// The channels a whisper scope covers, given the speaker's channel.
+fn channel_scope(state: &crate::world::State, channel: u64, target: u8) -> Vec<u64> {
+    match target {
+        0 => state.channels.keys().copied().collect(),
+        1 => vec![channel],
+        2 => state
+            .channels
+            .get(&channel)
+            .map(|c| c.parent)
+            .filter(|p| *p != 0)
+            .into_iter()
+            .collect(),
+        3 => state
+            .channels
+            .get(&channel)
+            .map(|c| c.parent)
+            .filter(|p| *p != 0)
+            .map(|p| {
+                // The parent and every channel under it.
+                let mut out = vec![p];
+                out.extend(
+                    state
+                        .channels
+                        .values()
+                        .filter(|c| c.parent == p)
+                        .map(|c| c.id),
+                );
+                out
+            })
+            .unwrap_or_default(),
+        4 => family(state, channel, false),
+        5 => family(state, channel, true),
+        6 => state
+            .channels
+            .values()
+            .filter(|c| c.parent == channel)
+            .map(|c| c.id)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A channel and its descendants. `complete` includes the channel itself.
+fn family(state: &crate::world::State, channel: u64, complete: bool) -> Vec<u64> {
+    let mut out = if complete { vec![channel] } else { Vec::new() };
+    let mut frontier = vec![channel];
+    while let Some(parent) = frontier.pop() {
+        for child in state.channels.values().filter(|c| c.parent == parent) {
+            out.push(child.id);
+            frontier.push(child.id);
+        }
+    }
+    out
+}
+
+/// Whether the speaker may whisper at all.
+fn may_whisper(state: &crate::world::State, speaker: u16) -> bool {
+    state.client_allows(speaker, crate::perm::known::i_client_whisper_power())
+}
+
+/// Whether `listener` lets `speaker` whisper to it.
+///
+/// A listener with a higher needed whisper power than the speaker's whisper power
+/// does not hear it. This is the listener's control over being whispered at, and
+/// it is checked per listener because it is a property of the target.
+fn may_hear_whisper(
+    state: &crate::world::State,
+    speaker: u16,
+    listener: &crate::world::Client,
+) -> bool {
+    let needed = state.permission(
+        listener.database_id,
+        listener.channel,
+        crate::perm::known::i_client_needed_whisper_power(),
+    );
+    if needed <= 0 {
+        return true;
+    }
+    let power = state
+        .effective_permission(speaker, crate::perm::known::i_client_whisper_power())
+        .unwrap_or(0);
+    power >= needed
 }
 
 /// The `msg` a client shows for a refusal code.
