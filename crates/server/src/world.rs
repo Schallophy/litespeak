@@ -131,6 +131,10 @@ pub struct Client {
     pub version: String,
     pub platform: String,
     pub connected_at: i64,
+    /// The client's own icon id, or 0 for none.
+    pub icon_id: i64,
+    /// The phonetic spelling of the nickname, for screen readers.
+    pub name_phonetic: String,
     /// How many offline messages this client has not read yet.
     ///
     /// Kept on the connection because both `clientinfo` and the join view report
@@ -182,6 +186,8 @@ impl Client {
             version,
             platform,
             connected_at: time::OffsetDateTime::now_utc().unix_timestamp(),
+            icon_id: 0,
+            name_phonetic: String::new(),
             unread_messages: 0,
             ip: String::new(),
         }

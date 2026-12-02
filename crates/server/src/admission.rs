@@ -242,6 +242,8 @@ pub fn admit(
                     uid: request.uid.clone(),
                     nickname: request.nickname.clone(),
                     description: request.description.clone(),
+                    icon_id: 0,
+                    name_phonetic: String::new(),
                     // The server's default groups, which `serveredit` can
                     // change. A new client joins whatever group the operator
                     // chose, not always the stock Guest one.
@@ -468,6 +470,8 @@ mod tests {
                 uid: "privileged".into(),
                 nickname: "privileged".into(),
                 description: String::new(),
+                icon_id: 0,
+                name_phonetic: String::new(),
                 server_groups: vec![admin_group],
                 channel_group: crate::world::GUEST_CHANNEL_GROUP,
                 first_connected: 0,
