@@ -331,6 +331,24 @@ fields = [
 	{ map="value", ts="value", pretty="Value", type="str" },
 	{ map="salt", ts="salt", pretty="Salt", type="str" }, # snapshot password salt
 	{ map="version", ts="version", pretty="SnapshotVersion", type="u32" }, # serversnapshotcreate's format version
+	# **Local change (litespeak):** the reply to `version` and `hostinfo`.
+	# Both are nameless and were never declared, so their answers were parsed
+	# and dropped. `version` is also the snapshot format version above, which is
+	# why the map name carries the message it belongs to.
+	{ map="version@version", ts="version", pretty="Version", type="str" },
+	{ map="build", ts="build", pretty="Build", type="u32" },
+	{ map="platform", ts="platform", pretty="Platform", type="str" },
+	{ map="instance_uptime", ts="instance_uptime", pretty="InstanceUptime", type="DurationSeconds" },
+	{ map="host_timestamp_utc", ts="host_timestamp_utc", pretty="HostTimestamp", type="DateTime" },
+	{ map="virtualservers_running_total", ts="virtualservers_running_total", pretty="VirtualServersRunningTotal", type="u32" },
+	{ map="virtualservers_total_maxclients", ts="virtualservers_total_maxclients", pretty="VirtualServersTotalMaxClients", type="u32" },
+	{ map="virtualservers_total_clients_online", ts="virtualservers_total_clients_online", pretty="VirtualServersTotalClientsOnline", type="u32" },
+	{ map="virtualservers_total_channels_online", ts="virtualservers_total_channels_online", pretty="VirtualServersTotalChannelsOnline", type="u32" },
+	# **Local change (litespeak):** `serveridgetbyport` answers `server_id=1`
+	# (not `sid`), and `instanceinfo` carries two fields that were missing.
+	{ map="server_id", ts="server_id", pretty="ServerId", type="u32" },
+	{ map="serverinstance_database_version", ts="serverinstance_database_version", pretty="DatabaseVersion", type="u32" },
+	{ map="serverinstance_permissions_version", ts="serverinstance_permissions_version", pretty="PermissionsVersion", type="u32" },
 	{ map="virtualserver_administrative_domain", ts="virtualserver_administrative_domain", pretty="AdministrativeDomain", type="str" },
 	{ map="virtualserver_antiflood_points_tick_reduce", ts="virtualserver_antiflood_points_tick_reduce", pretty="AntifloodPointsTickReduce", type="u32" },
 	{ map="virtualserver_antiflood_points_needed_command_block", ts="virtualserver_antiflood_points_needed_command_block", pretty="AntifloodPointsToCommandBlock", type="u32" },
@@ -559,6 +577,21 @@ msg = [
 	{ name="ServerSnapshotCreateResponse", attributes=["version", "salt?", "data"] },
 	# serverinfo answers with the same shape `initserver` uses.
 	{ name="ServerInfoResponse",        attributes=["virtualserver_unique_identifier?", "virtualserver_name", "virtualserver_welcomemessage", "virtualserver_platform", "virtualserver_version", "virtualserver_maxclients", "virtualserver_password", "virtualserver_clientsonline", "virtualserver_channelsonline", "virtualserver_created", "virtualserver_uptime", "virtualserver_codec_encryption_mode", "virtualserver_hostmessage", "virtualserver_hostmessage_mode", "virtualserver_filebase", "virtualserver_default_server_group", "virtualserver_default_channel_group", "virtualserver_flag_password", "virtualserver_default_channel_admin_group", "virtualserver_max_download_total_bandwidth", "virtualserver_max_upload_total_bandwidth", "virtualserver_hostbanner_url", "virtualserver_hostbanner_gfx_url", "virtualserver_hostbanner_gfx_interval", "virtualserver_complain_autoban_count", "virtualserver_complain_autoban_time", "virtualserver_complain_remove_time", "virtualserver_min_clients_in_channel_before_forced_silence", "virtualserver_priority_speaker_dimm_modificator", "virtualserver_id", "virtualserver_antiflood_points_tick_reduce", "virtualserver_antiflood_points_needed_command_block", "virtualserver_antiflood_points_needed_ip_block", "virtualserver_client_connections", "virtualserver_query_client_connections", "virtualserver_hostbutton_tooltip", "virtualserver_hostbutton_url", "virtualserver_hostbutton_gfx_url", "virtualserver_queryclientsonline", "virtualserver_download_quota", "virtualserver_upload_quota", "virtualserver_month_bytes_downloaded", "virtualserver_month_bytes_uploaded", "virtualserver_total_bytes_downloaded", "virtualserver_total_bytes_uploaded", "virtualserver_port", "virtualserver_autostart", "virtualserver_machine_id", "virtualserver_needed_identity_security_level", "virtualserver_log_client", "virtualserver_log_query", "virtualserver_log_channel", "virtualserver_log_permissions", "virtualserver_log_server", "virtualserver_log_filetransfer", "virtualserver_min_client_version", "virtualserver_name_phonetic", "virtualserver_icon_id", "virtualserver_reserved_slots", "virtualserver_total_packetloss_speech", "virtualserver_total_packetloss_keepalive", "virtualserver_total_packetloss_control", "virtualserver_total_packetloss_total", "virtualserver_total_ping", "virtualserver_ip", "virtualserver_weblist_enabled", "virtualserver_ask_for_privilegekey", "virtualserver_hostbanner_mode", "virtualserver_channel_temp_delete_delay_default", "virtualserver_min_android_version", "virtualserver_min_ios_version", "virtualserver_nickname", "virtualserver_antiflood_points_needed_plugin_block", "virtualserver_status"] },
+	# **Local change (litespeak):** the five nameless replies the core sends for
+	# and had no declaration for, so the answer parsed nowhere and was dropped
+	# with only a warning. Each is documented above its request.
+	#   version  -> version=3.13.9 build=… platform=…
+	#   hostinfo -> instance_uptime=… virtualservers_running_total=…
+	#   instanceinfo -> serverinstance_* (a flat list, one row)
+	#   serveridgetbyport -> server_id=1
+	#   permidgetbyname   -> permsid=… permid=6
+	#   bindinglist       -> ip=0.0.0.0|ip=::
+	{ name="VersionResponse",           attributes=["version@version", "build", "platform"] },
+	{ name="HostInfoResponse",          attributes=["instance_uptime", "host_timestamp_utc", "virtualservers_running_total", "virtualservers_total_maxclients", "virtualservers_total_clients_online", "virtualservers_total_channels_online"] },
+	{ name="InstanceInfoResponse",      attributes=["serverinstance_database_version", "serverinstance_filetransfer_port", "serverinstance_max_download_total_bandwidth", "serverinstance_max_upload_total_bandwidth", "serverinstance_guest_serverquery_group", "serverinstance_serverquery_flood_commands", "serverinstance_serverquery_flood_time", "serverinstance_serverquery_ban_time", "serverinstance_template_serveradmin_group", "serverinstance_template_serverdefault_group", "serverinstance_template_channeladmin_group", "serverinstance_template_channeldefault_group", "serverinstance_permissions_version", "serverinstance_pending_connections_per_ip"] },
+	{ name="ServerIdGetByPortResponse",  attributes=["server_id"] },
+	{ name="PermIdByNameResponse",      attributes=["permsid", "permid"] },
+	{ name="BindingListResponse",       attributes=["ip"] },
 	# clientfind
 	# -> clid=1 client_nickname=Splamy
 	{ name="ClientFind",                attributes=["clid", "client_nickname"] },
