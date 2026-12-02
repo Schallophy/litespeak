@@ -413,6 +413,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/files_live.rs` | An upload lands on disk, a download returns it, the byte counter moves, the download quota refuses an over-quota transfer, and a moved file port serves the next upload |
 | `tests/query_live.rs` | ServerQuery login and a listing; `servernotifyregister` delivers only the registered categories, and unregistering stops them; a snapshot round-trips through `serversnapshotdeploy` over TCP |
 | `tests/command_coverage.rs` | Every command the generated parser declares *and* every command the ServerQuery docs list reaches a handler; no dispatch arm is a silent `ok` |
+| `tests/command_behaviour.rs` | Every command that takes arguments does what it says: a valid argument set, then the data or state change it promises — including the ones the docs used to call unverified |
 | `tests/reply_contract.rs` | Every reply parses with the client's own parser |
 | `tests/error_contract.rs` | Every error code matches `Errors.csv` |
 | `tests/kick_live.rs` | A kicked session ends and its owner is told |
