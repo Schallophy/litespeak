@@ -247,6 +247,14 @@ pub async fn serve_with_files(
                         });
                         let client_id = client.id;
 
+                        // Register *before* the client is told it joined. A kick
+                        // that lands between adding the client and registering
+                        // it would drop the peer from a table it is not in yet,
+                        // and the session would never learn — a client the world
+                        // considers gone but that stays connected. Registering
+                        // first means `disconnect` always closes this channel.
+                        world.register(client_id, broadcast_tx);
+
                         connection.send_packet(initserver(
                             client_id,
                             &client,
@@ -266,10 +274,9 @@ pub async fn serve_with_files(
                             connection.send_packet(client_enter_view(&other))?;
                         }
 
-                        // Register before announcing: the joining client needs
-                        // its own `notifycliententerview` to fill its book, and
-                        // the others need to hear about it.
-                        world.register(client_id, broadcast_tx);
+                        // Announce the newcomer: the others need to hear about it,
+                        // and it needs its own `notifycliententerview` to fill its
+                        // book.
                         world.broadcast(None, &enter);
 
                         // Offline messages are delivered once, on the connect
@@ -356,8 +363,26 @@ async fn run_command_loop(
             // A packet another session produced for this one. Sending it here is
             // the only way it reaches this connection.
             packet = broadcasts.recv() => {
-                if let Some(packet) = packet {
-                    connection.send_packet(packet)?;
+                match packet {
+                    Some(packet) => {
+                        connection.send_packet(packet)?;
+                    }
+                    // The world dropped this peer, which is what a kick and a
+                    // ban do. The channel closing is the signal: returning is
+                    // the session ending. Treating `None` as "nothing to send"
+                    // would spin this loop forever on a closed channel, and the
+                    // kicked client would keep its connection.
+                    None => {
+                        // `send_packet` only queues into the resender; the bytes
+                        // go out on the next poll. The kick packet is still in
+                        // that queue, so ending here would drop the one packet
+                        // that tells the client why. Poll once to flush it —
+                        // `poll!` returns immediately after the resender has
+                        // written what it had.
+                        let mut next = connection.next();
+                        let _ = futures::poll!(&mut next);
+                        return Ok(());
+                    }
                 }
                 continue;
             }
