@@ -114,18 +114,29 @@ Rules that came out of using them:
 
 ## What is verified, and what is not
 
-Being explicit about the gaps is part of the method, not an admission. The current
-ones:
+Being explicit about the gaps is part of the method, not an admission.
 
-* `talk_power_request` — the wire form is pinned offline (two field names and
-  nothing else), but whether a server accepts it is unknown. `client_talk_request=1`
-  is refused as `invalid parameter` on 3.13.9, and the permission that would make
-  the request meaningful, `i_channel_needed_talk_power`, does not exist there:
-  `permidgetbyname` rejects the name itself.
-* Commands that are destructive and unrecoverable — `server_process_stop`,
-  `server_delete`, `perm_reset` — are checked only offline, byte for byte. They
-  are probed against a live server with an id that cannot exist, which proves the
-  transport accepts the command without performing the operation.
+Every command that takes required arguments now has a behavioural test in
+`crates/server/tests/command_behaviour.rs`: a valid argument set is built from a
+seeded world, and the test asserts either the data the command promises or the
+state change it makes. A handler that answers `ok` without doing the work, or one
+that only ever reports `missing required parameter`, fails there — both were
+checked by replacing `channeledit` with each kind of stub.
+
+The three commands that used to be "offline only" are exercised for real, against
+a scratch target so the effect is observable without destroying anything that
+matters:
+
+* `perm_reset` — a group is added first and must be gone afterwards.
+* `server_delete` — a second server in a registry is deleted; the server under
+  test is untouched.
+* `server_process_stop` — the shutdown flag the binary watches must be raised.
+
+`talk_power_request` is not a wire command: `litespeak-core` maps it to the
+`client_is_talker` field of `clientupdate`/`clientedit`, and the behavioural test
+sets that field and reads it back. Whether a real 3.13.9 server accepts the
+field is still unknown, because that server rejects the name outright — but the
+server here stores and reports it, which is what this crate owns.
 
 ## Transport boundaries
 
