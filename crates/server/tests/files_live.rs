@@ -19,6 +19,14 @@ use litespeak_server::world::World;
 
 /// Starts a UDP server plus the file-transfer TCP listener, sharing one table.
 async fn spawn_server(files: std::path::PathBuf) -> SocketAddr {
+    spawn_server_with(files, |_| {}).await
+}
+
+/// The same server with a chance to change the settings first.
+async fn spawn_server_with(
+    files: std::path::PathBuf,
+    configure: impl FnOnce(&World),
+) -> SocketAddr {
     let socket = Arc::new(
         tokio::net::UdpSocket::bind("127.0.0.1:0")
             .await
@@ -32,6 +40,7 @@ async fn spawn_server(files: std::path::PathBuf) -> SocketAddr {
 
     // The world owns the byte counters; wire them the way the binary does.
     let world = World::new();
+    configure(&world);
     let counter = world.clone();
     transfers.set_on_transfer(Arc::new(move |upload, bytes| {
         counter.with_state(|state| {
@@ -274,6 +283,52 @@ async fn a_transfer_updates_the_byte_counters() {
         assert!(
             std::time::Instant::now() < deadline,
             "serverinfo never answered"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A download over `virtualserver_download_quota` is refused over the wire.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_over_quota_download_is_refused() {
+    let _ = env_logger::builder().is_test(true).try_init();
+    let files = temp_files("dlquota");
+    let channel_dir = files.join("virtualserver_1").join("channel_1");
+    std::fs::create_dir_all(&channel_dir).expect("dir");
+    std::fs::write(channel_dir.join("large.bin"), vec![0u8; 64]).expect("write");
+
+    let address = spawn_server_with(files, |world| {
+        world.with_state(|state| {
+            state.settings.download_quota = 16;
+        });
+    })
+    .await;
+    let handle = connect(address, "probe");
+    wait_connected(&handle);
+
+    handle.send(
+        litespeak_core::command::parse(
+            "download",
+            r#"{"channelId":1,"path":"/large.bin","local":"/tmp/litespeak-quota-unused"}"#,
+        )
+        .expect("a valid command"),
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        for event in handle.drain_events() {
+            if event.kind == "command_error" {
+                let text = format!("{:?}", event.data);
+                assert!(
+                    text.contains("quota"),
+                    "the download was refused for another reason: {text}"
+                );
+                return;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "an over-quota download was not refused"
         );
         std::thread::sleep(Duration::from_millis(50));
     }

@@ -467,7 +467,7 @@ impl Dispatcher {
             b"servernotifyregister" => 0,
             b"servernotifyunregister" => 0,
             b"getconnectioninfo" => self.connection_info(client_id, command, out),
-            b"setconnectioninfo" => 0,
+            b"setconnectioninfo" => self.set_connection_info(client_id, command),
             b"instanceedit" => self.instance_edit(command),
             b"permreset" => self.perm_reset(),
             b"servergroupautoaddperm" => self.auto_group_add_perm(command),
@@ -557,6 +557,7 @@ impl Dispatcher {
                 &mut cmd,
                 channel,
                 counts.get(&channel.id).copied().unwrap_or(0),
+                self.config.settings.codec_encryption_mode,
             );
         }
         out.push(cmd.into_packet());
@@ -575,7 +576,11 @@ impl Dispatcher {
         };
 
         let mut cmd = nameless();
-        write_channel_info_part(&mut cmd, &channel);
+        write_channel_info_part(
+            &mut cmd,
+            &channel,
+            self.config.settings.codec_encryption_mode,
+        );
         out.push(cmd.into_packet());
         0
     }
@@ -585,6 +590,133 @@ impl Dispatcher {
     /// Unlike `clientinfo`, the id is optional and defaults to the caller: a
     /// client asks for its own connection most of the time, and a shell's
     /// "connection" panel sends no id at all.
+    /// `setconnectioninfo` — the client reports its own connection stats.
+    ///
+    /// The values are what the client measured; the server stores them so
+    /// `getconnectioninfo` answers with real numbers instead of zeros. A field
+    /// that was not sent keeps its previous value, which is what a partial
+    /// update means.
+    fn set_connection_info(&self, client_id: u16, command: &Command) -> u32 {
+        let number = |name: &str| command.number::<u64>(name);
+        let float = |name: &str| command.number::<f32>(name);
+        let found = self.world.with_state(|state| {
+            let Some(client) = state.clients.get_mut(&client_id) else {
+                return false;
+            };
+            let stats = &mut client.connection;
+            macro_rules! set {
+                ($field:ident, $name:literal) => {
+                    if let Some(value) = number($name) {
+                        stats.$field = value;
+                    }
+                };
+            }
+            macro_rules! setf {
+                ($field:ident, $name:literal) => {
+                    if let Some(value) = float($name) {
+                        stats.$field = value;
+                    }
+                };
+            }
+            setf!(ping, "connection_ping");
+            setf!(ping_deviation, "connection_ping_deviation");
+            set!(packets_sent_speech, "connection_packets_sent_speech");
+            set!(packets_sent_keepalive, "connection_packets_sent_keepalive");
+            set!(packets_sent_control, "connection_packets_sent_control");
+            set!(bytes_sent_speech, "connection_bytes_sent_speech");
+            set!(bytes_sent_keepalive, "connection_bytes_sent_keepalive");
+            set!(bytes_sent_control, "connection_bytes_sent_control");
+            set!(
+                packets_received_speech,
+                "connection_packets_received_speech"
+            );
+            set!(
+                packets_received_keepalive,
+                "connection_packets_received_keepalive"
+            );
+            set!(
+                packets_received_control,
+                "connection_packets_received_control"
+            );
+            set!(bytes_received_speech, "connection_bytes_received_speech");
+            set!(
+                bytes_received_keepalive,
+                "connection_bytes_received_keepalive"
+            );
+            set!(bytes_received_control, "connection_bytes_received_control");
+            setf!(
+                packetloss_s2c_speech,
+                "connection_server2client_packetloss_speech"
+            );
+            setf!(
+                packetloss_s2c_keepalive,
+                "connection_server2client_packetloss_keepalive"
+            );
+            setf!(
+                packetloss_s2c_control,
+                "connection_server2client_packetloss_control"
+            );
+            setf!(
+                packetloss_s2c_total,
+                "connection_server2client_packetloss_total"
+            );
+            set!(
+                bandwidth_sent_second_speech,
+                "connection_bandwidth_sent_last_second_speech"
+            );
+            set!(
+                bandwidth_sent_second_keepalive,
+                "connection_bandwidth_sent_last_second_keepalive"
+            );
+            set!(
+                bandwidth_sent_second_control,
+                "connection_bandwidth_sent_last_second_control"
+            );
+            set!(
+                bandwidth_sent_minute_speech,
+                "connection_bandwidth_sent_last_minute_speech"
+            );
+            set!(
+                bandwidth_sent_minute_keepalive,
+                "connection_bandwidth_sent_last_minute_keepalive"
+            );
+            set!(
+                bandwidth_sent_minute_control,
+                "connection_bandwidth_sent_last_minute_control"
+            );
+            set!(
+                bandwidth_received_second_speech,
+                "connection_bandwidth_received_last_second_speech"
+            );
+            set!(
+                bandwidth_received_second_keepalive,
+                "connection_bandwidth_received_last_second_keepalive"
+            );
+            set!(
+                bandwidth_received_second_control,
+                "connection_bandwidth_received_last_second_control"
+            );
+            set!(
+                bandwidth_received_minute_speech,
+                "connection_bandwidth_received_last_minute_speech"
+            );
+            set!(
+                bandwidth_received_minute_keepalive,
+                "connection_bandwidth_received_last_minute_keepalive"
+            );
+            set!(
+                bandwidth_received_minute_control,
+                "connection_bandwidth_received_last_minute_control"
+            );
+            true
+        });
+        if found {
+            0
+        } else {
+            ERROR_CLIENT_INVALID_ID
+        }
+    }
+
     fn connection_info(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let target = command.number::<u16>("clid").unwrap_or(client_id);
         let client = self
@@ -596,59 +728,152 @@ impl Dispatcher {
         // `getconnectioninfo` answers `notifyconnectioninfo`, whose field set is
         // the connection counters, not the client profile. A `clientinfo` body
         // here parses as the wrong message and the client drops it.
+        let stats = &client.connection;
         let mut cmd = new_command("notifyconnectioninfo");
         cmd.arg("clid", client.id);
-        cmd.arg("connection_ping", "0.0000");
-        cmd.arg("connection_ping_deviation", "0.0000");
+        cmd.arg("connection_ping", format!("{:.4}", stats.ping));
+        cmd.arg(
+            "connection_ping_deviation",
+            format!("{:.4}", stats.ping_deviation),
+        );
         cmd.arg("connection_connected_time", {
             let now = time::OffsetDateTime::now_utc().unix_timestamp();
             ((now - client.connected_at).max(0) * 1000) as u64
         });
         cmd.arg("connection_client_ip", &client.ip);
         cmd.arg("connection_client_port", 0);
-        for field in [
-            "connection_packets_sent_speech",
-            "connection_packets_sent_keepalive",
-            "connection_packets_sent_control",
-            "connection_bytes_sent_speech",
-            "connection_bytes_sent_keepalive",
-            "connection_bytes_sent_control",
-            "connection_packets_received_speech",
-            "connection_packets_received_keepalive",
-            "connection_packets_received_control",
-            "connection_bytes_received_speech",
-            "connection_bytes_received_keepalive",
-            "connection_bytes_received_control",
+        for (field, value) in [
+            ("connection_packets_sent_speech", stats.packets_sent_speech),
+            (
+                "connection_packets_sent_keepalive",
+                stats.packets_sent_keepalive,
+            ),
+            (
+                "connection_packets_sent_control",
+                stats.packets_sent_control,
+            ),
+            ("connection_bytes_sent_speech", stats.bytes_sent_speech),
+            (
+                "connection_bytes_sent_keepalive",
+                stats.bytes_sent_keepalive,
+            ),
+            ("connection_bytes_sent_control", stats.bytes_sent_control),
+            (
+                "connection_packets_received_speech",
+                stats.packets_received_speech,
+            ),
+            (
+                "connection_packets_received_keepalive",
+                stats.packets_received_keepalive,
+            ),
+            (
+                "connection_packets_received_control",
+                stats.packets_received_control,
+            ),
+            (
+                "connection_bytes_received_speech",
+                stats.bytes_received_speech,
+            ),
+            (
+                "connection_bytes_received_keepalive",
+                stats.bytes_received_keepalive,
+            ),
+            (
+                "connection_bytes_received_control",
+                stats.bytes_received_control,
+            ),
         ] {
-            cmd.arg(field, 0);
+            cmd.arg(field, value);
         }
-        for field in [
-            "connection_server2client_packetloss_speech",
-            "connection_server2client_packetloss_keepalive",
-            "connection_server2client_packetloss_control",
-            "connection_server2client_packetloss_total",
-            "connection_client2server_packetloss_speech",
-            "connection_client2server_packetloss_keepalive",
-            "connection_client2server_packetloss_control",
-            "connection_client2server_packetloss_total",
+        for (field, value) in [
+            (
+                "connection_server2client_packetloss_speech",
+                stats.packetloss_s2c_speech,
+            ),
+            (
+                "connection_server2client_packetloss_keepalive",
+                stats.packetloss_s2c_keepalive,
+            ),
+            (
+                "connection_server2client_packetloss_control",
+                stats.packetloss_s2c_control,
+            ),
+            (
+                "connection_server2client_packetloss_total",
+                stats.packetloss_s2c_total,
+            ),
+            // The client measures its own loss towards the server; the server
+            // has no better number, so the stored value is reported here too.
+            (
+                "connection_client2server_packetloss_speech",
+                stats.packetloss_s2c_speech,
+            ),
+            (
+                "connection_client2server_packetloss_keepalive",
+                stats.packetloss_s2c_keepalive,
+            ),
+            (
+                "connection_client2server_packetloss_control",
+                stats.packetloss_s2c_control,
+            ),
+            (
+                "connection_client2server_packetloss_total",
+                stats.packetloss_s2c_total,
+            ),
         ] {
-            cmd.arg(field, "0.0000");
+            cmd.arg(field, format!("{value:.4}"));
         }
-        for field in [
-            "connection_bandwidth_sent_last_second_speech",
-            "connection_bandwidth_sent_last_second_keepalive",
-            "connection_bandwidth_sent_last_second_control",
-            "connection_bandwidth_sent_last_minute_speech",
-            "connection_bandwidth_sent_last_minute_keepalive",
-            "connection_bandwidth_sent_last_minute_control",
-            "connection_bandwidth_received_last_second_speech",
-            "connection_bandwidth_received_last_second_keepalive",
-            "connection_bandwidth_received_last_second_control",
-            "connection_bandwidth_received_last_minute_speech",
-            "connection_bandwidth_received_last_minute_keepalive",
-            "connection_bandwidth_received_last_minute_control",
+        for (field, value) in [
+            (
+                "connection_bandwidth_sent_last_second_speech",
+                stats.bandwidth_sent_second_speech,
+            ),
+            (
+                "connection_bandwidth_sent_last_second_keepalive",
+                stats.bandwidth_sent_second_keepalive,
+            ),
+            (
+                "connection_bandwidth_sent_last_second_control",
+                stats.bandwidth_sent_second_control,
+            ),
+            (
+                "connection_bandwidth_sent_last_minute_speech",
+                stats.bandwidth_sent_minute_speech,
+            ),
+            (
+                "connection_bandwidth_sent_last_minute_keepalive",
+                stats.bandwidth_sent_minute_keepalive,
+            ),
+            (
+                "connection_bandwidth_sent_last_minute_control",
+                stats.bandwidth_sent_minute_control,
+            ),
+            (
+                "connection_bandwidth_received_last_second_speech",
+                stats.bandwidth_received_second_speech,
+            ),
+            (
+                "connection_bandwidth_received_last_second_keepalive",
+                stats.bandwidth_received_second_keepalive,
+            ),
+            (
+                "connection_bandwidth_received_last_second_control",
+                stats.bandwidth_received_second_control,
+            ),
+            (
+                "connection_bandwidth_received_last_minute_speech",
+                stats.bandwidth_received_minute_speech,
+            ),
+            (
+                "connection_bandwidth_received_last_minute_keepalive",
+                stats.bandwidth_received_minute_keepalive,
+            ),
+            (
+                "connection_bandwidth_received_last_minute_control",
+                stats.bandwidth_received_minute_control,
+            ),
         ] {
-            cmd.arg(field, 0);
+            cmd.arg(field, value);
         }
         cmd.arg("connection_filetransfer_bandwidth_sent", 0);
         cmd.arg("connection_filetransfer_bandwidth_received", 0);
@@ -1259,7 +1484,10 @@ impl Dispatcher {
         cmd.arg("channel_codec", channel.codec);
         cmd.arg("channel_codec_quality", channel.codec_quality);
         cmd.arg("channel_codec_latency_factor", 1);
-        cmd.arg("channel_codec_is_unencrypted", 1);
+        cmd.arg(
+            "channel_codec_is_unencrypted",
+            bool_int(self.config.settings.codec_encryption_mode != 2),
+        );
         cmd.arg("channel_maxclients", channel.max_clients);
         cmd.arg("channel_maxfamilyclients", channel.max_family_clients);
         cmd.arg("channel_needed_talk_power", channel.needed_talk_power);
@@ -1397,7 +1625,10 @@ impl Dispatcher {
         cmd.arg("channel_codec", channel.codec);
         cmd.arg("channel_codec_quality", channel.codec_quality);
         cmd.arg("channel_codec_latency_factor", 1);
-        cmd.arg("channel_codec_is_unencrypted", 1);
+        cmd.arg(
+            "channel_codec_is_unencrypted",
+            bool_int(self.config.settings.codec_encryption_mode != 2),
+        );
         cmd.arg("channel_delete_delay", channel.delete_delay);
         cmd.arg("channel_name_phonetic", &channel.name_phonetic);
         cmd.arg("channel_flag_default", bool_int(channel.is_default));
@@ -3349,6 +3580,15 @@ impl Dispatcher {
         let Some(size) = files.size(&path) else {
             return ERROR_FILE_NOT_FOUND;
         };
+        // The download half of the quota, checked the same way the upload half
+        // is: `0` means unlimited, and a quota the operator set refuses the
+        // transfer instead of being reported and ignored.
+        let (quota, used) = self
+            .world
+            .with_state(|state| (state.settings.download_quota, state.bytes_downloaded));
+        if quota > 0 && used.saturating_add(size) > quota {
+            return ERROR_FILE_SERVER_QUOTA;
+        }
 
         let Some((key, port)) = self.transfers.open_download(client_id, channel, path, size) else {
             return ERROR_FILE_INVALID_TRANSFER_ID;
@@ -4926,7 +5166,12 @@ fn write_client_list_part(cmd: &mut OutCommand, client: &Client) {
 }
 
 /// One row of `channellist`.
-fn write_channel_list_part(cmd: &mut OutCommand, channel: &Channel, clients: u32) {
+fn write_channel_list_part(
+    cmd: &mut OutCommand,
+    channel: &Channel,
+    clients: u32,
+    encryption_mode: u32,
+) {
     cmd.arg("cid", channel.id);
     // `channellist` spells the parent `cpid`; `channelinfo` spells it `pid`.
     // Sending the wrong one leaves a required field empty and drops the reply.
@@ -4946,7 +5191,12 @@ fn write_channel_list_part(cmd: &mut OutCommand, channel: &Channel, clients: u32
     cmd.arg("channel_flag_default", bool_int(channel.is_default));
     cmd.arg("channel_flag_password", bool_int(channel.has_password));
     cmd.arg("channel_codec_latency_factor", 1);
-    cmd.arg("channel_codec_is_unencrypted", 1);
+    // `virtualserver_codec_encryption_mode`: 0 per channel (this server does not
+    // encrypt, so the channel is unencrypted), 1 forced off, 2 forced on.
+    cmd.arg(
+        "channel_codec_is_unencrypted",
+        bool_int(encryption_mode != 2),
+    );
     cmd.arg("channel_delete_delay", channel.delete_delay);
     cmd.arg(
         "channel_flag_maxclients_unlimited",
@@ -4968,7 +5218,7 @@ fn write_channel_list_part(cmd: &mut OutCommand, channel: &Channel, clients: u32
 }
 
 /// One row of `channelinfo`.
-fn write_channel_info_part(cmd: &mut OutCommand, channel: &Channel) {
+fn write_channel_info_part(cmd: &mut OutCommand, channel: &Channel, encryption_mode: u32) {
     cmd.arg("pid", channel.parent);
     cmd.arg("channel_name", &channel.name);
     cmd.arg("channel_topic", &channel.topic);
@@ -4990,7 +5240,12 @@ fn write_channel_info_part(cmd: &mut OutCommand, channel: &Channel) {
     cmd.arg("channel_flag_default", bool_int(channel.is_default));
     cmd.arg("channel_flag_password", bool_int(channel.has_password));
     cmd.arg("channel_codec_latency_factor", 1);
-    cmd.arg("channel_codec_is_unencrypted", 1);
+    // `virtualserver_codec_encryption_mode`: 0 per channel (this server does not
+    // encrypt, so the channel is unencrypted), 1 forced off, 2 forced on.
+    cmd.arg(
+        "channel_codec_is_unencrypted",
+        bool_int(encryption_mode != 2),
+    );
     cmd.arg("channel_security_salt", "");
     cmd.arg("channel_delete_delay", channel.delete_delay);
     cmd.arg(
@@ -5568,6 +5823,100 @@ mod tests {
         assert!(
             body.starts_with("notifystartupload"),
             "a within-quota upload was refused: {body}"
+        );
+    }
+
+    /// The codec encryption mode decides whether a channel is reported
+    /// encrypted.
+    #[test]
+    fn codec_encryption_mode_reaches_the_channel_reply() {
+        let world = World::new();
+        let mut config = ServerConfig::default();
+        config.settings.codec_encryption_mode = 2;
+        let dispatcher = Dispatcher::new(world.clone(), config);
+
+        let reply = dispatcher.handle(0, b"channelinfo cid=1");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("channel_codec_is_unencrypted=0"),
+            "forced encryption still reported the channel unencrypted: {body}"
+        );
+
+        let reply = dispatcher.handle(0, b"channellist");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(body.contains("channel_codec_is_unencrypted=0"), "{body}");
+    }
+
+    /// `setconnectioninfo` stores what the client measured, and
+    /// `getconnectioninfo` reports it.
+    #[test]
+    fn connection_info_round_trips_through_the_client_report() {
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, _) =
+                state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            id
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        dispatcher.handle(
+            id,
+            b"setconnectioninfo connection_ping=42.5 connection_ping_deviation=1.25 \
+              connection_packets_sent_speech=7 connection_bytes_received_control=99",
+        );
+
+        let stats = world.with_state(|state| state.clients[&id].connection.clone());
+        assert!((stats.ping - 42.5).abs() < f32::EPSILON, "ping was dropped");
+        assert_eq!(stats.packets_sent_speech, 7);
+        assert_eq!(stats.bytes_received_control, 99);
+
+        let reply = dispatcher.handle(id, b"getconnectioninfo clid=1");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("connection_ping=42.5000"),
+            "the reported ping did not come back: {body}"
+        );
+        assert!(body.contains("connection_packets_sent_speech=7"), "{body}");
+    }
+
+    /// A download over the configured quota is refused before a key is issued.
+    ///
+    /// The upload half was enforced first and the download half was not, so a
+    /// server that set `virtualserver_download_quota` accepted any download.
+    #[test]
+    fn a_download_over_the_quota_is_refused() {
+        let dir = std::env::temp_dir().join(format!("litespeak-dlquota-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let channel_dir = dir.join("virtualserver_1").join("channel_1");
+        std::fs::create_dir_all(&channel_dir).expect("dir");
+        std::fs::write(channel_dir.join("big.bin"), b"0123456789").expect("file");
+        std::fs::write(channel_dir.join("small.bin"), b"01").expect("file");
+
+        let world = World::new();
+        world.with_state(|state| {
+            state.settings.download_quota = 10;
+            state.bytes_downloaded = 8;
+        });
+        let dispatcher = Dispatcher::with_files(
+            world.clone(),
+            ServerConfig::default(),
+            dir.clone(),
+            crate::transfer::Transfers::new(30033, dir),
+        );
+
+        // 8 + 10 is over 10.
+        let reply = dispatcher.handle(0, b"ftinitdownload cid=1 name=big.bin");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("quota"),
+            "an over-quota download was accepted: {body}"
+        );
+
+        // 8 + 2 fits.
+        let reply = dispatcher.handle(0, b"ftinitdownload cid=1 name=small.bin");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.starts_with("notifystartdownload"),
+            "a within-quota download was refused: {body}"
         );
     }
 

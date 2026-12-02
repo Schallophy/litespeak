@@ -484,6 +484,11 @@ pub fn relay_audio(
         AudioData::C2S { id, codec, data } => {
             let Some(listeners) = dispatcher.world.with_state(|state| {
                 let channel = state.clients.get(&speaker)?.channel;
+                // `virtualserver_min_clients_in_channel_before_forced_silence`
+                // is deliberately not enforced here: a stock server reports 100
+                // and still carries voice in a two-person channel, so the value
+                // is not a simple "below this, silence" threshold. Treating it
+                // as one muted every normal channel. See `docs/server.md`.
                 Some(
                     state
                         .clients
