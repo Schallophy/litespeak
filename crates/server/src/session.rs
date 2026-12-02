@@ -268,8 +268,58 @@ async fn run_command_loop(
                 // only a hard error ends the session.
                 log::debug!("client {client_id}: {error}");
             }
+            StreamItem::Audio(audio) => {
+                // Voice is relayed to the speaker's channel, rewritten as a
+                // server-to-client packet. The server does not decode it: the
+                // codec bytes pass through, so Opus and its parameters are the
+                // same for every listener as they were for the speaker.
+                relay_audio(dispatcher, client_id, audio.data().data());
+            }
             _ => {}
         }
+    }
+}
+
+/// Rewrites one voice packet for the listeners and sends it.
+///
+/// Only plain channel talk is relayed. Whisper targets are addressed to specific
+/// clients or channels by the speaker, and passing those through unchanged would
+/// let a client talk to people it is not in a channel with — so they are dropped
+/// until the permission model can decide whether that is allowed.
+pub fn relay_audio(
+    dispatcher: &Dispatcher,
+    speaker: u16,
+    audio: &tsproto_packets::packets::AudioData,
+) {
+    use tsproto_packets::packets::{AudioData, OutAudio};
+
+    let AudioData::C2S { id, codec, data } = audio else {
+        return;
+    };
+
+    let Some((channel, listeners)) = dispatcher.world.with_state(|state| {
+        let channel = state.clients.get(&speaker)?.channel;
+        let listeners = state
+            .clients
+            .values()
+            .filter(|c| c.channel == channel && c.id != speaker)
+            .map(|c| c.id)
+            .collect::<Vec<_>>();
+        Some((channel, listeners))
+    }) else {
+        return;
+    };
+    let _ = channel;
+
+    let packet = OutAudio::new(&AudioData::S2C {
+        id: *id,
+        from: speaker,
+        codec: *codec,
+        data,
+    });
+
+    for listener in listeners {
+        dispatcher.world.send_to(listener, &packet);
     }
 }
 
