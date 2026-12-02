@@ -1,0 +1,13 @@
+# Anything put here for a listening test stays local.
+#
+# The two bundled tracks are public-domain or CC0 recordings, which is why they
+# can ship. A file dropped in to hear how the codec handles it is usually
+# copyrighted and is not part of the test tool, so it must never reach a commit
+# by accident — `git status` has to stay quiet whether or not one is present.
+*.m4a
+*.aac
+*.wav
+
+# Keep the bundled tracks, whatever their extension.
+!goldberg-aria.mp3
+!cavalleria.mp3
