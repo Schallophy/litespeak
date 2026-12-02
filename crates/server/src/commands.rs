@@ -2544,6 +2544,7 @@ impl Dispatcher {
         let reason = command.number::<u32>("reasonid").unwrap_or(5);
         let message = command.text("reasonmsg");
 
+        let (invoker_name, invoker_uid) = self.invoker(invoker);
         let mut cmd = new_command("notifyclientleftview");
         cmd.arg("reasonid", reason);
         cmd.arg("reasonmsg", &message);
@@ -2551,6 +2552,8 @@ impl Dispatcher {
         cmd.arg("cfid", target.channel);
         cmd.arg("ctid", 0);
         cmd.arg("invokerid", invoker);
+        cmd.arg("invokername", &invoker_name);
+        cmd.arg("invokeruid", &invoker_uid);
         let packet = cmd.into_packet();
         out.push(packet.clone());
 
