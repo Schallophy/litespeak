@@ -86,6 +86,33 @@ pub async fn serve(
     world: Arc<World>,
     config: ServerConfig,
 ) -> Result<(), SessionError> {
+    // The default file root and a table on the stock port; a caller that cares
+    // uses `serve_with_files`.
+    serve_with_files(
+        udp,
+        peer,
+        local,
+        incoming,
+        world,
+        config,
+        std::path::PathBuf::from("files"),
+        crate::transfer::Transfers::new(30033, std::path::PathBuf::from("files")),
+    )
+    .await
+}
+
+/// Serves one peer with explicit file-transfer settings.
+#[allow(clippy::too_many_arguments)]
+pub async fn serve_with_files(
+    udp: Arc<UdpSocket>,
+    peer: SocketAddr,
+    local: SocketAddr,
+    incoming: UnboundedReceiver<Vec<u8>>,
+    world: Arc<World>,
+    config: ServerConfig,
+    files_dir: std::path::PathBuf,
+    transfers: Arc<crate::transfer::Transfers>,
+) -> Result<(), SessionError> {
     let socket = ClientSocket::new(udp, peer, incoming, local);
     let mut connection = Connection::new(false, peer, Box::new(socket));
     connection.resender.set_state(ResenderState::Connecting);
@@ -264,7 +291,7 @@ pub async fn serve(
 
     // Command loop. `broadcasts` carries what other sessions did; the connection
     // stream carries what this client did.
-    let dispatcher = Dispatcher::new(world.clone(), config);
+    let dispatcher = Dispatcher::with_files(world.clone(), config, files_dir, transfers);
 
     let result = run_command_loop(
         &mut connection,

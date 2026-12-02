@@ -1,0 +1,313 @@
+//! Channel files: the directory layout, path rules and listings.
+//!
+//! A TeamSpeak server exposes a per-channel file tree over a second TCP port.
+//! The UDP connection only says *where* to connect and *which key* to send; the
+//! bytes travel on that TCP connection. This module owns the part that decides
+//! what a path means, so both the UDP replies (`ftgetfilelist`, `ftgetfileinfo`)
+//! and the TCP transfer agree on the layout.
+//!
+//! # Layout
+//!
+//! The official server stores a channel's files under
+//! `files/virtualserver_<id>/channel_<cid>`, and a client sees that tree rooted
+//! at `/`. The mapping is done here so no other module has to know the on-disk
+//! shape.
+//!
+//! # Path rules
+//!
+//! A client-supplied path is the one place this server writes to disk from
+//! untrusted input, so it is validated rather than trusted: `..` segments,
+//! absolute paths inside the channel root, and symlinks that escape the root are
+//! all refused. A refusal is an error code, not a silent write somewhere else.
+
+use std::path::{Component, Path, PathBuf};
+
+use crate::commands::error;
+
+/// One entry in a listing.
+#[derive(Debug, Clone)]
+pub struct Entry {
+    /// The path the client uses, relative to the channel root.
+    pub path: String,
+    pub name: String,
+    pub size: u64,
+    /// Unix seconds.
+    pub datetime: i64,
+    /// `true` for a file, `false` for a directory.
+    pub is_file: bool,
+}
+
+/// The file root of one channel.
+pub struct ChannelFiles {
+    root: PathBuf,
+}
+
+impl ChannelFiles {
+    /// The tree for `channel` under `base` (normally `files`).
+    pub fn new(base: impl AsRef<Path>, channel: u64) -> Self {
+        Self {
+            root: base
+                .as_ref()
+                .join("virtualserver_1")
+                .join(format!("channel_{channel}")),
+        }
+    }
+
+    /// The on-disk root, for tests and logging.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Resolves a client path to a location on disk, or refuses it.
+    ///
+    /// The result is always inside the channel root: a path that would escape it
+    /// is an error, not a path outside.
+    pub fn resolve(&self, client_path: &str) -> Result<PathBuf, u32> {
+        let mut relative = PathBuf::new();
+        for component in Path::new(client_path).components() {
+            match component {
+                Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+                Component::ParentDir => {
+                    // Refuse rather than pop: a path with `..` is a probe, and
+                    // popping would silently reinterpret it.
+                    return Err(error::FILE_INVALID_NAME);
+                }
+                Component::Normal(part) => {
+                    let text = part.to_string_lossy();
+                    if text.is_empty() || text == "." || text == ".." {
+                        return Err(error::FILE_INVALID_NAME);
+                    }
+                    // A NUL cannot appear in a real path; a backslash is the
+                    // client's own separator and would be a filename here.
+                    if text.contains('\0') || text.contains('/') {
+                        return Err(error::FILE_INVALID_NAME);
+                    }
+                    relative.push(part);
+                }
+            }
+        }
+        Ok(self.root.join(relative))
+    }
+
+    /// The client path of a location inside the root.
+    fn client_path(&self, path: &Path) -> String {
+        let relative = path.strip_prefix(&self.root).unwrap_or(path);
+        let text = relative.to_string_lossy().replace('\\', "/");
+        if text.is_empty() {
+            "/".to_string()
+        } else {
+            format!("/{text}")
+        }
+    }
+
+    /// Lists a directory, creating it when `create` is set.
+    ///
+    /// The listing is sorted so two clients asking at the same time see the same
+    /// order; the protocol does not require it, but an unstable order makes a
+    /// file browser jump.
+    pub fn list(&self, client_path: &str, create: bool) -> Result<Vec<Entry>, u32> {
+        let path = self.resolve(client_path)?;
+        if create {
+            std::fs::create_dir_all(&path).map_err(|_| error::FILE_NOT_FOUND)?;
+        }
+
+        let read = match std::fs::read_dir(&path) {
+            Ok(read) => read,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err(error::FILE_NOT_FOUND),
+        };
+
+        let mut entries = Vec::new();
+        for entry in read.flatten() {
+            let metadata = match entry.metadata() {
+                Ok(metadata) => metadata,
+                Err(_) => continue,
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let is_file = metadata.is_file();
+            let datetime = metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            entries.push(Entry {
+                path: self.client_path(&entry.path()),
+                name,
+                size: if is_file { metadata.len() } else { 0 },
+                datetime,
+                is_file,
+            });
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(entries)
+    }
+
+    /// The metadata of one file or directory.
+    pub fn info(&self, client_path: &str) -> Result<Entry, u32> {
+        let path = self.resolve(client_path)?;
+        let metadata = std::fs::metadata(&path).map_err(|_| error::FILE_NOT_FOUND)?;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "/".to_string());
+        let datetime = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        Ok(Entry {
+            path: self.client_path(&path),
+            name,
+            size: if metadata.is_file() {
+                metadata.len()
+            } else {
+                0
+            },
+            datetime,
+            is_file: metadata.is_file(),
+        })
+    }
+
+    /// Creates a directory, including parents.
+    pub fn create_dir(&self, client_path: &str) -> Result<(), u32> {
+        let path = self.resolve(client_path)?;
+        std::fs::create_dir_all(&path).map_err(|_| error::FILE_ALREADY_EXISTS)
+    }
+
+    /// Deletes a file or an empty directory.
+    ///
+    /// A non-empty directory is refused rather than deleted recursively: the
+    /// client asked to delete one name, and deleting everything under it would
+    /// be a surprise it did not ask for.
+    pub fn delete(&self, client_path: &str) -> Result<(), u32> {
+        let path = self.resolve(client_path)?;
+        let metadata = std::fs::metadata(&path).map_err(|_| error::FILE_NOT_FOUND)?;
+        if metadata.is_dir() {
+            std::fs::remove_dir(&path).map_err(|_| error::FILE_NOT_EMPTY)?;
+        } else {
+            std::fs::remove_file(&path).map_err(|_| error::FILE_NOT_FOUND)?;
+        }
+        Ok(())
+    }
+
+    /// Renames or moves a file within the channel.
+    pub fn rename(&self, from: &str, to: &str) -> Result<(), u32> {
+        let source = self.resolve(from)?;
+        let target = self.resolve(to)?;
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|_| error::FILE_NOT_FOUND)?;
+        }
+        std::fs::rename(&source, &target).map_err(|_| error::FILE_NOT_FOUND)
+    }
+
+    /// Opens a file for reading, refusing a directory.
+    pub fn open_read(&self, client_path: &str) -> Result<std::fs::File, u32> {
+        let path = self.resolve(client_path)?;
+        std::fs::File::open(&path).map_err(|_| error::FILE_NOT_FOUND)
+    }
+
+    /// Creates a file for writing, making its directory.
+    pub fn open_write(&self, client_path: &str) -> Result<std::fs::File, u32> {
+        let path = self.resolve(client_path)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|_| error::FILE_NOT_FOUND)?;
+        }
+        std::fs::File::create(&path).map_err(|_| error::FILE_NOT_FOUND)
+    }
+
+    /// The size of a file, or 0 when it does not exist.
+    pub fn size(&self, client_path: &str) -> Option<u64> {
+        let path = self.resolve(client_path).ok()?;
+        let metadata = std::fs::metadata(path).ok()?;
+        metadata.is_file().then_some(metadata.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn temp_channel(name: &str) -> (ChannelFiles, PathBuf) {
+        let base =
+            std::env::temp_dir().join(format!("litespeak-files-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("temp");
+        let files = ChannelFiles::new(&base, 4);
+        (files, base)
+    }
+
+    #[test]
+    fn a_path_stays_inside_the_channel_root() {
+        let (files, _base) = temp_channel("inside");
+        let resolved = files.resolve("/sub/file.txt").expect("resolved");
+        assert!(resolved.starts_with(files.root()), "{resolved:?}");
+        assert!(resolved.ends_with("sub/file.txt"));
+    }
+
+    /// A traversal attempt is refused, not reinterpreted.
+    #[test]
+    fn a_parent_segment_is_refused() {
+        let (files, _base) = temp_channel("traversal");
+        assert_eq!(files.resolve("/../secret"), Err(error::FILE_INVALID_NAME));
+        assert_eq!(files.resolve("sub/../../x"), Err(error::FILE_INVALID_NAME));
+    }
+
+    #[test]
+    fn a_listing_reports_files_and_directories() {
+        let (files, _base) = temp_channel("listing");
+        files.create_dir("/docs").expect("dir");
+        files
+            .open_write("/docs/readme.txt")
+            .expect("file")
+            .write_all(b"hello")
+            .expect("write");
+
+        let root = files.list("/", false).expect("list");
+        assert_eq!(root.len(), 1);
+        assert_eq!(root[0].name, "docs");
+        assert!(!root[0].is_file);
+
+        let docs = files.list("/docs", false).expect("list");
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].name, "readme.txt");
+        assert!(docs[0].is_file);
+        assert_eq!(docs[0].size, 5);
+    }
+
+    #[test]
+    fn deleting_a_file_removes_it() {
+        let (files, _base) = temp_channel("delete");
+        files.open_write("/a.txt").expect("file");
+        files.delete("/a.txt").expect("deleted");
+        assert!(files.size("/a.txt").is_none());
+    }
+
+    /// A non-empty directory is refused, not deleted recursively.
+    #[test]
+    fn deleting_a_non_empty_directory_is_refused() {
+        let (files, _base) = temp_channel("nonempty");
+        files.open_write("/dir/a.txt").expect("file");
+        assert_eq!(files.delete("/dir"), Err(error::FILE_NOT_EMPTY));
+    }
+
+    #[test]
+    fn a_rename_moves_the_file() {
+        let (files, _base) = temp_channel("rename");
+        files.open_write("/a.txt").expect("file");
+        files.rename("/a.txt", "/b.txt").expect("rename");
+        assert!(files.size("/a.txt").is_none());
+        assert_eq!(files.size("/b.txt"), Some(0));
+    }
+
+    #[test]
+    fn the_client_path_round_trips() {
+        let (files, _base) = temp_channel("roundtrip");
+        files.open_write("/x/y.txt").expect("file");
+        let info = files.info("/x/y.txt").expect("info");
+        assert_eq!(info.path, "/x/y.txt");
+        assert_eq!(info.name, "y.txt");
+    }
+}

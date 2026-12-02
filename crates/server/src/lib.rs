@@ -36,6 +36,7 @@
 
 pub mod admission;
 pub mod commands;
+pub mod files;
 pub mod handshake;
 pub mod licence;
 pub mod perm;
@@ -43,6 +44,7 @@ pub mod permissions;
 pub mod session;
 pub mod socket;
 pub mod store;
+pub mod transfer;
 pub mod wire;
 pub mod world;
 
