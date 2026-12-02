@@ -53,6 +53,13 @@ fn dispatcher() -> Dispatcher {
                 permissions: Vec::new(),
             },
         );
+        // A Server Admin, so the change commands actually run instead of being
+        // refused before their notification is built. A refused command tests
+        // nothing about the reply shape.
+        state.database.values_mut().for_each(|row| {
+            row.server_groups
+                .push(litespeak_server::world::SERVER_ADMIN_GROUP);
+        });
         state.tokens.push(litespeak_server::store::StoredToken {
             token: "abc".into(),
             description: "invite".into(),
@@ -151,6 +158,7 @@ fn check(dispatcher: &Dispatcher, command: &str, expected: Option<&str>) {
         } else {
             expected
         };
+
         if let Err(e) = parse(packet, name) {
             panic!("`{command}` produced a reply the client cannot parse: {e}");
         }
@@ -220,6 +228,30 @@ fn the_server_variables_reply_is_a_server_updated() {
         );
         check(&d, command, Some("ServerUpdated"));
     }
+}
+
+/// The notifications a change broadcasts parse.
+///
+/// These are the packets a *second* client receives; the caller also gets them.
+/// A missing required attribute (`invokername` on `notifychannelmoved`, say)
+/// makes the client drop the whole notification, and the change never reaches
+/// anyone's book — which looks like the command did nothing.
+#[test]
+fn the_change_notifications_parse() {
+    let d = dispatcher();
+    // Every one of these produces a `notify*` broadcast before the `error`.
+    check(&d, "clientmove clid=1 cid=1", None);
+    check(&d, "channelcreate channel_name=Lobby", None);
+    check(&d, "channeledit cid=1 channel_name=Renamed", None);
+    check(&d, "channelmove cid=1 cpid=0 order=5", None);
+    check(&d, "clientupdate client_input_muted=1", None);
+    check(&d, "clientedit clid=1 client_description=d", None);
+    check(
+        &d,
+        "channelcreate channel_name=Temporary channel_flag_permanent=0",
+        None,
+    );
+    check(&d, "channeldelete cid=2 force=1", None);
 }
 
 /// The group, permission and instance replies parse.
