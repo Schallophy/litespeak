@@ -383,7 +383,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `handshake.rs` (unit) | Init1 echo, the puzzle, the IV length, identity reuse |
 | `licence.rs` (unit) | The chain derives to the key the server holds |
 | `admission.rs` (unit) | Passwords, capacity, nicknames, bans, tokens, channel limits |
-| `world.rs`, `commands.rs`, `socket.rs`, `settings.rs` (unit) | Ids, broadcasts, routing, reply shapes, settings defaults |
+| `world.rs`, `commands.rs`, `socket.rs`, `settings.rs`, `log.rs` (unit) | Ids, broadcasts, routing, reply shapes, settings defaults, notification filtering, the log ring and `logview` |
 | `tests/handshake_live.rs` | A real client completes the handshake |
 | `tests/live_world.rs` | The channel tree, server info and member list reach the client; a channel keeps its codec; deleting an occupied channel needs `force`; multi-id `clientinfo` answers every id |
 | `tests/broadcast_live.rs` | One client's change reaches another |
@@ -395,7 +395,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/error_contract.rs` | Every error code matches `Errors.csv` |
 | `tests/kick_live.rs` | A kicked session ends and its owner is told |
 | `tests/direct_message_live.rs` | A direct message reaches its target only |
-| `tests/voice.rs` | Voice, whisper targeting, and the whisper permission check |
+| `tests/voice.rs` | Voice, whisper targeting, the whisper permission check, and forced silence on both sides of the limit |
 | `tests/multi_server_live.rs` | A second server is created, edited by `sid`, listed and deleted; a client lands on a running one and sees its name; server settings round-trip |
 
 The live tests run the real `litespeak-core` client against the server. A mock
