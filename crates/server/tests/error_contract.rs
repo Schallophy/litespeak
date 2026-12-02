@@ -136,5 +136,10 @@ fn the_admission_errors_match_the_declarations() {
         admission::CHANNEL_FULL,
     );
     pin(&codes, "connect_failed_banned", admission::BANNED);
+    pin(
+        &codes,
+        "client_could_not_validate_identity",
+        admission::IDENTITY_LEVEL,
+    );
     pin(&codes, "parameter_missing", admission::PARAMETER_MISSING);
 }
