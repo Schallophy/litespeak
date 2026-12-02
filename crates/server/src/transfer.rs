@@ -58,12 +58,29 @@ enum Direction {
     Download,
 }
 
+/// Called when a transfer has moved `bytes` in `upload` direction.
+///
+/// The table has no reference to the world (it is created before the world in
+/// tests and the binary alike), so the server-wide counters are updated through
+/// this hook. `None` means nobody is counting, which is what a unit test that
+/// only exercises the bytes wants.
+pub type OnTransfer = Arc<dyn Fn(bool, u64) + Send + Sync>;
+
 /// The shared transfer table and the port clients connect to.
-#[derive(Debug)]
 pub struct Transfers {
     slots: Mutex<HashMap<String, Slot>>,
     port: u16,
     base: std::path::PathBuf,
+    on_transfer: Mutex<Option<OnTransfer>>,
+}
+
+impl std::fmt::Debug for Transfers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Transfers")
+            .field("port", &self.port)
+            .field("base", &self.base)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Transfers {
@@ -73,12 +90,28 @@ impl Transfers {
             slots: Mutex::new(HashMap::new()),
             port,
             base: base.into(),
+            on_transfer: Mutex::new(None),
         })
     }
 
     /// The port a client is told to connect to.
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Installs the counter a finished transfer reports to.
+    pub fn set_on_transfer(&self, hook: OnTransfer) {
+        if let Ok(mut slot) = self.on_transfer.lock() {
+            *slot = Some(hook);
+        }
+    }
+
+    /// Reports a finished transfer to the installed counter, if any.
+    fn report(&self, upload: bool, bytes: u64) {
+        let hook = self.on_transfer.lock().ok().and_then(|guard| guard.clone());
+        if let Some(hook) = hook {
+            hook(upload, bytes);
+        }
     }
 
     /// Registers an upload and returns its key.
@@ -210,6 +243,7 @@ async fn handle(mut stream: TcpStream, transfers: &Transfers) -> std::io::Result
             // must not be able to fill the disk.
             let copied = tokio::io::copy(&mut (&mut stream).take(slot.size), &mut file).await?;
             file.flush().await?;
+            transfers.report(true, copied);
             log::info!(
                 "received {} bytes for `{}` (declared {})",
                 copied,
@@ -223,7 +257,8 @@ async fn handle(mut stream: TcpStream, transfers: &Transfers) -> std::io::Result
                 Err(_) => return Ok(()),
             };
             let mut file = file;
-            tokio::io::copy(&mut file, &mut stream).await?;
+            let copied = tokio::io::copy(&mut file, &mut stream).await?;
+            transfers.report(false, copied);
             stream.shutdown().await?;
         }
     }
