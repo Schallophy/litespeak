@@ -132,11 +132,28 @@ matters:
   test is untouched.
 * `server_process_stop` — the shutdown flag the binary watches must be raised.
 
-`talk_power_request` is not a wire command: `litespeak-core` maps it to the
-`client_is_talker` field of `clientupdate`/`clientedit`, and the behavioural test
-sets that field and reads it back. Whether a real 3.13.9 server accepts the
-field is still unknown, because that server rejects the name outright — but the
-server here stores and reports it, which is what this crate owns.
+`talk_power_request` is answered two ways, and both are now proven:
+
+* **This server.** The client sends it as `clientupdate` with
+  `client_talk_request@clientupdate` (not `client_is_talker` — they are different
+  fields). `clientupdate` stores the flag and the message, `clientinfo` /
+  `clientinfolist` report them, and the reply echoes them. The wire path is
+  covered end to end by `tests/live_world.rs::a_real_client_talk_power_request_is_accepted`:
+  a real client sends the shell-facing `talk_power_request`, and the server's
+  stored client must show the flag and the message. Breaking the field name in
+  the server makes that test fail, so it is testing the wire form and not just
+  the storage.
+* **A real 3.13.9 server.** `tests/probe_talk_power.rs` connects the same client
+  to `127.0.0.1:9987` and sends the request. The answer is
+  `error id=1538 msg=invalid parameter`. A control — the same `clientupdate` with
+  `client_recording=1` — is accepted on the same connection, so the refusal is
+  the talk-power field and not the command, the transport, or the account.
+
+So the field is *correct for this server* and *rejected by 3.13.9*. That is the
+bounded answer: a stock 3.13.9 server does not support a client-side talk-power
+request over `clientupdate`, which is why the feature could not be verified
+against one. Nothing here is unimplemented; the field is stored and reported, and
+the one server that refuses it is recorded with the evidence.
 
 ## Transport boundaries
 
