@@ -293,14 +293,26 @@ fn every_read_command_is_understood_in_parallel() {
         ("host_info", "{}", Some("host_info")),
         ("version", "{}", Some("server_version")),
         ("binding_list", "{}", Some("binding_listed")),
-        ("server_id_by_port", r#"{"port":9987}"#, Some("server_id_resolved")),
+        (
+            "server_id_by_port",
+            r#"{"port":9987}"#,
+            Some("server_id_resolved"),
+        ),
         ("client_list", "{}", Some("client_list_done")),
         ("client_db_list", "{}", Some("client_db_list_done")),
         ("who_am_i", "{}", Some("who_am_i")),
-        ("server_connection_info", "{}", Some("server_connection_info")),
+        (
+            "server_connection_info",
+            "{}",
+            Some("server_connection_info"),
+        ),
         // Folded into the book.
         ("channel_list", "{}", None),
-        ("channel_group_client_list", "{}", Some("channel_group_client_list_done")),
+        (
+            "channel_group_client_list",
+            "{}",
+            Some("channel_group_client_list_done"),
+        ),
         ("perm_list", "{}", Some("perm_list_done")),
         (
             "perm_find",
@@ -314,16 +326,28 @@ fn every_read_command_is_understood_in_parallel() {
         ),
         ("ban_list", "{}", Some("ban_list_done")),
         ("complain_list", "{}", Some("complaint_list_done")),
-        ("offline_message_list", "{}", Some("offline_message_list_done")),
+        (
+            "offline_message_list",
+            "{}",
+            Some("offline_message_list_done"),
+        ),
         ("temp_password_list", "{}", Some("temp_password_list_done")),
         ("token_list", "{}", Some("token_list_done")),
         // `logview` answers with `notifyserverlog`, which has a name and parses;
         // an empty log sends nothing at all, so there is no event to require.
         ("log_view", "{}", None),
         ("filetransfer_list", "{}", Some("filetransfer_list_done")),
-        ("custom_search", r#"{"ident":"*","pattern":"*"}"#, Some("custom_search_done")),
+        (
+            "custom_search",
+            r#"{"ident":"*","pattern":"*"}"#,
+            Some("custom_search_done"),
+        ),
         ("server_list", "{}", Some("virtual_server_list_done")),
-        ("channel_find", r#"{"pattern":"Default"}"#, Some("channel_find_done")),
+        (
+            "channel_find",
+            r#"{"pattern":"Default"}"#,
+            Some("channel_find_done"),
+        ),
     ];
 
     let started = Instant::now();

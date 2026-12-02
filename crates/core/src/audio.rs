@@ -188,7 +188,6 @@ impl ChannelCodec {
     /// guarantee instead of an average.
     const MUSIC_CEILING_BPS: i32 = 164_000;
 
-
     fn wire(self) -> CodecType {
         self.kind.wire()
     }
@@ -209,7 +208,6 @@ impl EncoderSlot {
         EncoderSlot { encoder, stereo }
     }
 }
-
 
 /// Level gate deciding which captured frames are worth encoding.
 ///
@@ -565,7 +563,6 @@ impl AudioEngine {
             }
         }
     }
-
 
     pub fn set_enabled(&mut self, enabled: bool) {
         if !enabled {
@@ -1134,7 +1131,12 @@ mod tests {
 
     #[test]
     fn ordinary_talk_is_one_channel_packet() {
-        let packets = outgoing_packets(&[1, 2, 3], 7, &WhisperTargets::default(), CodecType::OpusVoice);
+        let packets = outgoing_packets(
+            &[1, 2, 3],
+            7,
+            &WhisperTargets::default(),
+            CodecType::OpusVoice,
+        );
         assert_eq!(packets.len(), 1);
         assert_eq!(packets[0].header().packet_type(), PacketType::Voice);
     }
@@ -1351,6 +1353,10 @@ mod tests {
         // (14 bytes for an unencrypted C2S voice packet), then the sequence id
         // and the codec byte, then the payload. Only the last three are this
         // module's, so the assertion is about those.
-        assert_eq!(&bytes[14..], &[7, 5, 1, 2, 3], "codec byte not 5 (OpusMusic)");
+        assert_eq!(
+            &bytes[14..],
+            &[7, 5, 1, 2, 3],
+            "codec byte not 5 (OpusMusic)"
+        );
     }
 }
