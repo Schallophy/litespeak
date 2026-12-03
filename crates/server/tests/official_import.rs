@@ -27,15 +27,21 @@ fn create_database(path: &Path) {
     connection
         .execute_batch(
             r#"
-            create table servers (server_id integer primary key, server_port integer, server_machine_id text);
-            create table channels (channel_id integer primary key, channel_parent_id integer, server_id integer);
+            create table servers (server_id integer primary key, server_port integer,
+                server_autostart integer, server_machine_id text,
+                server_month_upload integer, server_month_download integer,
+                server_total_upload integer, server_total_download integer);
+            create table channels (channel_id integer primary key, channel_parent_id integer, server_id integer, org_channel_id integer);
             create table channel_properties (server_id integer, id integer, ident text, value text);
             create table clients (client_id integer primary key, server_id integer, client_unique_id text,
                 client_nickname text, client_login_name text, client_login_password text,
-                client_lastconnected integer, client_totalconnections integer);
+                client_lastconnected integer, client_totalconnections integer,
+                client_month_upload integer, client_month_download integer,
+                client_total_upload integer, client_total_download integer,
+                client_lastip text, org_client_id integer);
             create table client_properties (server_id integer, id integer, ident text, value text);
-            create table groups_server (group_id integer, server_id integer, name text, type integer);
-            create table groups_channel (group_id integer, server_id integer, name text, type integer);
+            create table groups_server (group_id integer, server_id integer, name text, type integer, org_group_id integer);
+            create table groups_channel (group_id integer, server_id integer, name text, type integer, org_group_id integer);
             create table group_server_to_client (group_id integer, server_id integer, id1 integer, id2 integer);
             create table group_channel_to_client (group_id integer, server_id integer, id1 integer, id2 integer);
             create table perm_server_group (server_id integer, id1 integer, id2 integer, perm_id text,
@@ -44,18 +50,23 @@ fn create_database(path: &Path) {
                 perm_value integer, perm_negated integer, perm_skip integer);
             create table perm_channel (server_id integer, id1 integer, id2 integer, perm_id text,
                 perm_value integer, perm_negated integer, perm_skip integer);
+            create table perm_channel_clients (server_id integer, id1 integer, id2 integer, perm_id text,
+                perm_value integer, perm_negated integer, perm_skip integer);
             create table perm_client (server_id integer, id1 integer, id2 integer, perm_id text,
                 perm_value integer, perm_negated integer, perm_skip integer);
             create table tokens (server_id integer, token_key text, token_type integer, token_id1 integer,
-                token_id2 integer, token_created integer, token_description text);
+                token_id2 integer, token_created integer, token_description text,
+                token_customset text, token_from_client_id integer);
             create table bans (ban_id integer primary key, server_id integer, ban_ip text, ban_name text,
                 ban_uid text, ban_timestamp integer, ban_length integer, ban_invoker_client_id integer,
-                ban_reason text);
+                ban_invoker_uid text, ban_invoker_name text, ban_reason text,
+                ban_enforcements integer, ban_hash text, ban_mytsid text, ban_lastnickname text);
             create table messages (message_id integer primary key, server_id integer,
                 message_from_client_id integer, message_from_client_uid text, message_to_client_id integer,
                 message_subject text, message_msg text, message_timestamp integer, message_flag_read integer);
             create table complains (server_id integer, complain_from_client_id integer,
-                complain_to_client_id integer, complain_message text, complain_timestamp integer);
+                complain_to_client_id integer, complain_message text, complain_timestamp integer,
+                complain_hash text);
             create table temporary_passwords (server_id integer, temporary_password_hash text,
                 temporary_password_plaintext text, temporary_password_creator_id integer,
                 temporary_password_start_timestamp integer, temporary_password_end_timestamp integer,
@@ -117,9 +128,11 @@ fn create_database(path: &Path) {
     }
     let channel_props = [
         (198i64, "channel_flag_default", "1"),
+        (198, "channel_filepath", "files/virtualserver_1/channel_198"),
         (198, "channel_name", "Lobby"),
         (198, "channel_order", "0"),
         (250, "channel_name", "Secret"),
+        (250, "channel_filepath", "files/virtualserver_1/channel_250"),
         (250, "channel_password", "hash"),
         (250, "channel_flag_password", "1"),
         (250, "channel_flag_private", "1"),
@@ -152,30 +165,30 @@ fn create_database(path: &Path) {
         )
         .unwrap();
 
-    for (id, name, kind) in [
-        (211i64, "Server Admin", 1i64),
-        (212, "Normal", 1),
-        (213, "Guest", 1),
-        (3, "Server Admin", 0),
+    for (id, name, kind, server) in [
+        (211i64, "Server Admin", 1i64, 1i64),
+        (212, "Normal", 1, 1),
+        (213, "Guest", 1, 1),
+        (3, "Server Admin", 0, 0),
     ] {
         connection
             .execute(
-                "insert into groups_server (group_id, server_id, name, type) values (?1, 1, ?2, ?3)",
-                (id, name, kind),
+                "insert into groups_server (group_id, server_id, name, type) values (?1, ?4, ?2, ?3)",
+                (id, name, kind, server),
             )
             .unwrap();
     }
-    for (id, name, kind) in [
-        (199i64, "Channel Admin", 1i64),
-        (200, "Operator", 1),
-        (201, "Voice", 1),
-        (202, "Guest", 1),
-        (1, "Channel Admin", 0),
+    for (id, name, kind, server) in [
+        (199i64, "Channel Admin", 1i64, 1i64),
+        (200, "Operator", 1, 1),
+        (201, "Voice", 1, 1),
+        (202, "Guest", 1, 1),
+        (1, "Channel Admin", 0, 0),
     ] {
         connection
             .execute(
-                "insert into groups_channel (group_id, server_id, name, type) values (?1, 1, ?2, ?3)",
-                (id, name, kind),
+                "insert into groups_channel (group_id, server_id, name, type) values (?1, ?4, ?2, ?3)",
+                (id, name, kind, server),
             )
             .unwrap();
     }
@@ -320,14 +333,11 @@ fn imports_channels_groups_clients_and_blocks() {
     assert_eq!(stored.settings.default_channel_group, 8);
     assert_eq!(stored.settings.default_channel_admin_group, 9);
 
-    // The template group was not mapped onto a stock id.
-    assert!(stored.server_groups.iter().any(|g| g.kind == 0 && g.name == "Server Admin"));
-
     let alice = stored.clients.iter().find(|c| c.database_id == 42).expect("client");
     assert_eq!(alice.nickname, "Alice");
     assert_eq!(alice.description, "regular");
     assert!(alice.server_groups.contains(&10), "Normal must map to 10");
-    assert_eq!(alice.channel_group, 12, "Voice has no stock slot and gets a new id");
+    assert_eq!(alice.channel_group, 11, "Voice has no stock slot and gets a new id");
     assert_eq!(alice.total_connections, 4);
     assert!(alice.permissions.iter().any(|(id, _, _, _)| {
         *id == litespeak_server::perm::known::b_client_is_priority_speaker()
@@ -336,7 +346,7 @@ fn imports_channels_groups_clients_and_blocks() {
     assert!(stored
         .tokens
         .iter()
-        .any(|t| t.token == "token-1" && t.token_type == 1 && t.channel_group == 12));
+        .any(|t| t.token == "token-1" && t.token_type == 1 && t.channel_group == 11));
     assert_eq!(stored.bans.len(), 1);
     assert_eq!(stored.bans[0].reason, "test ban");
     assert_eq!(stored.bans[0].expires_at, 0);
@@ -382,5 +392,75 @@ fn a_non_sqlite_backend_is_refused() {
     std::fs::write(&ini, "dbplugin=ts3db_mariadb\ndbsqlite3_path=ignored\n").unwrap();
     let error = official::read_ini(&ini).expect_err("must refuse");
     assert!(error.to_string().contains("not SQLite"), "{error}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn export_round_trips_through_the_official_schema() {
+    let dir = fixture("roundtrip");
+    let db = dir.join("ts3server.sqlitedb");
+    create_database(&db);
+
+    let first = official::import(&db).expect("import");
+    official::export(&first, &db).expect("export");
+    let second = official::import(&db).expect("re-import");
+
+    assert_eq!(first.identity, second.identity, "the keypair must survive");
+    assert_eq!(first.name, second.name);
+    assert_eq!(first.welcome_message, second.welcome_message);
+    assert_eq!(first.max_clients, second.max_clients);
+    assert_eq!(first.settings.default_server_group, second.settings.default_server_group);
+    assert_eq!(first.settings.default_channel_group, second.settings.default_channel_group);
+    assert_eq!(first.settings.default_channel_admin_group, second.settings.default_channel_admin_group);
+
+    let mut first_channels: Vec<_> = first
+        .channels
+        .iter()
+        .map(|c| (c.id, c.parent, c.name.clone(), c.password.clone(), c.is_default, c.filepath.clone()))
+        .collect();
+    first_channels.sort();
+    let mut second_channels: Vec<_> = second
+        .channels
+        .iter()
+        .map(|c| (c.id, c.parent, c.name.clone(), c.password.clone(), c.is_default, c.filepath.clone()))
+        .collect();
+    second_channels.sort();
+    assert_eq!(first_channels, second_channels);
+
+    let first_client = first.clients.iter().find(|c| c.database_id == 42).unwrap();
+    let second_client = second.clients.iter().find(|c| c.database_id == 42).unwrap();
+    assert_eq!(first_client.uid, second_client.uid);
+    assert_eq!(first_client.nickname, second_client.nickname);
+    assert_eq!(first_client.server_groups, second_client.server_groups);
+    assert_eq!(first_client.channel_group, second_client.channel_group);
+    assert_eq!(first_client.permissions, second_client.permissions);
+
+    assert_eq!(first.tokens.len(), second.tokens.len());
+    assert_eq!(second.tokens[0].channel, 1, "the channel token keeps its channel");
+    assert_eq!(second.tokens[0].channel_group, 11);
+    assert_eq!(first.bans.len(), second.bans.len());
+    assert_eq!(first.messages.len(), second.messages.len());
+    assert_eq!(first.temp_passwords.len(), second.temp_passwords.len());
+    assert_eq!(second.temp_passwords[0].password, "guest-pass");
+
+    // The official server's keypair and UID are written for the next start.
+    let connection = rusqlite::Connection::open(&db).unwrap();
+    let key: String = connection
+        .query_row(
+            "select value from server_properties where server_id = 1 and ident = 'virtualserver_keypair'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(key, first.identity);
+    let uid: String = connection
+        .query_row(
+            "select value from server_properties where server_id = 1 and ident = 'virtualserver_unique_identifier'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!uid.is_empty());
+
     let _ = std::fs::remove_dir_all(&dir);
 }

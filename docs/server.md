@@ -28,7 +28,7 @@ without rewriting a command line.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `LITESPEAK_SERVER_STATE` | `litespeak-server.json` | The state file. Created on first start; with `--config`, next to the ini unless this is set. |
+| `LITESPEAK_SERVER_STATE` | `litespeak-server.json` | The JSON state file when no `--config` is given. |
 | `LITESPEAK_VOICE_PORT` | `9987` | The voice UDP port. `0` asks the OS. Overrides the ini. |
 | `LITESPEAK_FT_PORT` | `30033` | The file-transfer port. `0` asks the OS. Overrides the ini. |
 | `LITESPEAK_FILES_DIR` | `files` | Where channel file trees live. Overrides the ini's directory. |
@@ -694,50 +694,58 @@ password.
 
 ## Migrating from an official server
 
-`--config ts3server.ini` reads the official file's `default_voice_port`,
-`query_port`, `filetransfer_port` and `dbsqlite3_path`; an unsupported `dbplugin`
-(MariaDB/PostgreSQL) is refused instead of silently starting with no data. The
-file root becomes the ini's `files` directory, whose
-`virtualserver_<id>/channel_<cid>` layout is already the one this server uses, so
-channel files, icons and avatars are served in place.
+`--config ts3server.ini` makes the official `ts3server.sqlitedb` the live state
+rather than a one-time import. Every start reads it and every save writes it
+back, so the same database can be used alternately by the official server and
+this one: stop one, start the other, and channels, groups, clients, bans, tokens
+and settings are all there. The write is transactional.
 
-If the state file does not exist yet, the official `ts3server.sqlitedb` is
-imported once and written to JSON; the official database is opened read-only and
-never changed. The import carries over:
+The ini supplies `default_voice_port`, `query_port`, `filetransfer_port` and
+`dbsqlite3_path`; an unsupported `dbplugin` (MariaDB/PostgreSQL) is refused
+instead of silently starting with no data. The file root becomes the ini's
+`files` directory. Its `virtualserver_<id>/channel_<cid>` layout is the one this
+server uses; when a channel id is remapped (the official default channel is not
+necessarily id 1), the original `channel_filepath` is kept in the database and
+a symlink makes the files visible under the new id. Icons and avatars are shared
+the same way.
+
+What is carried both ways:
 
 - the channel tree, ids, parentage, order, passwords, codec, limits, talk power,
-  private/default/temporary flags and channel permissions;
+  default/temporary flags and channel permissions;
 - server and channel groups with their permissions and grant powers, rewritten
   onto this server's stock group ids (Guest 8, Server Admin 9, Normal 10,
   Channel Admin 6/9, Operator 7/10) and the settings that point at them;
 - client identities (database id, UID, nickname, description, icon, phonetic
   name), server-group memberships, channel group and client permissions;
-- privilege keys, bans, offline messages, complaints and temporary passwords.
+- privilege keys, bans, offline messages, complaints and temporary passwords;
+- the server private key (`virtualserver_keypair`), so the UID does not change
+  and client bookmarks keep working.
 
-It does **not** carry over:
+Properties this server does not model (banners, salts, custom client fields,
+API keys, query logins) are not rewritten on existing channels and clients; the
+official server keeps them. Client-specific unknown properties are preserved by
+name, and channel/client properties whose owner was deleted are dropped.
 
-- the server identity. SQLite stores the public UID but not the private key, so a
-  new key and UID are generated. A bookmark that pins the old UID must be added
-  again; the address and channels are unchanged.
-- ServerQuery logins. The official table stores a password hash; this server's
-  query login compares the plaintext it was given. Mint new logins with
-  `clientsetserverquerylogin`.
-- API keys, custom client fields and complaint hashes, which this server does not
-  model.
+It does **not** make both servers run at once. The official server caches its
+state and would not see writes made while it runs, the two would fight for the
+same ports and file tree, and the licence accounting refuses two local
+instances. Only one runs at a time.
 
-The import runs only when the JSON state is missing. To re-import, stop the
-server, move the JSON away, and start it again with `--config`; the previous
-state is not overwritten. Do not run the official server and this one at the same
-time: they would compete for the same ports and file tree.
+The official `serveradmin` query login is stored in the database and therefore
+survives a switch back. This server's own query port still uses
+`LITESPEAK_QUERY_PASSWORD`; a login minted with `clientsetserverquerylogin` is
+not written back as an official query login.
 
-When no imported client is a Server Admin (the official `serveradmin` is a query
-identity and is not imported), the bootstrap key described under
-[Getting in](#getting-in) is printed on the first start.
+When no imported voice client is a Server Admin (the official `serveradmin` is a
+query identity), the bootstrap key described under [Getting in](#getting-in) is
+printed on the first start.
 
 ## Persistence
 
-`store.rs` writes the world to one JSON file, atomically (temp file, then
-rename), every five seconds and at shutdown. A corrupt file is refused rather
+Without `--config`, `store.rs` writes the world to one JSON file, atomically
+(temp file, then rename), every five seconds and at shutdown; with `--config`,
+the same save writes the official SQLite database instead. A corrupt file is refused rather
 than replaced: starting fresh would silently delete every channel the operator
 built. A newer `format` is refused for the same reason.
 
