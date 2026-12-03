@@ -1284,6 +1284,81 @@ fn a_service_identity_joins_a_locked_server() {
     assert!(admitted, "the ignore-password right did not admit the client");
 }
 
+// ---- group display fields and talker / permission-edit overrides -------------
+
+/// `i_group_sort_id` and `i_group_show_name_in_tree` are the group's display
+/// fields: the list reports the grant values.
+#[test]
+fn group_display_fields_come_from_the_grants() {
+    let (world, d, _id) = admin_world();
+    world.with_state(|state| {
+        let g = state
+            .server_groups
+            .iter_mut()
+            .find(|g| g.id == litespeak_server::world::SERVER_ADMIN_GROUP)
+            .expect("admin group");
+        g.permissions.insert(known::i_group_sort_id(), Grant::allow(42));
+        g.permissions
+            .insert(known::i_group_show_name_in_tree(), Grant::allow(2));
+    });
+    let list = body(&d.handle(0, b"servergrouplist"));
+    assert!(list.contains("sortid=42"), "sortid not from the grant: {list}");
+    assert!(
+        list.contains("namemode=2"),
+        "namemode not from the grant: {list}"
+    );
+}
+
+/// Granting the talker flag needs `b_client_set_flag_talker`.
+#[test]
+fn granting_the_talker_flag_needs_its_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "clientedit clid=1 client_is_talker=1",
+        known::b_client_set_flag_talker(),
+    );
+}
+
+/// `b_permission_modify_power_ignore` lets a caller set a permission above its
+/// Grant-Power. Without it, the same edit is refused.
+#[test]
+fn permission_modify_power_ignore_bypasses_the_ceiling() {
+    let (world, d, id) = admin_world();
+    // The stock Server Admin does NOT hold this right, so the plain grant is
+    // refused by the Grant-Power ceiling.
+    let refused = d.handle(
+        id,
+        b"servergroupaddperm sgid=9 permsid=i_channel_join_power permvalue=9999",
+    );
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+
+    // Grant the ignore right on the admin's own row, then the same edit passes.
+    world.with_state(|state| {
+        let client = state.clients.get(&id).expect("admin");
+        let db = client.database_id;
+        state
+            .database
+            .values_mut()
+            .find(|r| r.database_id == db)
+            .expect("row")
+            .permissions
+            .push((known::b_permission_modify_power_ignore(), 1, false, false));
+    });
+    let allowed = d.handle(
+        id,
+        b"servergroupaddperm sgid=9 permsid=i_channel_join_power permvalue=9999",
+    );
+    assert_ne!(
+        error_id(&allowed),
+        Some(2568),
+        "the ignore right did not bypass the ceiling: {}",
+        body(&allowed)
+    );
+}
+
 // ---- file transfer: powers, compared against the needed power -----------------
 
 /// A file command is refused when the caller's `i_ft_*_power` is below the

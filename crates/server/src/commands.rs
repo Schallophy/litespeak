@@ -705,6 +705,21 @@ impl Dispatcher {
         new_value: i32,
         out: &mut Vec<OutPacket>,
     ) -> Option<u32> {
+        // `b_permission_modify_power_ignore` is a full override: a caller holding
+        // it may set any permission to any value without the Grant-Power ceiling.
+        // It is the "root" escape hatch, and it is checked before any of the five
+        // rules rather than after, because those rules are the thing it ignores.
+        if self
+            .world
+            .with_state(|state| {
+                state.client_allows(
+                    client_id,
+                    crate::perm::known::b_permission_modify_power_ignore(),
+                )
+            })
+        {
+            return None;
+        }
         let name = permissions::name(permid);
         let (grant_power, permission_power, own_group_power, own_permission_power) = self
             .world
@@ -6590,12 +6605,12 @@ impl Dispatcher {
             .get("client_description")
             .map(|v| String::from_utf8_lossy(v).into_owned());
         let is_talker = command.flag("client_is_talker");
-        // Granting speaking rights is what `i_client_talk_power` governs: the
-        // request itself is a client's statement, but turning it into a grant is
-        // an operator action and needs the power to make it. Without this a guest
-        // could grant itself talker status through `clientedit`.
+        // Turning a request into a grant is `b_client_set_flag_talker` — "set the
+        // talker flag for clients and allow them to speak". `i_client_talk_power`
+        // is the client's *own* talk power, a different thing; a guest holds
+        // neither, so a guest cannot grant itself talker status this way.
         if is_talker.is_some() {
-            let permid = crate::perm::known::i_client_talk_power();
+            let permid = crate::perm::known::b_client_set_flag_talker();
             if !self
                 .world
                 .with_state(|state| state.client_allows(invoker, permid))
@@ -7540,13 +7555,19 @@ fn push_group_list(name: &str, id_field: &str, groups: &[Group], out: &mut Vec<O
         // A group that lives in the database is `savedb=1`; the stock groups are
         // written by `default_server_groups` and are not user-saved rows.
         cmd.arg("savedb", 1);
-        // `sortid` and `namemode` are 0 for every group: the permission that
-        // would set them (`i_group_sort_id`, `i_group_show_name_in_tree`) is a
-        // *display* value a real server stores but does not surface here, and its
-        // database has no column for either. Reporting the real values would mean
-        // inventing a group-edit command; a constant 0 matches the stock reply.
-        cmd.arg("sortid", 0);
-        cmd.arg("namemode", 0);
+        // `sortid` and `namemode` are the group's own `i_group_sort_id` and
+        // `i_group_show_name_in_tree` grants. A real 3.13.9 surfaces them here:
+        // setting `i_group_sort_id=42` on a group makes its `sortid` 42 and
+        // `i_group_show_name_in_tree=2` makes its `namemode` 2. The permissions
+        // are not read anywhere else — the value is the grant.
+        cmd.arg(
+            "sortid",
+            needed(crate::perm::known::i_group_sort_id()),
+        );
+        cmd.arg(
+            "namemode",
+            needed(crate::perm::known::i_group_show_name_in_tree()),
+        );
         cmd.arg("n_modifyp", needed(crate::perm::known::i_group_needed_modify_power()));
         cmd.arg(
             "n_member_addp",
