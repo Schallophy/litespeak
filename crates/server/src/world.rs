@@ -670,14 +670,27 @@ impl State {
                     }
                 }
             }
-            // 3. The client's channel group.
-            if let Some(group) = self
-                .channel_groups
-                .iter()
-                .find(|g| g.id == row.channel_group)
-            {
-                if !group.permissions.is_empty() {
-                    sources.push(group.permissions.clone());
+            // 3. The client's channel group — unless the client holds
+            // `b_client_skip_channelgroup_permissions`. That right is resolved
+            // from the sources added so far (its own grants and server groups),
+            // not from the channel group it is meant to bypass, or it would
+            // always look absent.
+            let skips_channel_group = {
+                let refs: Vec<&crate::perm::Grants> = sources.iter().collect();
+                crate::perm::resolve(
+                    &refs,
+                    crate::perm::known::b_client_skip_channelgroup_permissions(),
+                ) >= 1
+            };
+            if !skips_channel_group {
+                if let Some(group) = self
+                    .channel_groups
+                    .iter()
+                    .find(|g| g.id == row.channel_group)
+                {
+                    if !group.permissions.is_empty() {
+                        sources.push(group.permissions.clone());
+                    }
                 }
             }
         } else if let Some(client) = self.clients.values().find(|c| c.database_id == database_id) {
@@ -693,13 +706,22 @@ impl State {
                     }
                 }
             }
-            if let Some(group) = self
-                .channel_groups
-                .iter()
-                .find(|g| g.id == client.channel_group)
-            {
-                if !group.permissions.is_empty() {
-                    sources.push(group.permissions.clone());
+            let skips_channel_group = {
+                let refs: Vec<&crate::perm::Grants> = sources.iter().collect();
+                crate::perm::resolve(
+                    &refs,
+                    crate::perm::known::b_client_skip_channelgroup_permissions(),
+                ) >= 1
+            };
+            if !skips_channel_group {
+                if let Some(group) = self
+                    .channel_groups
+                    .iter()
+                    .find(|g| g.id == client.channel_group)
+                {
+                    if !group.permissions.is_empty() {
+                        sources.push(group.permissions.clone());
+                    }
                 }
             }
         }
