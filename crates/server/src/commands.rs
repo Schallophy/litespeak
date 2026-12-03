@@ -272,9 +272,13 @@ impl Dispatcher {
             self.dispatch(client_id, &command, &mut out)
         };
 
-        if result == ERROR_INSUFFICIENT_PERMISSIONS {
-            // The refusal packet already carries the code and the permission;
-            // the trailing `error` would be a second, emptier answer.
+        if result == ERROR_INSUFFICIENT_PERMISSIONS && !out.is_empty() {
+            // A permission refusal pushes its own packet, which already carries
+            // the code and the permission; a trailing `error` would be a second,
+            // emptier answer. The `!out.is_empty()` matters: the talk-power
+            // error shares the numeric value (0x0a08) but is a *channel* refusal
+            // that pushes nothing itself, so it must fall through to the normal
+            // `error` packet or the client gets no answer at all.
             return out;
         }
         // A nameless reply (`response=true`, no `notify`) is matched to its
@@ -460,7 +464,7 @@ impl Dispatcher {
             }
             b"clientgetuidfromclid" => self.client_uid_from_clid(command, out),
             b"clientgetnamefromuid" => self.client_name_from_uid(command, out),
-            b"clientedit" => self.client_edit(command, out),
+            b"clientedit" => self.client_edit(client_id, command, out),
             b"clientdbdelete" => self.client_db_delete(command),
             b"complainlist" => self.complain_list(out),
             b"complainadd" => self.complain_add(client_id, command),
@@ -1313,6 +1317,20 @@ impl Dispatcher {
         let badges = Self::optional_text(command, "client_badges");
         let name_phonetic = Self::optional_text(command, "client_nickname_phonetic");
 
+        // Marking yourself a priority speaker is not a cosmetic flag: it exempts
+        // you from the forced-silence limit and is drawn as a distinct icon. It
+        // is gated by its own permission, so a guest cannot grant itself one.
+        if is_priority_speaker == Some(true) {
+            let permid = crate::perm::known::b_client_is_priority_speaker();
+            if !self
+                .world
+                .with_state(|state| state.client_allows(client_id, permid))
+            {
+                out.push(missing_permission_packet(permid, ""));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+        }
+
         let updated = self.world.with_state(|state| {
             let client = state.clients.get_mut(&client_id)?;
             if let Some(nickname) = nickname {
@@ -1353,6 +1371,11 @@ impl Dispatcher {
             if let Some(v) = talk_request {
                 client.talk_request = v;
             }
+            // `client_is_talker` is deliberately *not* written here. It is the
+            // server's answer to a talk request, granted by whoever holds
+            // `i_client_talk_power`, and reached through `clientedit`. Letting a
+            // client set it on itself would hand out speaking rights, which is
+            // the whole point of the request/approve dance.
             if let Some(message) = talk_request_message {
                 client.talk_request_message = message;
             }
@@ -1436,7 +1459,11 @@ impl Dispatcher {
             let client = state.clients.get_mut(&target_client)?;
             let from = client.channel;
             client.channel = target;
-            Some(Ok((client.clone(), from)))
+            // The destination's channel grants now apply, so the client's talk
+            // power can change on a move. Resolve it before anyone can ask.
+            state.refresh_talk_power();
+            let client = state.clients.get(&target_client)?.clone();
+            Some(Ok((client, from)))
         });
         let Some(moved) = moved else {
             return ERROR_CHANNEL_INVALID_ID;
@@ -1490,6 +1517,18 @@ impl Dispatcher {
         let needed_talk_power = command
             .number::<i32>("channel_needed_talk_power")
             .unwrap_or(0);
+        // Creating a channel that requires talk power is the same permission as
+        // raising it afterwards; a non-zero value is refused without it.
+        if needed_talk_power > 0 {
+            let permid = crate::perm::known::b_channel_modify_needed_talk_power();
+            if !self
+                .world
+                .with_state(|state| state.client_allows(client_id, permid))
+            {
+                out.push(missing_permission_packet(permid, ""));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+        }
         // The voice settings and display extras a client can send on create.
         // Ignoring them meant the channel was made with the stock codec and no
         // phonetic name, and the client's own `channelcreate` echoed back the
@@ -1641,6 +1680,19 @@ impl Dispatcher {
         let codec_quality = command.number::<u32>("channel_codec_quality");
         let delete_delay = command.number::<u32>("channel_delete_delay");
         let name_phonetic = Self::optional_text(command, "channel_name_phonetic");
+        // Raising the bar to enter a channel is a permission of its own: without
+        // this a guest could set a channel's needed talk power above everyone
+        // else's and lock the channel, or lower it and let anyone in.
+        if needed_talk_power.is_some() {
+            let permid = crate::perm::known::b_channel_modify_needed_talk_power();
+            if !self
+                .world
+                .with_state(|state| state.client_allows(client_id, permid))
+            {
+                out.push(missing_permission_packet(permid, ""));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+        }
         // Read before the closure takes ownership of both.
         let password_sent = password.is_some();
         let flag_sent = flag_password.is_some();
@@ -2449,6 +2501,7 @@ impl Dispatcher {
                 return false;
             };
             g.permissions.insert(permid, grant);
+            state.refresh_talk_power();
             true
         });
         if !found {
@@ -2481,6 +2534,7 @@ impl Dispatcher {
                 return false;
             };
             g.permissions.remove(&permid);
+            state.refresh_talk_power();
             true
         });
         if !found {
@@ -2502,6 +2556,7 @@ impl Dispatcher {
                 return false;
             };
             g.permissions.insert(permid, grant);
+            state.refresh_talk_power();
             true
         });
         if !found {
@@ -2523,6 +2578,7 @@ impl Dispatcher {
                 return false;
             };
             g.permissions.remove(&permid);
+            state.refresh_talk_power();
             true
         });
         if !found {
@@ -2544,6 +2600,7 @@ impl Dispatcher {
                 return false;
             };
             c.permissions.insert(permid, grant);
+            state.refresh_talk_power();
             true
         });
         if !found {
@@ -2565,6 +2622,7 @@ impl Dispatcher {
                 return false;
             };
             c.permissions.remove(&permid);
+            state.refresh_talk_power();
             true
         });
         if !found {
@@ -2592,6 +2650,7 @@ impl Dispatcher {
             row.permissions.retain(|(id, ..)| *id != permid);
             row.permissions
                 .push((permid, grant.value, grant.negated, grant.skip));
+            state.refresh_talk_power();
             true
         });
         if !found {
@@ -2618,6 +2677,7 @@ impl Dispatcher {
                 return false;
             };
             row.permissions.retain(|(id, ..)| *id != permid);
+            state.refresh_talk_power();
             true
         });
         if !found {
@@ -2653,6 +2713,7 @@ impl Dispatcher {
                 .entry((channel, database_id))
                 .or_default()
                 .insert(permid, grant);
+            state.refresh_talk_power();
             true
         });
         if !found {
@@ -2679,6 +2740,7 @@ impl Dispatcher {
             {
                 grants.remove(&permid);
             }
+            state.refresh_talk_power();
         });
         let _ = out;
         0
@@ -2980,6 +3042,7 @@ impl Dispatcher {
                     client.channel_group = channel_group;
                     groups = Some((server_groups, channel_group));
                 }
+                state.refresh_talk_power();
             }
             (redeemed, groups)
         });
@@ -3147,6 +3210,7 @@ impl Dispatcher {
                     client.channel_group = group;
                 }
             }
+            state.refresh_talk_power();
             true
         });
         if !found {
@@ -3945,6 +4009,7 @@ impl Dispatcher {
             for client in state.clients.values_mut() {
                 client.server_groups.retain(|g| *g != id);
             }
+            state.refresh_talk_power();
             true
         });
         if !found {
@@ -4206,6 +4271,7 @@ impl Dispatcher {
                     client.channel_group = crate::world::GUEST_CHANNEL_GROUP;
                 }
             }
+            state.refresh_talk_power();
             true
         });
         if !found {
@@ -4613,7 +4679,7 @@ impl Dispatcher {
     }
 
     /// `clientedit` — change a connected client's mutable fields.
-    fn client_edit(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn client_edit(&self, invoker: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(id) = command.number::<u16>("clid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -4621,6 +4687,20 @@ impl Dispatcher {
             .get("client_description")
             .map(|v| String::from_utf8_lossy(v).into_owned());
         let is_talker = command.flag("client_is_talker");
+        // Granting speaking rights is what `i_client_talk_power` governs: the
+        // request itself is a client's statement, but turning it into a grant is
+        // an operator action and needs the power to make it. Without this a guest
+        // could grant itself talker status through `clientedit`.
+        if is_talker.is_some() {
+            let permid = crate::perm::known::i_client_talk_power();
+            if !self
+                .world
+                .with_state(|state| state.client_allows(invoker, permid))
+            {
+                out.push(missing_permission_packet(permid, ""));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+        }
         let updated = self.world.with_state(|state| {
             let client = state.clients.get_mut(&id)?;
             if let Some(description) = description {
@@ -4628,6 +4708,12 @@ impl Dispatcher {
             }
             if let Some(talker) = is_talker {
                 client.is_talker = talker;
+                // A granted request is answered, so the pending request clears;
+                // a revoked grant leaves nothing pending either.
+                if talker {
+                    client.talk_request = false;
+                    client.talk_request_message.clear();
+                }
             }
             Some(client.clone())
         });
@@ -5952,6 +6038,228 @@ mod tests {
         assert!(moved.contains("ctid=2"), "got {moved}");
     }
 
+    /// Talk power is resolved from `i_client_talk_power`, not a fixed number.
+    ///
+    /// The field used to be hard-coded to 75, so a channel that asked for more
+    /// than that turned away everyone — including an admin, whose `i_client_talk_power`
+    /// is 75 only if nobody raised it. This pins the resolution: a client with no
+    /// grant cannot enter, and granting the permission lets it in.
+    #[test]
+    fn talk_power_comes_from_the_permission_not_a_fixed_number() {
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, _) =
+                state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            let channel = state.next_channel_id();
+            let mut created = Channel {
+                id: channel,
+                ..Channel::default_channel()
+            };
+            created.needed_talk_power = 100;
+            state.channels.insert(channel, created);
+            id
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+
+        // The Guest grant is 75, below the channel's 100: refused. The refusal
+        // has to be a packet, not an empty reply — `ERROR_CHANNEL_INSUFFICIENT_TALK_POWER`
+        // shares its numeric value with `ERROR_INSUFFICIENT_PERMISSIONS`, and an
+        // early return keyed on the code alone used to swallow it.
+        let reply = dispatcher.handle(id, b"clientmove cid=2");
+        assert!(!reply.is_empty(), "the refusal produced no packet");
+        let body = String::from_utf8_lossy(reply.last().unwrap().content()).into_owned();
+        assert!(
+            body.contains("id=2568"),
+            "a 75-power client entered a 100 channel: {body}"
+        );
+
+        // Raise the client's talk power through its server group; the same move
+        // now succeeds, which proves the gate reads the permission.
+        world.with_state(|state| {
+            let guest = state
+                .server_groups
+                .iter_mut()
+                .find(|g| g.id == crate::world::GUEST_SERVER_GROUP)
+                .expect("guest group");
+            guest.permissions.insert(
+                crate::perm::known::i_client_talk_power(),
+                crate::perm::Grant::allow(120),
+            );
+            state.refresh_talk_power();
+            assert_eq!(state.clients[&id].talk_power, 120);
+        });
+        let reply = dispatcher.handle(id, b"clientmove cid=2");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.starts_with("notifyclientmoved "),
+            "the move was refused: {body}"
+        );
+    }
+
+    /// Raising a channel's needed talk power needs its own permission.
+    #[test]
+    fn raising_needed_talk_power_needs_the_permission() {
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, _) =
+                state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            id
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+
+        let reply = dispatcher.handle(id, b"channeledit cid=1 channel_needed_talk_power=100");
+        let body = String::from_utf8_lossy(reply.last().unwrap().content()).into_owned();
+        assert!(body.contains("id=2568"), "a guest raised the bar: {body}");
+        assert_eq!(
+            world.with_state(|state| state.channels[&1].needed_talk_power),
+            0,
+            "the value was written despite the refusal"
+        );
+
+        // Creating a channel that asks for talk power is the same permission.
+        let reply = dispatcher.handle(
+            id,
+            b"channelcreate channel_name=Locked channel_needed_talk_power=100",
+        );
+        let body = String::from_utf8_lossy(reply.last().unwrap().content()).into_owned();
+        assert!(
+            body.contains("id=2568"),
+            "a guest created a locked channel: {body}"
+        );
+    }
+
+    /// Only a holder of `i_client_talk_power` can grant talker status.
+    #[test]
+    fn granting_talker_status_needs_talk_power() {
+        let world = World::new();
+        let ids = world.with_state(|state| {
+            let (guest, _) =
+                state.add_client("guest".into(), "guest".into(), String::new(), String::new());
+            let (target, _) = state.add_client(
+                "target".into(),
+                "target".into(),
+                String::new(),
+                String::new(),
+            );
+            (guest, target)
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        let (guest, target) = ids;
+
+        let reply = dispatcher.handle(
+            guest,
+            format!("clientedit clid={target} client_is_talker=1").as_bytes(),
+        );
+        let body = String::from_utf8_lossy(reply.last().unwrap().content()).into_owned();
+        assert!(
+            body.contains("id=2568"),
+            "a guest granted talker status: {body}"
+        );
+        assert!(
+            !world.with_state(|state| state.clients[&target].is_talker),
+            "the grant was stored despite the refusal"
+        );
+
+        // A client with `i_client_talk_power` may grant it, and granting clears
+        // the pending request.
+        world.with_state(|state| {
+            let admin = state
+                .server_groups
+                .iter_mut()
+                .find(|g| g.id == crate::world::SERVER_ADMIN_GROUP)
+                .expect("admin group");
+            admin.permissions.insert(
+                crate::perm::known::i_client_talk_power(),
+                crate::perm::Grant::allow(75),
+            );
+            let database_id = state.clients[&guest].database_id;
+            if let Some(client) = state.clients.get_mut(&guest) {
+                client.server_groups.push(crate::world::SERVER_ADMIN_GROUP);
+            }
+            let _ = database_id;
+        });
+        world.with_state(|state| {
+            if let Some(client) = state.clients.get_mut(&target) {
+                client.talk_request = true;
+                client.talk_request_message = "please".into();
+            }
+        });
+        let reply = dispatcher.handle(
+            guest,
+            format!("clientedit clid={target} client_is_talker=1").as_bytes(),
+        );
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("client_is_talker=1"),
+            "the grant did not land: {body}"
+        );
+        let (granted, pending) = world.with_state(|state| {
+            let c = &state.clients[&target];
+            (c.is_talker, c.talk_request)
+        });
+        assert!(granted, "talker status was not stored");
+        assert!(!pending, "the answered request was left pending");
+    }
+
+    /// A client cannot make itself a talker through `clientupdate`.
+    #[test]
+    fn clientupdate_cannot_grant_itself_talker_status() {
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, _) =
+                state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            id
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        dispatcher.handle(id, b"clientupdate client_is_talker=1");
+        assert!(
+            !world.with_state(|state| state.clients[&id].is_talker),
+            "a client granted itself talker status through clientupdate"
+        );
+    }
+
+    /// A priority speaker and a granted talker keep their voice over the limit.
+    ///
+    /// `min_clients_in_channel_before_forced_silence` exists to quiet a crowded
+    /// channel, and both flags exist to be heard in one. This drives the same
+    /// relay the session uses and checks the exemption, so the flags are not
+    /// decorative.
+    #[tokio::test]
+    async fn a_priority_speaker_is_heard_over_the_forced_silence_limit() {
+        use tokio::sync::mpsc;
+
+        let world = World::new();
+        let (speaker, listener, bystander) = world.with_state(|state| {
+            let (a, _) =
+                state.add_client("a".into(), "speaker".into(), String::new(), String::new());
+            let (b, _) =
+                state.add_client("b".into(), "listener".into(), String::new(), String::new());
+            let (c, _) = state.add_client("c".into(), "third".into(), String::new(), String::new());
+            state.settings.min_clients_in_channel_before_forced_silence = 2;
+            (a, b, c)
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        world.register(listener, tx);
+        let _ = bystander;
+
+        let audio = tsproto_packets::packets::AudioData::C2S {
+            id: 1,
+            codec: tsproto_packets::packets::CodecType::OpusVoice,
+            data: &[0u8; 4],
+        };
+        // Three in the channel, threshold 2: normal speech is dropped.
+        crate::session::relay_audio(&dispatcher, speaker, &audio);
+        assert!(rx.try_recv().is_err(), "forced silence did not apply");
+
+        // A priority speaker is exempt.
+        world.with_state(|state| {
+            state.clients.get_mut(&speaker).unwrap().is_priority_speaker = true;
+        });
+        crate::session::relay_audio(&dispatcher, speaker, &audio);
+        assert!(rx.try_recv().is_ok(), "a priority speaker was silenced");
+    }
+
     /// The multi-server commands create, stop, start and delete real servers.
     #[test]
     fn the_virtual_server_commands_manage_the_registry() {
@@ -6247,14 +6555,26 @@ mod tests {
         assert!(body.contains("channel_codec_is_unencrypted=0"), "{body}");
     }
 
-    /// A client that marks itself a priority speaker has the flag stored and
-    /// reported back.
+    /// A client with the permission can mark itself a priority speaker.
     #[test]
     fn a_priority_speaker_flag_is_stored_and_reported() {
         let world = World::new();
         let id = world.with_state(|state| {
             let (id, _) =
                 state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            // The flag is gated, so grant the permission first; without it the
+            // update is refused (see the test below). The test client is a Guest,
+            // and a live client with no database row resolves from its server
+            // groups, so the grant goes on the Guest group.
+            let permid = crate::perm::known::b_client_is_priority_speaker();
+            let guest = state
+                .server_groups
+                .iter_mut()
+                .find(|g| g.id == crate::world::GUEST_SERVER_GROUP)
+                .expect("guest group");
+            guest
+                .permissions
+                .insert(permid, crate::perm::Grant::allow(1));
             id
         });
         let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
@@ -6269,6 +6589,27 @@ mod tests {
             body.contains("client_is_priority_speaker=1"),
             "the flag was not reported: {body}"
         );
+    }
+
+    /// A guest cannot make itself a priority speaker.
+    ///
+    /// The flag exempts it from forced silence, so granting it is an operator
+    /// action. A client that sets the field without the permission must be
+    /// refused and the flag must stay false.
+    #[test]
+    fn a_guest_cannot_make_itself_a_priority_speaker() {
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, _) =
+                state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            id
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        let reply = dispatcher.handle(id, b"clientupdate clid=1 client_is_priority_speaker=1");
+        let body = String::from_utf8_lossy(reply.last().unwrap().content()).into_owned();
+        assert!(body.contains("id=2568"), "not refused: {body}");
+        let stored = world.with_state(|state| state.clients[&id].is_priority_speaker);
+        assert!(!stored, "the flag was stored despite the refusal");
     }
 
     /// `logview` answers with the lines the server recorded, and a category that
@@ -6667,6 +7008,17 @@ mod tests {
         let id = world.with_state(|state| {
             let (id, _) =
                 state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            // The flag is gated; grant it so the relay half of this test can set
+            // it. The permission itself is covered by its own tests.
+            let permid = crate::perm::known::b_client_is_priority_speaker();
+            let guest = state
+                .server_groups
+                .iter_mut()
+                .find(|g| g.id == crate::world::GUEST_SERVER_GROUP)
+                .expect("guest group");
+            guest
+                .permissions
+                .insert(permid, crate::perm::Grant::allow(1));
             id
         });
         let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
