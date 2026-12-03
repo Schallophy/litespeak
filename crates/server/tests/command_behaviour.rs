@@ -47,6 +47,11 @@ fn seeded() -> (std::sync::Arc<World>, Dispatcher, u16, i64) {
                 description: "hello".into(),
                 icon_id: 0,
                 name_phonetic: String::new(),
+                // The server-admin group, plus the multi-server verbs a stock
+                // server reserves for Admin Server Query: this fixture has no
+                // query connection, and the behaviour audit is about commands
+                // reaching their handlers, not about who may call them (that is
+                // `permission_matrix.rs`).
                 server_groups: vec![
                     GUEST_SERVER_GROUP,
                     litespeak_server::world::SERVER_ADMIN_GROUP,
@@ -69,6 +74,12 @@ fn seeded() -> (std::sync::Arc<World>, Dispatcher, u16, i64) {
         });
         id
     });
+    // The fixture acts as the Server Admin, so the audit sees handler behaviour
+    // rather than the permission layer; `permission_matrix.rs` covers who is
+    // allowed to call what.
+    world.with_state(|state| state.promote_to_admin(
+        state.clients[&client_id].database_id,
+    ));
     let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
     let database_id = world.with_state(|state| state.clients[&client_id].database_id);
     (world, dispatcher, client_id, database_id)
@@ -232,8 +243,33 @@ fn state_changing_commands_have_an_effect() {
         assert_ok_with(&run(&d, id, "banadd ip=10.0.0.2"), "error id=0");
         assert_ok_with(&run(&d, id, "bandelall"), "error id=0");
         assert!(world.with_state(|state| state.bans.is_empty()));
+        // Ban a second, ordinary client: banning an equal-power admin is refused
+        // by the needed-power rule (75 does not beat 75), which is the rule
+        // working, not the handler failing.
+        let victim = world.with_state(|state| {
+            let (victim, database_id) =
+                state.add_client("victim".into(), "victim".into(), String::new(), String::new());
+            state.database.insert(
+                "victim".into(),
+                StoredClient {
+                    database_id,
+                    uid: "victim".into(),
+                    nickname: "victim".into(),
+                    description: String::new(),
+                    icon_id: 0,
+                    name_phonetic: String::new(),
+                    server_groups: vec![GUEST_SERVER_GROUP],
+                    channel_group: GUEST_CHANNEL_GROUP,
+                    first_connected: 0,
+                    last_connected: 0,
+                    total_connections: 1,
+                    permissions: Vec::new(),
+                },
+            );
+            victim
+        });
         assert_ok_with(
-            &run(&d, id, "banclient clid=1 time=60"),
+            &run(&d, id, &format!("banclient clid={victim} time=60")),
             "notifyclientleftview",
         );
     }

@@ -1,0 +1,631 @@
+//! One case per permission family: the named permission is what decides.
+//!
+//! A gate that is written but never consulted shows up here as a command that
+//! still succeeds after the permission is taken away. Each case removes exactly
+//! one permission from the caller, expects the refusal that names it, then puts
+//! it back and expects the same command to go through. That is a stronger claim
+//! than "a guest is refused": it says *this* permission, and nothing else, is
+//! the one being enforced.
+//!
+//! Two cases use a real Guest instead, because their point is a default: a guest
+//! may join, poke and chat, and may not kick or read a peer's address.
+
+use std::sync::Arc;
+
+use litespeak_server::commands::{Dispatcher, ServerConfig};
+use litespeak_server::perm::known;
+use litespeak_server::world::World;
+use tsproto_packets::packets::OutPacket;
+
+fn admin_world() -> (Arc<World>, Dispatcher, u16) {
+    let world = World::new();
+    let id = world.with_state(|state| {
+        let (id, database_id) = state.add_client(
+            "admin-uid".into(),
+            "admin".into(),
+            String::new(),
+            String::new(),
+        );
+        seed_row(state, database_id, "admin-uid", "admin");
+        state.promote_to_admin(database_id);
+        id
+    });
+    let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+    (world, dispatcher, id)
+}
+
+/// Writes the database row a client gets when it joins for the first time.
+///
+/// `add_client` only creates the live connection; group membership is resolved
+/// through the row, so a test that wants a client to hold a group needs one.
+fn seed_row(
+    state: &mut litespeak_server::world::State,
+    database_id: i64,
+    uid: &str,
+    nickname: &str,
+) {
+    state.database.insert(
+        uid.into(),
+        litespeak_server::store::StoredClient {
+            database_id,
+            uid: uid.into(),
+            nickname: nickname.into(),
+            description: String::new(),
+            icon_id: 0,
+            name_phonetic: String::new(),
+            server_groups: vec![litespeak_server::world::GUEST_SERVER_GROUP],
+            channel_group: litespeak_server::world::GUEST_CHANNEL_GROUP,
+            first_connected: 0,
+            last_connected: 0,
+            total_connections: 1,
+            permissions: Vec::new(),
+        },
+    );
+}
+
+/// A world with a guest (client 1) and an admin (client 2).
+fn two_clients() -> (Arc<World>, Dispatcher, u16, u16) {
+    let world = World::new();
+    let (guest, admin) = world.with_state(|state| {
+        let (guest, guest_db) = state.add_client(
+            "guest-uid".into(),
+            "guest".into(),
+            String::new(),
+            String::new(),
+        );
+        seed_row(state, guest_db, "guest-uid", "guest");
+        let (admin, admin_db) = state.add_client(
+            "admin-uid".into(),
+            "admin".into(),
+            String::new(),
+            String::new(),
+        );
+        seed_row(state, admin_db, "admin-uid", "admin");
+        state.promote_to_admin(admin_db);
+        (guest, admin)
+    });
+    let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+    (world, dispatcher, guest, admin)
+}
+
+fn body(packets: &[OutPacket]) -> String {
+    packets
+        .iter()
+        .map(|p| String::from_utf8_lossy(p.content()).into_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn error_id(packets: &[OutPacket]) -> Option<u32> {
+    let last = packets.last()?;
+    let text = String::from_utf8_lossy(last.content()).into_owned();
+    text.strip_prefix("error id=")?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// Removes one permission from every source the caller has, for the duration of
+/// `f`, and restores it afterwards.
+///
+/// The Admin group holds most of them, but the Guest group holds some too and a
+/// channel group can hold others. Stripping only one source would leave the
+/// permission resolvable and the test would pass for the wrong reason. Every
+/// test builds its own `World`, so this cannot leak between them even though the
+/// suite runs in parallel.
+fn without_permission<T>(world: &Arc<World>, permid: u32, f: impl FnOnce() -> T) -> T {
+    // Grants live in two places: groups, and a client's own row. Both have to be
+    // stripped, and both have to be restored — a restore that only put back the
+    // group copy would leave a later call in the same test refused.
+    let (group_saved, row_saved) = world.with_state(|state| {
+        let mut group_saved = Vec::new();
+        for group in state.server_groups.iter_mut() {
+            if let Some(grant) = group.permissions.remove(&permid) {
+                group_saved.push((true, group.id, grant));
+            }
+        }
+        for group in state.channel_groups.iter_mut() {
+            if let Some(grant) = group.permissions.remove(&permid) {
+                group_saved.push((false, group.id, grant));
+            }
+        }
+        let mut row_saved = Vec::new();
+        for row in state.database.values_mut() {
+            if let Some(pos) = row.permissions.iter().position(|(id, _, _, _)| *id == permid) {
+                let grant = row.permissions.remove(pos);
+                row_saved.push((row.database_id, grant));
+            }
+        }
+        assert!(
+            !group_saved.is_empty() || !row_saved.is_empty(),
+            "nothing held permission {permid}; the test would prove nothing"
+        );
+        (group_saved, row_saved)
+    });
+    let result = f();
+    world.with_state(|state| {
+        for (is_server, group_id, grant) in group_saved {
+            let group = if is_server {
+                state.server_groups.iter_mut().find(|g| g.id == group_id)
+            } else {
+                state.channel_groups.iter_mut().find(|g| g.id == group_id)
+            };
+            if let Some(group) = group {
+                group.permissions.insert(permid, grant);
+            }
+        }
+        for (database_id, grant) in row_saved {
+            if let Some(row) = state
+                .database
+                .values_mut()
+                .find(|row| row.database_id == database_id)
+            {
+                row.permissions.push(grant);
+            }
+        }
+    });
+    result
+}
+
+/// Asserts `command` fails with `2568` and `failed_permid=<permid>` once
+/// `permid` is taken away, and succeeds with it in place.
+fn gate(world: &Arc<World>, dispatcher: &Dispatcher, client: u16, command: &str, permid: u32) {
+    let refused = without_permission(world, permid, || dispatcher.handle(client, command.as_bytes()));
+    let text = body(&refused);
+    assert_eq!(
+        error_id(&refused),
+        Some(2568),
+        "`{command}` succeeded without permission {permid}: {text}"
+    );
+    assert!(
+        text.contains(&format!("failed_permid={permid}")),
+        "`{command}` was refused, but not for {permid}: {text}"
+    );
+
+    let allowed = dispatcher.handle(client, command.as_bytes());
+    assert_ne!(
+        error_id(&allowed),
+        Some(2568),
+        "`{command}` was refused even with {permid}: {}",
+        body(&allowed)
+    );
+}
+
+// ---- serveredit: one permission per field -----------------------------------
+
+#[test]
+fn serveredit_password_needs_the_password_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "serveredit virtualserver_password=secret",
+        known::b_virtualserver_modify_password(),
+    );
+}
+
+#[test]
+fn serveredit_maxclients_needs_the_maxclients_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "serveredit virtualserver_maxclients=64",
+        known::b_virtualserver_modify_maxclients(),
+    );
+}
+
+#[test]
+fn serveredit_dimm_factor_needs_its_own_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "serveredit virtualserver_priority_speaker_dimm_modificator=-12",
+        known::b_virtualserver_modify_priority_speaker_dimm_modificator(),
+    );
+}
+
+#[test]
+fn serveredit_hostmessage_needs_its_own_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "serveredit virtualserver_hostmessage=hello",
+        known::b_virtualserver_modify_hostmessage(),
+    );
+}
+
+/// Renaming the server and changing its password are different powers: holding
+/// one must not unlock the other.
+#[test]
+fn renaming_the_server_does_not_unlock_the_password() {
+    let (world, d, id) = admin_world();
+    // Take away only the password permission.
+    let refused = without_permission(&world, known::b_virtualserver_modify_password(), || {
+        d.handle(id, b"serveredit virtualserver_password=secret")
+    });
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+
+    // The rename, whose permission is still held, still works.
+    let rename = d.handle(id, b"serveredit virtualserver_name=Renamed");
+    assert_ne!(error_id(&rename), Some(2568), "{}", body(&rename));
+}
+
+// ---- channel attributes ------------------------------------------------------
+
+#[test]
+fn channeledit_topic_needs_the_topic_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "channeledit cid=1 channel_topic=secret",
+        known::b_channel_modify_topic(),
+    );
+}
+
+#[test]
+fn channeledit_password_needs_the_password_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "channeledit cid=1 channel_password=secret",
+        known::b_channel_modify_password(),
+    );
+}
+
+#[test]
+fn channeledit_codec_needs_the_codec_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "channeledit cid=1 channel_codec=4",
+        known::b_channel_modify_codec(),
+    );
+}
+
+// ---- reads that expose other people -----------------------------------------
+
+#[test]
+fn the_connection_info_needs_its_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "getconnectioninfo",
+        known::b_virtualserver_connectioninfo_view(),
+    );
+}
+
+/// A client's IP address is only shown to a holder of
+/// `b_client_remoteaddress_view`; the rest of `clientinfo` stays readable.
+#[test]
+fn clientinfo_hides_the_address_without_the_permission() {
+    let (world, d, guest, admin) = two_clients();
+    world.with_state(|state| {
+        state.clients.get_mut(&guest).expect("guest").ip = "203.0.113.9:5000".into();
+    });
+
+    let hidden = body(&d.handle(guest, format!("clientinfo clid={guest}").as_bytes()));
+    assert!(
+        hidden.contains("client_nickname=guest"),
+        "the guest could not read its own row: {hidden}"
+    );
+    assert!(
+        !hidden.contains("203.0.113.9"),
+        "the guest saw an address without `b_client_remoteaddress_view`: {hidden}"
+    );
+
+    let shown = body(&d.handle(admin, format!("clientinfo clid={guest}").as_bytes()));
+    assert!(
+        shown.contains("203.0.113.9"),
+        "the admin did not see the address: {shown}"
+    );
+}
+
+// ---- acting on another client ------------------------------------------------
+
+/// The `i_client_needed_*` rule: a client that holds the kick permission still
+/// cannot kick someone whose needed power is above its own.
+#[test]
+fn a_weak_client_cannot_kick_a_strong_one() {
+    let (world, d, guest, admin) = two_clients();
+    // Give the guest the kick power (75), and the admin a needed power above it.
+    world.with_state(|state| {
+        let guest_row = state
+            .database
+            .values_mut()
+            .find(|row| row.uid == "guest-uid")
+            .expect("guest row");
+        let _ = &guest_row;
+        guest_row.permissions.push((
+            known::i_client_kick_from_server_power(),
+            75,
+            false,
+            false,
+        ));
+        let admin_row = state
+            .database
+            .values_mut()
+            .find(|row| row.uid == "admin-uid")
+            .expect("admin row");
+        admin_row.permissions.push((
+            known::i_client_needed_kick_from_server_power(),
+            200,
+            false,
+            false,
+        ));
+    });
+
+    let refused = d.handle(guest, format!("clientkick clid={admin} reasonid=5").as_bytes());
+    assert_eq!(
+        error_id(&refused),
+        Some(2568),
+        "a weak client kicked a strong one: {}",
+        body(&refused)
+    );
+    assert!(
+        world.with_state(|state| state.clients.contains_key(&admin)),
+        "the target was dropped despite the refusal"
+    );
+
+    // The admin's own needed power is the default, so it may kick the guest.
+    let allowed = d.handle(admin, format!("clientkick clid={guest} reasonid=5").as_bytes());
+    assert_ne!(error_id(&allowed), Some(2568), "{}", body(&allowed));
+}
+
+/// The same rule for poking, on the `i_client_needed_poke_power` threshold.
+#[test]
+fn poking_a_strong_client_is_refused() {
+    let (world, d, guest, admin) = two_clients();
+    world.with_state(|state| {
+        // The guest may poke at power 75 …
+        state
+            .database
+            .values_mut()
+            .find(|row| row.uid == "guest-uid")
+            .expect("guest row")
+            .permissions
+            .push((known::i_client_poke_power(), 75, false, false));
+        // … but the admin's needed poke power is above it.
+        state
+            .database
+            .values_mut()
+            .find(|row| row.uid == "admin-uid")
+            .expect("admin row")
+            .permissions
+            .push((known::i_client_needed_poke_power(), 200, false, false));
+    });
+
+    let refused = d.handle(guest, format!("clientpoke clid={admin} msg=hi").as_bytes());
+    assert_eq!(
+        error_id(&refused),
+        Some(2568),
+        "a client poked one above its needed power: {}",
+        body(&refused)
+    );
+
+    // The admin (75) beats the guest's needed poke power (0).
+    let allowed = d.handle(admin, format!("clientpoke clid={guest} msg=hi").as_bytes());
+    assert_ne!(error_id(&allowed), Some(2568), "{}", body(&allowed));
+}
+
+/// Poking needs `i_client_poke_power`, which is not the kick power.
+///
+/// The guest holds none of it by default, so the test grants it and then takes
+/// it away again — that is what proves the poke path reads this permission and
+/// not, say, the kick power it does not have either.
+#[test]
+fn poking_needs_the_poke_permission() {
+    let (world, d, guest, _admin) = two_clients();
+    world.with_state(|state| {
+        state
+            .database
+            .values_mut()
+            .find(|row| row.uid == "guest-uid")
+            .expect("guest row")
+            .permissions
+            .push((known::i_client_poke_power(), 75, false, false));
+    });
+    // Now that it holds the power, the gate is the only thing between it and a
+    // successful poke.
+    gate(&world, &d, guest, "clientpoke clid=1 msg=hi", known::i_client_poke_power());
+}
+
+// ---- joining a channel -------------------------------------------------------
+
+/// Joining needs the power matching the channel's lifetime; taking it away must
+/// refuse the join even though every other permission is held.
+#[test]
+fn joining_needs_the_join_permission() {
+    let (world, d, id) = admin_world();
+    let refused = without_permission(&world, known::b_channel_join_permanent(), || {
+        d.handle(id, b"clientmove cid=1")
+    });
+    assert_eq!(
+        error_id(&refused),
+        Some(2568),
+        "a client joined without `b_channel_join_permanent`: {}",
+        body(&refused)
+    );
+
+    let allowed = d.handle(id, b"clientmove cid=1");
+    assert_ne!(error_id(&allowed), Some(2568), "{}", body(&allowed));
+}
+
+/// A channel password is not bypassable without
+/// `b_channel_join_ignore_password`.
+#[test]
+fn a_password_locks_out_a_guest() {
+    let (world, d, guest, admin) = two_clients();
+    world.with_state(|state| {
+        let channel = state.channels.get_mut(&1).expect("the default channel");
+        channel.has_password = true;
+        channel.password = "open-sesame".into();
+    });
+
+    // A wrong password is the channel's own refusal, not a permission one.
+    let refused = d.handle(guest, b"clientmove cid=1 cpw=wrong");
+    assert_ne!(
+        error_id(&refused),
+        Some(0),
+        "a wrong password let the guest in: {}",
+        body(&refused)
+    );
+
+    // The right password works for the guest.
+    let entered = d.handle(guest, b"clientmove cid=1 cpw=open-sesame");
+    assert_ne!(error_id(&entered), Some(2568), "{}", body(&entered));
+
+    // The admin ignores the password entirely.
+    world.with_state(|state| {
+        state.clients.get_mut(&guest).expect("guest").channel = 0;
+    });
+    let ignored = d.handle(admin, b"clientmove cid=1 cpw=nope");
+    assert_ne!(error_id(&ignored), Some(2568), "{}", body(&ignored));
+}
+
+// ---- the defaults ------------------------------------------------------------
+
+/// The Guest group is what makes a fresh client usable: it may join, poke and
+/// chat without an admin touching anything.
+#[test]
+fn a_fresh_guest_may_join_poke_and_chat() {
+    let (_world, d, guest, _admin) = two_clients();
+    for command in [
+        "clientmove cid=1",
+        // A guest may talk in its channel, but not to the whole server: the
+        // stock Guest group grants `b_client_channel_textmessage_send` and not
+        // `b_client_server_textmessage_send`.
+        "sendtextmessage targetmode=2 msg=hello",
+        "clientlist",
+        "channellist",
+        "serverinfo",
+    ] {
+        let reply = d.handle(guest, command.as_bytes());
+        assert_ne!(
+            error_id(&reply),
+            Some(2568),
+            "a fresh guest was refused `{command}`: {}",
+            body(&reply)
+        );
+    }
+}
+
+/// A fresh guest may not do the administrative things, and the refusal names a
+/// permission.
+#[test]
+fn a_fresh_guest_may_not_administer() {
+    let (_world, d, guest, _admin) = two_clients();
+    for command in [
+        "serveredit virtualserver_password=secret",
+        "channeledit cid=1 channel_topic=secret",
+        "servercreate virtualserver_name=Second",
+        "privilegekeylist",
+        // A stock Guest holds no poke power and may not address the whole
+        // server, which is the safe default: both reach people who did not ask.
+        "clientpoke clid=1 msg=hi",
+        "sendtextmessage targetmode=3 msg=hello",
+    ] {
+        let reply = d.handle(guest, command.as_bytes());
+        assert_eq!(
+            error_id(&reply),
+            Some(2568),
+            "a fresh guest was allowed `{command}`: {}",
+            body(&reply)
+        );
+        assert!(
+            body(&reply).contains("failed_permid="),
+            "the refusal named no permission for `{command}`: {}",
+            body(&reply)
+        );
+    }
+}
+
+/// The reads a client sends on connect are answered to anyone, because a stock
+/// 3.13.9 does. This pins the deliberate decision: gating them would break the
+/// desktop client, which asks for all of them before it can draw anything.
+#[test]
+fn the_connect_time_reads_are_not_gated() {
+    let (_world, d, guest, _admin) = two_clients();
+    for command in [
+        "clientlist",
+        "channellist",
+        "serverinfo",
+        "servergrouplist",
+        "channelgrouplist",
+        "clientdblist",
+        "banlist",
+        "complainlist",
+        "version",
+    ] {
+        let reply = d.handle(guest, command.as_bytes());
+        assert_ne!(
+            error_id(&reply),
+            Some(2568),
+            "`{command}` was gated; a real 3.13.9 answers it for a guest: {}",
+            body(&reply)
+        );
+    }
+}
+
+// ---- the map is complete -----------------------------------------------------
+
+/// Every permission this suite takes away must appear in the server source, so a
+/// renamed constant fails here rather than silently testing nothing.
+#[test]
+fn every_matrix_permission_exists_in_the_source() {
+    let source = include_str!("../src/perm.rs");
+    let ids = [
+        ("b_virtualserver_modify_password", known::b_virtualserver_modify_password()),
+        ("b_virtualserver_modify_maxclients", known::b_virtualserver_modify_maxclients()),
+        (
+            "b_virtualserver_modify_priority_speaker_dimm_modificator",
+            known::b_virtualserver_modify_priority_speaker_dimm_modificator(),
+        ),
+        ("b_virtualserver_modify_hostmessage", known::b_virtualserver_modify_hostmessage()),
+        ("b_channel_modify_topic", known::b_channel_modify_topic()),
+        ("b_channel_modify_password", known::b_channel_modify_password()),
+        ("b_channel_modify_codec", known::b_channel_modify_codec()),
+        ("b_virtualserver_client_dblist", known::b_virtualserver_client_dblist()),
+        ("b_client_ban_list", known::b_client_ban_list()),
+        ("b_client_complain_list", known::b_client_complain_list()),
+        (
+            "b_virtualserver_connectioninfo_view",
+            known::b_virtualserver_connectioninfo_view(),
+        ),
+        ("b_client_remoteaddress_view", known::b_client_remoteaddress_view()),
+        ("b_channel_join_permanent", known::b_channel_join_permanent()),
+        ("i_client_poke_power", known::i_client_poke_power()),
+        ("i_client_needed_poke_power", known::i_client_needed_poke_power()),
+        (
+            "i_client_needed_kick_from_server_power",
+            known::i_client_needed_kick_from_server_power(),
+        ),
+    ];
+    for (name, permid) in ids {
+        assert!(
+            source.contains(&format!("fn {name}()")),
+            "{name} is not defined in perm.rs"
+        );
+        // The id is the row index in the official table; a shift would make
+        // every stored grant mean something else.
+        assert!(
+            permid < 249,
+            "{name} resolved to {permid}, outside the 249-row table"
+        );
+    }
+}
