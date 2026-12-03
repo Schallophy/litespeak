@@ -383,7 +383,7 @@ matters.
 
 `tools/permission-audit.py` lists every permission in `Permissions.csv` and every
 one the server actually consults (`known::…()` or `id("…")` outside `perm.rs` and
-`permissions.rs`). At the last run it was **242 of 249**. The 6 that are not
+`permissions.rs`). At the last run it was **243 of 249**. The 5 that are not
 consulted fall into families, and each family has a reason:
 
 **ServerQuery verbs (enforced).** A query connection now carries the Admin Server
@@ -466,11 +466,10 @@ client fetches one as a file transfer from channel 0 at `/icon_<id>` — which i
 how a real client asks for it. `i_max_icon_filesize` refuses an oversized
 upload.
 
-`i_icon_id` is the one icon permission still unread, and deliberately: it is the
-*grant* value that controls who may change a **group's** icon, and this server has
-no `servergroupedit` command to carry the field. Adding a group-edit command just
-to read it would be inventing surface area; the permission is stored and reported
-so an admin can hand it out, and this note records that nothing reads it.
+`i_icon_id` is read: `servergrouplist`'s `iconid` is that grant. Measured on a
+3.13.9, setting `i_icon_id=42` on a group makes its listed `iconid` 42, so the
+group's icon is the grant value. The stored `icon_id` on the group is the fallback
+for a group with no grant, which keeps the stock channel-group icons.
 
 **Grant powers (the `i_needed_modify_power_*` family, 223 names).** Not in
 `Permissions.csv`, so they have no `permid` and are not in the count above. They
@@ -826,7 +825,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/live_world.rs` | The channel tree, server info and member list reach the client; a channel keeps its codec; deleting an occupied channel needs `force`; multi-id `clientinfo` answers every id |
 | `tests/broadcast_live.rs` | One client's change reaches another |
 | `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
-| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 82 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, the per-codec create rights, quality/latency caps and private channels, the list commands each naming their own permission, the tree arriving on `channelsubscribeall`, the ban duration cap, the own-vs-any ban / complaint / permission-overview splits, channel commander, sticky, the avatar size and delete gates, the ban/join/ft/file exemptions, custom-field view, channel-group skipping, the group display fields, the talker-flag gate, the permission-edit override, the autostart / min-client-version server properties, the antiflood exemption, the file-transfer bandwidth-cap gate, the voice-port gate, the group auto-update batch semantics, the voice-port rebind hook, and the group `savedb` flag, the machine-id field, and the template/query group-type gates |
+| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 83 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, the per-codec create rights, quality/latency caps and private channels, the list commands each naming their own permission, the tree arriving on `channelsubscribeall`, the ban duration cap, the own-vs-any ban / complaint / permission-overview splits, channel commander, sticky, the avatar size and delete gates, the ban/join/ft/file exemptions, custom-field view, channel-group skipping, the group display fields, the talker-flag gate, the permission-edit override, the autostart / min-client-version server properties, the antiflood exemption, the file-transfer bandwidth-cap gate, the voice-port gate, the group auto-update batch semantics, the voice-port rebind hook, and the group `savedb` flag, the machine-id field, the template/query group-type gates, and the group `iconid` grant |
 | `tests/fresh_join_reads.rs` | A real client joins and every read it sends on connect is answered — the end-to-end check that no gate broke the join |
 | `tests/probe_guest_reads.rs` | `#[ignore]`d probe against a real 3.13.9: records which reads a Guest may make and the `failed_permid` each refusal names. Run it with the server's default group at Guest (213), not Admin, or the "anonymous" client is an admin and every read succeeds |
 | `tests/probe_power_rules.rs` | `#[ignore]`d probe against a real 3.13.9: records whether the needed-power comparison is `>` or `>=` (it is `>=`), and what a guest may do to a peer |
