@@ -64,6 +64,10 @@ struct Session {
     /// What was registered, kept so a second registration adds to the first
     /// rather than replacing it.
     events: Vec<EventCategory>,
+    /// This connection's permission set — the Admin Server Query grants. The
+    /// query verbs are checked against it rather than bypassed, so a query
+    /// lacking a grant is refused like a client.
+    grants: crate::perm::Grants,
 }
 
 impl Session {
@@ -171,6 +175,7 @@ async fn handle(
         notifications: notification_tx,
         registration: None,
         events: Vec::new(),
+        grants: crate::perm::admin_server_query_grants(),
     };
 
     let mut buffer = String::new();
@@ -227,6 +232,17 @@ fn dispatch(
         Some((name, rest)) => (name, rest),
         None => (line, ""),
     };
+
+    // Query-only verbs are gated on this connection's Admin Server Query grants.
+    // `quit` and `logout` are not — they end the session, like a handshake verb.
+    if let Some(permid) = query_verb_permission(name) {
+        if !session_allows(session, permid) {
+            return (
+                "error id=2568 msg=insufficient\\sclient\\spermissions\n\r".to_string(),
+                true,
+            );
+        }
+    }
 
     match name {
         "quit" => ("error id=0 msg=ok\n\r".to_string(), false),
@@ -390,6 +406,32 @@ fn selected_world(dispatcher: &Dispatcher, server: Option<u64>) -> Arc<World> {
         .and_then(|id| dispatcher.registry.as_ref()?.get(id))
         .map(|server| server.world.clone())
         .unwrap_or_else(|| dispatcher.world.clone())
+}
+
+/// The permission a *query-only* verb needs, or `None` when it is ungated.
+///
+/// These are the instance verbs the query interface speaks and an ordinary voice
+/// client never calls. A query connection checks them against its
+/// [`Session::grants`] rather than relying on the client-0 bypass, so the grant
+/// is real: a query stripped of it is refused exactly like a client would be.
+fn query_verb_permission(name: &str) -> Option<u32> {
+    use crate::perm::known;
+    Some(match name {
+        "login" => known::b_serverquery_login(),
+        "help" => known::b_serverinstance_help_view(),
+        "version" => known::b_serverinstance_version_view(),
+        "serverlist" => known::b_serverinstance_virtualserver_list(),
+        "logview" => known::b_serverinstance_log_view(),
+        "logadd" => known::b_serverinstance_log_add(),
+        "serverstart" => known::b_virtualserver_start(),
+        "serverstop" => known::b_virtualserver_stop(),
+        _ => return None,
+    })
+}
+
+/// Whether this connection's grants include `permid`.
+fn session_allows(session: &Session, permid: u32) -> bool {
+    crate::perm::resolve(&[&session.grants], permid) >= 1
 }
 
 /// Whether a command needs a logged-in session.
@@ -569,6 +611,7 @@ mod tests {
             notifications,
             registration: None,
             events: Vec::new(),
+            grants: crate::perm::admin_server_query_grants(),
         }
     }
 
@@ -614,6 +657,64 @@ mod tests {
         let (reply, _) = dispatch("login admin wrong", &mut session, &dispatcher, &account());
         assert!(reply.contains("error id=1538"), "{reply}");
         assert!(!session.logged_in);
+    }
+
+    #[test]
+    fn a_query_verb_without_its_grant_is_refused() {
+        let dispatcher = dispatcher();
+        let mut session = session();
+        // Strip `b_serverinstance_help_view` and confirm `help` is refused,
+        // then put it back and confirm it passes. This is the gate, not the
+        // client-0 bypass.
+        session.grants.remove(&crate::perm::known::b_serverinstance_help_view());
+        let (reply, _) = dispatch("help", &mut session, &dispatcher, &account());
+        assert!(reply.contains("error id=2568"), "{reply}");
+        session.grants = crate::perm::admin_server_query_grants();
+        let (reply, _) = dispatch("help", &mut session, &dispatcher, &account());
+        assert!(reply.contains("error id=0"), "{reply}");
+    }
+
+    #[test]
+    fn logview_needs_the_instance_log_view_grant() {
+        let dispatcher = dispatcher();
+        let mut session = session();
+        session.grants.remove(&crate::perm::known::b_serverinstance_log_view());
+        let (reply, _) = dispatch("logview", &mut session, &dispatcher, &account());
+        assert!(reply.contains("error id=2568"), "{reply}");
+    }
+
+    #[test]
+    fn every_query_verb_is_gated_on_its_grant() {
+        use crate::perm::known;
+        let dispatcher = dispatcher();
+        // (verb, permission) for every verb the query gates.
+        for (verb, perm) in [
+            ("login admin secret", known::b_serverquery_login()),
+            ("help", known::b_serverinstance_help_view()),
+            ("version", known::b_serverinstance_version_view()),
+            ("serverlist", known::b_serverinstance_virtualserver_list()),
+            ("logview", known::b_serverinstance_log_view()),
+            ("logadd", known::b_serverinstance_log_add()),
+            ("serverstart sid=1", known::b_virtualserver_start()),
+            ("serverstop sid=1", known::b_virtualserver_stop()),
+        ] {
+            let mut session = session();
+            session.grants.remove(&perm);
+            let (reply, _) = dispatch(verb, &mut session, &dispatcher, &account());
+            assert!(
+                reply.contains("error id=2568"),
+                "`{verb}` was not gated on {perm}: {reply}"
+            );
+            // Restored, the gate no longer refuses it. Some verbs can still fail
+            // for their own reasons (no registry, an unknown id); what matters
+            // is that the *permission* check passed.
+            session.grants = crate::perm::admin_server_query_grants();
+            let (reply, _) = dispatch(verb, &mut session, &dispatcher, &account());
+            assert!(
+                !reply.contains("error id=2568"),
+                "`{verb}` was refused even with {perm}: {reply}"
+            );
+        }
     }
 
     #[test]
