@@ -255,7 +255,25 @@ impl Dispatcher {
                         .world
                         .with_state(|state| state.client_allows(client_id, permid));
                     if allowed {
-                        self.dispatch(client_id, &command, &mut out)
+                        // A command with many optional fields has one permission
+                        // per field. `required_permission` only asked for the
+                        // command's own; each field that was actually sent is
+                        // checked here, so renaming a server does not also let
+                        // the caller change its password.
+                        if let Some((permid, field)) =
+                            self.field_refusal(client_id, &command)
+                        {
+                            log::debug!(
+                                "client {client_id} lacks {} for {}={}",
+                                permissions::name(permid),
+                                String::from_utf8_lossy(command.name),
+                                field
+                            );
+                            out.push(missing_permission_packet(permid, &return_code));
+                            ERROR_INSUFFICIENT_PERMISSIONS
+                        } else {
+                            self.dispatch(client_id, &command, &mut out)
+                        }
                     } else {
                         log::debug!(
                             "client {client_id} lacks {} for {}",
@@ -306,45 +324,311 @@ impl Dispatcher {
     /// Only the commands that change something are listed. Everything read-only
     /// is open to any connected client, which is what a stock server allows for
     /// the lists a client asks for on connect.
+    /// The permission a `serveredit` field needs, or `None` for one with no
+    /// dedicated permission (the caller's own name/welcome message are gated by
+    /// `b_virtualserver_modify_name`, which `required_permission` already asks).
+    ///
+    /// Each field maps to the permission the official table gives it, so changing
+    /// the server password does not ride on the right to rename the server.
+    fn server_edit_permission(name: &[u8]) -> Option<u32> {
+        use crate::perm::known;
+        Some(match name {
+            b"virtualserver_name" | b"virtualserver_name_phonetic" => {
+                known::b_virtualserver_modify_name()
+            }
+            b"virtualserver_welcomemessage" => known::b_virtualserver_modify_welcomemessage(),
+            b"virtualserver_maxclients" => known::b_virtualserver_modify_maxclients(),
+            b"virtualserver_password" => known::b_virtualserver_modify_password(),
+            b"virtualserver_hostmessage" | b"virtualserver_hostmessage_mode" => {
+                known::b_virtualserver_modify_hostmessage()
+            }
+            b"virtualserver_hostbanner_url"
+            | b"virtualserver_hostbanner_gfx_url"
+            | b"virtualserver_hostbanner_gfx_interval"
+            | b"virtualserver_hostbanner_mode" => known::b_virtualserver_modify_hostbanner(),
+            b"virtualserver_hostbutton_tooltip"
+            | b"virtualserver_hostbutton_url"
+            | b"virtualserver_hostbutton_gfx_url" => known::b_virtualserver_modify_hostbutton(),
+            b"virtualserver_icon_id" => known::b_virtualserver_modify_icon_id(),
+            b"virtualserver_nickname" => known::b_virtualserver_modify_nickname(),
+            b"virtualserver_weblist_enabled" => known::b_virtualserver_modify_weblist(),
+            b"virtualserver_priority_speaker_dimm_modificator" => {
+                known::b_virtualserver_modify_priority_speaker_dimm_modificator()
+            }
+            b"virtualserver_min_clients_in_channel_before_forced_silence" => {
+                known::b_virtualserver_modify_channel_forced_silence()
+            }
+            b"virtualserver_channel_temp_delete_delay_default" => {
+                known::b_virtualserver_modify_channel_temp_delete_delay_default()
+            }
+            b"virtualserver_complain_autoban_count"
+            | b"virtualserver_complain_autoban_time"
+            | b"virtualserver_complain_remove_time" => known::b_virtualserver_modify_complain(),
+            b"virtualserver_default_server_group" => {
+                known::b_virtualserver_modify_default_servergroup()
+            }
+            b"virtualserver_default_channel_group" => {
+                known::b_virtualserver_modify_default_channelgroup()
+            }
+            b"virtualserver_default_channel_admin_group" => {
+                known::b_virtualserver_modify_default_channeladmingroup()
+            }
+            b"virtualserver_log_client"
+            | b"virtualserver_log_query"
+            | b"virtualserver_log_channel"
+            | b"virtualserver_log_permissions"
+            | b"virtualserver_log_server"
+            | b"virtualserver_log_filetransfer" => known::b_virtualserver_modify_log_settings(),
+            b"virtualserver_reserved_slots" => known::b_virtualserver_modify_reserved_slots(),
+            b"virtualserver_needed_identity_security_level" => {
+                known::b_virtualserver_modify_needed_identity_security_level()
+            }
+            b"virtualserver_antiflood_points_tick_reduce"
+            | b"virtualserver_antiflood_points_needed_command_block"
+            | b"virtualserver_antiflood_points_needed_ip_block" => {
+                known::b_virtualserver_modify_antiflood()
+            }
+            b"virtualserver_upload_quota"
+            | b"virtualserver_download_quota"
+            | b"virtualserver_max_upload_total_bandwidth"
+            | b"virtualserver_max_download_total_bandwidth" => {
+                known::b_virtualserver_modify_ft_quotas()
+            }
+            b"virtualserver_codec_encryption_mode" => {
+                known::b_virtualserver_modify_codec_encryption_mode()
+            }
+            _ => return None,
+        })
+    }
+
+    /// The permission a `channeledit` / `channelcreate` field needs.
+    fn channel_field_permission(name: &[u8]) -> Option<u32> {
+        use crate::perm::known;
+        Some(match name {
+            b"channel_name" | b"channel_name_phonetic" => known::b_channel_modify_name(),
+            b"channel_topic" => known::b_channel_modify_topic(),
+            b"channel_description" => known::b_channel_modify_description(),
+            b"channel_password" | b"channel_flag_password" => known::b_channel_modify_password(),
+            b"channel_order" => known::b_channel_modify_sortorder(),
+            b"channel_maxclients" => known::b_channel_modify_maxclients(),
+            b"channel_maxfamilyclients" => known::b_channel_modify_maxfamilyclients(),
+            b"channel_codec" => known::b_channel_modify_codec(),
+            b"channel_codec_quality" => known::b_channel_modify_codec_quality(),
+            b"channel_codec_latency_factor" => known::b_channel_modify_codec_latency_factor(),
+            b"channel_delete_delay" => known::b_channel_modify_temp_delete_delay(),
+            b"channel_flag_default" => known::b_channel_modify_make_default(),
+            b"channel_needed_talk_power" => known::b_channel_modify_needed_talk_power(),
+            b"cpid" => known::b_channel_modify_parent(),
+            b"channel_flag_permanent" => known::b_channel_modify_make_permanent(),
+            b"channel_flag_semi_permanent" => known::b_channel_modify_make_semi_permanent(),
+            _ => return None,
+        })
+    }
+
+    /// Every field of a command that needs a permission, and the permission.
+    ///
+    /// Used by the handlers that accept many optional fields, so a check is
+    /// driven by what was actually sent rather than a single blanket permission.
+    fn field_permissions(
+        command: &Command,
+        field: impl Fn(&[u8]) -> Option<u32>,
+    ) -> Vec<(u32, String)> {
+        let mut out = Vec::new();
+        for (name, _) in &command.args {
+            if let Some(permid) = field(name) {
+                out.push((permid, String::from_utf8_lossy(name).into_owned()));
+            }
+        }
+        out
+    }
+
+    /// The first field permission the caller lacks, if any.
+    ///
+    /// Only the commands whose fields map to distinct permissions are inspected;
+    /// for everything else there is nothing to check beyond
+    /// `required_permission`.
+    fn field_refusal(&self, client_id: u16, command: &Command) -> Option<(u32, String)> {
+        let field: fn(&[u8]) -> Option<u32> = match command.name {
+            b"serveredit" => Self::server_edit_permission,
+            b"channeledit" | b"channelcreate" => Self::channel_field_permission,
+            _ => return None,
+        };
+        let candidates = Self::field_permissions(command, field);
+        self.world.with_state(|state| {
+            candidates
+                .into_iter()
+                .find(|(permid, _)| !state.client_allows(client_id, *permid))
+        })
+    }
+
     fn required_permission(&self, command: &Command) -> Option<u32> {
         use crate::perm::known;
         Some(match command.name {
+            // ---- Channel creation and editing ----
+            // A channel is created with `b_channel_create_child`; the attributes
+            // it carries each have their own permission, checked in the handler
+            // because only it knows which fields were sent.
             b"channelcreate" => known::b_channel_create_child(),
-            b"channeledit" => known::i_channel_permission_modify_power(),
+            b"channeledit" => known::i_channel_modify_power(),
             b"channeldelete" => known::b_channel_delete_permanent(),
-            b"channelmove" => known::i_channel_permission_modify_power(),
+            b"channelmove" => known::i_channel_modify_power(),
+            b"channelgetdescription" => known::i_channel_description_view_power(),
             b"clientmove" => {
                 // Moving *another* client needs the move power; moving yourself
                 // does not, or nobody could change channel.
-                let target = command.number::<u16>("clid");
-                if target.is_some() {
+                if command.number::<u16>("clid").is_some() {
                     known::i_client_move_power()
                 } else {
                     return None;
                 }
             }
-            b"clientkick" => known::i_client_kick_from_server_power(),
-            b"clientpoke" => known::i_client_kick_from_server_power(),
-            b"banclient" | b"banadd" | b"bandel" | b"bandelall" => known::i_client_ban_power(),
-            b"serveredit" => known::b_virtualserver_modify_name(),
-            b"clientedit" | b"clientdbedit" | b"clientdbdelete" => {
-                known::b_client_modify_dbproperties()
+
+            // ---- Clients ----
+            // `clientkick` and `clientpoke` are not gated here: their
+            // permissions are *powers*, compared against the target's needed
+            // power rather than against 1. The handlers do that comparison with
+            // `can_act_on`, which a `>= 1` check here would pre-empt and get
+            // wrong.
+            b"clientedit" => known::b_client_modify_dbproperties(),
+            b"clientdbedit" => known::b_client_modify_dbproperties(),
+            b"clientdbdelete" => known::b_client_delete_dbproperties(),
+            b"setclientchannelgroup" => known::i_client_permission_modify_power(),
+            b"clientsetserverquerylogin" => known::b_client_create_modify_serverquery_login(),
+
+            // ---- Bans ----
+            // `banclient` is a power comparison in the handler; `banadd` is a
+            // plain permission on the server's ban list.
+            b"banadd" => known::b_client_ban_create(),
+            b"banclient" => known::i_client_ban_power(),
+            b"bandel" | b"bandelall" => known::b_client_ban_delete(),
+            // `banlist` is not gated: a real 3.13.9 answers it for an anonymous
+            // client (see `probe_guest_reads.rs`), so refusing it here would be
+            // a divergence. The permission exists, but the stock server does not
+            // enforce it on this command.
+
+            // ---- Complaints ----
+            b"complainadd" => known::i_client_complain_power(),
+            b"complaindel" | b"complaindelall" => known::b_client_complain_delete(),
+            // `complainlist` is likewise answered to anyone on a stock server.
+
+            // ---- Messages ----
+            b"sendtextmessage" => {
+                // The target decides the permission: server-wide chat, channel
+                // chat, or a private message each have their own.
+                match command.number::<u32>("targetmode") {
+                    Some(3) => known::b_client_server_textmessage_send(),
+                    Some(1) => known::i_client_private_textmessage_power(),
+                    _ => known::b_client_channel_textmessage_send(),
+                }
             }
-            b"servergroupaddperm"
-            | b"servergroupdelperm"
-            | b"channelgroupaddperm"
+            b"gm" => known::b_serverinstance_textmessage_send(),
+
+            // ---- Server settings and instance ----
+            b"serveredit" => known::b_virtualserver_modify_name(),
+            b"instanceedit" => known::b_serverinstance_modify_settings(),
+            b"serverprocessstop" => known::b_serverinstance_stop(),
+            b"permreset" => known::b_virtualserver_permission_reset(),
+            b"servercreate" => known::b_virtualserver_create(),
+            b"serverdelete" => known::b_virtualserver_delete(),
+            b"serverstart" => known::b_virtualserver_start_any(),
+            b"serverstop" => known::b_virtualserver_stop_any(),
+            b"use" => known::b_virtualserver_select(),
+            b"logview" => known::b_virtualserver_log_view(),
+            b"logadd" => known::b_virtualserver_log_add(),
+            b"bindinglist" => known::b_serverinstance_binding_list(),
+            // `version` is not gated: a real 3.13.9 answers it for an anonymous
+            // client, while `hostinfo` and `instanceinfo` below are refused with
+            // `b_serverinstance_info_view` (`probe_guest_reads.rs` records both).
+            b"hostinfo" => known::b_serverinstance_info_view(),
+            b"instanceinfo" => known::b_serverinstance_info_view(),
+            b"permissionlist" => known::b_serverinstance_permission_list(),
+            b"permidgetbyname" | b"permidbyname" => known::b_serverinstance_permission_find(),
+            b"permfind" => known::b_virtualserver_permission_find(),
+            b"permoverview" => known::b_client_permissionoverview_view(),
+            b"serverrequestconnectioninfo" | b"getconnectioninfo" => {
+                known::b_virtualserver_connectioninfo_view()
+            }
+
+            // ---- Lists ----
+            //
+            // Deliberately *not* gated. A stock 3.13.9 accepts every one of these
+            // from an anonymous client, even though its Guest group holds none of
+            // the `*_view` / `*_list` permissions the documentation names: the
+            // running 3.13.9 database gives Guest 31 rows, and `clientlist`,
+            // `channellist`, `serverinfo` and `clientdblist` are not among them,
+            // yet all four are answered. Gating them here would refuse the reads
+            // a desktop client sends on connect and leave it with an empty tree.
+            // See `probe_guest_reads.rs`, which records the real server's answers.
+            //
+            // What *is* gated is the field that leaks something the caller cannot
+            // otherwise get: a peer's IP address, in `client_info`.
+
+            // ---- Permission lists ----
+            b"servergrouppermlist" | b"servergroupautoaddperm" | b"servergroupautodelperm" => {
+                known::b_virtualserver_servergroup_permission_list()
+            }
+            b"channelgrouppermlist" => known::b_virtualserver_channelgroup_permission_list(),
+            b"channelpermlist" => known::b_virtualserver_channel_permission_list(),
+            b"clientpermlist" => known::b_virtualserver_client_permission_list(),
+            b"channelclientpermlist" => known::b_virtualserver_channelclient_permission_list(),
+
+            // ---- Permission writes ----
+            b"servergroupaddperm" | b"servergroupdelperm" | b"channelgroupaddperm"
             | b"channelgroupdelperm" => known::i_client_permission_modify_power(),
             b"channeladdperm" | b"channeldelperm" => known::i_channel_permission_modify_power(),
             b"clientaddperm" | b"clientdelperm" => known::i_client_permission_modify_power(),
             b"channelclientaddperm" | b"channelclientdelperm" => {
                 known::i_channel_permission_modify_power()
             }
+
+            // ---- Group management ----
+            b"servergroupadd" | b"servergroupcopy" | b"servergrouprename" => {
+                known::b_virtualserver_servergroup_create()
+            }
+            b"servergroupdel" => known::b_virtualserver_servergroup_delete(),
+            b"channelgroupadd" | b"channelgroupcopy" | b"channelgrouprename" => {
+                known::b_virtualserver_channelgroup_create()
+            }
+            b"channelgroupdel" => known::b_virtualserver_channelgroup_delete(),
+            b"servergroupaddclient" | b"servergroupdelclient" => known::i_group_member_add_power(),
+
+            // ---- Tokens ----
             b"privilegekeyadd" | b"tokenadd" => known::b_virtualserver_token_add(),
-            b"setclientchannelgroup" => known::i_client_permission_modify_power(),
-            b"instanceedit" => known::b_serverinstance_modify_settings(),
+            b"privilegekeylist" | b"tokenlist" => known::b_virtualserver_token_list(),
+            b"privilegekeydelete" | b"tokendelete" => known::b_virtualserver_token_delete(),
+            b"privilegekeyuse" | b"tokenuse" => known::b_virtualserver_token_use(),
+
+            // ---- Temporary passwords ----
+            b"servertemppasswordlist" => known::b_virtualserver_modify_temporary_passwords(),
+            b"servertemppasswordadd" => known::b_virtualserver_modify_temporary_passwords(),
+            b"servertemppassworddel" => known::b_virtualserver_modify_temporary_passwords(),
+
+            // ---- Offline messages ----
+            b"messageadd" | b"messagedel" | b"messageget" | b"messagelist"
+            | b"messageupdateflag" => known::b_client_offline_textmessage_send(),
+
+            // ---- Files ----
+            b"ftgetfilelist" | b"ftgetfileinfo" => known::i_ft_file_browse_power(),
+            b"ftcreatedir" => known::i_ft_directory_create_power(),
+            b"ftdeletefile" => known::i_ft_file_delete_power(),
+            b"ftrenamefile" => known::i_ft_file_rename_power(),
+            b"ftinitupload" => known::i_ft_file_upload_power(),
+            b"ftinitdownload" => known::i_ft_file_download_power(),
+            b"ftlist" => known::b_ft_transfer_list(),
+
+            // ---- Snapshots ----
             b"serversnapshotcreate" => known::b_virtualserver_snapshot_create(),
             b"serversnapshotdeploy" => known::b_virtualserver_snapshot_deploy(),
-            b"permreset" => known::b_serverinstance_modify_settings(),
+
+            // ---- Query notifications ----
+            b"servernotifyregister" => known::b_virtualserver_notify_register(),
+            b"servernotifyunregister" => known::b_virtualserver_notify_unregister(),
+
+            // ---- Everything else is open ----
+            // Commands that only affect the caller (whoami, subscribe,
+            // clientupdate, plugin commands, chat-closed relays) and the
+            // handshake verbs. A check here would be a check on the caller's
+            // own connection, which needs no permission.
             _ => return None,
         })
     }
@@ -362,7 +646,7 @@ impl Dispatcher {
             b"clientlist" => self.client_list(out),
             b"channellist" => self.channel_list(out),
             b"channelinfo" => self.channel_info(client_id, command, out),
-            b"clientinfo" => self.client_info(command, out),
+            b"clientinfo" => self.client_info(client_id, command, out),
             b"serverinfo" => self.server_info(out),
             // `servervariables` and `servergetvariables` ask for the subset the
             // `notifyserverupdated` notification carries, not the full
@@ -454,7 +738,7 @@ impl Dispatcher {
             b"permidgetbyname" => self.perm_id_by_name(command, out),
             b"permfind" => self.perm_find(out),
             b"serverrequestconnectioninfo" => self.server_connection_info(out),
-            b"clientgetvariables" => self.client_info(command, out),
+            b"clientgetvariables" => self.client_info(client_id, command, out),
             b"serverprocessstop" => {
                 // A real server stops its process. This one raises a flag the
                 // binary watches, because the dispatcher cannot end the process
@@ -926,7 +1210,7 @@ impl Dispatcher {
         0
     }
 
-    fn client_info(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn client_info(&self, viewer: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         // `clientinfo` accepts one id or several, and answers one part per id in
         // the same message. Answering only the first made a multi-id request
         // look like the others did not exist.
@@ -950,12 +1234,20 @@ impl Dispatcher {
             return ERROR_CLIENT_INVALID_ID;
         }
 
+        // An address is only shown to a caller with `b_client_remoteaddress_view`;
+        // without it the field stays empty rather than leaking every peer's IP
+        // to any guest that asks. `client_id` is 0 for the query, which is
+        // allowed to see them.
+        let show_addresses = self.world.with_state(|state| {
+            viewer == 0
+                || state.client_allows(viewer, crate::perm::known::b_client_remoteaddress_view())
+        });
         let mut cmd = nameless();
         for (i, client) in clients.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
             }
-            write_client_info_part(&mut cmd, client);
+            write_client_info_part(&mut cmd, client, show_addresses);
         }
         out.push(cmd.into_packet());
         0
@@ -1434,10 +1726,48 @@ impl Dispatcher {
         };
         let target_client = command.number::<u16>("clid").unwrap_or(client_id);
         let password = command.text("cpw");
+        // Moving someone else is limited by their needed move power; moving
+        // yourself is not gated at all.
+        if target_client != client_id
+            && !self.world.with_state(|state| {
+                state.can_act_on(
+                    client_id,
+                    target_client,
+                    crate::perm::known::i_client_move_power(),
+                    crate::perm::known::i_client_needed_move_power(),
+                )
+            })
+        {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_client_move_power(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
 
         let moved = self.world.with_state(|state| {
             let channel = state.channels.get(&target)?;
-            if channel.has_password && channel.password != password {
+            // Joining needs the power that matches the channel's lifetime, and
+            // the two overrides are separate: `b_channel_join_ignore_password`
+            // and `b_channel_join_ignore_maxclients`. Without them a guest can
+            // only enter a channel it is actually allowed to enter.
+            let join_power = if channel.is_permanent {
+                crate::perm::known::b_channel_join_permanent()
+            } else if channel.delete_delay > 0 {
+                crate::perm::known::b_channel_join_semi_permanent()
+            } else {
+                crate::perm::known::b_channel_join_temporary()
+            };
+            if !state.client_allows(target_client, join_power) {
+                return Some(Err(ERROR_INSUFFICIENT_PERMISSIONS));
+            }
+            if channel.has_password
+                && channel.password != password
+                && !state.client_allows(
+                    target_client,
+                    crate::perm::known::b_channel_join_ignore_password(),
+                )
+            {
                 return Some(Err(ERROR_CHANNEL_INVALID_PASSWORD));
             }
             // A channel's own limit counts the clients already in it. `-1` and
@@ -1447,7 +1777,13 @@ impl Dispatcher {
                 .values()
                 .filter(|c| c.channel == target)
                 .count();
-            if channel.max_clients >= 0 && occupants as i64 >= channel.max_clients {
+            if channel.max_clients >= 0
+                && occupants as i64 >= channel.max_clients
+                && !state.client_allows(
+                    target_client,
+                    crate::perm::known::b_channel_join_ignore_maxclients(),
+                )
+            {
                 return Some(Err(ERROR_CHANNEL_MAX_CLIENTS));
             }
             // Talk power gates joining, not speaking: a client that cannot talk
@@ -2885,7 +3221,7 @@ impl Dispatcher {
     }
 
     /// `banclient` — ban the ip and uid of a connected client, then drop it.
-    fn ban_client(&self, _invoker: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn ban_client(&self, invoker: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(id) = command.number::<u16>("clid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -2895,6 +3231,20 @@ impl Dispatcher {
         let Some(client) = client else {
             return ERROR_CLIENT_INVALID_ID;
         };
+        if !self.world.with_state(|state| {
+            state.can_act_on(
+                invoker,
+                id,
+                crate::perm::known::i_client_ban_power(),
+                crate::perm::known::i_client_needed_ban_power(),
+            )
+        }) {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_client_ban_power(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         // `banclient` has a `time` in seconds; 0 is permanent. The reason is
         // what the ban list shows.
         let seconds = command.number::<i64>("time").unwrap_or(0);
@@ -3093,6 +3443,29 @@ impl Dispatcher {
         let reason = command.number::<u32>("reasonid").unwrap_or(5);
         let message = command.text("reasonmsg");
 
+        // A channel kick and a server kick are different powers, and neither may
+        // be used on a client whose needed power is above the invoker's. The
+        // comparison is on the *values*, not on whether the permission is set: a
+        // guest's kick power is 0, and 0 does not beat a needed power of 25.
+        let (power, needed) = if reason == 4 {
+            (
+                crate::perm::known::i_client_kick_from_channel_power(),
+                crate::perm::known::i_client_needed_kick_from_channel_power(),
+            )
+        } else {
+            (
+                crate::perm::known::i_client_kick_from_server_power(),
+                crate::perm::known::i_client_needed_kick_from_server_power(),
+            )
+        };
+        if !self
+            .world
+            .with_state(|state| state.can_act_on(invoker, id, power, needed))
+        {
+            out.push(missing_permission_packet(power, ""));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
+
         let (invoker_name, invoker_uid) = self.invoker(invoker);
         let mut cmd = new_command("notifyclientleftview");
         cmd.arg("reasonid", reason);
@@ -3133,6 +3506,23 @@ impl Dispatcher {
         };
         if !exists {
             return ERROR_CLIENT_INVALID_ID;
+        }
+        // Poking a client whose needed poke power is above yours is refused, so
+        // a guest cannot spam someone stronger. The pre-handler check only asked
+        // "may you poke at all".
+        if !self.world.with_state(|state| {
+            state.can_act_on(
+                invoker,
+                id,
+                crate::perm::known::i_client_poke_power(),
+                crate::perm::known::i_client_needed_poke_power(),
+            )
+        }) {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_client_poke_power(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
         }
 
         let mut cmd = new_command("notifyclientpoke");
@@ -5735,7 +6125,7 @@ fn write_channel_info_part(cmd: &mut OutCommand, channel: &Channel, encryption_m
 }
 
 /// One row of `clientinfo`.
-fn write_client_info_part(cmd: &mut OutCommand, client: &Client) {
+fn write_client_info_part(cmd: &mut OutCommand, client: &Client, show_address: bool) {
     cmd.arg("client_idle_time", 0);
     cmd.arg("client_version", &client.version);
     cmd.arg("client_version_sign", "");
@@ -5755,7 +6145,10 @@ fn write_client_info_part(cmd: &mut OutCommand, client: &Client) {
     cmd.arg("connection_bandwidth_sent_last_minute_total", 0);
     cmd.arg("connection_bandwidth_received_last_minute_total", 0);
     cmd.arg("connection_connected_time", 0);
-    cmd.arg("connection_client_ip", "");
+    cmd.arg(
+        "connection_client_ip",
+        if show_address { client.ip.as_str() } else { "" },
+    );
     cmd.arg("cid", client.channel);
     cmd.arg("client_unique_identifier", &client.uid);
     cmd.arg("client_database_id", client.database_id);
@@ -6275,7 +6668,34 @@ mod tests {
             crate::transfer::Transfers::new(30033, std::path::PathBuf::from("files")),
         );
 
-        // Create a second server; the reply names its id.
+        // Create a second server; the reply names its id. The caller is a real
+        // client and is promoted first, because `servercreate` needs
+        // `b_virtualserver_create`.
+        default.world.with_state(|state| {
+            let (id, database_id) =
+                state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            assert_eq!(id, 1);
+            // Group membership resolves through the database row, so a client
+            // promoted before it has one is still a Guest.
+            state.database.insert(
+                "uid".into(),
+                crate::store::StoredClient {
+                    database_id,
+                    uid: "uid".into(),
+                    nickname: "probe".into(),
+                    description: String::new(),
+                    icon_id: 0,
+                    name_phonetic: String::new(),
+                    server_groups: vec![crate::world::GUEST_SERVER_GROUP],
+                    channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                    first_connected: 0,
+                    last_connected: 0,
+                    total_connections: 1,
+                    permissions: Vec::new(),
+                },
+            );
+            state.promote_to_admin(database_id);
+        });
         let packets = dispatcher.handle(1, b"servercreate virtualserver_name=Second");
         let body = String::from_utf8_lossy(packets[0].content()).into_owned();
         assert!(body.contains("sid=2"), "got {body}");
@@ -7177,6 +7597,7 @@ mod tests {
             id
         });
         let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        world.with_state(|state| state.promote_to_admin(1));
         dispatcher.handle(
             id,
             b"setconnectioninfo connection_ping=42.5 connection_ping_deviation=1.25 \
@@ -7275,6 +7696,8 @@ mod tests {
                     client.database_id = 1;
                 }
             }
+            // Filing a complaint is a power a Guest does not hold.
+            state.promote_to_admin(2);
         });
         let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
         let admin_id = world.with_state(|state| {
@@ -7504,6 +7927,8 @@ mod tests {
             id
         });
         let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        // `messageadd` is a database write; a Guest may not make one.
+        world.with_state(|state| state.promote_to_admin(1));
 
         let reply = dispatcher.handle(1, b"messageadd cluid=uid subject=s message=m");
         let message_id = String::from_utf8_lossy(reply[0].content())

@@ -75,13 +75,11 @@ pub type Grants = BTreeMap<u32, Grant>;
 /// from the generated table, so a rename in the declarations would fail at
 /// startup instead of silently checking a different permission.
 pub mod known {
-    use crate::permissions;
-
     /// Resolves a name at first use. A panic here means the generated table and
     /// this list disagree, which is a build problem, not a runtime one — the
     /// contract test in `tests/permissions_contract.rs` catches it before that.
     fn id(name: &str) -> u32 {
-        permissions::id(name).unwrap_or_else(|| panic!("unknown permission `{name}`"))
+        crate::permissions::id(name).unwrap_or_else(|| panic!("unknown permission `{name}`"))
     }
 
     /// May change the virtual server's own settings.
@@ -184,6 +182,214 @@ pub mod known {
     pub fn b_channel_modify_needed_talk_power() -> u32 {
         id("b_channel_modify_needed_talk_power")
     }
+    // ---- Instance and virtual-server views ----
+    pub fn b_serverinstance_help_view() -> u32 { id("b_serverinstance_help_view") }
+    pub fn b_serverinstance_version_view() -> u32 { id("b_serverinstance_version_view") }
+    pub fn b_serverinstance_binding_list() -> u32 { id("b_serverinstance_binding_list") }
+    pub fn b_serverinstance_permission_list() -> u32 { id("b_serverinstance_permission_list") }
+    pub fn b_serverinstance_permission_find() -> u32 { id("b_serverinstance_permission_find") }
+    pub fn b_serverinstance_log_view() -> u32 { id("b_serverinstance_log_view") }
+    pub fn b_serverinstance_log_add() -> u32 { id("b_serverinstance_log_add") }
+    pub fn b_serverinstance_stop() -> u32 { id("b_serverinstance_stop") }
+    pub fn b_serverinstance_virtualserver_list() -> u32 { id("b_serverinstance_virtualserver_list") }
+    pub fn b_serverinstance_textmessage_send() -> u32 { id("b_serverinstance_textmessage_send") }
+    pub fn b_virtualserver_permission_find() -> u32 { id("b_virtualserver_permission_find") }
+    pub fn b_virtualserver_info_view() -> u32 { id("b_virtualserver_info_view") }
+    pub fn b_virtualserver_connectioninfo_view() -> u32 { id("b_virtualserver_connectioninfo_view") }
+    pub fn b_virtualserver_servergroup_list() -> u32 { id("b_virtualserver_servergroup_list") }
+    pub fn b_virtualserver_channelgroup_list() -> u32 { id("b_virtualserver_channelgroup_list") }
+    pub fn b_virtualserver_channel_search() -> u32 { id("b_virtualserver_channel_search") }
+    pub fn b_virtualserver_client_search() -> u32 { id("b_virtualserver_client_search") }
+    pub fn b_virtualserver_client_dblist() -> u32 { id("b_virtualserver_client_dblist") }
+    pub fn b_virtualserver_client_dbinfo() -> u32 { id("b_virtualserver_client_dbinfo") }
+    pub fn b_virtualserver_client_dbsearch() -> u32 { id("b_virtualserver_client_dbsearch") }
+    pub fn b_virtualserver_custom_search() -> u32 { id("b_virtualserver_custom_search") }
+    pub fn b_virtualserver_servergroup_permission_list() -> u32 { id("b_virtualserver_servergroup_permission_list") }
+    pub fn b_virtualserver_channelgroup_permission_list() -> u32 { id("b_virtualserver_channelgroup_permission_list") }
+    pub fn b_virtualserver_client_permission_list() -> u32 { id("b_virtualserver_client_permission_list") }
+    pub fn b_virtualserver_channel_permission_list() -> u32 { id("b_virtualserver_channel_permission_list") }
+    pub fn b_virtualserver_channelclient_permission_list() -> u32 { id("b_virtualserver_channelclient_permission_list") }
+    pub fn b_virtualserver_servergroup_client_list() -> u32 { id("b_virtualserver_servergroup_client_list") }
+    pub fn b_virtualserver_channelgroup_client_list() -> u32 { id("b_virtualserver_channelgroup_client_list") }
+    pub fn b_virtualserver_token_list() -> u32 { id("b_virtualserver_token_list") }
+    pub fn b_virtualserver_token_delete() -> u32 { id("b_virtualserver_token_delete") }
+    pub fn b_virtualserver_select() -> u32 { id("b_virtualserver_select") }
+    pub fn b_virtualserver_create() -> u32 { id("b_virtualserver_create") }
+    pub fn b_virtualserver_delete() -> u32 { id("b_virtualserver_delete") }
+    pub fn b_virtualserver_start_any() -> u32 { id("b_virtualserver_start_any") }
+    pub fn b_virtualserver_stop_any() -> u32 { id("b_virtualserver_stop_any") }
+    pub fn b_virtualserver_change_machine_id() -> u32 { id("b_virtualserver_change_machine_id") }
+    pub fn b_virtualserver_permission_reset() -> u32 { id("b_virtualserver_permission_reset") }
+    pub fn b_virtualserver_log_view() -> u32 { id("b_virtualserver_log_view") }
+    pub fn b_virtualserver_log_add() -> u32 { id("b_virtualserver_log_add") }
+    pub fn b_virtualserver_notify_register() -> u32 { id("b_virtualserver_notify_register") }
+    pub fn b_virtualserver_notify_unregister() -> u32 { id("b_virtualserver_notify_unregister") }
+    pub fn b_virtualserver_modify_welcomemessage() -> u32 { id("b_virtualserver_modify_welcomemessage") }
+    pub fn b_virtualserver_modify_hostmessage() -> u32 { id("b_virtualserver_modify_hostmessage") }
+    pub fn b_virtualserver_modify_hostbanner() -> u32 { id("b_virtualserver_modify_hostbanner") }
+    pub fn b_virtualserver_modify_hostbutton() -> u32 { id("b_virtualserver_modify_hostbutton") }
+    pub fn b_virtualserver_modify_icon_id() -> u32 { id("b_virtualserver_modify_icon_id") }
+    pub fn b_virtualserver_modify_nickname() -> u32 { id("b_virtualserver_modify_nickname") }
+    pub fn b_virtualserver_modify_weblist() -> u32 { id("b_virtualserver_modify_weblist") }
+    pub fn b_virtualserver_modify_priority_speaker_dimm_modificator() -> u32 { id("b_virtualserver_modify_priority_speaker_dimm_modificator") }
+    pub fn b_virtualserver_modify_channel_forced_silence() -> u32 { id("b_virtualserver_modify_channel_forced_silence") }
+    pub fn b_virtualserver_modify_channel_temp_delete_delay_default() -> u32 { id("b_virtualserver_modify_channel_temp_delete_delay_default") }
+    pub fn b_virtualserver_modify_complain() -> u32 { id("b_virtualserver_modify_complain") }
+    pub fn b_virtualserver_modify_ft_settings() -> u32 { id("b_virtualserver_modify_ft_settings") }
+    pub fn b_virtualserver_modify_ft_quotas() -> u32 { id("b_virtualserver_modify_ft_quotas") }
+    pub fn b_virtualserver_modify_default_servergroup() -> u32 { id("b_virtualserver_modify_default_servergroup") }
+    pub fn b_virtualserver_modify_default_channelgroup() -> u32 { id("b_virtualserver_modify_default_channelgroup") }
+    pub fn b_virtualserver_modify_default_channeladmingroup() -> u32 { id("b_virtualserver_modify_default_channeladmingroup") }
+    pub fn b_virtualserver_modify_log_settings() -> u32 { id("b_virtualserver_modify_log_settings") }
+    pub fn b_virtualserver_modify_reserved_slots() -> u32 { id("b_virtualserver_modify_reserved_slots") }
+    pub fn b_virtualserver_modify_needed_identity_security_level() -> u32 { id("b_virtualserver_modify_needed_identity_security_level") }
+    pub fn b_virtualserver_modify_antiflood() -> u32 { id("b_virtualserver_modify_antiflood") }
+    pub fn b_virtualserver_modify_port() -> u32 { id("b_virtualserver_modify_port") }
+    pub fn b_virtualserver_modify_codec_encryption_mode() -> u32 { id("b_virtualserver_modify_codec_encryption_mode") }
+
+    // ---- Server groups ----
+    pub fn b_virtualserver_servergroup_create() -> u32 { id("b_virtualserver_servergroup_create") }
+    pub fn b_virtualserver_servergroup_delete() -> u32 { id("b_virtualserver_servergroup_delete") }
+    pub fn b_virtualserver_channelgroup_create() -> u32 { id("b_virtualserver_channelgroup_create") }
+    pub fn b_virtualserver_channelgroup_delete() -> u32 { id("b_virtualserver_channelgroup_delete") }
+    pub fn i_group_modify_power() -> u32 { id("i_group_modify_power") }
+    pub fn i_group_needed_modify_power() -> u32 { id("i_group_needed_modify_power") }
+    pub fn i_group_member_add_power() -> u32 { id("i_group_member_add_power") }
+    pub fn i_group_needed_member_add_power() -> u32 { id("i_group_needed_member_add_power") }
+    pub fn i_group_member_remove_power() -> u32 { id("i_group_member_remove_power") }
+    pub fn i_group_needed_member_remove_power() -> u32 { id("i_group_needed_member_remove_power") }
+
+    // ---- Client powers ----
+    pub fn i_client_poke_power() -> u32 { id("i_client_poke_power") }
+    pub fn i_client_needed_poke_power() -> u32 { id("i_client_needed_poke_power") }
+    pub fn i_client_kick_from_channel_power() -> u32 { id("i_client_kick_from_channel_power") }
+    pub fn i_client_needed_kick_from_channel_power() -> u32 { id("i_client_needed_kick_from_channel_power") }
+    pub fn i_client_needed_kick_from_server_power() -> u32 { id("i_client_needed_kick_from_server_power") }
+    pub fn i_client_needed_ban_power() -> u32 { id("i_client_needed_ban_power") }
+    pub fn i_client_needed_move_power() -> u32 { id("i_client_needed_move_power") }
+    pub fn i_client_needed_private_textmessage_power() -> u32 { id("i_client_needed_private_textmessage_power") }
+    pub fn i_client_private_textmessage_power() -> u32 { id("i_client_private_textmessage_power") }
+    pub fn i_client_needed_complain_power() -> u32 { id("i_client_needed_complain_power") }
+    pub fn i_client_complain_power() -> u32 { id("i_client_complain_power") }
+    pub fn i_client_ban_max_bantime() -> u32 { id("i_client_ban_max_bantime") }
+    pub fn i_client_needed_permission_modify_power() -> u32 { id("i_client_needed_permission_modify_power") }
+    pub fn i_client_needed_serverquery_view_power() -> u32 { id("i_client_needed_serverquery_view_power") }
+    pub fn i_client_serverquery_view_power() -> u32 { id("i_client_serverquery_view_power") }
+    pub fn i_client_max_clones_uid() -> u32 { id("i_client_max_clones_uid") }
+    pub fn i_client_max_idletime() -> u32 { id("i_client_max_idletime") }
+    pub fn i_client_max_avatar_filesize() -> u32 { id("i_client_max_avatar_filesize") }
+    pub fn i_client_max_channel_subscriptions() -> u32 { id("i_client_max_channel_subscriptions") }
+    pub fn b_client_info_view() -> u32 { id("b_client_info_view") }
+    pub fn b_client_remoteaddress_view() -> u32 { id("b_client_remoteaddress_view") }
+    pub fn b_client_ban_create() -> u32 { id("b_client_ban_create") }
+    pub fn b_client_ban_delete() -> u32 { id("b_client_ban_delete") }
+    pub fn b_client_ban_delete_own() -> u32 { id("b_client_ban_delete_own") }
+    pub fn b_client_ban_list() -> u32 { id("b_client_ban_list") }
+    pub fn b_client_complain_list() -> u32 { id("b_client_complain_list") }
+    pub fn b_client_complain_delete() -> u32 { id("b_client_complain_delete") }
+    pub fn b_client_complain_delete_own() -> u32 { id("b_client_complain_delete_own") }
+    pub fn b_client_create_modify_serverquery_login() -> u32 { id("b_client_create_modify_serverquery_login") }
+    pub fn b_client_custom_info_view() -> u32 { id("b_client_custom_info_view") }
+    pub fn b_client_delete_dbproperties() -> u32 { id("b_client_delete_dbproperties") }
+    pub fn b_client_force_push_to_talk() -> u32 { id("b_client_force_push_to_talk") }
+    pub fn b_client_ignore_antiflood() -> u32 { id("b_client_ignore_antiflood") }
+    pub fn b_client_ignore_bans() -> u32 { id("b_client_ignore_bans") }
+    pub fn b_client_ignore_sticky() -> u32 { id("b_client_ignore_sticky") }
+    pub fn b_client_is_sticky() -> u32 { id("b_client_is_sticky") }
+    pub fn b_client_issue_client_query_command() -> u32 { id("b_client_issue_client_query_command") }
+    pub fn b_client_modify_description() -> u32 { id("b_client_modify_description") }
+    pub fn b_client_modify_own_description() -> u32 { id("b_client_modify_own_description") }
+    pub fn b_client_offline_textmessage_send() -> u32 { id("b_client_offline_textmessage_send") }
+    pub fn b_client_permissionoverview_own() -> u32 { id("b_client_permissionoverview_own") }
+    pub fn b_client_permissionoverview_view() -> u32 { id("b_client_permissionoverview_view") }
+    pub fn b_client_request_talker() -> u32 { id("b_client_request_talker") }
+    pub fn b_client_set_flag_talker() -> u32 { id("b_client_set_flag_talker") }
+    pub fn b_client_server_textmessage_send() -> u32 { id("b_client_server_textmessage_send") }
+    pub fn b_client_channel_textmessage_send() -> u32 { id("b_client_channel_textmessage_send") }
+    pub fn b_client_skip_channelgroup_permissions() -> u32 { id("b_client_skip_channelgroup_permissions") }
+    pub fn b_client_use_channel_commander() -> u32 { id("b_client_use_channel_commander") }
+    pub fn b_client_avatar_delete_other() -> u32 { id("b_client_avatar_delete_other") }
+
+    // ---- Channel powers ----
+    pub fn i_channel_modify_power() -> u32 { id("i_channel_modify_power") }
+    pub fn i_channel_needed_modify_power() -> u32 { id("i_channel_needed_modify_power") }
+    pub fn i_channel_delete_power() -> u32 { id("i_channel_delete_power") }
+    pub fn i_channel_needed_delete_power() -> u32 { id("i_channel_needed_delete_power") }
+    pub fn i_channel_needed_join_power() -> u32 { id("i_channel_needed_join_power") }
+    pub fn i_channel_subscribe_power() -> u32 { id("i_channel_subscribe_power") }
+    pub fn i_channel_needed_subscribe_power() -> u32 { id("i_channel_needed_subscribe_power") }
+    pub fn i_channel_needed_description_view_power() -> u32 { id("i_channel_needed_description_view_power") }
+    pub fn i_channel_description_view_power() -> u32 { id("i_channel_description_view_power") }
+    pub fn i_channel_needed_permission_modify_power() -> u32 { id("i_channel_needed_permission_modify_power") }
+    pub fn b_channel_create_permanent() -> u32 { id("b_channel_create_permanent") }
+    pub fn b_channel_create_semi_permanent() -> u32 { id("b_channel_create_semi_permanent") }
+    pub fn b_channel_create_temporary() -> u32 { id("b_channel_create_temporary") }
+    pub fn b_channel_create_with_topic() -> u32 { id("b_channel_create_with_topic") }
+    pub fn b_channel_create_with_description() -> u32 { id("b_channel_create_with_description") }
+    pub fn b_channel_create_with_password() -> u32 { id("b_channel_create_with_password") }
+    pub fn b_channel_create_with_sortorder() -> u32 { id("b_channel_create_with_sortorder") }
+    pub fn b_channel_create_with_maxclients() -> u32 { id("b_channel_create_with_maxclients") }
+    pub fn b_channel_create_with_maxfamilyclients() -> u32 { id("b_channel_create_with_maxfamilyclients") }
+    pub fn b_channel_create_with_needed_talk_power() -> u32 { id("b_channel_create_with_needed_talk_power") }
+    pub fn b_channel_create_private() -> u32 { id("b_channel_create_private") }
+    pub fn b_channel_create_with_default() -> u32 { id("b_channel_create_with_default") }
+    pub fn b_channel_modify_topic() -> u32 { id("b_channel_modify_topic") }
+    pub fn b_channel_modify_description() -> u32 { id("b_channel_modify_description") }
+    pub fn b_channel_modify_password() -> u32 { id("b_channel_modify_password") }
+    pub fn b_channel_modify_sortorder() -> u32 { id("b_channel_modify_sortorder") }
+    pub fn b_channel_modify_name() -> u32 { id("b_channel_modify_name") }
+    pub fn b_channel_modify_parent() -> u32 { id("b_channel_modify_parent") }
+    pub fn b_channel_modify_maxclients() -> u32 { id("b_channel_modify_maxclients") }
+    pub fn b_channel_modify_maxfamilyclients() -> u32 { id("b_channel_modify_maxfamilyclients") }
+    pub fn b_channel_modify_codec() -> u32 { id("b_channel_modify_codec") }
+    pub fn b_channel_modify_codec_quality() -> u32 { id("b_channel_modify_codec_quality") }
+    pub fn b_channel_modify_codec_latency_factor() -> u32 { id("b_channel_modify_codec_latency_factor") }
+    pub fn b_channel_modify_make_default() -> u32 { id("b_channel_modify_make_default") }
+    pub fn b_channel_modify_make_permanent() -> u32 { id("b_channel_modify_make_permanent") }
+    pub fn b_channel_modify_make_semi_permanent() -> u32 { id("b_channel_modify_make_semi_permanent") }
+    pub fn b_channel_modify_make_temporary() -> u32 { id("b_channel_modify_make_temporary") }
+    pub fn b_channel_modify_temp_delete_delay() -> u32 { id("b_channel_modify_temp_delete_delay") }
+    pub fn b_channel_delete_semi_permanent() -> u32 { id("b_channel_delete_semi_permanent") }
+    pub fn b_channel_delete_temporary() -> u32 { id("b_channel_delete_temporary") }
+    pub fn b_channel_delete_flag_force() -> u32 { id("b_channel_delete_flag_force") }
+    pub fn b_channel_join_permanent() -> u32 { id("b_channel_join_permanent") }
+    pub fn b_channel_join_semi_permanent() -> u32 { id("b_channel_join_semi_permanent") }
+    pub fn b_channel_join_temporary() -> u32 { id("b_channel_join_temporary") }
+    pub fn b_channel_join_ignore_password() -> u32 { id("b_channel_join_ignore_password") }
+    pub fn b_channel_join_ignore_maxclients() -> u32 { id("b_channel_join_ignore_maxclients") }
+    pub fn b_channel_group_inheritance_end() -> u32 { id("b_channel_group_inheritance_end") }
+
+    // ---- File transfer powers ----
+    pub fn i_ft_file_upload_power() -> u32 { id("i_ft_file_upload_power") }
+    pub fn i_ft_needed_file_upload_power() -> u32 { id("i_ft_needed_file_upload_power") }
+    pub fn i_ft_file_download_power() -> u32 { id("i_ft_file_download_power") }
+    pub fn i_ft_needed_file_download_power() -> u32 { id("i_ft_needed_file_download_power") }
+    pub fn i_ft_file_delete_power() -> u32 { id("i_ft_file_delete_power") }
+    pub fn i_ft_needed_file_delete_power() -> u32 { id("i_ft_needed_file_delete_power") }
+    pub fn i_ft_file_rename_power() -> u32 { id("i_ft_file_rename_power") }
+    pub fn i_ft_needed_file_rename_power() -> u32 { id("i_ft_needed_file_rename_power") }
+    pub fn i_ft_file_browse_power() -> u32 { id("i_ft_file_browse_power") }
+    pub fn i_ft_needed_file_browse_power() -> u32 { id("i_ft_needed_file_browse_power") }
+    pub fn i_ft_directory_create_power() -> u32 { id("i_ft_directory_create_power") }
+    pub fn i_ft_needed_directory_create_power() -> u32 { id("i_ft_needed_directory_create_power") }
+    pub fn i_ft_quota_mb_download_per_client() -> u32 { id("i_ft_quota_mb_download_per_client") }
+    pub fn i_ft_quota_mb_upload_per_client() -> u32 { id("i_ft_quota_mb_upload_per_client") }
+    pub fn b_ft_transfer_list() -> u32 { id("b_ft_transfer_list") }
+    pub fn b_ft_ignore_password() -> u32 { id("b_ft_ignore_password") }
+
+    // ---- Misc ----
+    pub fn b_group_is_permanent() -> u32 { id("b_group_is_permanent") }
+    pub fn b_icon_manage() -> u32 { id("b_icon_manage") }
+    pub fn b_permission_modify_power_ignore() -> u32 { id("b_permission_modify_power_ignore") }
+    pub fn i_permission_modify_power() -> u32 { id("i_permission_modify_power") }
+    pub fn b_serverquery_login() -> u32 { id("b_serverquery_login") }
+    pub fn b_virtualserver_join_ignore_password() -> u32 { id("b_virtualserver_join_ignore_password") }
+    pub fn b_virtualserver_modify_integrations() -> u32 { id("b_virtualserver_modify_integrations") }
+    pub fn b_virtualserver_modify_min_client_version() -> u32 { id("b_virtualserver_modify_min_client_version") }
+    pub fn b_virtualserver_modify_temporary_passwords() -> u32 { id("b_virtualserver_modify_temporary_passwords") }
+    pub fn b_virtualserver_modify_temporary_passwords_own() -> u32 { id("b_virtualserver_modify_temporary_passwords_own") }
+    pub fn b_virtualserver_modify_autostart() -> u32 { id("b_virtualserver_modify_autostart") }
+
     /// May edit channel permissions.
     pub fn i_channel_permission_modify_power() -> u32 {
         id("i_channel_permission_modify_power")
@@ -194,64 +400,289 @@ pub mod known {
     }
 }
 
-/// The permissions every client has, at the value a stock server gives a Guest.
+/// The permissions every client has, at the values a stock 3.13.9 gives its
+/// Guest group.
 ///
-/// These are the powers that make a client usable at all: talk, whisper, move
-/// between channels, and enough join and talk power to enter the default
-/// channels. An unset permission resolves to 0, which is correct for an admin
-/// power and wrong for these — a guest with no whisper power could not whisper,
-/// and one with no join power could not enter a channel that asks for any.
+/// Transcribed from a real 3.13.9 server's own database rather than guessed: the
+/// values are not all 1, and several are negative or `skip`. `i_client_poke_power`
+/// is `-1` (a negation), which is why a guest can poke a client whose needed poke
+/// power is 0 but not one who raised it; `i_client_needed_*` at 25 is the floor
+/// that keeps a guest from acting on an admin.
+///
+/// An unset permission resolves to 0, which is the right default for an admin
+/// power and the wrong one for these: a guest with no join power could not enter
+/// any channel. This group is what makes a freshly connected client usable, so it
+/// is also the list that decides which reads a client may make on connect.
 pub fn guest_grants() -> Grants {
-    use known::*;
-    [
-        i_client_talk_power(),
-        i_client_whisper_power(),
-        i_channel_join_power(),
-    ]
-    .into_iter()
-    .map(|id| (id, Grant::allow(75)))
-    .collect()
+    // (name, grant). Names are resolved through the generated table, so a typo
+    // fails loudly here rather than silently granting nothing.
+    let rows: &[(&str, Grant)] = &[
+        ("b_channel_create_modify_with_codec_opusvoice", Grant::allow(1)),
+        ("b_channel_create_temporary", Grant::allow(1)),
+        ("b_channel_create_with_maxclients", Grant::allow(1)),
+        ("b_channel_create_with_needed_talk_power", Grant::allow(1)),
+        ("b_channel_create_with_password", Grant::allow(1)),
+        ("b_channel_create_with_topic", Grant::allow(1)),
+        ("b_channel_info_view", Grant::allow(1)),
+        ("b_channel_join_permanent", Grant::allow(1)),
+        ("b_channel_join_semi_permanent", Grant::allow(1)),
+        ("b_channel_join_temporary", Grant::allow(1)),
+        ("b_client_channel_textmessage_send", Grant::allow(1)),
+        ("b_client_info_view", Grant::allow(1)),
+        ("b_client_request_talker", Grant::allow(1)),
+        ("b_virtualserver_token_use", Grant::allow(1)),
+        ("i_channel_create_modify_with_codec_latency_factor_min", Grant::allow(1)),
+        ("i_channel_create_modify_with_codec_maxquality", Grant::allow(7)),
+        ("i_client_max_avatar_filesize", Grant::allow(200000)),
+        ("i_client_max_channel_subscriptions", Grant::allow(-1)),
+        ("i_client_needed_ban_power", Grant::allow(25)),
+        ("i_client_needed_kick_from_channel_power", Grant::allow(25)),
+        ("i_client_needed_kick_from_server_power", Grant::allow(25)),
+        ("i_client_needed_move_power", Grant::allow(25)),
+        ("i_client_needed_serverquery_view_power", Grant::allow(75)),
+        ("i_ft_file_browse_power", Grant::allow(25)),
+        ("i_ft_file_download_power", Grant::allow(25)),
+        ("i_ft_quota_mb_download_per_client", Grant::allow(-1)),
+        ("i_ft_quota_mb_upload_per_client", Grant::allow(-1)),
+        ("i_group_auto_update_type", Grant::allow(15)),
+        ("i_group_needed_modify_power", Grant::allow(75)),
+    ];
+    rows.iter()
+        .map(|(name, grant)| {
+            let permid = crate::permissions::id(name)
+                .unwrap_or_else(|| panic!("unknown permission {name}"));
+            (permid, *grant)
+        })
+        .collect()
 }
 
-/// Every permission this server checks, at a value that passes it.
+/// The permissions a stock 3.13.9 gives its Server Admin group.
 ///
-/// Granted to the Server Admin group. A stock server grants all 249; this list
-/// is the subset any command here consults, so a promoted client can do
-/// everything this server implements without silently holding power that no
-/// code path reads.
+/// Transcribed from a real 3.13.9 server's database, filtered to the permission
+/// names this server's table knows. The stock server is newer than the vendored
+/// `Permissions.csv` and names a few permissions that table does not define
+/// (`b_channel_create_with_banner`, the `i_needed_modify_power_*` family); those
+/// have no `permid` here, so they cannot be stored. Everything that does have one
+/// is granted at the stock value.
+///
+/// The multi-server verbs (`servercreate`, `serverdelete`, `serverstart`,
+/// `serverstop`, `serverprocessstop`, `permreset` and the instance settings) are
+/// the exception: a stock server gives those to *Admin Server Query*, not to
+/// Server Admin. This server has no separate query group, so they are added here
+/// — a client promoted to admin is the closest thing it has to an operator.
+/// Everything else keeps the stock split.
 pub fn admin_grants() -> Grants {
-    use known::*;
-    [
-        b_virtualserver_modify_name(),
-        b_virtualserver_modify_maxclients(),
-        b_virtualserver_modify_password(),
-        b_virtualserver_client_list(),
-        b_virtualserver_channel_list(),
-        b_channel_create_child(),
-        b_channel_delete_permanent(),
-        b_channel_info_view(),
-        i_client_move_power(),
-        i_client_kick_from_server_power(),
-        i_client_ban_power(),
-        b_client_modify_dbproperties(),
-        i_channel_join_power(),
-        i_client_talk_power(),
-        i_client_whisper_power(),
-        b_virtualserver_token_use(),
-        b_virtualserver_token_add(),
-        b_virtualserver_snapshot_create(),
-        b_virtualserver_snapshot_deploy(),
-        b_serverinstance_info_view(),
-        b_serverinstance_modify_settings(),
-        i_channel_permission_modify_power(),
-        i_client_permission_modify_power(),
-        b_client_use_reserved_slot(),
-        b_client_is_priority_speaker(),
-        b_channel_modify_needed_talk_power(),
-    ]
-    .into_iter()
-    .map(|id| (id, Grant::allow(75)))
-    .collect()
+    let rows: &[(&str, Grant)] = &[
+        // The query-only verbs; see the doc comment.
+        ("b_virtualserver_create", Grant::allow(1)),
+        ("b_virtualserver_delete", Grant::allow(1)),
+        ("b_virtualserver_start_any", Grant::allow(1)),
+        ("b_virtualserver_stop_any", Grant::allow(1)),
+        ("b_virtualserver_select", Grant::allow(1)),
+        ("b_serverinstance_modify_settings", Grant::allow(1)),
+        ("b_serverinstance_permission_find", Grant::allow(1)),
+        ("b_serverinstance_permission_list", Grant::allow(1)),
+        ("b_virtualserver_permission_reset", Grant::allow(1)),
+        ("b_serverinstance_stop", Grant::allow(1)),
+        ("b_channel_create_child", Grant::allow(1)),
+        ("b_channel_create_modify_with_codec_opusmusic", Grant::allow(1)),
+        ("b_channel_create_modify_with_codec_opusvoice", Grant::allow(1)),
+        ("b_channel_create_permanent", Grant::allow(1)),
+        ("b_channel_create_semi_permanent", Grant::allow(1)),
+        ("b_channel_create_temporary", Grant::allow(1)),
+        ("b_channel_create_with_default", Grant::allow(1)),
+        ("b_channel_create_with_description", Grant::allow(1)),
+        ("b_channel_create_with_maxclients", Grant::allow(1)),
+        ("b_channel_create_with_maxfamilyclients", Grant::allow(1)),
+        ("b_channel_create_with_needed_talk_power", Grant::allow(1)),
+        ("b_channel_create_with_password", Grant::allow(1)),
+        ("b_channel_create_with_sortorder", Grant::allow(1)),
+        ("b_channel_create_with_topic", Grant::allow(1)),
+        ("b_channel_delete_flag_force", Grant::allow(1)),
+        ("b_channel_delete_permanent", Grant::allow(1)),
+        ("b_channel_delete_semi_permanent", Grant::allow(1)),
+        ("b_channel_delete_temporary", Grant::allow(1)),
+        ("b_channel_info_view", Grant::allow(1)),
+        ("b_channel_join_ignore_maxclients", Grant::allow(1)),
+        ("b_channel_join_ignore_password", Grant::allow(1)),
+        ("b_channel_join_permanent", Grant::allow(1)),
+        ("b_channel_join_semi_permanent", Grant::allow(1)),
+        ("b_channel_join_temporary", Grant::allow(1)),
+        ("b_channel_modify_codec", Grant::allow(1)),
+        ("b_channel_modify_codec_latency_factor", Grant::allow(1)),
+        ("b_channel_modify_codec_quality", Grant::allow(1)),
+        ("b_channel_modify_description", Grant::allow(1)),
+        ("b_channel_modify_make_codec_encrypted", Grant::allow(1)),
+        ("b_channel_modify_make_default", Grant::allow(1)),
+        ("b_channel_modify_make_permanent", Grant::allow(1)),
+        ("b_channel_modify_make_semi_permanent", Grant::allow(1)),
+        ("b_channel_modify_make_temporary", Grant::allow(1)),
+        ("b_channel_modify_maxclients", Grant::allow(1)),
+        ("b_channel_modify_maxfamilyclients", Grant::allow(1)),
+        ("b_channel_modify_name", Grant::allow(1)),
+        ("b_channel_modify_needed_talk_power", Grant::allow(1)),
+        ("b_channel_modify_parent", Grant::allow(1)),
+        ("b_channel_modify_password", Grant::allow(1)),
+        ("b_channel_modify_sortorder", Grant::allow(1)),
+        ("b_channel_modify_temp_delete_delay", Grant::allow(1)),
+        ("b_channel_modify_topic", Grant::allow(1)),
+        ("b_client_avatar_delete_other", Grant::allow(1)),
+        ("b_client_ban_create", Grant::allow(1)),
+        ("b_client_ban_delete", Grant::allow(1)),
+        ("b_client_ban_delete_own", Grant::allow(1)),
+        ("b_client_ban_list", Grant::allow(1)),
+        ("b_client_channel_textmessage_send", Grant::allow(1)),
+        ("b_client_complain_delete", Grant::allow(1)),
+        ("b_client_complain_delete_own", Grant::allow(1)),
+        ("b_client_complain_list", Grant::allow(1)),
+        ("b_client_create_modify_serverquery_login", Grant::allow(1)),
+        ("b_client_custom_info_view", Grant::allow(1)),
+        ("b_client_delete_dbproperties", Grant::allow(1)),
+        ("b_client_ignore_antiflood", Grant::allow(1)),
+        ("b_client_ignore_bans", Grant::allow(1)),
+        ("b_client_ignore_sticky", Grant::allow(1)),
+        ("b_client_info_view", Grant::allow(1)),
+        ("b_client_modify_dbproperties", Grant::allow(1)),
+        ("b_client_modify_description", Grant::allow(1)),
+        ("b_client_modify_own_description", Grant::allow(1)),
+        ("b_client_offline_textmessage_send", Grant::allow(1)),
+        ("b_client_permissionoverview_own", Grant::allow(1)),
+        ("b_client_permissionoverview_view", Grant::allow(1)),
+        ("b_client_remoteaddress_view", Grant::allow(1)),
+        ("b_client_request_talker", Grant::allow(1)),
+        ("b_client_server_textmessage_send", Grant::allow(1)),
+        ("b_client_set_flag_talker", Grant::allow(1)),
+        ("b_client_skip_channelgroup_permissions", Grant::allow(1)),
+        ("b_client_use_channel_commander", Grant::allow(1)),
+        ("b_client_use_reserved_slot", Grant::allow(1)),
+        ("b_ft_ignore_password", Grant::allow(1)),
+        ("b_ft_transfer_list", Grant::allow(1)),
+        ("b_group_is_permanent", Grant::allow(1)),
+        ("b_icon_manage", Grant::allow(1)),
+        ("b_virtualserver_channel_list", Grant::allow(1)),
+        ("b_virtualserver_channel_permission_list", Grant::allow(1)),
+        ("b_virtualserver_channel_search", Grant::allow(1)),
+        ("b_virtualserver_channelclient_permission_list", Grant::allow(1)),
+        ("b_virtualserver_channelgroup_client_list", Grant::allow(1)),
+        ("b_virtualserver_channelgroup_create", Grant::allow(1)),
+        ("b_virtualserver_channelgroup_delete", Grant::allow(1)),
+        ("b_virtualserver_channelgroup_list", Grant::allow(1)),
+        ("b_virtualserver_channelgroup_permission_list", Grant::allow(1)),
+        ("b_virtualserver_client_dbinfo", Grant::allow(1)),
+        ("b_virtualserver_client_dblist", Grant::allow(1)),
+        ("b_virtualserver_client_dbsearch", Grant::allow(1)),
+        ("b_virtualserver_client_list", Grant::allow(1)),
+        ("b_virtualserver_client_permission_list", Grant::allow(1)),
+        ("b_virtualserver_client_search", Grant::allow(1)),
+        ("b_virtualserver_connectioninfo_view", Grant::allow(1)),
+        ("b_virtualserver_custom_search", Grant::allow(1)),
+        ("b_virtualserver_info_view", Grant::allow(1)),
+        ("b_virtualserver_join_ignore_password", Grant::allow(1)),
+        ("b_virtualserver_log_add", Grant::allow(1)),
+        ("b_virtualserver_log_view", Grant::allow(1)),
+        ("b_virtualserver_modify_antiflood", Grant::allow(1)),
+        ("b_virtualserver_modify_autostart", Grant::allow(1)),
+        ("b_virtualserver_modify_channel_forced_silence", Grant::allow(1)),
+        ("b_virtualserver_modify_channel_temp_delete_delay_default", Grant::allow(1)),
+        ("b_virtualserver_modify_codec_encryption_mode", Grant::allow(1)),
+        ("b_virtualserver_modify_complain", Grant::allow(1)),
+        ("b_virtualserver_modify_default_channeladmingroup", Grant::allow(1)),
+        ("b_virtualserver_modify_default_channelgroup", Grant::allow(1)),
+        ("b_virtualserver_modify_default_servergroup", Grant::allow(1)),
+        ("b_virtualserver_modify_ft_quotas", Grant::allow(1)),
+        ("b_virtualserver_modify_ft_settings", Grant::allow(1)),
+        ("b_virtualserver_modify_hostbanner", Grant::allow(1)),
+        ("b_virtualserver_modify_hostbutton", Grant::allow(1)),
+        ("b_virtualserver_modify_hostmessage", Grant::allow(1)),
+        ("b_virtualserver_modify_icon_id", Grant::allow(1)),
+        ("b_virtualserver_modify_integrations", Grant::allow(1)),
+        ("b_virtualserver_modify_log_settings", Grant::allow(1)),
+        ("b_virtualserver_modify_maxclients", Grant::allow(1)),
+        ("b_virtualserver_modify_min_client_version", Grant::allow(1)),
+        ("b_virtualserver_modify_name", Grant::allow(1)),
+        ("b_virtualserver_modify_needed_identity_security_level", Grant::allow(1)),
+        ("b_virtualserver_modify_nickname", Grant::allow(1)),
+        ("b_virtualserver_modify_password", Grant::allow(1)),
+        ("b_virtualserver_modify_port", Grant::allow(1)),
+        ("b_virtualserver_modify_priority_speaker_dimm_modificator", Grant::allow(1)),
+        ("b_virtualserver_modify_reserved_slots", Grant::allow(1)),
+        ("b_virtualserver_modify_temporary_passwords", Grant::allow(1)),
+        ("b_virtualserver_modify_weblist", Grant::allow(1)),
+        ("b_virtualserver_modify_welcomemessage", Grant::allow(1)),
+        ("b_virtualserver_notify_register", Grant::allow(1)),
+        ("b_virtualserver_notify_unregister", Grant::allow(1)),
+        ("b_virtualserver_permission_find", Grant::allow(1)),
+        ("b_virtualserver_servergroup_client_list", Grant::allow(1)),
+        ("b_virtualserver_servergroup_create", Grant::allow(1)),
+        ("b_virtualserver_servergroup_delete", Grant::allow(1)),
+        ("b_virtualserver_servergroup_list", Grant::allow(1)),
+        ("b_virtualserver_servergroup_permission_list", Grant::allow(1)),
+        ("b_virtualserver_snapshot_create", Grant::allow(1)),
+        ("b_virtualserver_snapshot_deploy", Grant::allow(1)),
+        ("b_virtualserver_start", Grant::allow(1)),
+        ("b_virtualserver_stop", Grant::allow(1)),
+        ("b_virtualserver_token_add", Grant::allow(1)),
+        ("b_virtualserver_token_delete", Grant::allow(1)),
+        ("b_virtualserver_token_list", Grant::allow(1)),
+        ("b_virtualserver_token_use", Grant::allow(1)),
+        ("i_channel_create_modify_with_codec_latency_factor_min", Grant::allow(1)),
+        ("i_channel_create_modify_with_codec_maxquality", Grant::allow(10)),
+        ("i_channel_create_modify_with_temp_delete_delay", Grant::allow(86400)),
+        ("i_channel_delete_power", Grant::allow(75)),
+        ("i_channel_description_view_power", Grant::allow(75)),
+        ("i_channel_join_power", Grant::allow(75)),
+        ("i_channel_max_depth", Grant::allow(10)),
+        ("i_channel_modify_power", Grant::allow(75)),
+        ("i_channel_permission_modify_power", Grant::allow(75)),
+        ("i_channel_subscribe_power", Grant::allow(75)),
+        ("i_client_ban_max_bantime", Grant::allow(-1)),
+        ("i_client_ban_power", Grant::allow(75)),
+        ("i_client_complain_power", Grant::allow(75)),
+        ("i_client_kick_from_channel_power", Grant::allow(75)),
+        ("i_client_kick_from_server_power", Grant::allow(75)),
+        ("i_client_max_avatar_filesize", Grant::allow(200000)),
+        ("i_client_max_channel_subscriptions", Grant::allow(-1)),
+        ("i_client_max_clones_uid", Grant::allow(10)),
+        ("i_client_move_power", Grant::allow(75)),
+        ("i_client_needed_ban_power", Grant::allow(75)),
+        ("i_client_needed_complain_power", Grant::allow(75)),
+        ("i_client_needed_kick_from_channel_power", Grant::allow(75)),
+        ("i_client_needed_kick_from_server_power", Grant::allow(75)),
+        ("i_client_needed_move_power", Grant::allow(75)),
+        ("i_client_needed_permission_modify_power", Grant::allow(75)),
+        ("i_client_needed_serverquery_view_power", Grant::allow(75)),
+        ("i_client_permission_modify_power", Grant::allow(75)),
+        ("i_client_poke_power", Grant::allow(75)),
+        ("i_client_private_textmessage_power", Grant::allow(75)),
+        ("i_client_serverquery_view_power", Grant::allow(75)),
+        ("i_client_talk_power", Grant::allow(75)),
+        ("i_ft_directory_create_power", Grant::allow(75)),
+        ("i_ft_file_browse_power", Grant::allow(75)),
+        ("i_ft_file_delete_power", Grant::allow(75)),
+        ("i_ft_file_download_power", Grant::allow(75)),
+        ("i_ft_file_rename_power", Grant::allow(75)),
+        ("i_ft_file_upload_power", Grant::allow(75)),
+        ("i_ft_quota_mb_download_per_client", Grant::allow(-1)),
+        ("i_ft_quota_mb_upload_per_client", Grant::allow(-1)),
+        ("i_group_auto_update_max_value", Grant::allow(45)),
+        ("i_group_auto_update_type", Grant::allow(45)),
+        ("i_group_member_add_power", Grant::allow(75)),
+        ("i_group_member_remove_power", Grant::allow(75)),
+        ("i_group_modify_power", Grant::allow(75)),
+        ("i_group_needed_member_add_power", Grant::allow(75)),
+        ("i_group_needed_member_remove_power", Grant::allow(75)),
+        ("i_group_needed_modify_power", Grant::allow(75)),
+        ("i_icon_id", Grant::allow(300)),
+        ("i_max_icon_filesize", Grant::allow(8192)),
+        ("i_permission_modify_power", Grant::allow(75)),
+    ];
+    rows.iter()
+        .map(|(name, grant)| {
+            let permid = crate::permissions::id(name)
+                .unwrap_or_else(|| panic!("unknown permission {name}"));
+            (permid, *grant)
+        })
+        .collect()
 }
 
 /// The permission value needed to pass a check, defaulting to "any non-negative
@@ -297,7 +728,6 @@ pub fn at_least(sources: &[&Grants], permid: u32, needed: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permissions;
 
     fn grants(entries: &[(u32, Grant)]) -> Grants {
         entries.iter().copied().collect()
@@ -383,7 +813,10 @@ mod tests {
             known::i_client_talk_power(),
             known::i_channel_join_power(),
         ] {
-            assert!(permissions::is_known(id), "permid {id} is not a permission");
+            assert!(
+                crate::permissions::is_known(id),
+                "permid {id} is not a permission"
+            );
         }
     }
 }

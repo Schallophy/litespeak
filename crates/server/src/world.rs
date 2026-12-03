@@ -714,6 +714,36 @@ impl State {
         Some(self.permission(client.database_id, client.channel, permid))
     }
 
+    /// Whether `invoker` may act on `target`: its power must meet the target's
+    /// `needed` power.
+    ///
+    /// This is the `i_client_needed_*` rule. `needed_permid` is the target's
+    /// threshold (`i_client_needed_kick_from_server_power`, say) and `power_permid`
+    /// is the invoker's own (`i_client_kick_from_server_power`). Without it a
+    /// guest with power 1 could kick an admin whose needed power is 100 — the
+    /// permission check alone only asks "may you kick at all", not "may you kick
+    /// *this* client".
+    pub fn can_act_on(&self, invoker: u16, target: u16, power_permid: u32, needed_permid: u32) -> bool {
+        // Acting on yourself is not a power question — kicking or banning
+        // yourself is allowed, and moving yourself never reaches this check. The
+        // callers that must refuse self-action (moving another) test for it
+        // themselves.
+        //
+        // The comparison is strict, which is what a stock server does: an
+        // *absent* power is 0 and an absent needed power is 0, and 0 does not
+        // beat 0. A guest (kick power 0) therefore cannot kick a peer whose
+        // needed power is also unset, while an admin (75) can. `>=` would make
+        // every zero-power client able to act on every other, which is the
+        // opposite of the rule's purpose.
+        let (Some(invoker_power), Some(target_needed)) = (
+            self.effective_permission(invoker, power_permid),
+            self.effective_permission(target, needed_permid),
+        ) else {
+            return false;
+        };
+        invoker_power > target_needed
+    }
+
     /// Whether a live client passes a boolean permission.
     pub fn client_allows(&self, client_id: u16, permid: u32) -> bool {
         self.effective_permission(client_id, permid)
@@ -867,6 +897,11 @@ impl State {
     /// alternative — a server nobody can configure — is worse than the security
     /// question, which the operator answers by setting a password.
     pub fn promote_to_admin(&mut self, database_id: i64) {
+        // The stored row and any live connection are separate: a client that has
+        // not been written to the database yet has no row, but still needs the
+        // group on its connection. Either one alone is enough to make the
+        // promotion stick.
+        let mut promoted = false;
         if let Some(row) = self
             .database
             .values_mut()
@@ -875,14 +910,17 @@ impl State {
             if !row.server_groups.contains(&SERVER_ADMIN_GROUP) {
                 row.server_groups.push(SERVER_ADMIN_GROUP);
             }
-            // The live connection, if there is one, must see the new group too.
-            for client in self.clients.values_mut() {
-                if client.database_id == database_id
-                    && !client.server_groups.contains(&SERVER_ADMIN_GROUP)
-                {
-                    client.server_groups.push(SERVER_ADMIN_GROUP);
-                }
+            promoted = true;
+        }
+        for client in self.clients.values_mut() {
+            if client.database_id == database_id
+                && !client.server_groups.contains(&SERVER_ADMIN_GROUP)
+            {
+                client.server_groups.push(SERVER_ADMIN_GROUP);
+                promoted = true;
             }
+        }
+        if promoted {
             self.refresh_talk_power();
         }
     }

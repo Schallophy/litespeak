@@ -18,12 +18,15 @@ use litespeak_server::world::World;
 async fn spawn_query(password: Option<&str>) -> (SocketAddr, Arc<Dispatcher>) {
     let world = World::new();
     world.with_state(|state| {
-        state.add_client(
+        let (_, database_id) = state.add_client(
             "AAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
             "probe".into(),
             String::new(),
             String::new(),
         );
+        // The client is the Server Admin: `clientsetserverquerylogin` is an
+        // administrative action, and a Guest is refused it by design.
+        state.promote_to_admin(database_id);
     });
     let dispatcher = Arc::new(Dispatcher::new(world, ServerConfig::default()));
 
