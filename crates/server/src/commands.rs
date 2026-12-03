@@ -245,6 +245,20 @@ impl Dispatcher {
         let return_code = command.text("return_code");
 
         let mut out = Vec::new();
+        // Antiflood runs before anything else. A caller over the threshold is
+        // refused with `client is flooding` unless it holds
+        // `b_client_ignore_antiflood`, which is how an operator's script is
+        // exempted from a limit meant for misbehaving clients. Client 0 (the
+        // query) is skipped here too.
+        if client_id != 0 {
+            let exempt = self.world.with_state(|state| {
+                state.client_allows(client_id, crate::perm::known::b_client_ignore_antiflood())
+            });
+            if !exempt && self.world.antiflood_blocks(client_id) {
+                out.push(error_packet(ERROR_CLIENT_IS_FLOODING, &return_code));
+                return out;
+            }
+        }
         // The permission check runs before the handler, so a refused command
         // never touches the world. Client 0 is the server/query itself, which
         // bypasses the check — a query connection has already logged in.
@@ -7506,6 +7520,8 @@ pub const ERROR_OK: u32 = 0;
 pub const ERROR_COMMAND_NOT_FOUND: u32 = 0x0100;
 pub const ERROR_UNABLE_TO_BIND_PORT: u32 = 0x0101;
 pub const ERROR_CLIENT_INVALID_ID: u32 = 0x0200;
+/// The caller sent commands faster than the antiflood threshold allows.
+pub const ERROR_CLIENT_IS_FLOODING: u32 = 0x020c;
 pub const ERROR_CLIENT_INVALID_TYPE: u32 = 0x0204;
 pub const ERROR_CHANNEL_INVALID_ID: u32 = 0x0300;
 pub const ERROR_CHANNEL_INVALID_PASSWORD: u32 = 0x030d;
