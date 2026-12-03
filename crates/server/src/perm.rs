@@ -293,6 +293,8 @@ pub mod known {
     pub fn b_virtualserver_channelgroup_create() -> u32 { id("b_virtualserver_channelgroup_create") }
     pub fn b_virtualserver_channelgroup_delete() -> u32 { id("b_virtualserver_channelgroup_delete") }
     pub fn i_group_modify_power() -> u32 { id("i_group_modify_power") }
+    pub fn i_group_sort_id() -> u32 { id("i_group_sort_id") }
+    pub fn i_group_show_name_in_tree() -> u32 { id("i_group_show_name_in_tree") }
     pub fn i_group_needed_modify_power() -> u32 { id("i_group_needed_modify_power") }
     pub fn i_group_member_add_power() -> u32 { id("i_group_member_add_power") }
     pub fn i_group_needed_member_add_power() -> u32 { id("i_group_needed_member_add_power") }
