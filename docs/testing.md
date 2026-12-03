@@ -179,6 +179,45 @@ The talk-power *feature* was, until recently, half implemented here, and saying
 Each is pinned by a test in `commands.rs`, and reverting the resolution to the
 fixed 75 makes `talk_power_comes_from_the_permission_not_a_fixed_number` fail.
 
+### Permissions: the gate has to name the permission
+
+The first attempt at a permission audit counted *commands that reached a
+handler*, which is not the same thing as *permissions that are enforced*. It
+reported 154 handled commands and 23 gated ones and read as "done"; in fact only
+27 of the 249 permissions were consulted anywhere, `serveredit` checked one
+permission for every field it could change, and no command compared an invoker's
+power against a target's. A guest could kick an admin.
+
+`tests/permission_matrix.rs` is the answer to that class of false pass. Each case
+removes exactly one permission from every source the caller has, expects the
+command to be refused with `failed_permid=<that one>`, then puts it back and
+expects the same command to succeed. Removing only the Admin group copy is not
+enough: the Guest group holds some of the same permissions, and a check that only
+stripped one source would leave the permission resolvable and the test green for
+the wrong reason.
+
+Two things had to be got right before those tests meant anything:
+
+* **`i_*_power` are thresholds, not booleans.** A `>= 1` pre-check on
+  `i_client_kick_from_server_power` refuses a guest (correct, power 0) but also
+  refuses a legitimate kick of a weaker client. The comparison belongs in the
+  handler, against the target's `i_client_needed_*_power`, and it is strict:
+  75 does not beat 75. Kicking and poking were moved there.
+* **Not every command is gated on a stock server.** Gating the connect-time
+  reads because the query docs name a permission for them looked correct and
+  broke nothing in the offline tests, because this server's client does not send
+  them on connect — but a desktop client does. `tests/probe_guest_reads.rs`
+  settles it by asking a real 3.13.9: it answers `client_list`, `channel_list`,
+  `server_info`, `client_db_list`, `ban_list`, `complain_list` and `version` to
+  an anonymous client, and refuses `host_info` / `instance_info`. The server
+  matches that split, and `tests/fresh_join_reads.rs` proves a real client can
+  still join and populate its tree.
+
+The lesson is the same one as the talk-power section: "the command has a handler"
+and "the rule is enforced" are different claims, and only the second is worth
+testing. A test that cannot be made to fail by deleting the code is not testing
+the code.
+
 ## Transport boundaries
 
 Upstream's client declaration table was written partly from the ServerQuery

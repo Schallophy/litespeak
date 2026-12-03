@@ -21,12 +21,44 @@ use litespeak_server::world::{Channel, World};
 fn world_with_three_clients() -> (std::sync::Arc<World>, u16, u16, u16) {
     let world = World::new();
     let ids = world.with_state(|state| {
-        let (speaker, _) =
+        let (speaker, speaker_db) =
             state.add_client("s".into(), "speaker".into(), String::new(), String::new());
-        let (listener, _) =
+        let (listener, listener_db) =
             state.add_client("l".into(), "listener".into(), String::new(), String::new());
-        let (elsewhere, _) =
+        let (elsewhere, elsewhere_db) =
             state.add_client("e".into(), "elsewhere".into(), String::new(), String::new());
+
+        // Whispering is gated on `i_client_whisper_power`, which a stock Guest
+        // does not hold. These tests are about routing, so every fixture client
+        // is given the power explicitly rather than being an admin.
+        for (uid, database_id) in [
+            ("s", speaker_db),
+            ("l", listener_db),
+            ("e", elsewhere_db),
+        ] {
+            state.database.insert(
+                uid.into(),
+                litespeak_server::store::StoredClient {
+                    database_id,
+                    uid: uid.into(),
+                    nickname: uid.into(),
+                    description: String::new(),
+                    icon_id: 0,
+                    name_phonetic: String::new(),
+                    server_groups: vec![litespeak_server::world::GUEST_SERVER_GROUP],
+                    channel_group: litespeak_server::world::GUEST_CHANNEL_GROUP,
+                    first_connected: 0,
+                    last_connected: 0,
+                    total_connections: 1,
+                    permissions: vec![(
+                        litespeak_server::perm::known::i_client_whisper_power(),
+                        75,
+                        false,
+                        false,
+                    )],
+                },
+            );
+        }
 
         let other = state.next_channel_id();
         state.channels.insert(

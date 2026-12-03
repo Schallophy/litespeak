@@ -284,8 +284,17 @@ a refused command never touches the world. The answer is
 permission X". Moving *yourself* is deliberately not gated on
 `i_client_move_power`; otherwise a client could never change channel.
 
-Some fields inside an allowed command need a *different* permission from the
-command itself, and those are checked in the handler:
+`required_permission` is the command-level gate. A command whose *fields* each
+have their own permission is checked field by field as well: `serveredit` and
+`channeledit`/`channelcreate` go through `field_refusal`, which walks the
+arguments that were actually sent and refuses the first one the caller lacks.
+Renaming a server and changing its password are therefore separate powers, not
+one blanket right. The mappings live in `server_edit_permission` and
+`channel_field_permission`, one row per field, and are transcribed from the
+official table.
+
+Some gates are in the handler rather than in `required_permission`, because they
+depend on what the command is aimed at:
 
 * `clientupdate client_is_priority_speaker=1` needs `b_client_is_priority_speaker`.
   The flag exempts its holder from forced silence, so it is not a cosmetic
@@ -296,9 +305,55 @@ command itself, and those are checked in the handler:
 * `channeledit`/`channelcreate` with a non-zero `channel_needed_talk_power` need
   `b_channel_modify_needed_talk_power`, so a guest cannot lock a channel or open
   one that was gated.
+* `clientinfo` shows a peer's address only to a holder of
+  `b_client_remoteaddress_view`; the rest of the row is readable.
 
 A handler that refuses pushes the same `error id=2568` packet, so the wire form
 is identical whether the check ran before the handler or inside it.
+
+### The needed-power rule
+
+The `i_client_*_power` permissions are thresholds, not booleans. Acting on
+another client compares the invoker's power against the *target's*
+`i_client_needed_*_power`:
+
+```text
+invoker[i_client_kick_from_server_power] > target[i_client_needed_kick_from_server_power]
+```
+
+`State::can_act_on` is that comparison. It is strict, and that is deliberate: an
+absent power is 0 and an absent needed power is 0, and 0 does not beat 0. A guest
+(kick power 0) therefore cannot kick a peer whose needed power is also unset,
+while an admin (75) can. `>=` would make every zero-power client able to act on
+every other, which is the opposite of what the rule is for. It is used by
+`clientkick` (server and channel kicks have different powers), `clientpoke`,
+`clientmove` when moving someone else, and `banclient`. A kick of yourself never
+reaches it; a ban of yourself is allowed, as on a stock server.
+
+### What is deliberately not gated
+
+A stock 3.13.9 answers the connect-time reads to *anyone*, even though its Guest
+group holds none of the `*_view` / `*_list` permissions the query documentation
+names. That is not an oversight in the stock server, it is how a desktop client
+can draw anything at all: it asks for `clientlist`, `channellist`, `serverinfo`,
+`servergrouplist`, `channelgrouplist`, `clientdblist`, `banlist`,
+`complainlist` and `version` before it has a tree. Gating them here would refuse
+those and leave a shell with an empty window.
+
+This was verified rather than assumed: `tests/probe_guest_reads.rs` connects an
+anonymous client to a real server and prints each answer. The real server accepts
+`client_list`, `channel_list`, `server_info`, `client_db_list`, `ban_list`,
+`complain_list` and `version`, and refuses `host_info` and `instance_info` with
+`b_serverinstance_info_view`. Those two *are* gated here; the rest are not.
+
+The Guest and Admin grant tables are transcribed from a real 3.13.9 database
+(`guest_grants`, `admin_grants`), not guessed. The values matter — several are
+negative or `skip`, and the `i_*_power` ones are 75, not 1. The multi-server
+verbs (`servercreate`, `serverdelete`, `serverstart`, `serverstop`,
+`serverprocessstop`, `permreset` and the instance settings) are the one
+deliberate divergence: a stock server gives them to *Admin Server Query*, not to
+Server Admin, and this server has no separate query group, so a promoted admin
+holds them. Everything else keeps the stock split.
 
 ### Talk power
 
@@ -474,6 +529,9 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/live_world.rs` | The channel tree, server info and member list reach the client; a channel keeps its codec; deleting an occupied channel needs `force`; multi-id `clientinfo` answers every id |
 | `tests/broadcast_live.rs` | One client's change reaches another |
 | `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
+| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. Covers the `serveredit` and `channeledit` field maps, the `i_client_needed_*` rule, the join powers, and the deliberate non-gating of the connect-time reads |
+| `tests/fresh_join_reads.rs` | A real client joins and every read it sends on connect is answered — the end-to-end check that no gate broke the join |
+| `tests/probe_guest_reads.rs` | `#[ignore]`d probe against a real 3.13.9: records which reads an anonymous client may make, which is the evidence behind "not gated" |
 | `tests/persistence_live.rs` | A channel, a server setting and the identity survive a restart |
 | `tests/files_live.rs` | An upload lands on disk, a download returns it, the byte counter moves, the download quota refuses an over-quota transfer, and a moved file port serves the next upload |
 | `tests/query_live.rs` | ServerQuery login and a listing; `servernotifyregister` delivers only the registered categories, and unregistering stops them; a snapshot round-trips through `serversnapshotdeploy` over TCP |
@@ -484,7 +542,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/kick_live.rs` | A kicked session ends and its owner is told |
 | `tests/direct_message_live.rs` | A direct message reaches its target only |
 | `tests/voice.rs` | Voice, whisper targeting, the whisper permission check, and forced silence on both sides of the limit |
-| `commands.rs` unit tests | Talk power resolved from `i_client_talk_power` and recomputed on change; the three in-handler permission gates (priority speaker, talker grant, needed talk power); a priority speaker heard over the forced-silence limit |
+| `commands.rs` unit tests | Talk power resolved from `i_client_talk_power` and recomputed on change; the in-handler permission gates (priority speaker, talker grant, needed talk power); a priority speaker heard over the forced-silence limit; the channel-kick and needed-power checks |
 | `tests/multi_server_live.rs` | A second server is created, edited by `sid`, listed and deleted; a client lands on a running one and sees its name; server settings round-trip |
 
 The live tests run the real `litespeak-core` client against the server. A mock
