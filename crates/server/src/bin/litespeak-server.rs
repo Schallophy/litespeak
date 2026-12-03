@@ -63,40 +63,41 @@ async fn main() -> std::io::Result<()> {
             .map(|dir| dir.join("litespeak-server.json").display().to_string())
             .unwrap_or_else(|| "litespeak-server.json".to_string())
     });
-    let store = Arc::new(Store::new(&state_path));
+    let database = official.as_ref().and_then(|config| config.db_path.clone());
+    let store = match &database {
+        Some(database) => {
+            if !database.exists() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!(
+                        "official database {} does not exist; pass a ts3server.ini that points at it",
+                        database.display()
+                    ),
+                ));
+            }
+            log::info!("using official database {} as the live state", database.display());
+            Arc::new(Store::official(database.clone(), &state_path))
+        }
+        None => Arc::new(Store::new(&state_path)),
+    };
 
     // A corrupt file is an error, not a reason to start fresh: starting fresh
     // would silently delete every channel the operator built.
     let stored = match store.load()? {
-        Some(stored) => stored,
+        Some(stored) => {
+            log::info!(
+                "loaded `{}` ({} channels, {} known clients)",
+                stored.name,
+                stored.channels.len(),
+                stored.clients.len()
+            );
+            stored
+        }
         None => {
-            let database = official.as_ref().and_then(|config| config.db_path.as_ref());
-            match database.filter(|path| path.exists()) {
-                Some(path) => {
-                    log::info!("no state at {state_path}; importing {}", path.display());
-                    let stored = litespeak_server::official::import(path)
-                        .map_err(|error| std::io::Error::other(error.to_string()))?;
-                    log::info!(
-                        "imported {} server(s), {} channels, {} known clients",
-                        stored.virtual_servers.len() + 1,
-                        stored.channels.len(),
-                        stored.clients.len()
-                    );
-                    stored
-                }
-                None => {
-                    log::info!("no state at {state_path}; starting a new server");
-                    Stored::fresh(0)
-                }
-            }
+            log::info!("no state at {state_path}; starting a new server");
+            Stored::fresh(0)
         }
     };
-    log::info!(
-        "loaded `{}` ({} channels, {} known clients)",
-        stored.name,
-        stored.channels.len(),
-        stored.clients.len()
-    );
 
     // The bootstrap key. A server whose administrator identity is gone — a
     // fresh install, or a restored backup — has no way to be administered: the
@@ -153,6 +154,9 @@ async fn main() -> std::io::Result<()> {
                 .and_then(|config| config.files_dir.clone())
                 .unwrap_or_else(|| std::path::PathBuf::from("files"))
         });
+    if database.is_some() {
+        litespeak_server::official::reconcile_files(&stored, &files_dir);
+    }
     let transfer_listener = tokio::net::TcpListener::bind(("0.0.0.0", transfer_port)).await?;
     // With `LITESPEAK_FT_PORT=0` the OS picks; the advertised port has to be the
     // one actually bound, or every `ftinit*` reply points at nothing.
@@ -342,13 +346,41 @@ async fn main() -> std::io::Result<()> {
         Some(voice_hook),
     );
 
-    // Wait for the stop request, then save and exit.
-    while !shutdown.load(std::sync::atomic::Ordering::Acquire) {
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    }
-    log::info!("serverprocessstop received; saving and shutting down");
+    // Wait for a stop request, then save and exit. A service manager usually
+    // sends SIGTERM, so that has to flush too; only the periodic save would
+    // otherwise lose the last few seconds of changes.
+    let reason = wait_for_shutdown(&shutdown).await;
+    log::info!("{reason}; saving and shutting down");
     save(&store, &registry);
     Ok(())
+}
+
+async fn wait_for_shutdown(shutdown: &Arc<std::sync::atomic::AtomicBool>) -> &'static str {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut terminate = signal(SignalKind::terminate()).expect("SIGTERM handler");
+        loop {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => return "interrupt",
+                _ = terminate.recv() => return "SIGTERM",
+                _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {
+                    if shutdown.load(std::sync::atomic::Ordering::Acquire) {
+                        return "serverprocessstop";
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            if shutdown.load(std::sync::atomic::Ordering::Acquire) {
+                return "stop request";
+            }
+        }
+    }
 }
 
 /// The voice-port rebind hook's shared type.

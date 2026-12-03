@@ -76,7 +76,7 @@ tsproto-types = { path = "vendor/tsclientlib/utils/tsproto-types" }
 tsproto-structs = { path = "vendor/tsclientlib/utils/tsproto-structs" }
 
 audiopus = "0.3.0-rc.0"
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "fs", "io-util", "net"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "fs", "io-util", "net", "signal"] }
 futures = "0.3"
 num-bigint = "0.4"
 
@@ -98,6 +98,9 @@ num-bigint = "0.4"
 # the "how does the counter advance" question answered by a tested
 # implementation instead of by this file.
 sha2 = "0.10"
+# Official temporary passwords are stored as base64(SHA-1), so writing the
+# database back needs the same hash.
+sha1 = "0.10"
 hmac = "0.12"
 aes-gcm = "0.10"
 ctr = "0.9"
