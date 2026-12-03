@@ -39,6 +39,8 @@ pub mod error {
     pub const BANNED: u32 = 0x0d01;
     /// A required parameter is missing.
     pub const PARAMETER_MISSING: u32 = 0x0606;
+    /// The client's build is below `virtualserver_min_client_version`.
+    pub const VERSION_OUTDATED: u32 = 0x020a;
     /// The client's identity is below `virtualserver_needed_identity_security_level`.
     ///
     /// The `msg` of this error is the level the client has to reach; the
@@ -176,6 +178,16 @@ pub fn admit(
     // A client holding `b_client_ignore_bans` connects through a ban. This is
     // the "get back in" right an operator grants to a trusted uid that a ban
     // would otherwise lock out, and it is checked before the ban itself.
+    // The minimum client build. `virtualserver_min_client_version` is a build
+    // number, not a version string, so it is compared against the `[Build: N]`
+    // the client announced. `0` means no minimum. A client that announces no
+     // build is treated as build 0 and refused when a minimum is set, which is
+     // what an unparseable version should not quietly pass.
+    let minimum = state.settings.min_client_version;
+    if minimum > 0 && build_of(&request.version) < minimum {
+        return Err(Refused(error::VERSION_OUTDATED));
+    }
+
     if is_banned(state)
         && !state.uid_allows(&request.uid, crate::perm::known::b_client_ignore_bans())
     {
@@ -406,6 +418,19 @@ pub fn redeem_token(state: &mut State, uid: &str, token: &str) -> Result<String,
     Ok(grant.token)
 }
 
+
+/// The build number inside a `client_version` such as
+/// `"3.6.3 [Build: 1701166057]"`, or 0 when it carries none.
+fn build_of(full: &str) -> u64 {
+    if let Some(start) = full.find("[Build:") {
+        let rest = &full[start + "[Build:".len()..];
+        let end = rest.find(']').unwrap_or(rest.len());
+        rest[..end].trim().parse().unwrap_or(0)
+    } else {
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -421,6 +446,24 @@ mod tests {
             nickname: nickname.into(),
             ..Request::default()
         }
+    }
+
+    #[test]
+    fn an_outdated_client_is_refused_by_the_minimum_version() {
+        let mut state = State::from_stored(&crate::store::Stored::fresh(9987));
+        // Require build 1a10000000.
+        state.settings.min_client_version = 1_700_000_000;
+        let mut old = request("old");
+        old.version = "3.5.0 [Build: 1e00000000]".into();
+        let refused = admit(&mut state, &old, |_| false);
+        assert_eq!(
+            refused.err().map(|r| r.0),
+            Some(crate::admission::error::VERSION_OUTDATED),
+            "an older build was not refused"
+        );
+        let mut new = request("new");
+        new.version = "3.6.3 [Build: 1701166057]".into();
+        admit(&mut state, &new, |_| false).expect("a current build is admitted");
     }
 
     impl State {

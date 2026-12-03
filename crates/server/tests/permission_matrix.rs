@@ -1359,6 +1359,48 @@ fn permission_modify_power_ignore_bypasses_the_ceiling() {
     );
 }
 
+// ---- antiflood ---------------------------------------------------------------
+
+/// A client over the command-block threshold is refused with `client is
+/// flooding`, unless it holds `b_client_ignore_antiflood`.
+#[test]
+fn antiflood_blocks_and_the_exemption_clears_it() {
+    use litespeak_server::world::State;
+    let (world, d, guest, _admin) = two_clients();
+    // Trip on the second command, with no decay.
+    world.with_state(|state: &mut State| {
+        state.settings.antiflood_points_to_command_block = 2;
+        state.settings.antiflood_points_tick_reduce = 0;
+    });
+    let mut last = None;
+    for _ in 0..3 {
+        last = error_id(&d.handle(guest, b"whoami"));
+    }
+    assert_eq!(
+        last,
+        Some(0x020c),
+        "the guest was not blocked after several commands"
+    );
+
+    // Grant the exemption on the guest's own row; the same burst no longer
+    // blocks it.
+    let db = world.with_state(|state: &mut State| state.clients[&guest].database_id);
+    world.with_state(|state: &mut State| {
+        state
+            .database
+            .values_mut()
+            .find(|r| r.database_id == db)
+            .expect("guest row")
+            .permissions
+            .push((known::b_client_ignore_antiflood(), 1, false, false));
+    });
+    assert_ne!(
+        error_id(&d.handle(guest, b"whoami")),
+        Some(0x020c),
+        "the exemption did not clear the flood block"
+    );
+}
+
 // ---- temp passwords: own vs any ---------------------------------------------
 
 /// The broad right manages anyone's temp passwords; the `_own` right only the
