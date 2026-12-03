@@ -176,6 +176,14 @@ pub mod known {
     pub fn b_serverinstance_modify_settings() -> u32 {
         id("b_serverinstance_modify_settings")
     }
+    /// May make itself a priority speaker.
+    pub fn b_client_is_priority_speaker() -> u32 {
+        id("b_client_is_priority_speaker")
+    }
+    /// May set a channel's needed talk power.
+    pub fn b_channel_modify_needed_talk_power() -> u32 {
+        id("b_channel_modify_needed_talk_power")
+    }
     /// May edit channel permissions.
     pub fn i_channel_permission_modify_power() -> u32 {
         id("i_channel_permission_modify_power")
@@ -238,6 +246,8 @@ pub fn admin_grants() -> Grants {
         i_channel_permission_modify_power(),
         i_client_permission_modify_power(),
         b_client_use_reserved_slot(),
+        b_client_is_priority_speaker(),
+        b_channel_modify_needed_talk_power(),
     ]
     .into_iter()
     .map(|id| (id, Grant::allow(75)))

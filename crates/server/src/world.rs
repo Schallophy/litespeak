@@ -836,6 +836,30 @@ impl State {
         entries
     }
 
+    /// Recomputes every live client's talk power from its permission sources.
+    ///
+    /// Talk power is not a stored field a client carries; it is the resolved
+    /// value of `i_client_talk_power`, which comes from the client's server
+    /// groups, channel group and channel. It therefore has to be recomputed
+    /// whenever any of those changes — a promotion, a token redeem, a channel
+    /// move, a group edit — or the gate compares against a stale number. Before
+    /// this existed the field was a hard-coded 75, so a channel that asked for
+    /// more than 75 turned away everyone including an admin.
+    pub fn refresh_talk_power(&mut self) {
+        let permid = crate::perm::known::i_client_talk_power();
+        let ids: Vec<(u16, i64, u64)> = self
+            .clients
+            .values()
+            .map(|c| (c.id, c.database_id, c.channel))
+            .collect();
+        for (id, database_id, channel) in ids {
+            let power = self.permission(database_id, channel, permid);
+            if let Some(client) = self.clients.get_mut(&id) {
+                client.talk_power = power;
+            }
+        }
+    }
+
     /// Makes `database_id` a Server Admin.
     ///
     /// A fresh server has no one who may administer it, so the first client to
@@ -859,6 +883,7 @@ impl State {
                     client.server_groups.push(SERVER_ADMIN_GROUP);
                 }
             }
+            self.refresh_talk_power();
         }
     }
 

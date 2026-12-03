@@ -278,6 +278,11 @@ pub async fn serve_with_files(
                             // records it so an IP ban from the member list is a
                             // real IP ban, not a uid-only one.
                             client.ip = peer.ip().to_string();
+                            // Resolve talk power from the groups and channel
+                            // this client actually has, before the first move
+                            // check can read it.
+                            state.refresh_talk_power();
+                            let client = state.clients.get(&id).expect("just inserted");
                             let enter = client_enter_view(client);
                             let client = client.clone();
                             (client, enter)
@@ -512,23 +517,33 @@ pub fn relay_audio(
                 // drops normal speech: the setting is the population a channel
                 // may reach *before* silence, which is why operators raise it
                 // to remove forced silence rather than lower it.
-                let occupants = state
+                //
+                // A priority speaker and a granted talker are the exceptions the
+                // setting exists to carve out: the whole point of both is to be
+                // heard in a crowded channel. Silencing them would make the flag
+                // decorative.
+                let occupant_ids: Vec<u16> = state
                     .clients
                     .values()
                     .filter(|c| c.channel == channel)
-                    .count() as u32;
-                if crate::world::forced_silence(
-                    state.settings.min_clients_in_channel_before_forced_silence,
-                    occupants,
-                ) {
+                    .map(|c| c.id)
+                    .collect();
+                let exempt = state
+                    .clients
+                    .get(&speaker)
+                    .is_some_and(|c| c.is_priority_speaker || c.is_talker);
+                if !exempt
+                    && crate::world::forced_silence(
+                        state.settings.min_clients_in_channel_before_forced_silence,
+                        occupant_ids.len() as u32,
+                    )
+                {
                     return Some(Vec::new());
                 }
                 Some(
-                    state
-                        .clients
-                        .values()
-                        .filter(|c| c.channel == channel && c.id != speaker)
-                        .map(|c| c.id)
+                    occupant_ids
+                        .into_iter()
+                        .filter(|id| *id != speaker)
                         .collect::<Vec<_>>(),
                 )
             }) else {
