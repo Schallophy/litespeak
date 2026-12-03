@@ -401,6 +401,34 @@ impl Dispatcher {
         })
     }
 
+    /// The permission a `channelcreate` field needs.
+    ///
+    /// Creating a channel carries its own set of `b_channel_create_with_*`
+    /// permissions, which are distinct from the `b_channel_modify_*` ones that
+    /// edit the same attribute afterwards. A stock Guest holds several of the
+    /// create ones (topic, password, maxclients) but none of the modify ones, so
+    /// mapping create onto modify would refuse a guest a channel it is allowed
+    /// to make.
+    fn channel_create_permission(name: &[u8]) -> Option<u32> {
+        use crate::perm::known;
+        Some(match name {
+            b"channel_topic" => known::b_channel_create_with_topic(),
+            b"channel_description" => known::b_channel_create_with_description(),
+            b"channel_password" | b"channel_flag_password" => {
+                known::b_channel_create_with_password()
+            }
+            b"channel_order" => known::b_channel_create_with_sortorder(),
+            b"channel_maxclients" => known::b_channel_create_with_maxclients(),
+            b"channel_maxfamilyclients" => known::b_channel_create_with_maxfamilyclients(),
+            b"channel_needed_talk_power" => known::b_channel_create_with_needed_talk_power(),
+            b"channel_flag_default" => known::b_channel_create_with_default(),
+            // The lifetime of the new channel.
+            b"channel_flag_permanent" => known::b_channel_create_permanent(),
+            b"channel_flag_semi_permanent" => known::b_channel_create_semi_permanent(),
+            _ => return None,
+        })
+    }
+
     /// The permission a `channeledit` / `channelcreate` field needs.
     fn channel_field_permission(name: &[u8]) -> Option<u32> {
         use crate::perm::known;
@@ -421,6 +449,24 @@ impl Dispatcher {
             b"cpid" => known::b_channel_modify_parent(),
             b"channel_flag_permanent" => known::b_channel_modify_make_permanent(),
             b"channel_flag_semi_permanent" => known::b_channel_modify_make_semi_permanent(),
+            _ => return None,
+        })
+    }
+
+    /// The permission a `clientedit` / `clientdbedit` field needs.
+    ///
+    /// A description is the one field with a self-service split: editing your
+    /// own needs `b_client_modify_own_description`, editing someone else's needs
+    /// `b_client_modify_description`. That cannot be decided from the field name
+    /// alone, so `field_refusal` handles it separately; this map covers the
+    /// fields that are the same permission whoever they are aimed at.
+    fn client_field_permission(name: &[u8]) -> Option<u32> {
+        use crate::perm::known;
+        Some(match name {
+            b"client_nickname" | b"client_nickname_phonetic" | b"client_icon_id" => {
+                known::b_client_modify_dbproperties()
+            }
+            b"client_is_talker" => known::i_client_talk_power(),
             _ => return None,
         })
     }
@@ -450,15 +496,94 @@ impl Dispatcher {
     fn field_refusal(&self, client_id: u16, command: &Command) -> Option<(u32, String)> {
         let field: fn(&[u8]) -> Option<u32> = match command.name {
             b"serveredit" => Self::server_edit_permission,
-            b"channeledit" | b"channelcreate" => Self::channel_field_permission,
+            b"channeledit" => Self::channel_field_permission,
+            b"channelcreate" => Self::channel_create_permission,
+            b"clientedit" | b"clientdbedit" => Self::client_field_permission,
             _ => return None,
         };
         let candidates = Self::field_permissions(command, field);
-        self.world.with_state(|state| {
+        let refused = self.world.with_state(|state| {
             candidates
                 .into_iter()
                 .find(|(permid, _)| !state.client_allows(client_id, *permid))
-        })
+        });
+        if refused.is_some() {
+            return refused;
+        }
+        // A description is the one field whose permission depends on *whose*
+        // description it is, so it cannot live in the name-keyed map.
+        if command.get("client_description").is_some() {
+            let own = self.world.with_state(|state| {
+                Self::targets_self(state, client_id, command)
+            });
+            let permid = if own {
+                crate::perm::known::b_client_modify_own_description()
+            } else {
+                crate::perm::known::b_client_modify_description()
+            };
+            let allowed = self
+                .world
+                .with_state(|state| state.client_allows(client_id, permid));
+            if !allowed {
+                return Some((permid, "client_description".to_string()));
+            }
+        }
+        None
+    }
+
+    /// The `i_ft_*_power` comparison for a file command.
+    ///
+    /// `power` is the caller's own power and `needed` is the target's threshold,
+    /// compared the same way as the client powers: strictly, and against the
+    /// *file server's* needed power, which is a virtual-server permission rather
+    /// than a per-client one. A caller whose power does not exceed it is refused
+    /// with the power it lacks, so the client sees which permission to ask for.
+    fn ft_gate(
+        &self,
+        client_id: u16,
+        power: u32,
+        needed: u32,
+        out: &mut Vec<OutPacket>,
+    ) -> bool {
+        // Client 0 is the server/query itself and bypasses the permission layer,
+        // the same as `handle` does for every other command.
+        if client_id == 0 {
+            return true;
+        }
+        let (caller, threshold) = self.world.with_state(|state| {
+            (
+                state.effective_permission(client_id, power).unwrap_or(0),
+                state.permission(0, crate::world::DEFAULT_CHANNEL, needed),
+            )
+        });
+        // File transfer needs the power to be *granted*, not merely to reach the
+        // threshold. A stock Guest holds no `i_ft_file_upload_power` at all
+        // (resolves to 0) and a real 3.13.9 refuses it an upload even though the
+        // needed power is also 0 — so presence is part of the rule here. The
+        // comparison then follows the documented "equal or greater" on top.
+        if caller >= 1 && caller >= threshold {
+            return true;
+        }
+        out.push(missing_permission_packet(power, ""));
+        false
+    }
+
+    /// Whether a `clientedit` / `clientdbedit` names the caller's own client.
+    ///
+    /// `clientedit` names a live `clid`; `clientdbedit` names a `cldbid`. Both
+    /// are checked, so the self-service split works on either command.
+    fn targets_self(state: &crate::world::State, client_id: u16, command: &Command) -> bool {
+        if let Some(target) = command.number::<u16>("clid") {
+            return target == client_id;
+        }
+        if let Some(database_id) = command.number::<i64>("cldbid") {
+            return state
+                .clients
+                .get(&client_id)
+                .map(|c| c.database_id == database_id)
+                .unwrap_or(false);
+        }
+        false
     }
 
     fn required_permission(&self, command: &Command) -> Option<u32> {
@@ -608,12 +733,12 @@ impl Dispatcher {
             | b"messageupdateflag" => known::b_client_offline_textmessage_send(),
 
             // ---- Files ----
-            b"ftgetfilelist" | b"ftgetfileinfo" => known::i_ft_file_browse_power(),
-            b"ftcreatedir" => known::i_ft_directory_create_power(),
-            b"ftdeletefile" => known::i_ft_file_delete_power(),
-            b"ftrenamefile" => known::i_ft_file_rename_power(),
-            b"ftinitupload" => known::i_ft_file_upload_power(),
-            b"ftinitdownload" => known::i_ft_file_download_power(),
+            //
+            // The `i_ft_*_power` checks are *powers*, compared against the
+            // target's `i_ft_needed_*_power` in the handlers (`ft_gate`), not a
+            // `>= 1` check here. A stock Guest holds 25 and every needed power
+            // defaults to 0, so the comparison passes it — but a server that
+            // raises a needed power must be able to shut it out.
             b"ftlist" => known::b_ft_transfer_list(),
 
             // ---- Snapshots ----
@@ -704,11 +829,11 @@ impl Dispatcher {
             b"clientdbfind" => self.client_db_find(command, out),
             b"clientdblist" => self.client_db_list(command, out),
             b"channelgetdescription" => self.channel_description(command, out),
-            b"ftgetfilelist" => self.file_list(command, out),
-            b"ftgetfileinfo" => self.file_info(command, out),
-            b"ftcreatedir" => self.file_create_dir(command),
-            b"ftdeletefile" => self.file_delete(command),
-            b"ftrenamefile" => self.file_rename(command),
+            b"ftgetfilelist" => self.file_list(client_id, command, out),
+            b"ftgetfileinfo" => self.file_info(client_id, command, out),
+            b"ftcreatedir" => self.file_create_dir(client_id, command, out),
+            b"ftdeletefile" => self.file_delete(client_id, command, out),
+            b"ftrenamefile" => self.file_rename(client_id, command, out),
             b"ftlist" => self.filetransfer_list(out),
             b"ftinitupload" => self.file_init_upload(client_id, command, out),
             b"ftinitdownload" => self.file_init_download(client_id, command, out),
@@ -751,7 +876,7 @@ impl Dispatcher {
             b"clientedit" => self.client_edit(client_id, command, out),
             b"clientdbdelete" => self.client_db_delete(command),
             b"complainlist" => self.complain_list(out),
-            b"complainadd" => self.complain_add(client_id, command),
+            b"complainadd" => self.complain_add(client_id, command, out),
             b"complaindel" => self.complain_del(client_id, command),
             b"complaindelall" => self.complain_del_all(command),
             b"messageadd" => self.offline_add(command, out),
@@ -2597,6 +2722,35 @@ impl Dispatcher {
                 if !exists {
                     return ERROR_CLIENT_INVALID_ID;
                 }
+                // Messaging someone directly is a power, and the recipient sets
+                // its floor with `i_client_needed_private_textmessage_power`. A
+                // client that raised its floor cannot be reached by someone
+                // weaker, which is the point of the setting.
+                let (power, needed) = self.world.with_state(|state| {
+                    (
+                        state
+                            .effective_permission(
+                                client_id,
+                                crate::perm::known::i_client_private_textmessage_power(),
+                            )
+                            .unwrap_or(0),
+                        state.effective_permission(
+                            target,
+                            crate::perm::known::i_client_needed_private_textmessage_power(),
+                        )
+                        .unwrap_or(0),
+                    )
+                });
+                if power < needed {
+                    // The packet was already pushed to `out`; drop it so the
+                    // sender is not told the message went through.
+                    out.clear();
+                    out.push(missing_permission_packet(
+                        crate::perm::known::i_client_private_textmessage_power(),
+                        "",
+                    ));
+                    return ERROR_INSUFFICIENT_PERMISSIONS;
+                }
                 if target != sender.id {
                     self.world.send_to(target, &packet);
                 }
@@ -4092,7 +4246,16 @@ impl Dispatcher {
     }
 
     /// `ftgetfilelist` — the entries of one directory.
-    fn file_list(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn file_list(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        use crate::perm::known;
+        if !self.ft_gate(
+            client_id,
+            known::i_ft_file_browse_power(),
+            known::i_ft_needed_file_browse_power(),
+            out,
+        ) {
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -4133,7 +4296,16 @@ impl Dispatcher {
     }
 
     /// `ftgetfileinfo` — the metadata of one file.
-    fn file_info(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn file_info(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        use crate::perm::known;
+        if !self.ft_gate(
+            client_id,
+            known::i_ft_file_browse_power(),
+            known::i_ft_needed_file_browse_power(),
+            out,
+        ) {
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -4154,7 +4326,16 @@ impl Dispatcher {
         0
     }
 
-    fn file_create_dir(&self, command: &Command) -> u32 {
+    fn file_create_dir(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        use crate::perm::known;
+        if !self.ft_gate(
+            client_id,
+            known::i_ft_directory_create_power(),
+            known::i_ft_needed_directory_create_power(),
+            out,
+        ) {
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -4165,7 +4346,16 @@ impl Dispatcher {
         }
     }
 
-    fn file_delete(&self, command: &Command) -> u32 {
+    fn file_delete(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        use crate::perm::known;
+        if !self.ft_gate(
+            client_id,
+            known::i_ft_file_delete_power(),
+            known::i_ft_needed_file_delete_power(),
+            out,
+        ) {
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -4176,7 +4366,16 @@ impl Dispatcher {
         }
     }
 
-    fn file_rename(&self, command: &Command) -> u32 {
+    fn file_rename(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        use crate::perm::known;
+        if !self.ft_gate(
+            client_id,
+            known::i_ft_file_rename_power(),
+            known::i_ft_needed_file_rename_power(),
+            out,
+        ) {
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -4222,6 +4421,15 @@ impl Dispatcher {
 
     /// `ftinitupload` — open a TCP upload slot and hand the client its key.
     fn file_init_upload(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        use crate::perm::known;
+        if !self.ft_gate(
+            client_id,
+            known::i_ft_file_upload_power(),
+            known::i_ft_needed_file_upload_power(),
+            out,
+        ) {
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -4278,6 +4486,15 @@ impl Dispatcher {
         command: &Command,
         out: &mut Vec<OutPacket>,
     ) -> u32 {
+        use crate::perm::known;
+        if !self.ft_gate(
+            client_id,
+            known::i_ft_file_download_power(),
+            known::i_ft_needed_file_download_power(),
+            out,
+        ) {
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -5172,7 +5389,7 @@ impl Dispatcher {
         0
     }
 
-    fn complain_add(&self, invoker: u16, command: &Command) -> u32 {
+    fn complain_add(&self, invoker: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(target) = command.number::<i64>("tcldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -5183,6 +5400,29 @@ impl Dispatcher {
         let Some(from) = from else {
             return ERROR_CLIENT_INVALID_ID;
         };
+        // Filing a complaint is a power, and the target sets its own floor with
+        // `i_client_needed_complain_power`. A client above that floor cannot be
+        // complained about by someone weaker, which is what keeps complaints
+        // from being a way to reach an admin.
+        let (power, needed) = self.world.with_state(|state| {
+            (
+                state
+                    .effective_permission(invoker, crate::perm::known::i_client_complain_power())
+                    .unwrap_or(0),
+                state.permission(
+                    target,
+                    crate::world::DEFAULT_CHANNEL,
+                    crate::perm::known::i_client_needed_complain_power(),
+                ),
+            )
+        });
+        if power < needed {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_client_complain_power(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         let target_name = self.world.with_state(|state| {
             state
                 .database
