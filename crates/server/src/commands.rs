@@ -440,6 +440,8 @@ impl Dispatcher {
             }
             b"virtualserver_port" => known::b_virtualserver_modify_port(),
             b"virtualserver_machine_id" => known::b_virtualserver_change_machine_id(),
+            b"virtualserver_integrations" => known::b_virtualserver_modify_integrations(),
+            b"virtualserver_template_id" => known::b_virtualserver_change_template(),
             b"virtualserver_codec_encryption_mode" => {
                 known::b_virtualserver_modify_codec_encryption_mode()
             }
@@ -1894,6 +1896,8 @@ impl Dispatcher {
         cmd.arg("virtualserver_port", if settings.voice_port != 0 { i32::from(settings.voice_port) } else { i32::from(port) });
         cmd.arg("virtualserver_autostart", bool_int(settings.autostart));
         cmd.arg("virtualserver_machine_id", &settings.machine_id);
+        cmd.arg("virtualserver_integrations", &settings.integrations);
+        cmd.arg("virtualserver_template_id", settings.template_id);
         cmd.arg(
             "virtualserver_needed_identity_security_level",
             settings.needed_identity_security_level,
@@ -2067,6 +2071,8 @@ impl Dispatcher {
         cmd.arg("virtualserver_port", if settings.voice_port != 0 { i32::from(settings.voice_port) } else { i32::from(self.config.port) });
         cmd.arg("virtualserver_autostart", bool_int(settings.autostart));
         cmd.arg("virtualserver_machine_id", &settings.machine_id);
+        cmd.arg("virtualserver_integrations", &settings.integrations);
+        cmd.arg("virtualserver_template_id", settings.template_id);
         cmd.arg(
             "virtualserver_needed_identity_security_level",
             settings.needed_identity_security_level,
@@ -5010,6 +5016,12 @@ impl Dispatcher {
             }
             if let Some(value) = Self::optional_text(command, "virtualserver_machine_id") {
                 settings.machine_id = value;
+            }
+            if let Some(value) = Self::optional_text(command, "virtualserver_integrations") {
+                settings.integrations = value;
+            }
+            if let Some(value) = command.number::<u64>("virtualserver_template_id") {
+                settings.template_id = value;
             }
             if let Some(value) = command.number::<u32>("virtualserver_autostart") {
                 settings.autostart = value != 0;

@@ -1519,6 +1519,65 @@ fn group_iconid_is_the_i_icon_id_grant() {
     assert!(row.contains("iconid=42"), "the grant did not drive iconid: {row}");
 }
 
+/// `serveredit virtualserver_integrations` needs
+/// `b_virtualserver_modify_integrations`, and
+/// `virtualserver_template_id` needs `b_virtualserver_change_template`; each is
+/// stored and reported.
+#[test]
+fn integrations_and_template_id_need_their_permissions() {
+    use litespeak_server::world::State;
+    let (world, d, id) = admin_world();
+    let db = world.with_state(|state: &mut State| state.clients[&id].database_id);
+    world.with_state(|state: &mut State| {
+        let row = state
+            .database
+            .values_mut()
+            .find(|r| r.database_id == db)
+            .expect("row");
+        row.permissions
+            .push((known::b_virtualserver_modify_integrations(), 1, false, false));
+        row.permissions
+            .push((known::b_virtualserver_change_template(), 1, false, false));
+    });
+
+    // Granted: both land and are reported.
+    assert_ne!(
+        error_id(&d.handle(id, b"serveredit virtualserver_integrations=abc")),
+        Some(2568)
+    );
+    assert_ne!(
+        error_id(&d.handle(id, b"serveredit virtualserver_template_id=7")),
+        Some(2568)
+    );
+    assert_eq!(
+        world.with_state(|state: &mut State| state.settings.integrations.clone()),
+        "abc"
+    );
+    assert_eq!(
+        world.with_state(|state: &mut State| state.settings.template_id),
+        7
+    );
+    let info = body(&d.handle(id, b"serverinfo"));
+    assert!(info.contains("virtualserver_integrations=abc"), "{info}");
+    assert!(info.contains("virtualserver_template_id=7"), "{info}");
+
+    // Each field names its own permission when stripped.
+    let refused = without_permission(&world, known::b_virtualserver_modify_integrations(), || {
+        d.handle(id, b"serveredit virtualserver_integrations=xyz")
+    });
+    assert!(body(&refused).contains(&format!(
+        "failed_permid={}",
+        known::b_virtualserver_modify_integrations()
+    )));
+    let refused = without_permission(&world, known::b_virtualserver_change_template(), || {
+        d.handle(id, b"serveredit virtualserver_template_id=8")
+    });
+    assert!(body(&refused).contains(&format!(
+        "failed_permid={}",
+        known::b_virtualserver_change_template()
+    )));
+}
+
 // ---- instance group types -----------------------------------------------------
 
 /// Creating a template group (type 0) needs `b_serverinstance_modify_templates`;
