@@ -361,6 +361,71 @@ a real 3.13.9 refuses it an upload even though the needed power is also 0. So
 needed power. This is the one place where presence, not just the comparison,
 matters.
 
+### The permission audit
+
+`tools/permission-audit.py` lists every permission in `Permissions.csv` and every
+one the server actually consults (`known::…()` or `id("…")` outside `perm.rs` and
+`permissions.rs`). At the last run it was **159 of 248**. The 89 that are not
+consulted fall into families, and each family has a reason:
+
+**Read views a stock server does not gate (19).** `b_virtualserver_info_view`,
+`_channel_list`, `_client_list`, `_client_dblist`, `_servergroup_list`, the
+`*_search` verbs, `b_client_info_view`, `b_channel_info_view`,
+`b_client_complain_list`, `b_client_ban_list` and their siblings. A real 3.13.9
+answers all of these to an anonymous client (see
+[`tests/probe_guest_reads.rs`](#what-is-deliberately-not-gated)); gating them
+would break the reads a desktop client sends on connect.
+
+**ServerQuery-only verbs (12).** `b_serverquery_login`, `b_serverinstance_help_view`,
+`_version_view`, `_virtualserver_list`, `_log_view`, `_log_add`,
+`_modify_querygroup`, `_modify_templates`, `b_virtualserver_change_machine_id`,
+`_change_template`, `b_virtualserver_start`, `_stop`. A stock server gives these to
+Admin Server Query, and this server has no separate query group. Its query
+connection authenticates with `LITESPEAK_QUERY_PASSWORD` and then runs as client
+0, which bypasses the permission layer by design.
+
+**Features this server does not implement (33).** Icons
+(`b_icon_manage`, `i_icon_id`, `i_max_icon_filesize`), integrations, the
+autostart/min-client-version/port/ft-settings server properties, channel
+commander, push-to-talk forcing, sticky clients, channel-group permission
+skipping, avatar limits, clone/idle/subscription limits, ban-duration caps,
+own-ban and own-complaint deletion, `b_ft_ignore_password`. A permission for a
+feature that does not exist cannot be enforced without inventing the feature;
+granting it would be the decoration this audit is meant to catch. Each is stored
+and reported (an admin can hand it out) but no code path reads it, and that is
+recorded here rather than implied to work.
+
+**Channel and codec attribute permissions (16).** The per-codec create rights
+(`b_channel_create_modify_with_codec_*`), `b_channel_create_private`,
+`b_channel_create_modify_with_force_password`, `b_channel_modify_make_temporary`,
+`_make_codec_encrypted`, `b_channel_group_inheritance_end`, and the
+`i_channel_create_modify_with_codec_*` quality/latency caps. This server accepts
+one codec per channel and does not model private channels or inheritance breaks,
+so these would gate fields it does not have. `b_channel_delete_permanent` /
+`_semi_permanent` / `_temporary` and `b_channel_delete_flag_force` *are*
+consulted now, on `channeldelete`.
+
+**Power pairs with no counterpart yet (9).** `i_channel_join_power` /
+`i_channel_needed_join_power` (joining uses the boolean join permissions instead,
+which is what the stock Guest grant holds), `i_channel_needed_modify_power`,
+`i_channel_needed_permission_modify_power`, `i_client_needed_talk_power`,
+`i_client_serverquery_view_power` / `_needed_`, and the two
+`i_ft_quota_mb_*_per_client` quotas (the byte quotas are enforced; the MB caps are
+a separate accounting this server does not keep). These are the honest remainder:
+each would need a feature or an accounting change, not a one-line check.
+
+**Grant powers (the `i_needed_modify_power_*` family, 223 names).** Not in
+`Permissions.csv`, so they have no `permid` and are not in the count above. They
+*are* enforced: stored under `GRANT_POWER_BASE + permid` and checked by
+`grant_refusal`, which implements rules 1–5 of `doc/permissiondoc.txt`. A client
+with no Grant-Power for a permission cannot hand it out, which is the escalation
+this audit was opened for.
+
+The count is deliberately reported rather than rounded up. "Every permission is
+enforced" was false when this thread started (27 of 249) and is still not the
+literal truth; what is true is that every permission for a feature this server
+implements is enforced, and the rest are listed here with the reason.
+
 ### What is deliberately not gated
 
 A stock 3.13.9 answers the connect-time reads to *anyone*, even though its Guest
@@ -560,7 +625,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/live_world.rs` | The channel tree, server info and member list reach the client; a channel keeps its codec; deleting an occupied channel needs `force`; multi-id `clientinfo` answers every id |
 | `tests/broadcast_live.rs` | One client's change reaches another |
 | `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
-| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. Covers the `serveredit` and `channeledit` field maps, the `i_client_needed_*` rule, the join powers, and the deliberate non-gating of the connect-time reads |
+| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 39 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, and the deliberate non-gating of the connect-time reads |
 | `tests/fresh_join_reads.rs` | A real client joins and every read it sends on connect is answered — the end-to-end check that no gate broke the join |
 | `tests/probe_guest_reads.rs` | `#[ignore]`d probe against a real 3.13.9: records which reads an anonymous client may make, which is the evidence behind "not gated" |
 | `tests/probe_power_rules.rs` | `#[ignore]`d probe against a real 3.13.9: records whether the needed-power comparison is `>` or `>=` (it is `>=`), and what a guest may do to a peer |

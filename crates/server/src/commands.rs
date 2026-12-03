@@ -425,6 +425,7 @@ impl Dispatcher {
             // The lifetime of the new channel.
             b"channel_flag_permanent" => known::b_channel_create_permanent(),
             b"channel_flag_semi_permanent" => known::b_channel_create_semi_permanent(),
+            b"channel_flag_temporary" => known::b_channel_create_temporary(),
             _ => return None,
         })
     }
@@ -527,6 +528,218 @@ impl Dispatcher {
             if !allowed {
                 return Some((permid, "client_description".to_string()));
             }
+        }
+        None
+    }
+
+    /// Whether `client_id` holds `permid`, treating client 0 as the query.
+    ///
+    /// `handle` lets client 0 (the server/query itself) past the command-level
+    /// gate; the in-handler checks have to do the same, or a query command that
+    /// the dispatcher allowed would be refused one layer down.
+    fn permits(&self, client_id: u16, permid: u32) -> bool {
+        client_id == 0
+            || self
+                .world
+                .with_state(|state| state.client_allows(client_id, permid))
+    }
+
+    /// The membership check for adding a client to a group or removing it.
+    ///
+    /// `permissiondoc.txt`: adding needs `i_group_member_add_power` at least the
+    /// group's `i_group_needed_member_add_power`; removing needs the remove pair.
+    /// Either way the caller's `i_client_permission_modify_power` must also meet
+    /// the target client's `i_client_needed_permission_modify_power`, or a weak
+    /// client could put someone above their own tier into a group.
+    fn membership_refusal(
+        &self,
+        client_id: u16,
+        group: u64,
+        database_id: i64,
+        adding: bool,
+        out: &mut Vec<OutPacket>,
+    ) -> Option<u32> {
+        let (power, needed) = self.world.with_state(|state| {
+            let (power_permid, needed_permid) = if adding {
+                (
+                    crate::perm::known::i_group_member_add_power(),
+                    crate::perm::known::i_group_needed_member_add_power(),
+                )
+            } else {
+                (
+                    crate::perm::known::i_group_member_remove_power(),
+                    crate::perm::known::i_group_needed_member_remove_power(),
+                )
+            };
+            (
+                state
+                    .effective_permission(client_id, power_permid)
+                    .unwrap_or(0),
+                state.group_needed_power(group, needed_permid),
+            )
+        });
+        if power < needed {
+            out.push(missing_permission_packet(
+                if adding {
+                    crate::perm::known::i_group_member_add_power()
+                } else {
+                    crate::perm::known::i_group_member_remove_power()
+                },
+                "",
+            ));
+            return Some(ERROR_INSUFFICIENT_PERMISSIONS);
+        }
+        let (own, target_needed) = self.world.with_state(|state| {
+            (
+                state
+                    .effective_permission(
+                        client_id,
+                        crate::perm::known::i_client_permission_modify_power(),
+                    )
+                    .unwrap_or(0),
+                state.permission(
+                    database_id,
+                    crate::world::DEFAULT_CHANNEL,
+                    crate::perm::known::i_client_needed_permission_modify_power(),
+                ),
+            )
+        });
+        if own < target_needed {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_client_permission_modify_power(),
+                "",
+            ));
+            return Some(ERROR_INSUFFICIENT_PERMISSIONS);
+        }
+        None
+    }
+
+    /// The grant-power check for adding, removing or editing a permission.
+    ///
+    /// This is the escalation vector the permission system exists to close. The
+    /// rules are the five numbered questions in the server's own
+    /// `doc/permissiondoc.txt`:
+    ///
+    /// 1. The caller must hold the permission's Grant-Power
+    ///    (`i_needed_modify_power_<name>`) at a non-zero value.
+    /// 2. Its `i_permission_modify_power` must be at least that Grant-Power.
+    /// 3. Editing `i_group_modify_power` must not raise it above the caller's own.
+    /// 4. Editing `i_permission_modify_power` likewise.
+    /// 5. Editing a Grant-Power must not raise it above the caller's Grant-Power
+    ///    for that permission.
+    ///
+    /// Plus the tier check: the caller's `i_group_modify_power` must meet the
+    /// edited group's `i_group_needed_modify_power`.
+    ///
+    /// The Grant-Power family (`i_needed_modify_power_*`) is not in the vendored
+    /// `Permissions.csv`, so it cannot be stored or resolved by `permid`. It is
+    /// derived from the name instead: a Grant-Power of 0 means "may not grant
+    /// this at all", which is the safe default, and the admin group is given a
+    /// Grant-Power for every permission it may hand out.
+    fn grant_refusal(
+        &self,
+        client_id: u16,
+        permid: u32,
+        new_value: i32,
+        out: &mut Vec<OutPacket>,
+    ) -> Option<u32> {
+        let name = permissions::name(permid);
+        let (grant_power, permission_power, own_group_power, own_permission_power) = self
+            .world
+            .with_state(|state| {
+                (
+                    state.grant_power(client_id, name),
+                    state.effective_permission(
+                        client_id,
+                        crate::perm::known::i_permission_modify_power(),
+                    )
+                    .unwrap_or(0),
+                    state
+                        .effective_permission(client_id, crate::perm::known::i_group_modify_power())
+                        .unwrap_or(0),
+                    state
+                        .effective_permission(
+                            client_id,
+                            crate::perm::known::i_permission_modify_power(),
+                        )
+                        .unwrap_or(0),
+                )
+            });
+
+        // 1. Holding the Grant-Power at all.
+        if grant_power <= 0 {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_permission_modify_power(),
+                "",
+            ));
+            return Some(ERROR_INSUFFICIENT_PERMISSIONS);
+        }
+        // 2. The permission-edit power must reach the Grant-Power.
+        if permission_power < grant_power {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_permission_modify_power(),
+                "",
+            ));
+            return Some(ERROR_INSUFFICIENT_PERMISSIONS);
+        }
+        // 3 and 4. Raising a group's or the permission-edit power above your own.
+        if permid == crate::perm::known::i_group_modify_power() && new_value > own_group_power {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_group_modify_power(),
+                "",
+            ));
+            return Some(ERROR_INSUFFICIENT_PERMISSIONS);
+        }
+        if permid == crate::perm::known::i_permission_modify_power()
+            && new_value > own_permission_power
+        {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_permission_modify_power(),
+                "",
+            ));
+            return Some(ERROR_INSUFFICIENT_PERMISSIONS);
+        }
+        // 5. Raising a Grant-Power above your own Grant-Power for it.
+        {
+            let edited = grant_power_name(name);
+            let own = self
+                .world
+                .with_state(|state| state.grant_power(client_id, &edited));
+            if new_value > own {
+                out.push(missing_permission_packet(
+                    crate::perm::known::i_permission_modify_power(),
+                    "",
+                ));
+                return Some(ERROR_INSUFFICIENT_PERMISSIONS);
+            }
+        }
+        None
+    }
+
+    /// The tier check: may `client_id` edit `group`'s permissions?
+    ///
+    /// `i_group_modify_power` must meet the group's `i_group_needed_modify_power`.
+    /// Returns the code to answer with, or `None` when the edit is allowed.
+    fn group_edit_refusal(
+        &self,
+        client_id: u16,
+        group_id: u64,
+        out: &mut Vec<OutPacket>,
+    ) -> Option<u32> {
+        let (own, needed) = self.world.with_state(|state| {
+            (
+                state
+                    .effective_permission(client_id, crate::perm::known::i_group_modify_power())
+                    .unwrap_or(0),
+                state.group_needed_modify_power(group_id),
+            )
+        });
+        if own < needed {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_group_modify_power(),
+                "",
+            ));
+            return Some(ERROR_INSUFFICIENT_PERMISSIONS);
         }
         None
     }
@@ -715,7 +928,10 @@ impl Dispatcher {
                 known::b_virtualserver_channelgroup_create()
             }
             b"channelgroupdel" => known::b_virtualserver_channelgroup_delete(),
-            b"servergroupaddclient" | b"servergroupdelclient" => known::i_group_member_add_power(),
+            // Adding and removing are different powers; using the add power for
+            // both let a client that could add someone also strip them.
+            b"servergroupaddclient" => known::i_group_member_add_power(),
+            b"servergroupdelclient" => known::i_group_member_remove_power(),
 
             // ---- Tokens ----
             b"privilegekeyadd" | b"tokenadd" => known::b_virtualserver_token_add(),
@@ -785,7 +1001,7 @@ impl Dispatcher {
             b"channelcreate" => self.channel_create(client_id, command, out),
             b"channeledit" => self.channel_edit(client_id, command, out),
             b"channeldelete" => self.channel_delete(client_id, command, out),
-            b"channelsubscribe" | b"channelsubscribeall" => self.subscribe(command, out),
+            b"channelsubscribe" | b"channelsubscribeall" => self.subscribe(client_id, command, out),
             b"channelunsubscribe" | b"channelunsubscribeall" => self.unsubscribe(command, out),
             b"clientdbinfo" => self.client_db_info(command, out),
             b"clientgetdbidfromuid" => self.client_db_id_from_uid(command, out),
@@ -801,8 +1017,8 @@ impl Dispatcher {
             b"clientpermlist" => self.client_perm_list(command, out),
             b"channelclientpermlist" => self.channel_client_perm_list(command, out),
             b"permoverview" => self.perm_overview(client_id, command, out),
-            b"servergroupaddperm" => self.server_group_add_perm(command, out),
-            b"servergroupdelperm" => self.server_group_del_perm(command, out),
+            b"servergroupaddperm" => self.server_group_add_perm(client_id, command, out),
+            b"servergroupdelperm" => self.server_group_del_perm(client_id, command, out),
             b"channelgroupaddperm" => self.channel_group_add_perm(command, out),
             b"channelgroupdelperm" => self.channel_group_del_perm(command, out),
             b"channeladdperm" => self.channel_add_perm(command, out),
@@ -828,7 +1044,7 @@ impl Dispatcher {
             b"clientdbedit" => self.client_db_edit(client_id, command, out),
             b"clientdbfind" => self.client_db_find(command, out),
             b"clientdblist" => self.client_db_list(command, out),
-            b"channelgetdescription" => self.channel_description(command, out),
+            b"channelgetdescription" => self.channel_description(client_id, command, out),
             b"ftgetfilelist" => self.file_list(client_id, command, out),
             b"ftgetfileinfo" => self.file_info(client_id, command, out),
             b"ftcreatedir" => self.file_create_dir(client_id, command, out),
@@ -842,8 +1058,8 @@ impl Dispatcher {
             b"servergroupdel" => self.server_group_del(command, out),
             b"servergrouprename" => self.server_group_rename(command, out),
             b"servergroupcopy" => self.server_group_copy(command, out),
-            b"servergroupaddclient" => self.server_group_add_client(command),
-            b"servergroupdelclient" => self.server_group_del_client(command),
+            b"servergroupaddclient" => self.server_group_add_client(client_id, command, out),
+            b"servergroupdelclient" => self.server_group_del_client(client_id, command, out),
             b"servergroupclientlist" => self.server_group_client_list(command, out),
             b"servergroupsbyclientid" => self.server_groups_by_client(command, out),
             b"channelgroupadd" => self.channel_group_add(command, out),
@@ -1967,6 +2183,41 @@ impl Dispatcher {
             return ERROR_PARAMETER_MISSING;
         }
         let parent = command.number::<u64>("cpid").unwrap_or(0);
+        // The tree depth a client may create is capped by `i_channel_max_depth`
+        // (and floored by `i_channel_min_depth`). `-1` means no limit, which is
+        // the stock admin value.
+        let (max_depth, min_depth) = self.world.with_state(|state| {
+            (
+                state
+                    .effective_permission(client_id, crate::perm::known::i_channel_max_depth())
+                    .unwrap_or(0),
+                state
+                    .effective_permission(client_id, crate::perm::known::i_channel_min_depth())
+                    .unwrap_or(0),
+            )
+        });
+        if parent != 0 {
+            let depth = self
+                .world
+                .with_state(|state| state.channel_depth(parent));
+            // `depth` is the parent's own depth (0 for a top-level parent), so a
+            // child of it sits at `depth + 1`.
+            let child_depth = depth + 1;
+            if max_depth >= 0 && child_depth > max_depth as i64 {
+                out.push(missing_permission_packet(
+                    crate::perm::known::i_channel_max_depth(),
+                    "",
+                ));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+            if child_depth < min_depth as i64 {
+                out.push(missing_permission_packet(
+                    crate::perm::known::i_channel_min_depth(),
+                    "",
+                ));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+        }
         let topic = command.text("channel_topic");
         let description = command.text("channel_description");
         let is_permanent = command.flag("channel_flag_permanent").unwrap_or(true);
@@ -2284,6 +2535,59 @@ impl Dispatcher {
         if channel_id == crate::world::DEFAULT_CHANNEL {
             return ERROR_CHANNEL_INVALID_ID;
         }
+        // The lifetime decides which delete permission applies: deleting a
+        // permanent channel is a different right from deleting a temporary one,
+        // and `force` has its own. A caller that may remove a temporary channel
+        // should not be able to remove a permanent one.
+        let lifetime_permid = self.world.with_state(|state| {
+            let channel = state.channels.get(&channel_id)?;
+            Some(if channel.is_permanent {
+                crate::perm::known::b_channel_delete_permanent()
+            } else if channel.delete_delay > 0 {
+                crate::perm::known::b_channel_delete_semi_permanent()
+            } else {
+                crate::perm::known::b_channel_delete_temporary()
+            })
+        });
+        if let Some(permid) = lifetime_permid {
+            if !self.permits(client_id, permid) {
+                out.push(missing_permission_packet(permid, ""));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+        }
+        if command.flag("force").unwrap_or(false) {
+            let force = crate::perm::known::b_channel_delete_flag_force();
+            if !self.permits(client_id, force) {
+                out.push(missing_permission_packet(force, ""));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+        }
+        // Deleting is a power, compared against the channel's own
+        // `i_channel_needed_delete_power`. A channel can raise that bar to keep a
+        // lower tier from removing it.
+        let (power, needed) = self.world.with_state(|state| {
+            (
+                state
+                    .effective_permission(
+                        client_id,
+                        crate::perm::known::i_channel_delete_power(),
+                    )
+                    .unwrap_or(0),
+                state
+                    .channels
+                    .get(&channel_id)
+                    .and_then(|c| c.permissions.get(&crate::perm::known::i_channel_needed_delete_power()))
+                    .map(|g| g.value)
+                    .unwrap_or(0),
+            )
+        });
+        if power < needed {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_channel_delete_power(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         // Without `force`, a channel someone is sitting in is refused rather
         // than emptied: the client expects to have to confirm, and silently
         // moving its occupants is how a delete loses people.
@@ -2327,17 +2631,48 @@ impl Dispatcher {
         0
     }
 
-    fn subscribe(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
-        let channels = self.world.with_state(|state| {
-            match command.number::<u64>("cid") {
+    fn subscribe(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        // Subscribing is a power, compared against the channel's
+        // `i_channel_needed_subscribe_power`. A channel can hide its events from
+        // clients below that floor, which is what keeps a busy channel's traffic
+        // off a guest's connection.
+        let (channels, power) = self.world.with_state(|state| {
+            let power = state
+                .effective_permission(client_id, crate::perm::known::i_channel_subscribe_power())
+                .unwrap_or(0);
+            let channels = match command.number::<u64>("cid") {
                 Some(id) if state.channels.contains_key(&id) => vec![id],
                 Some(_) => Vec::new(),
                 // `channelsubscribeall` names no channel; every one is meant.
                 None => state.channels.keys().copied().collect(),
-            }
+            };
+            (channels, power)
         });
 
+        let mut subscribed = Vec::new();
         for id in channels {
+            let needed = self.world.with_state(|state| {
+                state
+                    .channels
+                    .get(&id)
+                    .and_then(|c| {
+                        c.permissions
+                            .get(&crate::perm::known::i_channel_needed_subscribe_power())
+                    })
+                    .map(|g| g.value)
+                    .unwrap_or(0)
+            });
+            if power < needed {
+                out.push(missing_permission_packet(
+                    crate::perm::known::i_channel_subscribe_power(),
+                    "",
+                ));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+            subscribed.push(id);
+        }
+
+        for id in subscribed {
             let mut cmd = new_command("notifychannelsubscribed");
             cmd.arg("cid", id);
             out.push(cmd.into_packet());
@@ -2979,13 +3314,24 @@ impl Dispatcher {
         0
     }
 
-    fn server_group_add_perm(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn server_group_add_perm(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(group) = command.number::<u64>("sgid") else {
             return ERROR_PARAMETER_MISSING;
         };
         let Some((permid, grant)) = self.parse_grant(command) else {
             return ERROR_PARAMETER_MISSING;
         };
+        if let Some(code) = self.group_edit_refusal(client_id, group, out) {
+            return code;
+        }
+        if let Some(code) = self.grant_refusal(client_id, permid, grant.value, out) {
+            return code;
+        }
         let found = self.world.with_state(|state| {
             let Some(g) = state.server_groups.iter_mut().find(|g| g.id == group) else {
                 return false;
@@ -3012,13 +3358,27 @@ impl Dispatcher {
         0
     }
 
-    fn server_group_del_perm(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn server_group_del_perm(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(group) = command.number::<u64>("sgid") else {
             return ERROR_PARAMETER_MISSING;
         };
         let Some(permid) = self.resolve_permid(command) else {
             return ERROR_PARAMETER_MISSING;
         };
+        if let Some(code) = self.group_edit_refusal(client_id, group, out) {
+            return code;
+        }
+        // Revoking needs the same Grant-Power as granting: otherwise a client
+        // could strip a power it may not hand out, which is the same escalation
+        // in reverse.
+        if let Some(code) = self.grant_refusal(client_id, permid, 0, out) {
+            return code;
+        }
         let found = self.world.with_state(|state| {
             let Some(g) = state.server_groups.iter_mut().find(|g| g.id == group) else {
                 return false;
@@ -4219,10 +4579,43 @@ impl Dispatcher {
     }
 
     /// `channelgetdescription` — answers with `notifychanneledited`.
-    fn channel_description(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn channel_description(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        // Reading a description is a power, not a boolean: the channel sets a
+        // floor with `i_channel_needed_description_view_power`.
+        let (power, needed) = self.world.with_state(|state| {
+            (
+                state
+                    .effective_permission(
+                        client_id,
+                        crate::perm::known::i_channel_description_view_power(),
+                    )
+                    .unwrap_or(0),
+                state
+                    .channels
+                    .get(&channel)
+                    .and_then(|c| {
+                        c.permissions
+                            .get(&crate::perm::known::i_channel_needed_description_view_power())
+                    })
+                    .map(|g| g.value)
+                    .unwrap_or(0),
+            )
+        });
+        if power < needed {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_channel_description_view_power(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         let description = self
             .world
             .with_state(|state| state.channels.get(&channel).map(|c| c.description.clone()));
@@ -4689,13 +5082,21 @@ impl Dispatcher {
         0
     }
 
-    fn server_group_add_client(&self, command: &Command) -> u32 {
+    fn server_group_add_client(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(group) = command.number::<u64>("sgid") else {
             return ERROR_PARAMETER_MISSING;
         };
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        if let Some(code) = self.membership_refusal(client_id, group, database_id, true, out) {
+            return code;
+        }
         let outcome = self.world.with_state(|state| {
             // A group id that names nothing would add a client to a group that
             // does not exist: the row then carries a dangling id, and the
@@ -4732,13 +5133,21 @@ impl Dispatcher {
         }
     }
 
-    fn server_group_del_client(&self, command: &Command) -> u32 {
+    fn server_group_del_client(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(group) = command.number::<u64>("sgid") else {
             return ERROR_PARAMETER_MISSING;
         };
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        if let Some(code) = self.membership_refusal(client_id, group, database_id, false, out) {
+            return code;
+        }
         self.world.with_state(|state| {
             if let Some(row) = state
                 .database
@@ -6365,6 +6774,16 @@ fn write_channel_info_part(cmd: &mut OutCommand, channel: &Channel, encryption_m
 }
 
 /// One row of `clientinfo`.
+/// The Grant-Power name for a permission.
+///
+/// Every permission has an `i_needed_modify_power_<name>` in the real table, but
+/// that family is not in the vendored `Permissions.csv` (which is what the
+/// `permid` mapping is built from), so it cannot be resolved as a `permid`. The
+/// name is enough: `grant_power` looks it up in the same per-name store.
+fn grant_power_name(name: &str) -> String {
+    format!("i_needed_modify_power_{name}")
+}
+
 fn write_client_info_part(cmd: &mut OutCommand, client: &Client, show_address: bool) {
     cmd.arg("client_idle_time", 0);
     cmd.arg("client_version", &client.version);
@@ -7149,9 +7568,38 @@ mod tests {
     /// A permission on a group that does not exist is refused, not dropped.
     #[test]
     fn a_permission_on_an_unknown_group_is_refused() {
+        // A caller that holds the grant powers, so the unknown group is what the
+        // command reaches — not a permission refusal first.
         let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, database_id) = state.add_client(
+                "grantor".into(),
+                "grantor".into(),
+                String::new(),
+                String::new(),
+            );
+            state.database.insert(
+                "grantor".into(),
+                crate::store::StoredClient {
+                    database_id,
+                    uid: "grantor".into(),
+                    nickname: "grantor".into(),
+                    description: String::new(),
+                    icon_id: 0,
+                    name_phonetic: String::new(),
+                    server_groups: vec![crate::world::SERVER_ADMIN_GROUP],
+                    channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                    first_connected: 0,
+                    last_connected: 0,
+                    total_connections: 1,
+                    permissions: Vec::new(),
+                },
+            );
+            state.promote_to_admin(database_id);
+            id
+        });
         let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
-        let reply = dispatcher.handle(0, b"servergroupaddperm sgid=4242 permid=1 permvalue=1");
+        let reply = dispatcher.handle(id, b"servergroupaddperm sgid=4242 permid=1 permvalue=1");
         let body = String::from_utf8_lossy(reply[0].content()).into_owned();
         assert!(
             body.contains("invalid\\sgroup\\sID"),
@@ -8029,7 +8477,37 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         world.register(id, tx);
 
-        dispatcher.handle(0, b"servergroupaddclient sgid=9 cldbid=1");
+        // Adding a client to a group is now gated on the member-add power and the
+        // caller's permission-modify power; give the caller both.
+        let caller = world.with_state(|state| {
+            let (caller, database_id) = state.add_client(
+                "caller".into(),
+                "caller".into(),
+                String::new(),
+                String::new(),
+            );
+            state.database.insert(
+                "caller".into(),
+                crate::store::StoredClient {
+                    database_id,
+                    uid: "caller".into(),
+                    nickname: "caller".into(),
+                    description: String::new(),
+                    icon_id: 0,
+                    name_phonetic: String::new(),
+                    server_groups: vec![crate::world::SERVER_ADMIN_GROUP],
+                    channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                    first_connected: 0,
+                    last_connected: 0,
+                    total_connections: 1,
+                    permissions: Vec::new(),
+                },
+            );
+            state.promote_to_admin(database_id);
+            caller
+        });
+
+        dispatcher.handle(caller, b"servergroupaddclient sgid=9 cldbid=1");
 
         // The notification is delivered through the world, not the reply.
         let packet = rx.try_recv().expect("the client was told");
