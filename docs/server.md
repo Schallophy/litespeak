@@ -165,12 +165,38 @@ that edits it and reads it back.
 
 | Setting | Who acts on it |
 | --- | --- |
-| `priority_speaker_dimm_modificator` | The client. This is the amount to dim other speakers by while a priority speaker talks, and dimming means scaling a *decoded* audio stream. The server relays encoded packets (Opus bytes pass through untouched, so every listener gets the speaker's own settings), and it cannot scale a stream it does not decode — doing so would mean decoding and re-encoding every packet for every listener, adding latency and losing quality. What the server owes the client is the value in `serverinfo` and the `client_is_priority_speaker` flag, and it delivers both. The *flag* is not merely reported: a priority speaker is exempt from forced silence, which the server does enforce (see below). |
+| `priority_speaker_dimm_modificator` | The client. A gain in **dB** applied to every speaker *except* the priority speaker while one is talking; the stock value is `-18.0` (about an eighth of the linear amplitude, so the priority speaker is clearly louder). The server cannot apply it: it relays encoded Opus packets untouched, and scaling loudness means multiplying a *decoded* sample stream — decoding and re-encoding every packet for every listener would add latency, lose quality, and cost CPU per listener. So the client mixes, and the server's job is to hold the value and hand it over in `serverinfo` / `initserver`. That is all the value itself needs. The *flag* is a different matter and the server does enforce it: `client_is_priority_speaker` needs `b_client_is_priority_speaker` to set, and a priority speaker is exempt from forced silence (see below). |
 | `weblist_enabled`, `hostmessage`, `hostbanner_*`, `hostbutton_*`, `icon_id`, `nickname`, `name_phonetic` | The client. Banners, buttons, the host message, the icon and the phonetic name are drawn by the client from what `serverinfo` / `initserver` report. `serveredit` stores the whole set and a test round-trips every field, so a property added to one side and forgotten in the other fails there. |
 
 There is no third category. A setting that changes what the *server* does is
 enforced, and the list above is only the settings where the server is a
 store-and-forward for the client.
+
+### The priority-speaker dimm factor
+
+TeamSpeak spells "dim" as `dimm`, and the field is
+`virtualserver_priority_speaker_dimm_modificator`, an `f32` in decibels. The
+stock value is `-18.0`: while a priority speaker talks, every other voice in the
+channel is attenuated by 18 dB, which is roughly an eighth of the linear
+amplitude. It is the same number a real 3.13.9 sends in `initserver`, and the
+tests pin that.
+
+The server stores it (`ServerSettings`, `#[serde(default)]` so an old state file
+still loads), accepts it on `serveredit`, and reports it in `serverinfo` and
+`initserver` to four decimal places. It cannot *apply* it, and that is a property
+of the audio path rather than a missing feature: the server forwards Opus packets
+byte for byte (see [Voice](#voice)), and a gain is a multiplication on decoded
+samples. Applying it server-side would mean decoding each packet, scaling it
+differently for every listener, and re-encoding — latency, quality loss, and CPU
+that grows with the listener count, for an effect the client already produces
+correctly at playback time.
+
+What the server *does* enforce is who may be a priority speaker and what the flag
+is worth: setting `client_is_priority_speaker` needs
+`b_client_is_priority_speaker`, and a priority speaker (like a client granted
+`client_is_talker`) is exempt from
+`min_clients_in_channel_before_forced_silence`. A crowded channel quiets normal
+speech; the priority speaker is exactly who it is meant to let through.
 
 `servernotifyregister` / `servernotifyunregister` are enforced on the query
 transport. A query connection starts with no subscriptions, registers a
@@ -195,7 +221,7 @@ category.
 `setconnectioninfo` stores the client's own connection measurements, so
 `getconnectioninfo` reports them instead of zeros.
 
-## Replies
+## Broadcasts
 
 `serveredit` answers with `notifyserveredited` for the name and welcome message
 and a `notifyserverupdated` for the settings half, both broadcast to the edited
