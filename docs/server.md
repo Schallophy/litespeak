@@ -383,7 +383,7 @@ matters.
 
 `tools/permission-audit.py` lists every permission in `Permissions.csv` and every
 one the server actually consults (`known::…()` or `id("…")` outside `perm.rs` and
-`permissions.rs`). At the last run it was **235 of 249**. The 13 that are not
+`permissions.rs`). At the last run it was **237 of 249**. The 11 that are not
 consulted fall into families, and each family has a reason:
 
 **ServerQuery verbs (enforced).** A query connection now carries the Admin Server
@@ -404,10 +404,10 @@ template group, migrate a server's machine id, or move it to another template.
 The grants are stored and reported; nothing reads them because nothing calls
 them.
 
-**Features this server does not implement (8).** Integrations, the
-port/ft-settings server properties, the group auto-update migration fields
-(`i_group_auto_update_type`, `i_group_auto_update_max_value`),
-`b_group_is_permanent`, `b_client_issue_client_query_command`, and `b_client_force_push_to_talk`.
+**Features this server does not implement (6).** Integrations, the group
+auto-update migration fields (`i_group_auto_update_type`,
+`i_group_auto_update_max_value`), `b_group_is_permanent`,
+`b_client_issue_client_query_command`, and `b_client_force_push_to_talk`.
 A permission for a feature that does not exist cannot be enforced without
 inventing the feature; granting it would be the decoration this audit is meant to
 catch. Each is stored and reported (an admin can hand it out) but no code path
@@ -521,6 +521,25 @@ verbs (`servercreate`, `serverdelete`, `serverstart`, `serverstop`,
 deliberate divergence: a stock server gives them to *Admin Server Query*, not to
 Server Admin, and this server has no separate query group, so a promoted admin
 holds them. Everything else keeps the stock split.
+
+### File-transfer settings and the voice port
+
+`serveredit` now separates the two file-transfer permissions the protocol
+distinguishes: the *quotas* (`virtualserver_upload_quota`,
+`virtualserver_download_quota`) need `b_virtualserver_modify_ft_quotas`, while
+the *bandwidth caps* (`virtualserver_max_upload_total_bandwidth`,
+`virtualserver_max_download_total_bandwidth`) need
+`b_virtualserver_modify_ft_settings`. They were both gated on the quota permission
+before, so a client allowed to change a quota could also change the cap. The cap
+is enforced live — the transfer loop reads it per chunk — so this was a real
+escalation, not a naming detail.
+
+`virtualserver_port` is stored in `ServerSettings` and reported by
+`serverinfo` / `initserver`, gated on `b_virtualserver_modify_port`. The stored
+value is what the server *advertises*; moving the live UDP listener to it is not
+done, because this server binds its voice socket once at startup and the dispatch
+loop reads from that one socket. The value is recorded and reported; the socket
+does not move. That is the honest scope of this property here.
 
 ### Antiflood
 
@@ -769,7 +788,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/live_world.rs` | The channel tree, server info and member list reach the client; a channel keeps its codec; deleting an occupied channel needs `force`; multi-id `clientinfo` answers every id |
 | `tests/broadcast_live.rs` | One client's change reaches another |
 | `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
-| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 74 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, the per-codec create rights, quality/latency caps and private channels, the list commands each naming their own permission, the tree arriving on `channelsubscribeall`, the ban duration cap, the own-vs-any ban / complaint / permission-overview splits, channel commander, sticky, the avatar size and delete gates, the ban/join/ft/file exemptions, custom-field view, channel-group skipping, the group display fields, the talker-flag gate, the permission-edit override, the autostart / min-client-version server properties, and the antiflood exemption |
+| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 76 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, the per-codec create rights, quality/latency caps and private channels, the list commands each naming their own permission, the tree arriving on `channelsubscribeall`, the ban duration cap, the own-vs-any ban / complaint / permission-overview splits, channel commander, sticky, the avatar size and delete gates, the ban/join/ft/file exemptions, custom-field view, channel-group skipping, the group display fields, the talker-flag gate, the permission-edit override, the autostart / min-client-version server properties, the antiflood exemption, the file-transfer bandwidth-cap gate, and the voice-port gate |
 | `tests/fresh_join_reads.rs` | A real client joins and every read it sends on connect is answered — the end-to-end check that no gate broke the join |
 | `tests/probe_guest_reads.rs` | `#[ignore]`d probe against a real 3.13.9: records which reads a Guest may make and the `failed_permid` each refusal names. Run it with the server's default group at Guest (213), not Admin, or the "anonymous" client is an admin and every read succeeds |
 | `tests/probe_power_rules.rs` | `#[ignore]`d probe against a real 3.13.9: records whether the needed-power comparison is `>` or `>=` (it is `>=`), and what a guest may do to a peer |
