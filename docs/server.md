@@ -410,18 +410,28 @@ inventing the feature; granting it would be the decoration this audit is meant t
 catch. Each is stored and reported (an admin can hand it out) but no code path
 reads it, and that is recorded here rather than implied to work.
 
-One of these is a client-side convention, not a server check: `b_client_force_push_to_talk`
-tells the client to use push-to-talk, and a real 3.13.9 accepts
-`client_input_hardware=1` from a client holding it rather than refusing it
-server-side. `i_group_auto_update_max_value` remains unread, and now with evidence rather
-than a guess. Four plausible meanings were tested against a live 3.13.9 and none
-held: it does not cap the value a `servergroupautoaddperm` sets (a requested
-`999` landed as `999` on a group whose value was `45`); it does not bound which
-`sgtype` a group accepts (setting the group's value to `10` did not stop a
-`sgtype=45` add from landing); it does not constrain the `i_group_auto_update_type`
-a group may be given (setting it to `50` on a group whose max was `45`
-succeeded); and it does not gate deletion. It appears to be permission-migration
-metadata only, which this fixed-table server never runs.
+`b_client_issue_client_query_command` is not a permission of the 3.13.9 server:
+the running server's `permissionlist` has 496 entries and this name is not among
+them. The client-query interface is local to the client, so no server command
+carries it.
+
+`b_client_force_push_to_talk` is a client-side convention, not a server check.
+Measured: a client was granted the permission while connected to a 3.13.9; the
+server sent no event about it and `clientinfo` was unchanged, so the client
+applies it from the permission list it already receives. The server stores and
+serves the grant but has no action to gate.
+
+`i_group_auto_update_max_value` remains unread, and now with evidence rather
+than a guess. It is carried only by the stock admin classes (Server Admin 45,
+Admin Server Query 100) alongside their `i_group_auto_update_type`. Four
+plausible meanings were tested against a live 3.13.9 and none held: it does not
+cap the value a `servergroupautoaddperm` sets (a requested `999` landed as `999`
+on a group whose value was `45`); it does not bound which `sgtype` a group
+accepts (setting the group's value to `10` did not stop a `sgtype=45` add from
+landing); it does not constrain the `i_group_auto_update_type` a group may be
+given (setting it to `50` on a group whose max was `45` succeeded); and it does
+not gate deletion. It appears to be permission-migration metadata only, which
+this fixed-table server never runs.
 
 The group display fields are real. `i_group_sort_id` and
 `i_group_show_name_in_tree` are the group's grants, and `servergrouplist`
