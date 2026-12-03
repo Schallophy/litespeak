@@ -196,13 +196,32 @@ enough: the Guest group holds some of the same permissions, and a check that onl
 stripped one source would leave the permission resolvable and the test green for
 the wrong reason.
 
+A needed-power case has to do more than the others: the command's own gate runs
+first, so a caller that lacks `i_client_complain_power` is refused by that before
+the target's needed power is ever consulted. Those cases grant the caller the
+command-level power explicitly, leaving the target's needed power as the only
+thing that can refuse — otherwise deleting the needed-power check would leave the
+test green, which is exactly the false pass this file exists to prevent.
+
+`every_gated_command_has_a_matrix_case` parses `required_permission` out of
+`commands.rs` and fails if a gated command has no case in the list. Adding a gate
+without a test turns it red by name (`["channelfind"]`, for example).
+
 Two things had to be got right before those tests meant anything:
 
 * **`i_*_power` are thresholds, not booleans.** A `>= 1` pre-check on
   `i_client_kick_from_server_power` refuses a guest (correct, power 0) but also
   refuses a legitimate kick of a weaker client. The comparison belongs in the
-  handler, against the target's `i_client_needed_*_power`, and it is strict:
-  75 does not beat 75. Kicking and poking were moved there.
+  handler, against the target's `i_client_needed_*_power`, and it is **equal or
+  greater** — the server's own `permissiondoc.txt` says so, and a live 3.13.9
+  confirms an admin (75) kicks another admin (needed 75). An earlier version used
+  strict `>`, which was wrong; `tests/probe_power_rules.rs` records the real
+  server's answers and is what caught it. A guest is kept out by the needed side
+  (its floor is 25), not by making the comparison strict.
+* **File transfer also needs the power to be granted.** A stock guest resolves
+  `i_ft_file_upload_power` to 0 and a real 3.13.9 refuses it an upload even
+  though the needed power is 0, so `ft_gate` requires power `>= 1` as well as
+  `>= needed`.
 * **Not every command is gated on a stock server.** Gating the connect-time
   reads because the query docs name a permission for them looked correct and
   broke nothing in the offline tests, because this server's client does not send

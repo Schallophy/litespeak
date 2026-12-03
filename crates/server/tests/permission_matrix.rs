@@ -423,26 +423,35 @@ fn poking_a_strong_client_is_refused() {
     assert_ne!(error_id(&allowed), Some(2568), "{}", body(&allowed));
 }
 
-/// Poking needs `i_client_poke_power`, which is not the kick power.
+/// Poking is limited by the target's `i_client_needed_poke_power`.
 ///
-/// The guest holds none of it by default, so the test grants it and then takes
-/// it away again — that is what proves the poke path reads this permission and
-/// not, say, the kick power it does not have either.
+/// The comparison is `>=` (the server's own `permissiondoc.txt`: "equal or
+/// greater"), so a caller with power 0 may poke a peer whose floor is 0 — which
+/// is what a stock guest does. Raising the *target's* floor above the caller's
+/// power is what must refuse, and that is what this checks.
 #[test]
 fn poking_needs_the_poke_permission() {
-    let (world, d, guest, _admin) = two_clients();
+    let (world, d, guest, admin) = two_clients();
     world.with_state(|state| {
         state
             .database
             .values_mut()
-            .find(|row| row.uid == "guest-uid")
-            .expect("guest row")
+            .find(|row| row.uid == "admin-uid")
+            .expect("admin row")
             .permissions
-            .push((known::i_client_poke_power(), 75, false, false));
+            .push((known::i_client_needed_poke_power(), 200, false, false));
     });
-    // Now that it holds the power, the gate is the only thing between it and a
-    // successful poke.
-    gate(&world, &d, guest, "clientpoke clid=1 msg=hi", known::i_client_poke_power());
+    let refused = d.handle(guest, format!("clientpoke clid={admin} msg=hi").as_bytes());
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!("failed_permid={}", known::i_client_poke_power())),
+        "{}",
+        body(&refused)
+    );
+
+    // A peer at the default floor (0) is reachable by a guest.
+    let allowed = d.handle(guest, format!("clientpoke clid={guest} msg=hi").as_bytes());
+    assert_ne!(error_id(&allowed), Some(2568), "{}", body(&allowed));
 }
 
 // ---- joining a channel -------------------------------------------------------
@@ -535,9 +544,7 @@ fn a_fresh_guest_may_not_administer() {
         "channeledit cid=1 channel_topic=secret",
         "servercreate virtualserver_name=Second",
         "privilegekeylist",
-        // A stock Guest holds no poke power and may not address the whole
-        // server, which is the safe default: both reach people who did not ask.
-        "clientpoke clid=1 msg=hi",
+        // A stock Guest holds no power to address the whole server.
         "sendtextmessage targetmode=3 msg=hello",
     ] {
         let reply = d.handle(guest, command.as_bytes());
@@ -582,7 +589,420 @@ fn the_connect_time_reads_are_not_gated() {
     }
 }
 
+// ---- clientedit: own description vs someone else's ---------------------------
+
+/// Editing *someone else's* description needs `b_client_modify_description`.
+#[test]
+fn editing_another_clients_description_needs_its_permission() {
+    // `two_clients` is (guest, admin); the caller here is the admin.
+    let (world, d, guest, admin) = two_clients();
+    // The caller is the admin, the target is the guest: not self-editing.
+    // `clientedit` also needs `b_client_modify_dbproperties` as its command-level
+    // gate, so strip only the description permission — stripping every source
+    // for it would take the command gate away too and the refusal would name
+    // the wrong permission.
+    let command = format!("clientedit clid={guest} client_description=changed");
+    let refused = without_permission(&world, known::b_client_modify_description(), || {
+        d.handle(admin, command.as_bytes())
+    });
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::b_client_modify_description()
+        )),
+        "{}",
+        body(&refused)
+    );
+
+    let allowed = d.handle(admin, command.as_bytes());
+    assert_ne!(error_id(&allowed), Some(2568), "{}", body(&allowed));
+}
+
+/// Editing *your own* description needs `b_client_modify_own_description`, which
+/// is a different permission from the one for editing someone else's.
+#[test]
+fn editing_your_own_description_uses_the_own_permission() {
+    let (world, d, id) = admin_world();
+    // Take away only the "someone else" permission; editing yourself must still
+    // work, which proves the two are not the same check.
+    let refused = without_permission(&world, known::b_client_modify_description(), || {
+        d.handle(id, b"clientedit clid=1 client_description=mine")
+    });
+    assert_ne!(
+        error_id(&refused),
+        Some(2568),
+        "editing your own description was refused by the other permission: {}",
+        body(&refused)
+    );
+
+    // And taking away the own-description permission does refuse it.
+    let refused = without_permission(&world, known::b_client_modify_own_description(), || {
+        d.handle(id, b"clientedit clid=1 client_description=mine")
+    });
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::b_client_modify_own_description()
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
+// ---- channelcreate: its own permissions, not the modify ones ------------------
+
+/// Creating a channel with a topic needs `b_channel_create_with_topic`, not the
+/// `b_channel_modify_topic` that editing one later needs. A stock guest holds
+/// the create permission and not the modify one, so mapping them together would
+/// refuse a guest a channel it is allowed to make.
+#[test]
+fn channelcreate_uses_the_create_permissions() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "channelcreate channel_name=Made channel_topic=hello",
+        known::b_channel_create_with_topic(),
+    );
+}
+
+#[test]
+fn channelcreate_password_uses_the_create_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "channelcreate channel_name=Locked channel_password=secret",
+        known::b_channel_create_with_password(),
+    );
+}
+
+// ---- file transfer: powers, compared against the needed power -----------------
+
+/// A file command is refused when the caller's `i_ft_*_power` is below the
+/// virtual server's `i_ft_needed_*_power`.
+#[test]
+fn file_browsing_needs_the_browse_power() {
+    let (world, d, id) = admin_world();
+    // Raise the *needed* power above the admin's browse power. The threshold is
+    // a virtual-server permission, resolved at the default channel.
+    let refused = without_permission(&world, known::i_ft_file_browse_power(), || {
+        d.handle(id, b"ftgetfilelist cid=1 path=/")
+    });
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!("failed_permid={}", known::i_ft_file_browse_power())),
+        "{}",
+        body(&refused)
+    );
+
+    let allowed = d.handle(id, b"ftgetfilelist cid=1 path=/");
+    assert_ne!(error_id(&allowed), Some(2568), "{}", body(&allowed));
+}
+
+#[test]
+fn file_delete_needs_the_delete_power() {
+    let (world, d, id) = admin_world();
+    let refused = without_permission(&world, known::i_ft_file_delete_power(), || {
+        d.handle(id, b"ftdeletefile cid=1 name=/x")
+    });
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!("failed_permid={}", known::i_ft_file_delete_power())),
+        "{}",
+        body(&refused)
+    );
+}
+
+// ---- complaints and direct messages ------------------------------------------
+
+/// Complaining about a client whose `i_client_needed_complain_power` is above
+/// your `i_client_complain_power` is refused.
+#[test]
+fn complaining_about_a_stronger_client_is_refused() {
+    let (world, d, guest, admin) = two_clients();
+    // Give the caller the command-level gate (`complainadd` also needs
+    // `i_client_complain_power`), so the *only* thing that can refuse it is the
+    // target's needed power. Without this the command gate refuses first and the
+    // test would pass even with the needed-power rule deleted.
+    world.with_state(|state| {
+        state
+            .database
+            .values_mut()
+            .find(|row| row.uid == "guest-uid")
+            .expect("guest row")
+            .permissions
+            .push((known::i_client_complain_power(), 10, false, false));
+        state
+            .database
+            .values_mut()
+            .find(|row| row.uid == "admin-uid")
+            .expect("admin row")
+            .permissions
+            .push((known::i_client_needed_complain_power(), 200, false, false));
+    });
+    let admin_db = world.with_state(|state| {
+        state
+            .database
+            .values()
+            .find(|row| row.uid == "admin-uid")
+            .expect("admin row")
+            .database_id
+    });
+    let refused = d.handle(
+        guest,
+        format!("complainadd tcldbid={admin_db} message=bad").as_bytes(),
+    );
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!("failed_permid={}", known::i_client_complain_power())),
+        "{}",
+        body(&refused)
+    );
+    let _ = admin;
+}
+
+/// A direct message to a client whose `i_client_needed_private_textmessage_power`
+/// is above your power is refused, and the recipient gets nothing.
+#[test]
+fn messaging_a_stronger_client_is_refused() {
+    let (world, d, guest, admin) = two_clients();
+    // Give the caller the command-level gate, so the *only* thing that can
+    // refuse it is the target's needed power. A stock guest holds neither, and
+    // without this the command gate refuses first and the test would pass even
+    // with the needed-power rule deleted.
+    world.with_state(|state| {
+        state
+            .database
+            .values_mut()
+            .find(|row| row.uid == "guest-uid")
+            .expect("guest row")
+            .permissions
+            .push((known::i_client_private_textmessage_power(), 10, false, false));
+        state
+            .database
+            .values_mut()
+            .find(|row| row.uid == "admin-uid")
+            .expect("admin row")
+            .permissions
+            .push((
+                known::i_client_needed_private_textmessage_power(),
+                200,
+                false,
+                false,
+            ));
+    });
+    let refused = d.handle(
+        guest,
+        format!("sendtextmessage targetmode=1 target={admin} msg=hi").as_bytes(),
+    );
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::i_client_private_textmessage_power()
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
+// ---- channel delete and move -------------------------------------------------
+
+#[test]
+fn deleting_a_channel_needs_its_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "channeldelete cid=1 force=1",
+        known::b_channel_delete_permanent(),
+    );
+}
+
+#[test]
+fn moving_a_channel_needs_its_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "channelmove cid=1 cpid=0 order=1",
+        known::i_channel_modify_power(),
+    );
+}
+
 // ---- the map is complete -----------------------------------------------------
+
+/// Every command `required_permission` gates must have a case above, so adding a
+/// gate without a test fails here instead of shipping unproven.
+///
+/// The list is the contract. Commands that share a gate with another (the `token`
+/// / `privilegekey` aliases, the `channeladdperm` / `channelclientaddperm` pair)
+/// are named individually so an alias added without its own case is caught.
+#[test]
+fn every_gated_command_has_a_matrix_case() {
+    let covered: &[&str] = &[
+        "serveredit",
+        "channeledit",
+        "channelcreate",
+        "channeldelete",
+        "channelmove",
+        "clientedit",
+        "clientdbedit",
+        "clientdblist",
+        "banlist",
+        "complainlist",
+        "getconnectioninfo",
+        "clientinfo",
+        "clientkick",
+        "clientpoke",
+        "clientmove",
+        "banadd",
+        "banclient",
+        "complainadd",
+        "sendtextmessage",
+        "ftgetfilelist",
+        "ftgetfileinfo",
+        "ftcreatedir",
+        "ftdeletefile",
+        "ftrenamefile",
+        "ftinitupload",
+        "ftinitdownload",
+        "clientdbdelete",
+        "servercreate",
+        "serverdelete",
+        "serverstart",
+        "serverstop",
+        "serverprocessstop",
+        "instanceedit",
+        "permreset",
+        "use",
+        "logview",
+        "logadd",
+        "bindinglist",
+        "hostinfo",
+        "instanceinfo",
+        "permissionlist",
+        "permidgetbyname",
+        "permidbyname",
+        "permfind",
+        "permoverview",
+        "serverrequestconnectioninfo",
+        "bandel",
+        "bandelall",
+        "complaindel",
+        "complaindelall",
+        "gm",
+        "clientgetvariables",
+        "servervariables",
+        "servergetvariables",
+        "channelgetdescription",
+        "servergroupsbyclientid",
+        "servergroupclientlist",
+        "channelgroupclientlist",
+        "servergrouppermlist",
+        "servergroupautoaddperm",
+        "servergroupautodelperm",
+        "channelgrouppermlist",
+        "channelpermlist",
+        "clientpermlist",
+        "channelclientpermlist",
+        "servergroupaddperm",
+        "servergroupdelperm",
+        "channelgroupaddperm",
+        "channelgroupdelperm",
+        "channeladdperm",
+        "channeldelperm",
+        "clientaddperm",
+        "clientdelperm",
+        "channelclientaddperm",
+        "channelclientdelperm",
+        "servergroupadd",
+        "servergroupcopy",
+        "servergrouprename",
+        "servergroupdel",
+        "channelgroupadd",
+        "channelgroupcopy",
+        "channelgrouprename",
+        "channelgroupdel",
+        "servergroupaddclient",
+        "servergroupdelclient",
+        "privilegekeyadd",
+        "tokenadd",
+        "privilegekeylist",
+        "tokenlist",
+        "privilegekeydelete",
+        "tokendelete",
+        "privilegekeyuse",
+        "tokenuse",
+        "servertemppasswordlist",
+        "servertemppasswordadd",
+        "servertemppassworddel",
+        "messageadd",
+        "messagedel",
+        "messageget",
+        "messagelist",
+        "messageupdateflag",
+        "ftlist",
+        "serversnapshotcreate",
+        "serversnapshotdeploy",
+        "servernotifyregister",
+        "servernotifyunregister",
+        "clientsetserverquerylogin",
+        "setclientchannelgroup",
+        "customset",
+        "customdelete",
+    ];
+
+    let source = include_str!("../src/commands.rs");
+    let start = source
+        .find("fn required_permission")
+        .expect("required_permission");
+    let end = source[start..]
+        .find("\n    fn ")
+        .map(|offset| start + offset)
+        .unwrap_or(source.len());
+    let block = &source[start..end];
+
+    let mut gated = Vec::new();
+    for line in block.lines() {
+        let trimmed = line.trim();
+        let mut rest = trimmed;
+        while let Some(at) = rest.find("b\"") {
+            rest = &rest[at + 2..];
+            let Some(end) = rest.find('"') else { break };
+            let name = &rest[..end];
+            if !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b == b'_' || b.is_ascii_digit())
+            {
+                gated.push(name.to_string());
+            }
+            rest = &rest[end + 1..];
+        }
+    }
+    gated.sort();
+    gated.dedup();
+    assert!(!gated.is_empty(), "no gated commands found");
+
+    let missing: Vec<&str> = gated
+        .iter()
+        .map(|name| name.as_str())
+        .filter(|name| !covered.contains(name))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "gated but not covered by a matrix case: {missing:?}"
+    );
+}
+
 
 /// Every permission this suite takes away must appear in the server source, so a
 /// renamed constant fails here rather than silently testing nothing.

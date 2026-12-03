@@ -285,13 +285,26 @@ permission X". Moving *yourself* is deliberately not gated on
 `i_client_move_power`; otherwise a client could never change channel.
 
 `required_permission` is the command-level gate. A command whose *fields* each
-have their own permission is checked field by field as well: `serveredit` and
-`channeledit`/`channelcreate` go through `field_refusal`, which walks the
-arguments that were actually sent and refuses the first one the caller lacks.
-Renaming a server and changing its password are therefore separate powers, not
-one blanket right. The mappings live in `server_edit_permission` and
-`channel_field_permission`, one row per field, and are transcribed from the
+have their own permission is checked field by field as well: `serveredit`,
+`channeledit`, `channelcreate`, `clientedit` and `clientdbedit` go through
+`field_refusal`, which walks the arguments that were actually sent and refuses
+the first one the caller lacks. Renaming a server and changing its password are
+therefore separate powers, not one blanket right. The mappings live in
+`server_edit_permission`, `channel_field_permission`, `channel_create_permission`
+and `client_field_permission`, one row per field, and are transcribed from the
 official table.
+
+Two of those maps are not a straight rename of the other:
+
+* `channelcreate` uses the `b_channel_create_with_*` permissions, not the
+  `b_channel_modify_*` ones that edit the same attribute afterwards. A stock Guest
+  holds several of the create ones (topic, password, maxclients) and none of the
+  modify ones, so mapping create onto modify would refuse a guest a channel it is
+  allowed to make.
+* A client's description is the one field whose permission depends on *whose* it
+  is: editing your own needs `b_client_modify_own_description`, editing someone
+  else's needs `b_client_modify_description`. `field_refusal` decides that from
+  the target's `clid` / `cldbid`.
 
 Some gates are in the handler rather than in `required_permission`, because they
 depend on what the command is aimed at:
@@ -313,22 +326,40 @@ is identical whether the check ran before the handler or inside it.
 
 ### The needed-power rule
 
-The `i_client_*_power` permissions are thresholds, not booleans. Acting on
-another client compares the invoker's power against the *target's*
-`i_client_needed_*_power`:
+The `i_*_power` permissions are thresholds, not booleans. Acting on another
+client compares the invoker's power against the *target's* `i_*_needed_*_power`:
 
 ```text
-invoker[i_client_kick_from_server_power] > target[i_client_needed_kick_from_server_power]
+invoker[i_client_kick_from_server_power] >= target[i_client_needed_kick_from_server_power]
 ```
 
-`State::can_act_on` is that comparison. It is strict, and that is deliberate: an
-absent power is 0 and an absent needed power is 0, and 0 does not beat 0. A guest
-(kick power 0) therefore cannot kick a peer whose needed power is also unset,
-while an admin (75) can. `>=` would make every zero-power client able to act on
-every other, which is the opposite of what the rule is for. It is used by
-`clientkick` (server and channel kicks have different powers), `clientpoke`,
-`clientmove` when moving someone else, and `banclient`. A kick of yourself never
-reaches it; a ban of yourself is allowed, as on a stock server.
+The comparison is **equal or greater**, which is the server's own wording in
+`doc/permissiondoc.txt`: "You can only successfully issue the action the
+permission controls if your power is equal or greater than the associated needed
+power", and its kick example repeats "if you have equal or greater power, you
+will be able to kick this client". A live 3.13.9 agrees: an admin (kick power 75)
+kicks another admin (needed power 75).
+
+An earlier version of this server used strict `>`, on the reasoning that 0 should
+not beat 0. That was wrong, and it was caught by the probe rather than by
+reading: `tests/probe_power_rules.rs` records the real server's answers. A guest
+is kept out by the *needed* side, not by making the comparison strict — a stock
+Guest holds `i_client_needed_kick_*` = 25, so a guest's kick power of 0 is below
+a peer's floor of 25, while 0 against a floor of 0 is allowed.
+
+`State::can_act_on` is that comparison. It is used by `clientkick` (server and
+channel kicks have different powers), `clientpoke`, `clientmove` when moving
+someone else, and `banclient`. A kick of yourself never reaches it; a ban of
+yourself is allowed, as on a stock server. Complaints and direct messages use the
+same rule in their handlers, against `i_client_needed_complain_power` and
+`i_client_needed_private_textmessage_power`.
+
+File transfer has one extra condition. `i_ft_*_power` must be *granted* as well
+as reach the threshold: a stock Guest resolves `i_ft_file_upload_power` to 0 and
+a real 3.13.9 refuses it an upload even though the needed power is also 0. So
+`ft_gate` requires the caller's power to be at least 1 **and** at least the
+needed power. This is the one place where presence, not just the comparison,
+matters.
 
 ### What is deliberately not gated
 
@@ -532,6 +563,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. Covers the `serveredit` and `channeledit` field maps, the `i_client_needed_*` rule, the join powers, and the deliberate non-gating of the connect-time reads |
 | `tests/fresh_join_reads.rs` | A real client joins and every read it sends on connect is answered — the end-to-end check that no gate broke the join |
 | `tests/probe_guest_reads.rs` | `#[ignore]`d probe against a real 3.13.9: records which reads an anonymous client may make, which is the evidence behind "not gated" |
+| `tests/probe_power_rules.rs` | `#[ignore]`d probe against a real 3.13.9: records whether the needed-power comparison is `>` or `>=` (it is `>=`), and what a guest may do to a peer |
 | `tests/persistence_live.rs` | A channel, a server setting and the identity survive a restart |
 | `tests/files_live.rs` | An upload lands on disk, a download returns it, the byte counter moves, the download quota refuses an over-quota transfer, and a moved file port serves the next upload |
 | `tests/query_live.rs` | ServerQuery login and a listing; `servernotifyregister` delivers only the registered categories, and unregistering stops them; a snapshot round-trips through `serversnapshotdeploy` over TCP |
