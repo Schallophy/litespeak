@@ -32,6 +32,7 @@ serde_json.workspace = true
 # Migration only: read the official `ts3server.sqlitedb` once, then use JSON.
 rusqlite.workspace = true
 thiserror = "2"
+sha1.workspace = true
 time = "0.3"
 env_logger = "0.11"
 

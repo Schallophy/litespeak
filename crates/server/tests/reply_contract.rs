@@ -67,6 +67,7 @@ fn dispatcher() -> Dispatcher {
             description: "invite".into(),
             group: litespeak_server::world::GUEST_SERVER_GROUP,
             channel_group: 0,
+            channel: 0,
             token_type: 0,
             created_at: 1,
             uses_left: 1,

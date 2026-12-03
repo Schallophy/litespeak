@@ -68,6 +68,7 @@ fn seeded() -> (std::sync::Arc<World>, Dispatcher, u16, i64) {
             description: "invite".into(),
             group: GUEST_SERVER_GROUP,
             channel_group: 0,
+            channel: 0,
             token_type: 0,
             created_at: 0,
             uses_left: 0,

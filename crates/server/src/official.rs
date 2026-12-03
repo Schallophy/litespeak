@@ -25,7 +25,7 @@
 //! official `files` directory, which already has the same
 //! `virtualserver_<id>/channel_<cid>` layout.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags};
@@ -170,8 +170,16 @@ pub fn import(path: &Path) -> Result<Stored, ImportError> {
 
 fn read_server(connection: &Connection, sid: i64) -> Result<Stored, ImportError> {
     let mut stored = Stored::fresh(0);
-    let properties = properties(connection, "server_properties", "id", sid)?;
+    let properties = properties(connection, "server_properties", "server_id", sid)?;
 
+    // The official server keeps its private key here, in the same `to_ts`
+    // format this server uses. Carrying it over keeps the server UID unchanged,
+    // which is what makes a client's bookmark survive the migration.
+    if let Some(key) = properties.get("virtualserver_keypair") {
+        if tsproto_types::crypto::EccKeyPrivP256::from_ts(key).is_ok() {
+            stored.identity = key.clone();
+        }
+    }
     if let Some(name) = properties.get("virtualserver_name") {
         stored.name = name.clone();
     }
@@ -633,9 +641,16 @@ fn read_channels(
             created_at: 0,
             delete_delay: 0,
             name_phonetic: String::new(),
+            filepath: String::new(),
             permissions: Vec::new(),
         };
         apply_channel_properties(&mut channel, &properties);
+        // `channel_order` is the id of the previous sibling. The default
+        // channel moves to id 1, so the order chain has to move with it or the
+        // official loader rejects every later sibling.
+        if channel.order != 0 {
+            channel.order = remap.get(&channel.order).copied().unwrap_or(channel.order);
+        }
         let permissions = read_channel_permissions(connection, *id)?;
         channel.permissions = permissions
             .into_iter()
@@ -713,6 +728,9 @@ fn apply_channel_properties(channel: &mut StoredChannel, properties: &HashMap<St
     }
     if let Some(value) = get("channel_name_phonetic") {
         channel.name_phonetic = value.to_string();
+    }
+    if let Some(value) = get("channel_filepath") {
+        channel.filepath = value.to_string();
     }
 }
 
@@ -912,13 +930,16 @@ fn read_tokens(
         } else {
             0
         };
-        let _ = channel_remap;
-        let _ = id2;
+        let channel = channel_remap
+            .get(&(id2.max(0) as u64))
+            .copied()
+            .unwrap_or(0);
         tokens.push(StoredToken {
             token,
             description,
             group,
             channel_group,
+            channel,
             token_type: token_type.max(0) as u32,
             created_at,
             uses_left: 0,
@@ -1098,6 +1119,815 @@ fn read_temp_passwords(
         });
     }
     Ok(passwords)
+}
+
+
+/// Write this server's state back into an official database.
+///
+/// The database is the interchange format: the official server can be started on
+/// it after this one stops, and it will see the channels, groups, clients, bans,
+/// tokens and settings this server wrote. Callers must only run one server at a
+/// time; the official server caches its state and would not see writes made while
+/// it is running.
+///
+/// The write is transactional. Rows this server owns (everything scoped to the
+/// virtual server plus the template/query groups it created) are replaced; the
+/// instance-level rows and the stock templates are kept.
+pub fn export(stored: &Stored, path: &Path) -> Result<(), ImportError> {
+    use rusqlite::OpenFlags;
+    let mut connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    let transaction = connection.transaction()?;
+    write_server(&transaction, 1, stored)?;
+    for extra in &stored.virtual_servers {
+        let sid = if extra.id == 0 { 2 } else { extra.id };
+        write_server(&transaction, sid as i64, &extra.server)?;
+    }
+    transaction.commit()?;
+    Ok(())
+}
+
+fn write_server(
+    tx: &rusqlite::Transaction<'_>,
+    sid: i64,
+    server: &Stored,
+) -> Result<(), rusqlite::Error> {
+    // Rows owned by one virtual server. Templates and query groups live at
+    // `server_id = 0`; only the ones this store wrote are removed below.
+    for table in [
+        "channels",
+        "clients",
+        "group_server_to_client",
+        "group_channel_to_client",
+        "perm_server_group",
+        "perm_channel_groups",
+        "perm_channel",
+        "perm_client",
+        "tokens",
+        "bans",
+        "messages",
+        "complains",
+        "temporary_passwords",
+    ] {
+        tx.execute(&format!("delete from {table} where server_id = ?1"), [sid])?;
+    }
+    tx.execute("delete from groups_server where server_id = ?1", [sid])?;
+    tx.execute("delete from groups_channel where server_id = ?1", [sid])?;
+    for group in server
+        .server_groups
+        .iter()
+        .filter(|group| group.kind != 1)
+    {
+        tx.execute(
+            "delete from groups_server where server_id = 0 and group_id = ?1",
+            [group.id as i64],
+        )?;
+        delete_group_permissions(tx, "perm_server_group", 0, group.id)?;
+    }
+    for group in server
+        .channel_groups
+        .iter()
+        .filter(|group| group.kind != 1)
+    {
+        tx.execute(
+            "delete from groups_channel where server_id = 0 and group_id = ?1",
+            [group.id as i64],
+        )?;
+        delete_group_permissions(tx, "perm_channel_groups", 0, group.id)?;
+    }
+
+    // `servers` has one row per virtual server. Keep its port: the port this
+    // process binds is an ini/argument, not part of the stored world.
+    let existing_port: Option<i64> = {
+        let mut statement = tx.prepare("select server_port from servers where server_id = ?1")?;
+        let mut rows = statement.query_map([sid], |row| row.get(0))?;
+        rows.next().transpose()?
+    };
+    tx.execute(
+        "insert or ignore into servers (server_id, server_port, server_autostart, \
+         server_machine_id, server_month_upload, server_month_download, \
+         server_total_upload, server_total_download) \
+         values (?1, ?2, 1, '', 0, 0, 0, 0)",
+        rusqlite::params![sid, existing_port.unwrap_or(9987)],
+    )?;
+    tx.execute(
+        "update servers set server_machine_id = ?2 where server_id = ?1",
+        rusqlite::params![sid, server.settings.machine_id],
+    )?;
+
+    write_properties(tx, sid, server)?;
+    let channel_map = channel_id_map(tx, server)?;
+    let channel_orders = channel_orders(server, &channel_map);
+    write_channels(tx, sid, server, &channel_map, &channel_orders)?;
+    write_server_groups(tx, sid, server)?;
+    write_channel_groups(tx, sid, server)?;
+    write_clients(tx, sid, server, &channel_map)?;
+
+    for token in &server.tokens {
+        let (group, channel_group) = if token.token_type == 1 {
+            (0, token.channel_group)
+        } else {
+            (token.group, 0)
+        };
+        tx.execute(
+            "insert into tokens (server_id, token_key, token_type, token_id1, token_id2, \
+             token_created, token_description, token_customset, token_from_client_id) \
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, '', 0)",
+            rusqlite::params![
+                sid,
+                token.token,
+                token.token_type,
+                if token.token_type == 1 { channel_group } else { group },
+                if token.token_type == 1 {
+                    *channel_map.get(&token.channel).unwrap_or(&token.channel)
+                } else {
+                    0
+                },
+                token.created_at,
+                token.description,
+            ],
+        )?;
+    }
+
+    for ban in &server.bans {
+        let invoker = server
+            .clients
+            .iter()
+            .find(|client| client.database_id == ban.creator);
+        let length = if ban.expires_at > 0 {
+            (ban.expires_at - ban.created_at).max(0)
+        } else {
+            0
+        };
+        tx.execute(
+            "insert into bans (ban_id, server_id, ban_ip, ban_name, ban_uid, ban_timestamp, \
+             ban_length, ban_invoker_client_id, ban_invoker_uid, ban_invoker_name, ban_reason, \
+             ban_enforcements, ban_hash, ban_mytsid, ban_lastnickname) \
+             values (?1, ?2, ?3, '', ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, '', '', '')",
+            rusqlite::params![
+                ban.id as i64,
+                sid,
+                ban.ip,
+                ban.uid,
+                ban.created_at,
+                length,
+                ban.creator,
+                invoker.map(|client| client.uid.as_str()).unwrap_or(""),
+                invoker.map(|client| client.nickname.as_str()).unwrap_or(""),
+                ban.reason,
+            ],
+        )?;
+    }
+
+    for message in &server.messages {
+        let recipient = server
+            .clients
+            .iter()
+            .find(|client| client.uid == message.uid)
+            .map(|client| client.database_id)
+            .unwrap_or(0);
+        tx.execute(
+            "insert into messages (message_id, server_id, message_from_client_id, \
+             message_from_client_uid, message_to_client_id, message_subject, message_msg, \
+             message_timestamp, message_flag_read) \
+             values (?1, ?2, 0, '', ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![
+                message.id as i64,
+                sid,
+                recipient,
+                message.subject,
+                message.message,
+                message.timestamp,
+                if message.read { 1 } else { 0 },
+            ],
+        )?;
+    }
+
+    for complaint in &server.complaints {
+        tx.execute(
+            "insert into complains (server_id, complain_from_client_id, complain_to_client_id, \
+             complain_message, complain_timestamp, complain_hash) \
+             values (?1, ?2, ?3, ?4, ?5, '')",
+            rusqlite::params![
+                sid,
+                complaint.from,
+                complaint.target,
+                complaint.message,
+                complaint.timestamp,
+            ],
+        )?;
+    }
+
+    for password in &server.temp_passwords {
+        use base64::prelude::BASE64_STANDARD;
+        use base64::Engine;
+        use sha1::{Digest, Sha1};
+        let hash = BASE64_STANDARD.encode(Sha1::digest(password.password.as_bytes()));
+        tx.execute(
+            "insert into temporary_passwords (server_id, temporary_password_hash, \
+             temporary_password_plaintext, temporary_password_creator_id, \
+             temporary_password_start_timestamp, temporary_password_end_timestamp, \
+             temporary_password_channel_id, temporary_password_channel_password, \
+             temporary_password_description) \
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, '', ?8)",
+            rusqlite::params![
+                sid,
+                hash,
+                password.password,
+                password.creator,
+                password.start,
+                password.end,
+                *channel_map.get(&password.channel).unwrap_or(&password.channel) as i64,
+                password.description,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn delete_group_permissions(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    sid: i64,
+    group: u64,
+) -> Result<(), rusqlite::Error> {
+    tx.execute(
+        &format!("delete from {table} where server_id = ?1 and id1 = ?2"),
+        [sid, group as i64],
+    )?;
+    Ok(())
+}
+
+fn write_properties(
+    tx: &rusqlite::Transaction<'_>,
+    sid: i64,
+    server: &Stored,
+) -> Result<(), rusqlite::Error> {
+    let settings = &server.settings;
+    set_property(tx, sid, "virtualserver_name", &server.name)?;
+    set_property(tx, sid, "virtualserver_welcomemessage", &server.welcome_message)?;
+    set_property(tx, sid, "virtualserver_maxclients", &server.max_clients.to_string())?;
+    set_property(tx, sid, "virtualserver_password", &server.password)?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_flag_password",
+        if server.password.is_empty() { "0" } else { "1" },
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_default_server_group",
+        &settings.default_server_group.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_default_channel_group",
+        &settings.default_channel_group.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_default_channel_admin_group",
+        &settings.default_channel_admin_group.to_string(),
+    )?;
+    set_property(tx, sid, "virtualserver_hostmessage", &settings.hostmessage)?;
+    set_property(tx, sid, "virtualserver_hostmessage_mode", &settings.hostmessage_mode.to_string())?;
+    set_property(tx, sid, "virtualserver_hostbanner_url", &settings.hostbanner_url)?;
+    set_property(tx, sid, "virtualserver_hostbanner_gfx_url", &settings.hostbanner_gfx_url)?;
+    set_property(tx, sid, "virtualserver_hostbanner_gfx_interval", &settings.hostbanner_gfx_interval.to_string())?;
+    set_property(tx, sid, "virtualserver_hostbanner_mode", &settings.hostbanner_mode.to_string())?;
+    set_property(tx, sid, "virtualserver_hostbutton_tooltip", &settings.hostbutton_tooltip)?;
+    set_property(tx, sid, "virtualserver_hostbutton_url", &settings.hostbutton_url)?;
+    set_property(tx, sid, "virtualserver_hostbutton_gfx_url", &settings.hostbutton_gfx_url)?;
+    set_property(tx, sid, "virtualserver_icon_id", &settings.icon_id.to_string())?;
+    set_property(tx, sid, "virtualserver_reserved_slots", &settings.reserved_slots.to_string())?;
+    set_property(tx, sid, "virtualserver_name_phonetic", &settings.name_phonetic)?;
+    set_property(tx, sid, "virtualserver_max_download_total_bandwidth", &settings.max_download_bandwidth_total.to_string())?;
+    set_property(tx, sid, "virtualserver_max_upload_total_bandwidth", &settings.max_upload_bandwidth_total.to_string())?;
+    set_property(tx, sid, "virtualserver_download_quota", &settings.download_quota.to_string())?;
+    set_property(tx, sid, "virtualserver_upload_quota", &settings.upload_quota.to_string())?;
+    set_property(tx, sid, "virtualserver_antiflood_points_tick_reduce", &settings.antiflood_points_tick_reduce.to_string())?;
+    set_property(tx, sid, "virtualserver_antiflood_points_to_command_block", &settings.antiflood_points_to_command_block.to_string())?;
+    set_property(tx, sid, "virtualserver_antiflood_points_to_ip_block", &settings.antiflood_points_to_ip_block.to_string())?;
+    set_property(tx, sid, "virtualserver_codec_encryption_mode", &settings.codec_encryption_mode.to_string())?;
+    set_property(tx, sid, "virtualserver_needed_identity_security_level", &settings.needed_identity_security_level.to_string())?;
+    set_property(tx, sid, "virtualserver_complain_autoban_count", &settings.complain_autoban_count.to_string())?;
+    set_property(tx, sid, "virtualserver_complain_autoban_time", &settings.complain_autoban_time.to_string())?;
+    set_property(tx, sid, "virtualserver_complain_remove_time", &settings.complain_remove_time.to_string())?;
+    set_property(tx, sid, "virtualserver_min_clients_in_channel_before_forced_silence", &settings.min_clients_in_channel_before_forced_silence.to_string())?;
+    set_property(tx, sid, "virtualserver_priority_speaker_dimm_modificator", &settings.priority_speaker_dimm_modificator.to_string())?;
+    set_property(tx, sid, "virtualserver_channel_temp_delete_delay_default", &settings.channel_temp_delete_delay_default.to_string())?;
+    set_property(tx, sid, "virtualserver_weblist_enabled", if settings.weblist_enabled { "1" } else { "0" })?;
+    set_property(tx, sid, "virtualserver_autostart", if settings.autostart { "1" } else { "0" })?;
+    set_property(tx, sid, "virtualserver_min_client_version", &settings.min_client_version.to_string())?;
+    set_property(tx, sid, "virtualserver_machine_id", &settings.machine_id)?;
+    for (name, enabled) in [
+        ("virtualserver_log_client", settings.log_client),
+        ("virtualserver_log_query", settings.log_query),
+        ("virtualserver_log_channel", settings.log_channel),
+        ("virtualserver_log_permissions", settings.log_permissions),
+        ("virtualserver_log_server", settings.log_server),
+        ("virtualserver_log_filetransfer", settings.log_filetransfer),
+    ] {
+        set_property(tx, sid, name, if enabled { "1" } else { "0" })?;
+    }
+    // The private key is what makes the UID survive a switch back to the
+    // official server. Write both; the UID is derived from the key.
+    set_property(tx, sid, "virtualserver_keypair", &server.identity)?;
+    if let Ok(key) = tsproto_types::crypto::EccKeyPrivP256::from_ts(&server.identity) {
+        set_property(tx, sid, "virtualserver_unique_identifier", &key.to_pub().get_uid())?;
+    }
+    Ok(())
+}
+
+fn set_property(
+    tx: &rusqlite::Transaction<'_>,
+    sid: i64,
+    ident: &str,
+    value: &str,
+) -> Result<(), rusqlite::Error> {
+    let changed = tx.execute(
+        "update server_properties set value = ?3 where server_id = ?1 and ident = ?2",
+        rusqlite::params![sid, ident, value],
+    )?;
+    if changed == 0 {
+        tx.execute(
+            "insert into server_properties (server_id, id, ident, value) \
+             values (?1, (select coalesce(max(id), 0) + 1 from server_properties), ?2, ?3)",
+            rusqlite::params![sid, ident, value],
+        )?;
+    }
+    Ok(())
+}
+
+fn channel_uuid(sid: i64, id: u64) -> String {
+    // Stable across writes: the official server uses this to recognise a channel
+    // in snapshots, so regenerating it every save would churn that identity.
+    let hash = (sid as u64).wrapping_mul(1_000_003).wrapping_add(id);
+    format!(
+        "{:08x}-{:04x}-4{:03x}-a{:03x}-{:012x}",
+        sid as u32,
+        (id & 0xffff) as u16,
+        ((hash >> 16) & 0xfff) as u32,
+        (hash & 0xfff) as u32,
+        hash & 0xffffffffffff
+    )
+}
+
+fn channel_orders(
+    server: &Stored,
+    channel_map: &HashMap<u64, u64>,
+) -> HashMap<u64, u64> {
+    // The official server treats `channel_order` as the id of the previous
+    // sibling. A channel created by this server may carry a hint that no longer
+    // names a real id, so rebuild a valid chain per parent instead of copying
+    // the stored order: first child 0, then each next child points at the one
+    // before it.
+    let mut groups: HashMap<u64, Vec<&StoredChannel>> = HashMap::new();
+    for channel in &server.channels {
+        groups.entry(channel.parent).or_default().push(channel);
+    }
+    let mut orders = HashMap::new();
+    for siblings in groups.values_mut() {
+        siblings.sort_by_key(|channel| {
+            let order = if channel.order == 0 || !channel_map.contains_key(&channel.order) {
+                u64::MIN
+            } else {
+                channel.order
+            };
+            (order, channel.id)
+        });
+        let mut previous = 0;
+        for channel in siblings {
+            let id = channel_map[&channel.id];
+            orders.insert(channel.id, previous);
+            previous = id;
+        }
+    }
+    orders
+}
+
+fn write_channels(
+    tx: &rusqlite::Transaction<'_>,
+    sid: i64,
+    server: &Stored,
+    channel_map: &HashMap<u64, u64>,
+    channel_orders: &HashMap<u64, u64>,
+) -> Result<(), rusqlite::Error> {
+    for channel in &server.channels {
+        let id = channel_map[&channel.id];
+        let parent = if channel.parent == 0 {
+            0
+        } else {
+            *channel_map.get(&channel.parent).unwrap_or(&channel.parent)
+        };
+        tx.execute(
+            "insert into channels (channel_id, channel_parent_id, server_id, org_channel_id) \
+             values (?1, ?2, ?3, NULL)",
+            rusqlite::params![id as i64, parent as i64, sid],
+        )?;
+        let values = [
+            ("channel_name", channel.name.clone()),
+            ("channel_topic", channel.topic.clone()),
+            ("channel_description", channel.description.clone()),
+            (
+                "channel_order",
+                channel_orders
+                    .get(&channel.id)
+                    .copied()
+                    .unwrap_or(0)
+                    .to_string(),
+            ),
+            ("channel_codec", channel.codec.to_string()),
+            ("channel_codec_quality", channel.codec_quality.to_string()),
+            ("channel_maxclients", channel.max_clients.to_string()),
+            ("channel_maxfamilyclients", channel.max_family_clients.to_string()),
+            ("channel_needed_talk_power", channel.needed_talk_power.to_string()),
+            ("channel_flag_default", if channel.is_default { "1" } else { "0" }.to_string()),
+            ("channel_flag_permanent", if channel.is_permanent { "1" } else { "0" }.to_string()),
+            ("channel_flag_semi_permanent", if channel.is_permanent { "0" } else { "1" }.to_string()),
+            ("channel_flag_password", if channel.has_password { "1" } else { "0" }.to_string()),
+            ("channel_password", channel.password.clone()),
+            ("channel_delete_delay", channel.delete_delay.to_string()),
+            ("channel_name_phonetic", channel.name_phonetic.clone()),
+            // The official loader requires these; omitting any of them makes it
+            // abort while loading the virtual server rather than report a bad
+            // row.
+            (
+                "channel_filepath",
+                if channel.filepath.is_empty() {
+                    format!("files/virtualserver_{sid}/channel_{id}")
+                } else {
+                    channel.filepath.clone()
+                },
+            ),
+            (
+                "channel_unique_identifier",
+                channel_uuid(sid, id),
+            ),
+            ("channel_security_salt", String::new()),
+            ("channel_banner_gfx_url", String::new()),
+            ("channel_banner_mode", "0".to_string()),
+            ("channel_codec_is_unencrypted", "1".to_string()),
+            ("channel_codec_latency_factor", "1".to_string()),
+            (
+                "channel_flag_maxclients_unlimited",
+                if channel.max_clients < 0 { "1" } else { "0" }.to_string(),
+            ),
+            (
+                "channel_flag_maxfamilyclients_unlimited",
+                if channel.max_family_clients < 0 { "1" } else { "0" }.to_string(),
+            ),
+            ("channel_flag_maxfamilyclients_inherited", "0".to_string()),
+        ];
+        for (ident, value) in values {
+            set_channel_property(tx, sid, id as i64, ident, &value)?;
+        }
+        for &(permid, value, negated, skip) in &channel.permissions {
+            let Some(name) = permission_name(permid) else { continue };
+            tx.execute(
+                "insert into perm_channel (server_id, id1, id2, perm_id, perm_value, perm_negated, perm_skip) \
+                 values (?1, ?2, 0, ?3, ?4, ?5, ?6)",
+                rusqlite::params![
+                    sid,
+                    id as i64,
+                    name,
+                    value,
+                    if negated { 1 } else { 0 },
+                    if skip { 1 } else { 0 },
+                ],
+            )?;
+        }
+    }
+    // Properties of channels this server no longer has are dropped; unknown
+    // properties on channels that still exist are kept, so data this server does
+    // not model (banners, salts, custom keys) survives a switch back.
+    let live: Vec<i64> = server
+        .channels
+        .iter()
+        .map(|channel| channel_map[&channel.id] as i64)
+        .collect();
+    let mut statement = tx.prepare("select distinct id from channel_properties where server_id = ?1")?;
+    let rows = statement.query_map([sid], |row| row.get::<_, i64>(0))?;
+    let mut orphans = Vec::new();
+    for row in rows {
+        let id = row?;
+        if !live.contains(&id) {
+            orphans.push(id);
+        }
+    }
+    drop(statement);
+    for id in orphans {
+        tx.execute(
+            "delete from channel_properties where server_id = ?1 and id = ?2",
+            rusqlite::params![sid, id],
+        )?;
+    }
+    Ok(())
+}
+
+fn set_channel_property(
+    tx: &rusqlite::Transaction<'_>,
+    sid: i64,
+    channel: i64,
+    ident: &str,
+    value: &str,
+) -> Result<(), rusqlite::Error> {
+    tx.execute(
+        "delete from channel_properties where server_id = ?1 and id = ?2 and ident = ?3",
+        rusqlite::params![sid, channel, ident],
+    )?;
+    tx.execute(
+        "insert into channel_properties (server_id, id, ident, value) values (?1, ?2, ?3, ?4)",
+        rusqlite::params![sid, channel, ident, value],
+    )?;
+    Ok(())
+}
+
+fn channel_id_map(
+    tx: &rusqlite::Transaction<'_>,
+    server: &Stored,
+) -> Result<HashMap<u64, u64>, rusqlite::Error> {
+    // Channel ids are globally unique in the official schema: two virtual
+    // servers cannot both own cid 1. Keep an id when it is free, otherwise move
+    // it to the next free number. A later import reads the moved id, so the
+    // mapping is stable after the first write.
+    let mut used = HashSet::new();
+    {
+        let mut statement = tx.prepare("select channel_id from channels")?;
+        let rows = statement.query_map([], |row| row.get::<_, i64>(0))?;
+        for row in rows {
+            used.insert(row?);
+        }
+    }
+    let mut next = used.iter().copied().max().unwrap_or(0) + 1;
+    let mut map = HashMap::new();
+    for channel in &server.channels {
+        let id = channel.id as i64;
+        let mapped = if used.contains(&id) {
+            while used.contains(&next) {
+                next += 1;
+            }
+            let mapped = next as u64;
+            next += 1;
+            mapped
+        } else {
+            id as u64
+        };
+        used.insert(mapped as i64);
+        map.insert(channel.id, mapped);
+    }
+    Ok(map)
+}
+
+fn write_server_groups(
+    tx: &rusqlite::Transaction<'_>,
+    sid: i64,
+    server: &Stored,
+) -> Result<(), rusqlite::Error> {
+    for group in &server.server_groups {
+        let group_sid = if group.kind == 1 { sid } else { 0 };
+        let org = if group.kind == 1 {
+            template_id(tx, "groups_server", &group.name)?
+        } else {
+            None
+        };
+        tx.execute(
+            "insert into groups_server (group_id, server_id, name, type, org_group_id) \
+             values (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![group.id as i64, group_sid, group.name, group.kind as i64, org],
+        )?;
+        for &(permid, value, negated, skip) in &group.permissions {
+            let Some(name) = permission_name(permid) else { continue };
+            tx.execute(
+                "insert into perm_server_group (server_id, id1, id2, perm_id, perm_value, perm_negated, perm_skip) \
+                 values (?1, ?2, 0, ?3, ?4, ?5, ?6)",
+                rusqlite::params![
+                    group_sid,
+                    group.id as i64,
+                    name,
+                    value,
+                    if negated { 1 } else { 0 },
+                    if skip { 1 } else { 0 },
+                ],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn write_channel_groups(
+    tx: &rusqlite::Transaction<'_>,
+    sid: i64,
+    server: &Stored,
+) -> Result<(), rusqlite::Error> {
+    for group in &server.channel_groups {
+        let group_sid = if group.kind == 1 { sid } else { 0 };
+        let org = if group.kind == 1 {
+            template_id(tx, "groups_channel", &group.name)?
+        } else {
+            None
+        };
+        tx.execute(
+            "insert into groups_channel (group_id, server_id, name, type, org_group_id) \
+             values (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![group.id as i64, group_sid, group.name, group.kind as i64, org],
+        )?;
+        for &(permid, value, negated, skip) in &group.permissions {
+            let Some(name) = permission_name(permid) else { continue };
+            tx.execute(
+                "insert into perm_channel_groups (server_id, id1, id2, perm_id, perm_value, perm_negated, perm_skip) \
+                 values (?1, ?2, 0, ?3, ?4, ?5, ?6)",
+                rusqlite::params![
+                    group_sid,
+                    group.id as i64,
+                    name,
+                    value,
+                    if negated { 1 } else { 0 },
+                    if skip { 1 } else { 0 },
+                ],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn template_id(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    name: &str,
+) -> Result<Option<i64>, rusqlite::Error> {
+    let mut statement = tx.prepare(&format!(
+        "select group_id from {table} where server_id = 0 and type = 0 and name = ?1 \
+         order by group_id limit 1"
+    ))?;
+    let mut rows = statement.query_map([name], |row| row.get::<_, i64>(0))?;
+    rows.next().transpose()
+}
+
+fn write_clients(
+    tx: &rusqlite::Transaction<'_>,
+    sid: i64,
+    server: &Stored,
+    channel_map: &HashMap<u64, u64>,
+) -> Result<(), rusqlite::Error> {
+    let default_channel = server
+        .channels
+        .iter()
+        .find(|channel| channel.is_default)
+        .map(|channel| *channel_map.get(&channel.id).unwrap_or(&channel.id))
+        .unwrap_or(1);
+    for client in &server.clients {
+        tx.execute(
+            "insert into clients (client_id, server_id, client_unique_id, client_nickname, \
+             client_login_name, client_login_password, client_lastconnected, \
+             client_totalconnections, client_month_upload, client_month_download, \
+             client_total_upload, client_total_download, client_lastip, org_client_id) \
+             values (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, 0, 0, 0, 0, NULL, NULL)",
+            rusqlite::params![
+                client.database_id,
+                sid,
+                client.uid,
+                client.nickname,
+                client.last_connected,
+                client.total_connections as i64,
+            ],
+        )?;
+        for (ident, value) in [
+            ("client_description", client.description.clone()),
+            ("client_icon_id", client.icon_id.to_string()),
+            ("client_nickname_phonetic", client.name_phonetic.clone()),
+            ("client_type", "0".to_string()),
+        ] {
+            set_client_property(tx, sid, client.database_id, ident, &value)?;
+        }
+        for group in &client.server_groups {
+            tx.execute(
+                "insert into group_server_to_client (group_id, server_id, id1, id2) values (?1, ?2, ?3, 0)",
+                rusqlite::params![*group as i64, sid, client.database_id],
+            )?;
+        }
+        if client.channel_group != 0 {
+            tx.execute(
+                "insert into group_channel_to_client (group_id, server_id, id1, id2) \
+                 values (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    client.channel_group as i64,
+                    sid,
+                    client.database_id,
+                    default_channel as i64,
+                ],
+            )?;
+        }
+        for &(permid, value, negated, skip) in &client.permissions {
+            let Some(name) = permission_name(permid) else { continue };
+            tx.execute(
+                "insert into perm_client (server_id, id1, id2, perm_id, perm_value, perm_negated, perm_skip) \
+                 values (?1, ?2, 0, ?3, ?4, ?5, ?6)",
+                rusqlite::params![
+                    sid,
+                    client.database_id,
+                    name,
+                    value,
+                    if negated { 1 } else { 0 },
+                    if skip { 1 } else { 0 },
+                ],
+            )?;
+        }
+    }
+    let live: Vec<i64> = server.clients.iter().map(|client| client.database_id).collect();
+    let mut statement = tx.prepare("select distinct id from client_properties where server_id = ?1")?;
+    let rows = statement.query_map([sid], |row| row.get::<_, i64>(0))?;
+    let mut orphans = Vec::new();
+    for row in rows {
+        let id = row?;
+        if !live.contains(&id) {
+            orphans.push(id);
+        }
+    }
+    drop(statement);
+    for id in orphans {
+        tx.execute(
+            "delete from client_properties where server_id = ?1 and id = ?2",
+            rusqlite::params![sid, id],
+        )?;
+    }
+    Ok(())
+}
+
+fn set_client_property(
+    tx: &rusqlite::Transaction<'_>,
+    sid: i64,
+    client: i64,
+    ident: &str,
+    value: &str,
+) -> Result<(), rusqlite::Error> {
+    tx.execute(
+        "delete from client_properties where server_id = ?1 and id = ?2 and ident = ?3",
+        rusqlite::params![sid, client, ident],
+    )?;
+    tx.execute(
+        "insert into client_properties (server_id, id, ident, value) values (?1, ?2, ?3, ?4)",
+        rusqlite::params![sid, client, ident, value],
+    )?;
+    Ok(())
+}
+
+fn permission_name(permid: u32) -> Option<String> {
+    if permid >= crate::world::GRANT_POWER_BASE {
+        let base = crate::permissions::name(permid - crate::world::GRANT_POWER_BASE);
+        if base == "unknown" {
+            None
+        } else {
+            Some(format!("i_needed_modify_power_{base}"))
+        }
+    } else {
+        let name = crate::permissions::name(permid);
+        if name == "unknown" {
+            None
+        } else {
+            Some(name.to_string())
+        }
+    }
+}
+
+/// Point this server's id-based file tree at the official paths.
+///
+/// An official default channel is often not id 1; import remaps it to 1 so a
+/// joining client lands there, but the files still live under the old
+/// `channel_<id>` directory. A symlink makes both sides see the same tree; the
+/// database keeps the original `channel_filepath`, so switching back to the
+/// official server also keeps working.
+pub fn reconcile_files(stored: &Stored, base: &Path) {
+    #[cfg(unix)]
+    for channel in &stored.channels {
+        if channel.filepath.is_empty() {
+            continue;
+        }
+        let relative = channel
+            .filepath
+            .strip_prefix("files/")
+            .unwrap_or(&channel.filepath);
+        let source = base.join(relative);
+        let desired = base
+            .join("virtualserver_1")
+            .join(format!("channel_{}", channel.id));
+        if source == desired || !source.exists() || desired.exists() {
+            continue;
+        }
+        if let Some(parent) = desired.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Err(error) = std::os::unix::fs::symlink(&source, &desired) {
+            log::warn!(
+                "could not link {} to {}: {error}",
+                desired.display(),
+                source.display()
+            );
+        }
+    }
 }
 
 #[cfg(test)]
