@@ -225,6 +225,85 @@ impl ChannelFiles {
     }
 }
 
+/// The server-wide icon store.
+///
+/// Icons are not a channel's files: a client fetches one from channel 0 at
+/// `/icon_<id>`, which is why the file-transfer path for an icon has to be
+/// served from here rather than from a channel's tree. The files live under
+/// `virtualserver_1/icons/` so a channel named `icons` cannot collide with them.
+pub struct IconFiles {
+    root: PathBuf,
+}
+
+impl IconFiles {
+    pub fn new(base: impl AsRef<Path>) -> Self {
+        Self {
+            root: base.as_ref().join("virtualserver_1").join("icons"),
+        }
+    }
+
+    /// The on-disk root, for tests and logging.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Stores `bytes` as icon `id`, creating the directory if needed.
+    pub fn write(&self, id: i64, bytes: &[u8]) -> Result<(), u32> {
+        std::fs::create_dir_all(&self.root).map_err(|_| error::FILE_NOT_FOUND)?;
+        std::fs::write(self.path(id), bytes).map_err(|_| error::FILE_NOT_FOUND)
+    }
+
+    /// The bytes of icon `id`, or `None` when it is not stored.
+    pub fn read(&self, id: i64) -> Option<Vec<u8>> {
+        std::fs::read(self.path(id)).ok()
+    }
+
+    /// The size of icon `id`, or `None` when it is not stored.
+    pub fn size(&self, id: i64) -> Option<u64> {
+        std::fs::metadata(self.path(id)).ok().map(|m| m.len())
+    }
+
+    /// Removes icon `id`; `false` when it was not there.
+    pub fn delete(&self, id: i64) -> bool {
+        std::fs::remove_file(self.path(id)).is_ok()
+    }
+
+    /// Every stored icon as `(id, size)`, ascending by id.
+    pub fn list(&self) -> Vec<(i64, u64)> {
+        let Ok(entries) = std::fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for entry in entries.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let Some(id) = name
+                .strip_prefix("icon_")
+                .and_then(|rest| rest.parse::<i64>().ok())
+            else {
+                continue;
+            };
+            if let Ok(meta) = entry.metadata() {
+                out.push((id, meta.len()));
+            }
+        }
+        out.sort_by_key(|(id, _)| *id);
+        out
+    }
+
+    /// The next free id, so an upload never overwrites another icon.
+    pub fn next_id(&self) -> i64 {
+        self.list().last().map(|(id, _)| id + 1).unwrap_or(1)
+    }
+
+    /// The path of an icon's file. A negative id would escape the root, so it is
+    /// mapped to a name that cannot.
+    fn path(&self, id: i64) -> PathBuf {
+        self.root.join(format!("icon_{}", id.max(0)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -349,6 +349,9 @@ impl Dispatcher {
             b"virtualserver_hostbutton_tooltip"
             | b"virtualserver_hostbutton_url"
             | b"virtualserver_hostbutton_gfx_url" => known::b_virtualserver_modify_hostbutton(),
+            // Assigning an icon is two rights: the server icon field needs
+            // `b_virtualserver_modify_icon_id`, and the icon itself has to be
+            // one this server stores, which is what `b_icon_manage` governs.
             b"virtualserver_icon_id" => known::b_virtualserver_modify_icon_id(),
             b"virtualserver_nickname" => known::b_virtualserver_modify_nickname(),
             b"virtualserver_weblist_enabled" => known::b_virtualserver_modify_weblist(),
@@ -542,6 +545,45 @@ impl Dispatcher {
             || self
                 .world
                 .with_state(|state| state.client_allows(client_id, permid))
+    }
+
+    /// The tier check for editing a channel's permissions.
+    ///
+    /// `permissiondoc.txt` Tier 3: the caller's `i_channel_permission_modify_power`
+    /// must meet the channel's `i_channel_needed_permission_modify_power`.
+    fn channel_perm_tier_refusal(
+        &self,
+        client_id: u16,
+        channel: u64,
+        out: &mut Vec<OutPacket>,
+    ) -> Option<u32> {
+        let (own, needed) = self.world.with_state(|state| {
+            (
+                state
+                    .effective_permission(
+                        client_id,
+                        crate::perm::known::i_channel_permission_modify_power(),
+                    )
+                    .unwrap_or(0),
+                state
+                    .channels
+                    .get(&channel)
+                    .and_then(|c| {
+                        c.permissions
+                            .get(&crate::perm::known::i_channel_needed_permission_modify_power())
+                    })
+                    .map(|g| g.value)
+                    .unwrap_or(0),
+            )
+        });
+        if own < needed {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_channel_permission_modify_power(),
+                "",
+            ));
+            return Some(ERROR_INSUFFICIENT_PERMISSIONS);
+        }
+        None
     }
 
     /// The membership check for adding a client to a group or removing it.
@@ -984,7 +1026,7 @@ impl Dispatcher {
             // so treat them as handled rather than "command not found".
             b"clientinit" | b"clientinitiv" => 0,
             b"whoami" => self.whoami(client_id, out),
-            b"clientlist" => self.client_list(out),
+            b"clientlist" => self.client_list(client_id, out),
             b"channellist" => self.channel_list(out),
             b"channelinfo" => self.channel_info(client_id, command, out),
             b"clientinfo" => self.client_info(client_id, command, out),
@@ -1021,12 +1063,12 @@ impl Dispatcher {
             b"servergroupdelperm" => self.server_group_del_perm(client_id, command, out),
             b"channelgroupaddperm" => self.channel_group_add_perm(command, out),
             b"channelgroupdelperm" => self.channel_group_del_perm(command, out),
-            b"channeladdperm" => self.channel_add_perm(command, out),
-            b"channeldelperm" => self.channel_del_perm(command, out),
+            b"channeladdperm" => self.channel_add_perm(client_id, command, out),
+            b"channeldelperm" => self.channel_del_perm(client_id, command, out),
             b"clientaddperm" => self.client_add_perm(command, out),
             b"clientdelperm" => self.client_del_perm(command, out),
-            b"channelclientaddperm" => self.channel_client_add_perm(command, out),
-            b"channelclientdelperm" => self.channel_client_del_perm(command, out),
+            b"channelclientaddperm" => self.channel_client_add_perm(client_id, command, out),
+            b"channelclientdelperm" => self.channel_client_del_perm(client_id, command, out),
             b"banlist" => self.ban_list(out),
             b"banadd" => self.ban_add(command, out),
             b"bandel" => self.ban_del(command, out),
@@ -1039,7 +1081,7 @@ impl Dispatcher {
             b"clientkick" => self.client_kick(client_id, command, out),
             b"clientpoke" => self.client_poke(client_id, command, out),
             b"setclientchannelgroup" => self.set_channel_group(command, out),
-            b"serveredit" => self.server_edit(command),
+            b"serveredit" => self.server_edit(client_id, command, out),
             b"channelmove" => self.channel_move(client_id, command, out),
             b"clientdbedit" => self.client_db_edit(client_id, command, out),
             b"clientdbfind" => self.client_db_find(command, out),
@@ -1052,6 +1094,11 @@ impl Dispatcher {
             b"ftrenamefile" => self.file_rename(client_id, command, out),
             b"ftlist" => self.filetransfer_list(out),
             b"ftinitupload" => self.file_init_upload(client_id, command, out),
+            // Icons are the one file-transfer use that is not a channel's own
+            // files: a client fetches them from channel 0 at `/icon_<id>`.
+            b"uploadicon" => self.icon_upload(client_id, command, out),
+            b"deleteicon" => self.icon_delete(client_id, command, out),
+            b"iconlist" => self.icon_list(out),
             b"ftinitdownload" => self.file_init_download(client_id, command, out),
             b"ftstop" => self.file_stop(command),
             b"servergroupadd" => self.server_group_add(command, out),
@@ -1164,10 +1211,40 @@ impl Dispatcher {
         0
     }
 
-    fn client_list(&self, out: &mut Vec<OutPacket>) -> u32 {
-        let clients = self
-            .world
-            .with_state(|state| state.clients.values().cloned().collect::<Vec<_>>());
+    fn client_list(&self, viewer: u16, out: &mut Vec<OutPacket>) -> u32 {
+        // A client of type 1 is on the ServerQuery. Seeing one is a power:
+        // `i_client_serverquery_view_power` must meet the query client's
+        // `i_client_needed_serverquery_view_power`. Without this a normal client
+        // could enumerate the operators watching the server.
+        let clients = self.world.with_state(|state| {
+            let viewer_power = if viewer == 0 {
+                i32::MAX
+            } else {
+                state
+                    .effective_permission(
+                        viewer,
+                        crate::perm::known::i_client_serverquery_view_power(),
+                    )
+                    .unwrap_or(0)
+            };
+            state
+                .clients
+                .values()
+                .filter(|client| {
+                    if client.client_type != 1 {
+                        return true;
+                    }
+                    let needed = state
+                        .effective_permission(
+                            client.id,
+                            crate::perm::known::i_client_needed_serverquery_view_power(),
+                        )
+                        .unwrap_or(0);
+                    viewer_power >= needed
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        });
         if clients.is_empty() {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
@@ -2102,6 +2179,27 @@ impl Dispatcher {
             if !state.client_allows(target_client, join_power) {
                 return Some(Err(ERROR_INSUFFICIENT_PERMISSIONS));
             }
+            // The join *power* is separate from the lifetime permission: a
+            // channel can set a floor with `i_channel_needed_join_power` that a
+            // client below it cannot cross, whatever lifetime it may join.
+            let join_power_value = state
+                .effective_permission(
+                    target_client,
+                    crate::perm::known::i_channel_join_power(),
+                )
+                .unwrap_or(0);
+            let needed_join = state
+                .channels
+                .get(&target)
+                .and_then(|c| {
+                    c.permissions
+                        .get(&crate::perm::known::i_channel_needed_join_power())
+                })
+                .map(|g| g.value)
+                .unwrap_or(0);
+            if join_power_value < needed_join {
+                return Some(Err(ERROR_INSUFFICIENT_PERMISSIONS));
+            }
             if channel.has_password
                 && channel.password != password
                 && !state.client_allows(
@@ -2131,6 +2229,18 @@ impl Dispatcher {
             // there must not be able to sit there and listen either.
             let client = state.clients.get(&target_client)?;
             if client.talk_power < channel.needed_talk_power {
+                return Some(Err(ERROR_CHANNEL_INSUFFICIENT_TALK_POWER));
+            }
+            // The channel can also raise a floor with
+            // `i_client_needed_talk_power`, compared against the client's
+            // resolved `i_client_talk_power`. This is the per-channel variant of
+            // `channel_needed_talk_power` and the two are independent.
+            let needed_talk = channel
+                .permissions
+                .get(&crate::perm::known::i_client_needed_talk_power())
+                .map(|g| g.value)
+                .unwrap_or(0);
+            if client.talk_power < needed_talk {
                 return Some(Err(ERROR_CHANNEL_INSUFFICIENT_TALK_POWER));
             }
             let client = state.clients.get_mut(&target_client)?;
@@ -2369,6 +2479,44 @@ impl Dispatcher {
         let Some(channel_id) = command.number::<u64>("cid") else {
             return ERROR_CHANNEL_INVALID_ID;
         };
+        // A channel can raise the bar for editing it with
+        // `i_channel_needed_modify_power`, compared against the caller's
+        // `i_channel_modify_power`. The field permissions below decide *what*
+        // may change; this decides whether this caller may touch the channel at
+        // all.
+        if !self.permits(client_id, crate::perm::known::i_channel_modify_power()) {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_channel_modify_power(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
+        let (own, needed) = self.world.with_state(|state| {
+            (
+                state
+                    .effective_permission(
+                        client_id,
+                        crate::perm::known::i_channel_modify_power(),
+                    )
+                    .unwrap_or(0),
+                state
+                    .channels
+                    .get(&channel_id)
+                    .and_then(|c| {
+                        c.permissions
+                            .get(&crate::perm::known::i_channel_needed_modify_power())
+                    })
+                    .map(|g| g.value)
+                    .unwrap_or(0),
+            )
+        });
+        if own < needed {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_channel_modify_power(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         let name = command
             .get("channel_name")
             .map(|v| String::from_utf8_lossy(v).into_owned());
@@ -3438,10 +3586,18 @@ impl Dispatcher {
         0
     }
 
-    fn channel_add_perm(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn channel_add_perm(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        if let Some(code) = self.channel_perm_tier_refusal(client_id, channel, out) {
+            return code;
+        }
         let Some((permid, grant)) = self.parse_grant(command) else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -3460,10 +3616,18 @@ impl Dispatcher {
         0
     }
 
-    fn channel_del_perm(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn channel_del_perm(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        if let Some(code) = self.channel_perm_tier_refusal(client_id, channel, out) {
+            return code;
+        }
         let Some(permid) = self.resolve_permid(command) else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -3537,10 +3701,18 @@ impl Dispatcher {
         0
     }
 
-    fn channel_client_add_perm(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn channel_client_add_perm(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        if let Some(code) = self.channel_perm_tier_refusal(client_id, channel, out) {
+            return code;
+        }
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -3573,10 +3745,18 @@ impl Dispatcher {
         0
     }
 
-    fn channel_client_del_perm(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn channel_client_del_perm(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        if let Some(code) = self.channel_perm_tier_refusal(client_id, channel, out) {
+            return code;
+        }
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -4126,7 +4306,12 @@ impl Dispatcher {
 
     /// `serveredit` — change the server's name, welcome message, client limit
     /// or password.
-    fn server_edit(&self, command: &Command) -> u32 {
+    fn server_edit(
+        &self,
+        client_id: u16,
+        command: &Command,
+        reply: &mut Vec<OutPacket>,
+    ) -> u32 {
         let name = command
             .get("virtualserver_name")
             .map(|v| String::from_utf8_lossy(v).into_owned());
@@ -4159,6 +4344,24 @@ impl Dispatcher {
             }
         };
 
+        // Naming an icon is only meaningful if this server stores one with that
+        // id, and storing icons is `b_icon_manage`. A value of 0 clears the icon
+        // and needs neither. Checked here rather than in the closure so the
+        // refusal can push its packet.
+        if let Some(value) = command.number::<i64>("virtualserver_icon_id") {
+            if value != 0 {
+                if !self.permits(client_id, crate::perm::known::b_icon_manage()) {
+                    reply.push(missing_permission_packet(
+                        crate::perm::known::b_icon_manage(),
+                        "",
+                    ));
+                    return ERROR_INSUFFICIENT_PERMISSIONS;
+                }
+                if self.icon_files().size(value).is_none() {
+                    return ERROR_FILE_NOT_FOUND;
+                }
+            }
+        }
         let updated = target_world.with_state(|state| {
             if let Some(name) = name {
                 if !name.is_empty() {
@@ -4638,6 +4841,98 @@ impl Dispatcher {
         self.files_dir.clone()
     }
 
+    /// `uploadicon` — accept an icon from the query, size-checked.
+    ///
+    /// The real server takes the icon over the ServerQuery connection and stores
+    /// it by id; a client then fetches it as a file transfer from channel 0. The
+    /// icon id is the file's identity, so the same bytes uploaded twice are two
+    /// icons unless the caller reuses the id.
+    fn icon_upload(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        if !self.permits(client_id, crate::perm::known::b_icon_manage()) {
+            out.push(missing_permission_packet(
+                crate::perm::known::b_icon_manage(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
+        let bytes = match command.get("data") {
+            Some(data) => data.to_vec(),
+            None => return ERROR_PARAMETER_MISSING,
+        };
+        // `i_max_icon_filesize` is the ceiling on what may be stored. `0` means
+        // no limit, which is what an unset permission resolves to.
+        let max = self
+            .world
+            .with_state(|state| {
+                state
+                    .effective_permission(
+                        client_id,
+                        crate::perm::known::i_max_icon_filesize(),
+                    )
+                    .unwrap_or(0)
+            });
+        if max > 0 && bytes.len() as i64 > i64::from(max) {
+            return ERROR_FILE_SERVER_QUOTA;
+        }
+        let icons = self.icon_files();
+        let id = icons.next_id();
+        if let Err(code) = icons.write(id, &bytes) {
+            return code;
+        }
+        self.log.record(
+            crate::log::Category::FileTransfer,
+            format!("icon {id} stored ({} bytes)", bytes.len()),
+        );
+        let mut cmd = new_command("notifyiconuploaded");
+        cmd.arg("iconid", id);
+        cmd.arg("size", bytes.len() as u64);
+        out.push(cmd.into_packet());
+        0
+    }
+
+    /// `deleteicon` — remove a stored icon.
+    fn icon_delete(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        if !self.permits(client_id, crate::perm::known::b_icon_manage()) {
+            out.push(missing_permission_packet(
+                crate::perm::known::b_icon_manage(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
+        let Some(id) = command.number::<i64>("iconid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        if !self.icon_files().delete(id) {
+            return ERROR_FILE_NOT_FOUND;
+        }
+        let mut cmd = new_command("notifyicondeleted");
+        cmd.arg("iconid", id);
+        out.push(cmd.into_packet());
+        0
+    }
+
+    /// `iconlist` — every stored icon, with its size.
+    fn icon_list(&self, out: &mut Vec<OutPacket>) -> u32 {
+        let icons = self.icon_files().list();
+        if icons.is_empty() {
+            return ERROR_DATABASE_EMPTY_RESULT;
+        }
+        let mut cmd = nameless();
+        for (i, (id, size)) in icons.iter().enumerate() {
+            if i > 0 {
+                cmd.start_new_part();
+            }
+            cmd.arg("iconid", *id);
+            cmd.arg("size", *size);
+        }
+        out.push(cmd.into_packet());
+        0
+    }
+
+    fn icon_files(&self) -> crate::files::IconFiles {
+        crate::files::IconFiles::new(self.files_base())
+    }
+
     /// `ftgetfilelist` — the entries of one directory.
     fn file_list(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         use crate::perm::known;
@@ -4703,6 +4998,35 @@ impl Dispatcher {
             return ERROR_PARAMETER_MISSING;
         };
         let path = command.text("name");
+        // An icon is fetched from channel 0 at `/icon_<id>`: it is not a
+        // channel's own file, so the download is served from the icon store.
+        if channel == 0 {
+            if let Some(id) = path
+                .strip_prefix("/icon_")
+                .and_then(|rest| rest.parse::<i64>().ok())
+            {
+                let icons = self.icon_files();
+                let Some(size) = icons.size(id) else {
+                    return ERROR_FILE_NOT_FOUND;
+                };
+                let Some((key, port)) =
+                    self.transfers
+                        .open_download(client_id, 0, path.clone(), size)
+                else {
+                    return ERROR_FILE_INVALID_TRANSFER_ID;
+                };
+                let clientftfid = command.number::<u32>("clientftfid").unwrap_or(0);
+                let mut cmd = new_command("notifystartdownload");
+                cmd.arg("clientftfid", clientftfid);
+                cmd.arg("serverftfid", 1);
+                cmd.arg("ftkey", &key);
+                cmd.arg("port", port);
+                cmd.arg("size", size);
+                cmd.arg("proto", 1);
+                out.push(cmd.into_packet());
+                return 0;
+            }
+        }
         let files = self.channel_files(channel);
         let entry = match files.info(&path) {
             Ok(entry) => entry,
@@ -4843,6 +5167,26 @@ impl Dispatcher {
         if quota > 0 && used.saturating_add(size) > quota {
             return ERROR_FILE_SERVER_QUOTA;
         }
+        // The per-client quota, in megabytes. `-1` (the stock value) means
+        // unlimited; 0 means no uploads at all. A client over it is refused
+        // before a key is issued, like the server-wide quota above.
+        let per_client_mb = self
+            .world
+            .with_state(|state| {
+                state
+                    .effective_permission(
+                        client_id,
+                        crate::perm::known::i_ft_quota_mb_upload_per_client(),
+                    )
+                    .unwrap_or(-1)
+            });
+        if per_client_mb >= 0 {
+            let limit = per_client_mb as u64 * 1024 * 1024;
+            let uploaded = self.transfers.client_uploaded(client_id);
+            if uploaded.saturating_add(size) > limit {
+                return ERROR_FILE_SERVER_QUOTA;
+            }
+        }
         // Validate the path before handing out a key: a refused path must not
         // produce a live transfer that fails later on the TCP side.
         if let Err(code) = files.resolve(&path) {
@@ -4904,6 +5248,22 @@ impl Dispatcher {
             .with_state(|state| (state.settings.download_quota, state.bytes_downloaded));
         if quota > 0 && used.saturating_add(size) > quota {
             return ERROR_FILE_SERVER_QUOTA;
+        }
+        // The per-client download quota, in megabytes; `-1` is unlimited.
+        let per_client_mb = self.world.with_state(|state| {
+            state
+                .effective_permission(
+                    client_id,
+                    crate::perm::known::i_ft_quota_mb_download_per_client(),
+                )
+                .unwrap_or(-1)
+        });
+        if per_client_mb >= 0 {
+            let limit = per_client_mb as u64 * 1024 * 1024;
+            let downloaded = self.transfers.client_downloaded(client_id);
+            if downloaded.saturating_add(size) > limit {
+                return ERROR_FILE_SERVER_QUOTA;
+            }
         }
 
         let Some((key, port)) =
@@ -8166,7 +8526,20 @@ mod tests {
     #[test]
     fn presentation_settings_round_trip_through_serverinfo() {
         let world = World::new();
-        let dispatcher = Dispatcher::new(world, ServerConfig::default());
+        // An icon has to exist before `serveredit` will name it: the id is a
+        // reference into the icon store, not a free number.
+        let dir = std::env::temp_dir().join(format!("litespeak-icons-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        crate::files::IconFiles::new(&dir)
+            .write(12345, b"icon bytes")
+            .expect("store the icon");
+        let dispatcher = Dispatcher::with_files(
+            world,
+            ServerConfig::default(),
+            dir,
+            crate::transfer::Transfers::new(30033, std::path::PathBuf::from("files")),
+        );
         dispatcher.handle(
             0,
             b"serveredit virtualserver_hostmessage=Hello virtualserver_hostmessage_mode=3 \
