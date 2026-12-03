@@ -729,19 +729,24 @@ impl State {
         // callers that must refuse self-action (moving another) test for it
         // themselves.
         //
-        // The comparison is strict, which is what a stock server does: an
-        // *absent* power is 0 and an absent needed power is 0, and 0 does not
-        // beat 0. A guest (kick power 0) therefore cannot kick a peer whose
-        // needed power is also unset, while an admin (75) can. `>=` would make
-        // every zero-power client able to act on every other, which is the
-        // opposite of the rule's purpose.
+        // The comparison is `>=`, which is what the server's own
+        // `doc/permissiondoc.txt` says: "You can only successfully issue the
+        // action the permission controls if your power is equal or greater than
+        // the associated needed power", and the kick example repeats "if you
+        // have equal or greater power, you will be able to kick this client".
+        // A live 3.13.9 confirms it: an admin (kick power 75) kicks another
+        // admin (needed power 75).
+        //
+        // A guest is still kept out by the *needed* side, not by making the
+        // comparison strict: a stock Guest holds `i_client_needed_kick_*` = 25,
+        // so a guest's kick power of 0 is below a peer's floor of 25.
         let (Some(invoker_power), Some(target_needed)) = (
             self.effective_permission(invoker, power_permid),
             self.effective_permission(target, needed_permid),
         ) else {
             return false;
         };
-        invoker_power > target_needed
+        invoker_power >= target_needed
     }
 
     /// Whether a live client passes a boolean permission.

@@ -269,7 +269,6 @@ pub mod known {
     pub fn i_client_needed_move_power() -> u32 { id("i_client_needed_move_power") }
     pub fn i_client_needed_private_textmessage_power() -> u32 { id("i_client_needed_private_textmessage_power") }
     pub fn i_client_private_textmessage_power() -> u32 { id("i_client_private_textmessage_power") }
-    pub fn i_client_needed_complain_power() -> u32 { id("i_client_needed_complain_power") }
     pub fn i_client_complain_power() -> u32 { id("i_client_complain_power") }
     pub fn i_client_ban_max_bantime() -> u32 { id("i_client_ban_max_bantime") }
     pub fn i_client_needed_permission_modify_power() -> u32 { id("i_client_needed_permission_modify_power") }
@@ -298,6 +297,8 @@ pub mod known {
     pub fn b_client_is_sticky() -> u32 { id("b_client_is_sticky") }
     pub fn b_client_issue_client_query_command() -> u32 { id("b_client_issue_client_query_command") }
     pub fn b_client_modify_description() -> u32 { id("b_client_modify_description") }
+    pub fn b_client_set_talk_power() -> u32 { id("b_client_set_talk_power") }
+    pub fn i_client_needed_complain_power() -> u32 { id("i_client_needed_complain_power") }
     pub fn b_client_modify_own_description() -> u32 { id("b_client_modify_own_description") }
     pub fn b_client_offline_textmessage_send() -> u32 { id("b_client_offline_textmessage_send") }
     pub fn b_client_permissionoverview_own() -> u32 { id("b_client_permissionoverview_own") }
