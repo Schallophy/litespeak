@@ -1057,9 +1057,9 @@ impl Dispatcher {
             b"privilegekeyuse" | b"tokenuse" => known::b_virtualserver_token_use(),
 
             // ---- Temporary passwords ----
-            b"servertemppasswordlist" => known::b_virtualserver_modify_temporary_passwords(),
-            b"servertemppasswordadd" => known::b_virtualserver_modify_temporary_passwords(),
-            b"servertemppassworddel" => known::b_virtualserver_modify_temporary_passwords(),
+            // Temp-passwords split own-vs-any in the handlers: the broader
+            // `b_virtualserver_modify_temporary_passwords` covers anyone's, the
+            // `_own` variant only the caller's own. Each handler decides which.
 
             // ---- Offline messages ----
             b"messageadd" | b"messagedel" | b"messageget" | b"messagelist"
@@ -1222,9 +1222,9 @@ impl Dispatcher {
             b"messageget" => self.offline_get(command, out),
             b"messagelist" => self.offline_list(command, out),
             b"messageupdateflag" => self.offline_flag(command),
-            b"servertemppasswordlist" => self.temp_password_list(out),
-            b"servertemppasswordadd" => self.temp_password_add(command),
-            b"servertemppassworddel" => self.temp_password_del(command),
+            b"servertemppasswordlist" => self.temp_password_list(client_id, out),
+            b"servertemppasswordadd" => self.temp_password_add(client_id, command, out),
+            b"servertemppassworddel" => self.temp_password_del(client_id, command, out),
             b"logview" => self.log_view(command, out),
             b"logadd" => self.log_add(command),
             b"gm" => self.global_message(client_id, command, out),
@@ -7064,8 +7064,35 @@ impl Dispatcher {
     }
 
     /// Temporary passwords: a password that works for a window of time.
-    fn temp_password_list(&self, out: &mut Vec<OutPacket>) -> u32 {
-        let entries = self.world.with_state(|state| state.temp_passwords.clone());
+    /// Whether the caller may manage *anyone's* temp passwords
+    /// (`b_virtualserver_modify_temporary_passwords`) or only their own
+    /// (`b_virtualserver_modify_temporary_passwords_own`).
+    fn temp_password_scope(&self, client_id: u16, out: &mut Vec<OutPacket>) -> Option<bool> {
+        let broad = crate::perm::known::b_virtualserver_modify_temporary_passwords();
+        let own = crate::perm::known::b_virtualserver_modify_temporary_passwords_own();
+        if self.permits(client_id, broad) {
+            return Some(true);
+        }
+        if self.permits(client_id, own) {
+            return Some(false);
+        }
+        out.push(missing_permission_packet(broad, ""));
+        None
+    }
+
+    fn temp_password_list(&self, client_id: u16, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(broad) = self.temp_password_scope(client_id, out) else {
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        };
+        let caller = self.caller_database_id(client_id);
+        let entries = self.world.with_state(|state| {
+            state
+                .temp_passwords
+                .iter()
+                .filter(|e| broad || e.creator == caller)
+                .cloned()
+                .collect::<Vec<_>>()
+        });
         if entries.is_empty() {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
@@ -7087,11 +7114,23 @@ impl Dispatcher {
         0
     }
 
-    fn temp_password_add(&self, command: &Command) -> u32 {
+    fn temp_password_add(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
+        // Creating a temp password is "your own": either the broad right or the
+        // own one lets you add one, and the creator is recorded so the own
+        // delete/list rights find it later.
+        if self.temp_password_scope(client_id, out).is_none() {
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         let password = command.text("pw");
         if password.is_empty() {
             return ERROR_PARAMETER_MISSING;
         }
+        let creator = self.caller_database_id(client_id);
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         let duration = command.number::<i64>("duration").unwrap_or(3600);
         self.world.with_state(|state| {
@@ -7101,16 +7140,37 @@ impl Dispatcher {
                 channel: command.number::<u64>("tcid").unwrap_or(0),
                 start: now,
                 end: now + duration,
+                creator,
             });
         });
         0
     }
 
-    fn temp_password_del(&self, command: &Command) -> u32 {
+    fn temp_password_del(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
+        let Some(broad) = self.temp_password_scope(client_id, out) else {
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        };
         let password = command.text("pw");
-        self.world
-            .with_state(|state| state.temp_passwords.retain(|e| e.password != password));
-        0
+        let caller = self.caller_database_id(client_id);
+        let removed = self.world.with_state(|state| {
+            let before = state.temp_passwords.len();
+            state.temp_passwords.retain(|e| {
+                // Only the broad right deletes someone else's; the own right
+                // deletes only the caller's own.
+                !(e.password == password && (broad || e.creator == caller))
+            });
+            state.temp_passwords.len() != before
+        });
+        if removed {
+            0
+        } else {
+            ERROR_DATABASE_EMPTY_RESULT
+        }
     }
 
     /// `logview` — the server log. This server keeps none, so the answer is an

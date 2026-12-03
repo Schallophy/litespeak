@@ -1359,6 +1359,59 @@ fn permission_modify_power_ignore_bypasses_the_ceiling() {
     );
 }
 
+// ---- temp passwords: own vs any ---------------------------------------------
+
+/// The broad right manages anyone's temp passwords; the `_own` right only the
+/// caller's own. A caller with neither is refused, naming the broad one.
+#[test]
+fn temp_passwords_split_own_from_any() {
+    use litespeak_server::world::State;
+    let (world, d, guest, admin) = two_clients();
+    // Admin creates a temp password; its creator is the admin.
+    let added = d.handle(admin, b"servertemppasswordadd pw=theirs duration=60");
+    assert_ne!(error_id(&added), Some(2568), "{}", body(&added));
+
+    // A guest with nothing is refused, naming the broad permission.
+    let refused = d.handle(guest, b"servertemppassworddel pw=theirs");
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::b_virtualserver_modify_temporary_passwords()
+        )),
+        "{}",
+        body(&refused)
+    );
+
+    // Grant the guest only the *own* right on its own row.
+    let guest_db = world.with_state(|state: &mut State| state.clients[&guest].database_id);
+    world.with_state(|state: &mut State| {
+        state
+            .database
+            .values_mut()
+            .find(|r| r.database_id == guest_db)
+            .expect("guest row")
+            .permissions
+            .push((
+                known::b_virtualserver_modify_temporary_passwords_own(),
+                1,
+                false,
+                false,
+            ));
+    });
+
+    // It still cannot delete the admin's password: the delete is a no-op and
+    // reports an empty result, not a permission error.
+    let reply = d.handle(guest, b"servertemppassworddel pw=theirs");
+    assert_eq!(error_id(&reply), Some(1281), "{}", body(&reply));
+
+    // But it can add and then delete its own.
+    let added = d.handle(guest, b"servertemppasswordadd pw=mine duration=60");
+    assert_ne!(error_id(&added), Some(2568), "{}", body(&added));
+    let deleted = d.handle(guest, b"servertemppassworddel pw=mine");
+    assert_eq!(error_id(&deleted), Some(0), "{}", body(&deleted));
+}
+
 // ---- file transfer: powers, compared against the needed power -----------------
 
 /// A file command is refused when the caller's `i_ft_*_power` is below the
