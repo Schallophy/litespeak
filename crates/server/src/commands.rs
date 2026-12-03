@@ -439,6 +439,7 @@ impl Dispatcher {
                 known::b_virtualserver_modify_ft_settings()
             }
             b"virtualserver_port" => known::b_virtualserver_modify_port(),
+            b"virtualserver_machine_id" => known::b_virtualserver_change_machine_id(),
             b"virtualserver_codec_encryption_mode" => {
                 known::b_virtualserver_modify_codec_encryption_mode()
             }
@@ -1224,7 +1225,7 @@ impl Dispatcher {
             b"iconlist" => self.icon_list(out),
             b"ftinitdownload" => self.file_init_download(client_id, command, out),
             b"ftstop" => self.file_stop(command),
-            b"servergroupadd" => self.server_group_add(command, out),
+            b"servergroupadd" => self.server_group_add(client_id, command, out),
             b"servergroupdel" => self.server_group_del(command, out),
             b"servergrouprename" => self.server_group_rename(command, out),
             b"servergroupcopy" => self.server_group_copy(command, out),
@@ -1892,7 +1893,7 @@ impl Dispatcher {
         cmd.arg("virtualserver_total_bytes_uploaded", uploaded);
         cmd.arg("virtualserver_port", if settings.voice_port != 0 { i32::from(settings.voice_port) } else { i32::from(port) });
         cmd.arg("virtualserver_autostart", bool_int(settings.autostart));
-        cmd.arg("virtualserver_machine_id", "");
+        cmd.arg("virtualserver_machine_id", &settings.machine_id);
         cmd.arg(
             "virtualserver_needed_identity_security_level",
             settings.needed_identity_security_level,
@@ -2065,7 +2066,7 @@ impl Dispatcher {
         cmd.arg("virtualserver_total_bytes_uploaded", uploaded);
         cmd.arg("virtualserver_port", if settings.voice_port != 0 { i32::from(settings.voice_port) } else { i32::from(self.config.port) });
         cmd.arg("virtualserver_autostart", bool_int(settings.autostart));
-        cmd.arg("virtualserver_machine_id", "");
+        cmd.arg("virtualserver_machine_id", &settings.machine_id);
         cmd.arg(
             "virtualserver_needed_identity_security_level",
             settings.needed_identity_security_level,
@@ -5007,6 +5008,9 @@ impl Dispatcher {
             if let Some(value) = bound_voice {
                 settings.voice_port = value;
             }
+            if let Some(value) = Self::optional_text(command, "virtualserver_machine_id") {
+                settings.machine_id = value;
+            }
             if let Some(value) = command.number::<u32>("virtualserver_autostart") {
                 settings.autostart = value != 0;
             }
@@ -5951,13 +5955,40 @@ impl Dispatcher {
     }
 
     /// `servergroupadd` — create a server group.
-    fn server_group_add(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn server_group_add(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let name = command.text("name");
         if name.is_empty() {
             return ERROR_PARAMETER_MISSING;
         }
-        // `type` 0 regular, 1 query, 2 template; a missing type is regular.
+        // `type` 0 template, 1 regular, 2 query; a missing type is regular.
         let kind = command.number::<u32>("type").unwrap_or(1);
+        // A template or query group is an *instance* object, not a regular
+        // server group: creating one needs the instance-level permission, which
+        // is what `b_serverinstance_modify_templates` and
+        // `b_serverinstance_modify_querygroup` gate. A regular group only needs
+        // `b_virtualserver_servergroup_create` (checked before the handler).
+        if kind == 0 && !self.permits(client_id, crate::perm::known::b_serverinstance_modify_templates())
+        {
+            out.push(missing_permission_packet(
+                crate::perm::known::b_serverinstance_modify_templates(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
+        if kind == 2
+            && !self.permits(client_id, crate::perm::known::b_serverinstance_modify_querygroup())
+        {
+            out.push(missing_permission_packet(
+                crate::perm::known::b_serverinstance_modify_querygroup(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         self.world.with_state(|state| {
             let id = state.server_groups.iter().map(|g| g.id).max().unwrap_or(0) + 1;
             let mut permissions = BTreeMap::new();

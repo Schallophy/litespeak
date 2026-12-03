@@ -224,6 +224,8 @@ pub mod known {
     }
     // ---- Instance and virtual-server views ----
     pub fn b_serverinstance_help_view() -> u32 { id("b_serverinstance_help_view") }
+    pub fn b_serverinstance_modify_templates() -> u32 { id("b_serverinstance_modify_templates") }
+    pub fn b_serverinstance_modify_querygroup() -> u32 { id("b_serverinstance_modify_querygroup") }
     pub fn b_serverinstance_version_view() -> u32 { id("b_serverinstance_version_view") }
     pub fn b_serverinstance_binding_list() -> u32 { id("b_serverinstance_binding_list") }
     pub fn b_serverinstance_permission_list() -> u32 { id("b_serverinstance_permission_list") }
