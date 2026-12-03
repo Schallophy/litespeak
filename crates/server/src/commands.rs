@@ -355,6 +355,10 @@ impl Dispatcher {
             b"virtualserver_icon_id" => known::b_virtualserver_modify_icon_id(),
             b"virtualserver_nickname" => known::b_virtualserver_modify_nickname(),
             b"virtualserver_weblist_enabled" => known::b_virtualserver_modify_weblist(),
+            b"virtualserver_autostart" => known::b_virtualserver_modify_autostart(),
+            b"virtualserver_min_client_version" => {
+                known::b_virtualserver_modify_min_client_version()
+            }
             b"virtualserver_priority_speaker_dimm_modificator" => {
                 known::b_virtualserver_modify_priority_speaker_dimm_modificator()
             }
@@ -1843,7 +1847,7 @@ impl Dispatcher {
         cmd.arg("virtualserver_total_bytes_downloaded", downloaded);
         cmd.arg("virtualserver_total_bytes_uploaded", uploaded);
         cmd.arg("virtualserver_port", port);
-        cmd.arg("virtualserver_autostart", 0);
+        cmd.arg("virtualserver_autostart", bool_int(settings.autostart));
         cmd.arg("virtualserver_machine_id", "");
         cmd.arg(
             "virtualserver_needed_identity_security_level",
@@ -1861,7 +1865,7 @@ impl Dispatcher {
             "virtualserver_log_filetransfer",
             bool_int(settings.log_filetransfer),
         );
-        cmd.arg("virtualserver_min_client_version", 0);
+        cmd.arg("virtualserver_min_client_version", settings.min_client_version);
         cmd.arg("virtualserver_reserved_slots", settings.reserved_slots);
         cmd.arg("virtualserver_total_packetloss_speech", "0.0000");
         cmd.arg("virtualserver_total_packetloss_keepalive", "0.0000");
@@ -2016,7 +2020,7 @@ impl Dispatcher {
         cmd.arg("virtualserver_total_bytes_downloaded", downloaded);
         cmd.arg("virtualserver_total_bytes_uploaded", uploaded);
         cmd.arg("virtualserver_port", self.config.port);
-        cmd.arg("virtualserver_autostart", 0);
+        cmd.arg("virtualserver_autostart", bool_int(settings.autostart));
         cmd.arg("virtualserver_machine_id", "");
         cmd.arg(
             "virtualserver_needed_identity_security_level",
@@ -2034,7 +2038,7 @@ impl Dispatcher {
             "virtualserver_log_filetransfer",
             bool_int(settings.log_filetransfer),
         );
-        cmd.arg("virtualserver_min_client_version", 0);
+        cmd.arg("virtualserver_min_client_version", settings.min_client_version);
         cmd.arg("virtualserver_name_phonetic", &settings.name_phonetic);
         cmd.arg("virtualserver_icon_id", settings.icon_id);
         cmd.arg("virtualserver_reserved_slots", settings.reserved_slots);
@@ -4913,6 +4917,12 @@ impl Dispatcher {
             }
             if let Some(value) = command.number::<u32>("virtualserver_complain_remove_time") {
                 settings.complain_remove_time = value;
+            }
+            if let Some(value) = command.number::<u32>("virtualserver_autostart") {
+                settings.autostart = value != 0;
+            }
+            if let Some(value) = command.number::<u64>("virtualserver_min_client_version") {
+                settings.min_client_version = value;
             }
             if let Some(value) =
                 command.number::<u32>("virtualserver_min_clients_in_channel_before_forced_silence")
