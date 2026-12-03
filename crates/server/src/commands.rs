@@ -404,6 +404,25 @@ impl Dispatcher {
         })
     }
 
+    /// The `b_channel_create_modify_with_codec_*` permission for a codec.
+    ///
+    /// The wire codec numbers are the order in `CodecType`: 0 Speex narrowband,
+    /// 1 Speex wideband, 2 Speex ultrawideband, 3 CELT mono, 4 Opus voice,
+    /// 5 Opus music. A stock Guest holds only the Opus-voice one, so creating a
+    /// channel with a codec the caller has no right to is what this refuses.
+    fn codec_create_permission(codec: u32) -> Option<u32> {
+        use crate::perm::known;
+        Some(match codec {
+            0 => known::b_channel_create_modify_with_codec_speex8(),
+            1 => known::b_channel_create_modify_with_codec_speex16(),
+            2 => known::b_channel_create_modify_with_codec_speex32(),
+            3 => known::b_channel_create_modify_with_codec_celtmono48(),
+            4 => known::b_channel_create_modify_with_codec_opusvoice(),
+            5 => known::b_channel_create_modify_with_codec_opusmusic(),
+            _ => return None,
+        })
+    }
+
     /// The permission a `channelcreate` field needs.
     ///
     /// Creating a channel carries its own set of `b_channel_create_with_*`
@@ -425,6 +444,7 @@ impl Dispatcher {
             b"channel_maxfamilyclients" => known::b_channel_create_with_maxfamilyclients(),
             b"channel_needed_talk_power" => known::b_channel_create_with_needed_talk_power(),
             b"channel_flag_default" => known::b_channel_create_with_default(),
+            b"channel_flag_private" => known::b_channel_create_private(),
             // The lifetime of the new channel.
             b"channel_flag_permanent" => known::b_channel_create_permanent(),
             b"channel_flag_semi_permanent" => known::b_channel_create_semi_permanent(),
@@ -881,15 +901,12 @@ impl Dispatcher {
             b"banadd" => known::b_client_ban_create(),
             b"banclient" => known::i_client_ban_power(),
             b"bandel" | b"bandelall" => known::b_client_ban_delete(),
-            // `banlist` is not gated: a real 3.13.9 answers it for an anonymous
-            // client (see `probe_guest_reads.rs`), so refusing it here would be
-            // a divergence. The permission exists, but the stock server does not
-            // enforce it on this command.
+            b"banlist" => known::b_client_ban_list(),
 
             // ---- Complaints ----
             b"complainadd" => known::i_client_complain_power(),
             b"complaindel" | b"complaindelall" => known::b_client_complain_delete(),
-            // `complainlist` is likewise answered to anyone on a stock server.
+            b"complainlist" => known::b_client_complain_list(),
 
             // ---- Messages ----
             b"sendtextmessage" => {
@@ -931,17 +948,33 @@ impl Dispatcher {
 
             // ---- Lists ----
             //
-            // Deliberately *not* gated. A stock 3.13.9 accepts every one of these
-            // from an anonymous client, even though its Guest group holds none of
-            // the `*_view` / `*_list` permissions the documentation names: the
-            // running 3.13.9 database gives Guest 31 rows, and `clientlist`,
-            // `channellist`, `serverinfo` and `clientdblist` are not among them,
-            // yet all four are answered. Gating them here would refuse the reads
-            // a desktop client sends on connect and leave it with an empty tree.
-            // See `probe_guest_reads.rs`, which records the real server's answers.
+            // Each of these names its own permission, exactly as a stock 3.13.9
+            // does. A fresh Guest holds none of them, and the real server refuses
+            // every one with `insufficient client permissions` — verified against
+            // a 3.13.9 whose default group is Guest, not Server Admin (the
+            // earlier probe ran against an admin default and so recorded the
+            // wrong answer). A client still gets its tree: it subscribes, and
+            // `channelsubscribe` pushes a `notifychannelcreated` per channel,
+            // which is how the real server delivers the tree to a guest.
+            b"channellist" => known::b_virtualserver_channel_list(),
+            b"clientlist" => known::b_virtualserver_client_list(),
+            b"serverinfo" => known::b_virtualserver_info_view(),
+            b"clientdblist" => known::b_virtualserver_client_dblist(),
+            b"clientdbinfo" => known::b_virtualserver_client_dbinfo(),
+            b"channelfind" => known::b_virtualserver_channel_search(),
+            b"clientfind" => known::b_virtualserver_client_search(),
+            b"clientdbfind" => known::b_virtualserver_client_dbsearch(),
+            b"customsearch" => known::b_virtualserver_custom_search(),
+            b"servergroupclientlist" => known::b_virtualserver_servergroup_client_list(),
+            b"channelgroupclientlist" => known::b_virtualserver_channelgroup_client_list(),
+            b"servergrouplist" => known::b_virtualserver_servergroup_list(),
+            b"channelgrouplist" => known::b_virtualserver_channelgroup_list(),
+            b"channelinfo" => known::b_channel_info_view(),
+            b"clientinfo" => known::b_client_info_view(),
             //
-            // What *is* gated is the field that leaks something the caller cannot
-            // otherwise get: a peer's IP address, in `client_info`.
+            // `client_info` additionally hides a peer's address from a caller
+            // without `b_client_remoteaddress_view`, which is a field rule the
+            // handler applies on top of the list permission above.
 
             // ---- Permission lists ----
             b"servergrouppermlist" | b"servergroupautoaddperm" | b"servergroupautodelperm" => {
@@ -1027,7 +1060,7 @@ impl Dispatcher {
             b"clientinit" | b"clientinitiv" => 0,
             b"whoami" => self.whoami(client_id, out),
             b"clientlist" => self.client_list(client_id, out),
-            b"channellist" => self.channel_list(out),
+            b"channellist" => self.channel_list(client_id, out),
             b"channelinfo" => self.channel_info(client_id, command, out),
             b"clientinfo" => self.client_info(client_id, command, out),
             b"serverinfo" => self.server_info(out),
@@ -1260,8 +1293,9 @@ impl Dispatcher {
         0
     }
 
-    fn channel_list(&self, out: &mut Vec<OutPacket>) -> u32 {
+    fn channel_list(&self, viewer: u16, out: &mut Vec<OutPacket>) -> u32 {
         let (channels, counts) = self.world.with_state(|state| {
+            let own_channel = state.clients.get(&viewer).map(|c| c.channel).unwrap_or(0);
             let counts: BTreeMap<u64, u32> =
                 state.clients.values().fold(BTreeMap::new(), |mut acc, c| {
                     *acc.entry(c.channel).or_insert(0) += 1;
@@ -1271,6 +1305,10 @@ impl Dispatcher {
             let channels = state
                 .channels
                 .values()
+                // A private channel is hidden from a viewer that is not in it.
+                // The query (client 0) is not in any channel and sees all of
+                // them, which is what an operator needs.
+                .filter(|channel| !channel.is_private || viewer == 0 || channel.id == own_channel)
                 .map(|channel| {
                     let mut channel = channel.clone();
                     let occupants = counts.get(&channel.id).copied().unwrap_or(0);
@@ -2356,7 +2394,94 @@ impl Dispatcher {
         // phonetic name, and the client's own `channelcreate` echoed back the
         // values it had asked for — which then vanished on the next listing.
         let codec = command.number::<u32>("channel_codec").unwrap_or(5);
-        let codec_quality = command.number::<u32>("channel_codec_quality").unwrap_or(10);
+        let requested_quality = command.number::<u32>("channel_codec_quality");
+        let codec_quality = requested_quality.unwrap_or(10);
+        // Creating a channel with a codec needs the right for *that* codec, not
+        // just the right to create a channel. A stock Guest holds only the Opus
+        // voice one.
+        if let Some(permid) = Self::codec_create_permission(codec) {
+            if !self.permits(client_id, permid) {
+                out.push(missing_permission_packet(permid, ""));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+        }
+        // The quality ceiling and latency floor are per-permission caps: a client
+        // may not create a channel at a quality above
+        // `i_channel_create_modify_with_codec_maxquality` or a latency below
+        // `..._latency_factor_min`. Both are compared against the value sent.
+        let (max_quality, min_latency) = self.world.with_state(|state| {
+            (
+                state
+                    .highest_permission(
+                        client_id,
+                        crate::perm::known::i_channel_create_modify_with_codec_maxquality(),
+                    )
+                    .unwrap_or(10),
+                state
+                    .highest_permission(
+                        client_id,
+                        crate::perm::known::i_channel_create_modify_with_codec_latency_factor_min(),
+                    )
+                    .unwrap_or(0),
+            )
+        });
+        // The cap only applies to a quality the caller actually sent. A stock
+        // Guest's cap is 7 while the protocol's default quality is 10, and a real
+        // 3.13.9 lets a guest create a channel with no explicit quality — so
+        // comparing the default against the cap would refuse a guest something
+        // the real server allows.
+        if let Some(quality) = requested_quality {
+            if quality as i32 > max_quality {
+                out.push(missing_permission_packet(
+                    crate::perm::known::i_channel_create_modify_with_codec_maxquality(),
+                    "",
+                ));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+        }
+        let latency = command.number::<u32>("channel_codec_latency_factor").unwrap_or(1);
+        if (latency as i32) < min_latency {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_channel_create_modify_with_codec_latency_factor_min(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
+        // A password on create has its own right, separate from the channel's
+        // password field later: `b_channel_create_modify_with_force_password`
+        // decides whether the creator may set one at all.
+        if !password.is_empty()
+            && !self.permits(
+                client_id,
+                crate::perm::known::b_channel_create_modify_with_force_password(),
+            )
+        {
+            out.push(missing_permission_packet(
+                crate::perm::known::b_channel_create_modify_with_force_password(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
+        // `channel_delete_delay` on a temporary channel needs
+        // `i_channel_create_modify_with_temp_delete_delay` to set a value above
+        // the server default.
+        if let Some(delay) = command.number::<u32>("channel_delete_delay") {
+            let limit = self.world.with_state(|state| {
+                state
+                    .effective_permission(
+                        client_id,
+                        crate::perm::known::i_channel_create_modify_with_temp_delete_delay(),
+                    )
+                    .unwrap_or(i32::MAX)
+            });
+            if limit >= 0 && delay as i32 > limit {
+                out.push(missing_permission_packet(
+                    crate::perm::known::i_channel_create_modify_with_temp_delete_delay(),
+                    "",
+                ));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+        }
         // `channel_delete_delay` is optional; a temporary channel that does not
         // name one gets the server's default, which is what
         // `virtualserver_channel_temp_delete_delay_default` is for. A permanent
@@ -2364,6 +2489,9 @@ impl Dispatcher {
         let requested_delay = command.number::<u32>("channel_delete_delay");
         let name_phonetic = command.text("channel_name_phonetic");
         let requested_order = command.number::<u64>("channel_order");
+        // A private channel is hidden from clients that are not in it; the
+        // field is stored so the list and the tree can honour it.
+        let is_private = command.flag("channel_flag_private").unwrap_or(false);
 
         let created = self.world.with_state(|state| {
             if parent != 0 && !state.channels.contains_key(&parent) {
@@ -2401,6 +2529,7 @@ impl Dispatcher {
                 max_family_clients,
                 needed_talk_power,
                 is_default: false,
+                is_private,
                 is_permanent,
                 has_password: !password.is_empty(),
                 password,
@@ -2418,50 +2547,12 @@ impl Dispatcher {
             return ERROR_CHANNEL_INVALID_ID;
         };
 
-        let (invoker_name, invoker_uid) = self.invoker(client_id);
-
-        let mut cmd = new_command("notifychannelcreated");
-        cmd.arg("cid", channel.id);
-        cmd.arg("cpid", channel.parent);
-        cmd.arg("channel_name", &channel.name);
-        cmd.arg("channel_order", channel.order);
-        // The notification is what creates the channel in a client's book; the
-        // list is only fetched on connect. Leaving the voice settings out meant
-        // a newly created channel showed the stock codec until the next
-        // reconnect, even though the server had stored what was asked for.
-        cmd.arg("channel_topic", &channel.topic);
-        cmd.arg("channel_codec", channel.codec);
-        cmd.arg("channel_codec_quality", channel.codec_quality);
-        cmd.arg("channel_codec_latency_factor", 1);
-        cmd.arg(
-            "channel_codec_is_unencrypted",
-            bool_int(self.config.settings.codec_encryption_mode != 2),
+        let packet = channel_created_packet(
+            &channel,
+            client_id,
+            &self.invoker(client_id),
+            self.config.settings.codec_encryption_mode,
         );
-        cmd.arg("channel_maxclients", channel.max_clients);
-        cmd.arg("channel_maxfamilyclients", channel.max_family_clients);
-        cmd.arg("channel_needed_talk_power", channel.needed_talk_power);
-        cmd.arg("channel_flag_permanent", bool_int(channel.is_permanent));
-        cmd.arg(
-            "channel_flag_semi_permanent",
-            bool_int(!channel.is_permanent),
-        );
-        cmd.arg("channel_flag_default", bool_int(channel.is_default));
-        cmd.arg("channel_flag_password", bool_int(channel.has_password));
-        cmd.arg(
-            "channel_flag_maxclients_unlimited",
-            bool_int(channel.max_clients < 0),
-        );
-        cmd.arg(
-            "channel_flag_maxfamilyclients_unlimited",
-            bool_int(channel.max_family_clients < 0),
-        );
-        cmd.arg("channel_flag_maxfamilyclients_inherited", 0);
-        cmd.arg("channel_delete_delay", channel.delete_delay);
-        cmd.arg("channel_name_phonetic", &channel.name_phonetic);
-        cmd.arg("invokerid", client_id);
-        cmd.arg("invokername", &invoker_name);
-        cmd.arg("invokeruid", &invoker_uid);
-        let packet = cmd.into_packet();
 
         // The creator learns the id from this notification, so it is sent to
         // everyone including them.
@@ -2553,6 +2644,75 @@ impl Dispatcher {
                 return ERROR_INSUFFICIENT_PERMISSIONS;
             }
         }
+        // Editing a channel's codec is gated by the field map above
+        // (`b_channel_modify_codec*`), not by the *create* rights — those are
+        // about making a channel with a codec, which is a different act. The
+        // quality ceiling and latency floor still apply, because they bound the
+        // value rather than the right to edit.
+        if let Some(quality) = codec_quality {
+            let max_quality = self.world.with_state(|state| {
+                state
+                    .highest_permission(
+                        client_id,
+                        crate::perm::known::i_channel_create_modify_with_codec_maxquality(),
+                    )
+                    .unwrap_or(10)
+            });
+            if quality as i32 > max_quality {
+                out.push(missing_permission_packet(
+                    crate::perm::known::i_channel_create_modify_with_codec_maxquality(),
+                    "",
+                ));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+        }
+        if let Some(latency) = command.number::<u32>("channel_codec_latency_factor") {
+            let min_latency = self.world.with_state(|state| {
+                state
+                    .highest_permission(
+                        client_id,
+                        crate::perm::known::i_channel_create_modify_with_codec_latency_factor_min(),
+                    )
+                    .unwrap_or(0)
+            });
+            if (latency as i32) < min_latency {
+                out.push(missing_permission_packet(
+                    crate::perm::known::i_channel_create_modify_with_codec_latency_factor_min(),
+                    "",
+                ));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+        }
+        // Turning a channel temporary is a permission of its own: a client that
+        // may edit a channel must not be able to make it expire.
+        if command.flag("channel_flag_temporary").unwrap_or(false) {
+            let permid = crate::perm::known::b_channel_modify_make_temporary();
+            if !self.permits(client_id, permid) {
+                out.push(missing_permission_packet(permid, ""));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+        }
+        // Marking a channel's codec encrypted, and ending group inheritance, are
+        // likewise separate rights.
+        if command.flag("channel_codec_is_unencrypted").is_some()
+            && self.config.settings.codec_encryption_mode == 2
+            && !self.permits(client_id, crate::perm::known::b_channel_modify_make_codec_encrypted())
+        {
+            out.push(missing_permission_packet(
+                crate::perm::known::b_channel_modify_make_codec_encrypted(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
+        if command.flag("channel_flag_inherit").is_some()
+            && !self.permits(client_id, crate::perm::known::b_channel_group_inheritance_end())
+        {
+            out.push(missing_permission_packet(
+                crate::perm::known::b_channel_group_inheritance_end(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         // Read before the closure takes ownership of both.
         let password_sent = password.is_some();
         let flag_sent = flag_password.is_some();
@@ -2637,6 +2797,7 @@ impl Dispatcher {
         cmd.arg("channel_delete_delay", channel.delete_delay);
         cmd.arg("channel_name_phonetic", &channel.name_phonetic);
         cmd.arg("channel_flag_default", bool_int(channel.is_default));
+        cmd.arg("channel_flag_private", bool_int(channel.is_private));
         cmd.arg("channel_flag_permanent", bool_int(channel.is_permanent));
         cmd.arg(
             "channel_flag_semi_permanent",
@@ -2797,6 +2958,26 @@ impl Dispatcher {
             (channels, power)
         });
 
+        // A client may hold at most `i_client_max_channel_subscriptions`
+        // subscriptions. `-1` is unlimited, which is the stock value. The count
+        // is the channels this command would add, checked before any of them is
+        // acknowledged so a partial subscribe cannot leave the client over.
+        let max_subs = self.world.with_state(|state| {
+            state
+                .effective_permission(
+                    client_id,
+                    crate::perm::known::i_client_max_channel_subscriptions(),
+                )
+                .unwrap_or(-1)
+        });
+        if max_subs >= 0 && channels.len() as i32 > max_subs {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_client_max_channel_subscriptions(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
+
         let mut subscribed = Vec::new();
         for id in channels {
             let needed = self.world.with_state(|state| {
@@ -2820,6 +3001,37 @@ impl Dispatcher {
             subscribed.push(id);
         }
 
+        // `channelsubscribeall` is how a client learns the channel tree.
+        // `channellist` needs `b_virtualserver_channel_list`, which a stock Guest
+        // does not hold, but `channelsubscribeall` is not gated — and a real
+        // server answers it by pushing one `notifychannelcreated` per channel.
+        // Sending only `notifychannelsubscribed` would leave a guest with an
+        // empty tree, so the tree goes out here.
+        //
+        // Only the *all* variant sends the tree. A single `channelsubscribe
+        // cid=` must answer with just `notifychannelsubscribed`: a client that
+        // is subscribed to everything re-subscribes to each channel it is told
+        // about (that is how it follows a newly created channel), so answering
+        // with `notifychannelcreated` would make it ask again forever.
+        let subscribe_all = command.name == b"channelsubscribeall";
+        if subscribe_all {
+            let invoker = self.invoker(client_id);
+            let mode = self.config.settings.codec_encryption_mode;
+            let own_channel = self.world.with_state(|state| {
+                state.clients.get(&client_id).map(|c| c.channel).unwrap_or(0)
+            });
+            let channels = self.world.with_state(|state| {
+                subscribed
+                    .iter()
+                    .filter_map(|id| state.channels.get(id).cloned())
+                    // A private channel is not in a stranger's tree.
+                    .filter(|c| !c.is_private || c.id == own_channel)
+                    .collect::<Vec<_>>()
+            });
+            for channel in &channels {
+                out.push(channel_created_packet(channel, client_id, &invoker, mode));
+            }
+        }
         for id in subscribed {
             let mut cmd = new_command("notifychannelsubscribed");
             cmd.arg("cid", id);
@@ -7055,6 +7267,7 @@ fn write_channel_list_part(
         bool_int(!channel.is_permanent),
     );
     cmd.arg("channel_flag_default", bool_int(channel.is_default));
+    cmd.arg("channel_flag_private", bool_int(channel.is_private));
     cmd.arg("channel_flag_password", bool_int(channel.has_password));
     cmd.arg("channel_codec_latency_factor", 1);
     // `virtualserver_codec_encryption_mode`: 0 per channel (this server does not
@@ -7104,6 +7317,7 @@ fn write_channel_info_part(cmd: &mut OutCommand, channel: &Channel, encryption_m
         bool_int(!channel.is_permanent),
     );
     cmd.arg("channel_flag_default", bool_int(channel.is_default));
+    cmd.arg("channel_flag_private", bool_int(channel.is_private));
     cmd.arg("channel_flag_password", bool_int(channel.has_password));
     cmd.arg("channel_codec_latency_factor", 1);
     // `virtualserver_codec_encryption_mode`: 0 per channel (this server does not
@@ -7226,6 +7440,65 @@ fn write_client_info_part(cmd: &mut OutCommand, client: &Client, show_address: b
 /// The client's own connection needs this too: it is what tells a client its
 /// own book entry, and without it the member list stays empty even though
 /// `clientlist` would return it.
+/// The `notifychannelcreated` packet for a channel.
+///
+/// Both `channelcreate` and `channelsubscribe` send this: the first to announce
+/// a new channel, the second to hand a joining client the tree it cannot ask
+/// for with `channellist` (which needs `b_virtualserver_channel_list`, and a
+/// stock Guest holds none of the list permissions). A real server delivers the
+/// tree the same way, so a guest with no list rights still draws every channel.
+fn channel_created_packet(
+    channel: &Channel,
+    invoker_id: u16,
+    invoker: &(String, String),
+    codec_encryption_mode: u32,
+) -> OutPacket {
+    let (invoker_name, invoker_uid) = invoker;
+    let mut cmd = new_command("notifychannelcreated");
+    cmd.arg("cid", channel.id);
+    cmd.arg("cpid", channel.parent);
+    cmd.arg("channel_name", &channel.name);
+    cmd.arg("channel_order", channel.order);
+    // The notification is what creates the channel in a client's book; the
+    // list is only fetched on connect. Leaving the voice settings out meant
+    // a newly created channel showed the stock codec until the next
+    // reconnect, even though the server had stored what was asked for.
+    cmd.arg("channel_topic", &channel.topic);
+    cmd.arg("channel_codec", channel.codec);
+    cmd.arg("channel_codec_quality", channel.codec_quality);
+    cmd.arg("channel_codec_latency_factor", 1);
+    cmd.arg(
+        "channel_codec_is_unencrypted",
+        bool_int(codec_encryption_mode != 2),
+    );
+    cmd.arg("channel_maxclients", channel.max_clients);
+    cmd.arg("channel_maxfamilyclients", channel.max_family_clients);
+    cmd.arg("channel_needed_talk_power", channel.needed_talk_power);
+    cmd.arg("channel_flag_permanent", bool_int(channel.is_permanent));
+    cmd.arg(
+        "channel_flag_semi_permanent",
+        bool_int(!channel.is_permanent),
+    );
+    cmd.arg("channel_flag_default", bool_int(channel.is_default));
+    cmd.arg("channel_flag_private", bool_int(channel.is_private));
+    cmd.arg("channel_flag_password", bool_int(channel.has_password));
+    cmd.arg(
+        "channel_flag_maxclients_unlimited",
+        bool_int(channel.max_clients < 0),
+    );
+    cmd.arg(
+        "channel_flag_maxfamilyclients_unlimited",
+        bool_int(channel.max_family_clients < 0),
+    );
+    cmd.arg("channel_flag_maxfamilyclients_inherited", 0);
+    cmd.arg("channel_delete_delay", channel.delete_delay);
+    cmd.arg("channel_name_phonetic", &channel.name_phonetic);
+    cmd.arg("invokerid", invoker_id);
+    cmd.arg("invokername", invoker_name);
+    cmd.arg("invokeruid", invoker_uid);
+    cmd.into_packet()
+}
+
 pub fn client_enter_view(client: &Client) -> OutPacket {
     let mut cmd = new_command("notifycliententerview");
     cmd.arg("reasonid", 0);
@@ -7368,8 +7641,12 @@ mod tests {
     fn dispatcher() -> Dispatcher {
         let world = World::new();
         let client = world.with_state(|state| {
-            let (id, _) =
+            let (id, database_id) =
                 state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            // A promoted admin, so the list commands below are not refused by
+            // the permission layer: these tests are about the *format* of a
+            // reply, not about who may ask for it.
+            state.promote_to_admin(database_id);
             state.clients[&id].clone()
         });
         assert_eq!(client.id, 1);
