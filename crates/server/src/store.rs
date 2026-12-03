@@ -384,6 +384,11 @@ pub struct StoredBan {
     pub created_at: i64,
     /// Unix seconds; 0 means permanent.
     pub expires_at: i64,
+    /// The database id of whoever added the ban, so the author can lift it with
+    /// `b_client_ban_delete_own` even without the broader delete power. `0` for
+    /// a ban from a snapshot or the query, which has no database identity.
+    #[serde(default)]
+    pub creator: i64,
 }
 
 /// The default format version this build writes.

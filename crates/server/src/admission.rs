@@ -738,6 +738,7 @@ mod tests {
             created_at: now - 100,
             // One second in the past.
             expires_at: now - 1,
+            creator: 0,
         });
 
         // The closure is the real check: an expired ban must not match.

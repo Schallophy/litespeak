@@ -900,12 +900,15 @@ impl Dispatcher {
             // plain permission on the server's ban list.
             b"banadd" => known::b_client_ban_create(),
             b"banclient" => known::i_client_ban_power(),
-            b"bandel" | b"bandelall" => known::b_client_ban_delete(),
+            // `bandel` splits own-vs-any in the handler; `bandelall` is always
+            // the broader power.
+            b"bandelall" => known::b_client_ban_delete(),
             b"banlist" => known::b_client_ban_list(),
 
             // ---- Complaints ----
             b"complainadd" => known::i_client_complain_power(),
-            b"complaindel" | b"complaindelall" => known::b_client_complain_delete(),
+            // `complaindel` splits own-vs-any in the handler.
+            b"complaindelall" => known::b_client_complain_delete(),
             b"complainlist" => known::b_client_complain_list(),
 
             // ---- Messages ----
@@ -941,7 +944,6 @@ impl Dispatcher {
             b"permissionlist" => known::b_serverinstance_permission_list(),
             b"permidgetbyname" | b"permidbyname" => known::b_serverinstance_permission_find(),
             b"permfind" => known::b_virtualserver_permission_find(),
-            b"permoverview" => known::b_client_permissionoverview_view(),
             b"serverrequestconnectioninfo" | b"getconnectioninfo" => {
                 known::b_virtualserver_connectioninfo_view()
             }
@@ -1103,8 +1105,8 @@ impl Dispatcher {
             b"channelclientaddperm" => self.channel_client_add_perm(client_id, command, out),
             b"channelclientdelperm" => self.channel_client_del_perm(client_id, command, out),
             b"banlist" => self.ban_list(out),
-            b"banadd" => self.ban_add(command, out),
-            b"bandel" => self.ban_del(command, out),
+            b"banadd" => self.ban_add(client_id, command, out),
+            b"bandel" => self.ban_del(client_id, command, out),
             b"bandelall" => self.ban_del_all(),
             b"banclient" => self.ban_client(client_id, command, out),
             b"privilegekeyadd" | b"tokenadd" => self.token_add(command, out),
@@ -1173,7 +1175,7 @@ impl Dispatcher {
             b"clientdbdelete" => self.client_db_delete(command),
             b"complainlist" => self.complain_list(out),
             b"complainadd" => self.complain_add(client_id, command, out),
-            b"complaindel" => self.complain_del(client_id, command),
+            b"complaindel" => self.complain_del(client_id, command, out),
             b"complaindelall" => self.complain_del_all(command),
             b"messageadd" => self.offline_add(command, out),
             b"messagedel" => self.offline_del(command),
@@ -3598,6 +3600,26 @@ impl Dispatcher {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        // Your own overview needs `b_client_permissionoverview_own`; anyone
+        // else's needs `b_client_permissionoverview_view`.
+        let own = database_id == self.caller_database_id(client_id);
+        if !self.permits(
+            client_id,
+            crate::perm::known::b_client_permissionoverview_view(),
+        ) && !(own
+            && self.permits(
+                client_id,
+                crate::perm::known::b_client_permissionoverview_own(),
+            ))
+        {
+            let permid = if own {
+                crate::perm::known::b_client_permissionoverview_own()
+            } else {
+                crate::perm::known::b_client_permissionoverview_view()
+            };
+            out.push(missing_permission_packet(permid, ""));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         let channel = command.number::<u64>("cid").unwrap_or_default();
         let entries = self
             .world
@@ -4072,7 +4094,35 @@ impl Dispatcher {
     }
 
     /// `banadd` — add a ban on an ip, a uid, or both.
-    fn ban_add(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    /// The caller's database id, or 0 for the query / an unknown client.
+    fn caller_database_id(&self, client_id: u16) -> i64 {
+        self.world.with_state(|state| {
+            state
+                .clients
+                .get(&client_id)
+                .map(|c| c.database_id)
+                .unwrap_or(0)
+        })
+    }
+
+    /// The longest ban this caller may set, in seconds; `-1` is no cap.
+    ///
+    /// `i_client_ban_max_bantime` is the authority, and a real 3.13.9 requires
+    /// it to be *present*: a caller holding `b_client_ban_create` but not this
+    /// permission is refused every ban, naming this one. A value of `-1` is "no
+    /// limit", and `0` is a limit of zero (no ban at all) — a permanent ban
+    /// (`time=0`) is only allowed when the cap is `-1`, because permanent is
+    /// longer than any finite cap.
+    fn max_ban_time(&self, client_id: u16) -> Option<i32> {
+        self.world.with_state(|state| {
+            state.effective_permission(
+                client_id,
+                crate::perm::known::i_client_ban_max_bantime(),
+            )
+        })
+    }
+
+    fn ban_add(&self, invoker: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let ip = command.text("ip");
         let uid = command.text("uid");
         let nickname = command.text("name");
@@ -4084,7 +4134,23 @@ impl Dispatcher {
         }
         // `time` is seconds; 0 means permanent.
         let seconds = command.number::<i64>("time").unwrap_or(0);
+        // A caller must hold `i_client_ban_max_bantime` to ban at all, and may
+        // not exceed it. `-1` is no limit; a permanent ban (`time=0`) needs it.
+        let max = self.max_ban_time(invoker);
+        let over = match max {
+            None => true,
+            Some(-1) => false,
+            Some(cap) => seconds == 0 || seconds > i64::from(cap),
+        };
+        if over {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_client_ban_max_bantime(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         let reason = command.text("banreason");
+        let creator = self.caller_database_id(invoker);
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
 
         self.world.with_state(|state| {
@@ -4098,22 +4164,45 @@ impl Dispatcher {
                 reason,
                 created_at: now,
                 expires_at: if seconds > 0 { now + seconds } else { 0 },
+                creator,
             });
         });
         let _ = out;
         0
     }
 
-    fn ban_del(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn ban_del(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(id) = command.number::<u64>("banid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        // Lifting any ban needs `b_client_ban_delete`; lifting one *you* added is
+        // also allowed with `b_client_ban_delete_own`, which is how a moderator
+        // with a ban cap can undo their own mistake without the broader power.
+        let caller = self.caller_database_id(client_id);
+        let own = self.world.with_state(|state| {
+            state
+                .bans
+                .iter()
+                .find(|b| b.id == id)
+                .map(|b| b.creator != 0 && b.creator == caller)
+                .unwrap_or(false)
+        });
+        if !self.permits(client_id, crate::perm::known::b_client_ban_delete())
+            && !(own && self.permits(client_id, crate::perm::known::b_client_ban_delete_own()))
+        {
+            let permid = if own {
+                crate::perm::known::b_client_ban_delete_own()
+            } else {
+                crate::perm::known::b_client_ban_delete()
+            };
+            out.push(missing_permission_packet(permid, ""));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         let removed = self.world.with_state(|state| {
             let before = state.bans.len();
             state.bans.retain(|ban| ban.id != id);
             state.bans.len() != before
         });
-        let _ = out;
         if removed {
             0
         } else {
@@ -4154,7 +4243,21 @@ impl Dispatcher {
         // `banclient` has a `time` in seconds; 0 is permanent. The reason is
         // what the ban list shows.
         let seconds = command.number::<i64>("time").unwrap_or(0);
+        let max = self.max_ban_time(invoker);
+        let over = match max {
+            None => true,
+            Some(-1) => false,
+            Some(cap) => seconds == 0 || seconds > i64::from(cap),
+        };
+        if over {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_client_ban_max_bantime(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         let reason = command.text("banreason");
+        let creator = self.caller_database_id(invoker);
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
 
         self.world.with_state(|state| {
@@ -4172,6 +4275,7 @@ impl Dispatcher {
                 reason,
                 created_at: now,
                 expires_at: if seconds > 0 { now + seconds } else { 0 },
+                creator,
             });
         });
 
@@ -6459,6 +6563,9 @@ impl Dispatcher {
                     } else {
                         0
                     },
+                    // An automatic ban has no author; it is not anyone's to lift
+                    // with the "own" permission.
+                    creator: 0,
                 });
                 state.next_ban_id += 1;
                 return true;
@@ -6489,7 +6596,7 @@ impl Dispatcher {
     /// complaint, because the `retain` predicate was false for all of them when
     /// neither id was given. That is `complaindelall`'s job, and a command that
     /// silently deletes more than it names is how a list disappears.
-    fn complain_del(&self, client_id: u16, command: &Command) -> u32 {
+    fn complain_del(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(target) = command.number::<i64>("tcldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -6497,15 +6604,28 @@ impl Dispatcher {
         // official client sends 0, so treating it as a literal author would
         // match nothing and the delete would look broken.
         let from = match command.number::<i64>("fcldbid") {
-            Some(0) | None => self.world.with_state(|state| {
-                state
-                    .clients
-                    .get(&client_id)
-                    .map(|c| c.database_id)
-                    .unwrap_or(0)
-            }),
+            Some(0) | None => self.caller_database_id(client_id),
             Some(from) => from,
         };
+        // Deleting your own complaint needs `b_client_complain_delete_own`;
+        // deleting anyone else's needs `b_client_complain_delete`.
+        let caller = self.caller_database_id(client_id);
+        let own = from == caller;
+        if !self.permits(client_id, crate::perm::known::b_client_complain_delete())
+            && !(own
+                && self.permits(
+                    client_id,
+                    crate::perm::known::b_client_complain_delete_own(),
+                ))
+        {
+            let permid = if own {
+                crate::perm::known::b_client_complain_delete_own()
+            } else {
+                crate::perm::known::b_client_complain_delete()
+            };
+            out.push(missing_permission_packet(permid, ""));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         let removed = self.world.with_state(|state| {
             let before = state.complaints.len();
             state
@@ -7191,16 +7311,40 @@ fn push_group_list(name: &str, id_field: &str, groups: &[Group], out: &mut Vec<O
         if i > 0 {
             cmd.start_new_part();
         }
+        // The three "needed power" columns are resolved from the group's own
+        // grants, not a constant. A stock Guest needs 0 to add or remove a
+        // member while Server Admin needs 75; reporting 50 for both (as this did)
+        // was a number nothing in the group actually held.
+        let needed = |permid: u32| -> i32 {
+            group
+                .permissions
+                .get(&permid)
+                .map(|g| g.value)
+                .unwrap_or(0)
+        };
         cmd.arg(id_field, group.id);
         cmd.arg("name", &group.name);
         cmd.arg("type", group.kind);
         cmd.arg("iconid", group.icon_id);
+        // A group that lives in the database is `savedb=1`; the stock groups are
+        // written by `default_server_groups` and are not user-saved rows.
         cmd.arg("savedb", 1);
+        // `sortid` and `namemode` are 0 for every group: the permission that
+        // would set them (`i_group_sort_id`, `i_group_show_name_in_tree`) is a
+        // *display* value a real server stores but does not surface here, and its
+        // database has no column for either. Reporting the real values would mean
+        // inventing a group-edit command; a constant 0 matches the stock reply.
         cmd.arg("sortid", 0);
         cmd.arg("namemode", 0);
-        cmd.arg("n_modifyp", 75);
-        cmd.arg("n_member_addp", 50);
-        cmd.arg("n_member_removep", 50);
+        cmd.arg("n_modifyp", needed(crate::perm::known::i_group_needed_modify_power()));
+        cmd.arg(
+            "n_member_addp",
+            needed(crate::perm::known::i_group_needed_member_add_power()),
+        );
+        cmd.arg(
+            "n_member_removep",
+            needed(crate::perm::known::i_group_needed_member_remove_power()),
+        );
     }
     out.push(cmd.into_packet());
 }
