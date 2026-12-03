@@ -118,6 +118,10 @@ pub struct ServerSettings {
     /// server reports. `0` means no minimum.
     #[serde(default)]
     pub min_client_version: u64,
+    /// The machine id this server reports, changed with
+    /// `b_virtualserver_change_machine_id`. Empty by default.
+    #[serde(default)]
+    pub machine_id: String,
     /// The voice UDP port this virtual server advertises. `0` means "the port
     /// the process is actually bound to", which is the normal case; setting it
     /// records a different value to report. Moving the live listener is a
