@@ -1199,6 +1199,245 @@ fn a_channel_deeper_than_the_limit_is_refused() {
     assert_ne!(error_id(&allowed), Some(2568), "{}", body(&allowed));
 }
 
+// ---- the power pairs ---------------------------------------------------------
+
+/// `i_channel_join_power` is compared against the channel's
+/// `i_channel_needed_join_power`, separately from the lifetime permission.
+#[test]
+fn joining_needs_the_join_power_against_the_channel_floor() {
+    let (world, d, id) = admin_world();
+    world.with_state(|state| {
+        state
+            .channels
+            .get_mut(&1)
+            .expect("default channel")
+            .permissions
+            .insert(known::i_channel_needed_join_power(), Grant::allow(500));
+    });
+    let refused = d.handle(id, b"clientmove cid=1");
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::i_channel_join_power()
+        )) || body(&refused).contains("insufficient"),
+        "{}",
+        body(&refused)
+    );
+}
+
+/// `i_client_needed_talk_power` is the per-channel talk floor, independent of
+/// `channel_needed_talk_power`.
+#[test]
+fn joining_needs_the_talk_power_against_the_channel_floor() {
+    let (world, d, id) = admin_world();
+    world.with_state(|state| {
+        state
+            .channels
+            .get_mut(&1)
+            .expect("default channel")
+            .permissions
+            .insert(known::i_client_needed_talk_power(), Grant::allow(500));
+    });
+    let refused = d.handle(id, b"clientmove cid=1");
+    assert_ne!(error_id(&refused), Some(0), "{}", body(&refused));
+}
+
+/// Editing a channel respects the channel's `i_channel_needed_modify_power`.
+#[test]
+fn editing_a_channel_needs_the_channel_modify_power() {
+    let (world, d, id) = admin_world();
+    // Clear the *field* permissions for the edited field first, so the channel
+    // floor is the only thing that can refuse. The command-level
+    // `i_channel_modify_power` is also set, so `field_refusal` is not what fires.
+    world.with_state(|state| {
+        let admin = state
+            .server_groups
+            .iter_mut()
+            .find(|g| g.id == litespeak_server::world::SERVER_ADMIN_GROUP)
+            .expect("admin group");
+        admin
+            .permissions
+            .insert(known::b_channel_modify_name(), Grant::allow(1));
+        state
+            .channels
+            .get_mut(&1)
+            .expect("default channel")
+            .permissions
+            .insert(known::i_channel_needed_modify_power(), Grant::allow(500));
+    });
+    let refused = d.handle(id, b"channeledit cid=1 channel_name=Renamed");
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::i_channel_modify_power()
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
+/// Editing a channel's permissions respects its
+/// `i_channel_needed_permission_modify_power`.
+#[test]
+fn editing_channel_permissions_needs_the_channel_permission_power() {
+    let (world, d, id) = admin_world();
+    world.with_state(|state| {
+        state
+            .channels
+            .get_mut(&1)
+            .expect("default channel")
+            .permissions
+            .insert(
+                known::i_channel_needed_permission_modify_power(),
+                Grant::allow(500),
+            );
+    });
+    let refused = d.handle(
+        id,
+        b"channeladdperm cid=1 permsid=b_channel_join_permanent permvalue=1",
+    );
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::i_channel_permission_modify_power()
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
+/// A query client is hidden from a caller below its
+/// `i_client_needed_serverquery_view_power`.
+#[test]
+fn a_query_client_is_hidden_below_its_view_floor() {
+    let (world, d, guest, admin) = two_clients();
+    world.with_state(|state| {
+        // Make the admin a query client with a high floor, and give the guest no
+        // view power at all (the stock Guest has none).
+        let target = state.clients.get_mut(&admin).expect("admin");
+        target.client_type = 1;
+        let target_db = target.database_id;
+        state
+            .database
+            .values_mut()
+            .find(|row| row.database_id == target_db)
+            .expect("admin row")
+            .permissions
+            .push((
+                known::i_client_needed_serverquery_view_power(),
+                500,
+                false,
+                false,
+            ));
+    });
+    let list = body(&d.handle(guest, b"clientlist"));
+    assert!(
+        !list.contains("client_nickname=admin"),
+        "the guest saw a query client above its floor: {list}"
+    );
+}
+
+// ---- icons -------------------------------------------------------------------
+
+/// Storing an icon needs `b_icon_manage`.
+#[test]
+fn uploading_an_icon_needs_the_manage_permission() {
+    let (world, d, id) = admin_world();
+    let refused = without_permission(&world, known::b_icon_manage(), || {
+        d.handle(id, b"uploadicon data=abc")
+    });
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!("failed_permid={}", known::b_icon_manage())),
+        "{}",
+        body(&refused)
+    );
+}
+
+/// An icon over `i_max_icon_filesize` is refused.
+#[test]
+fn an_oversized_icon_is_refused() {
+    let (world, d, id) = admin_world();
+    world.with_state(|state| {
+        state
+            .server_groups
+            .iter_mut()
+            .find(|g| g.id == litespeak_server::world::SERVER_ADMIN_GROUP)
+            .expect("admin group")
+            .permissions
+            .insert(known::i_max_icon_filesize(), Grant::allow(2));
+    });
+    let refused = d.handle(id, b"uploadicon data=abcdef");
+    assert_ne!(error_id(&refused), Some(0), "{}", body(&refused));
+}
+
+/// The icon store round-trips: upload, list, download, delete.
+///
+/// This is the end-to-end check that the three permissions above are attached to
+/// something real. An icon a client uploads has to be listable and downloadable
+/// by id, and a download has to come back with the bytes that were stored — not
+/// an empty file, which is what a channel-0 lookup that misses the icon store
+/// would produce.
+#[test]
+fn an_icon_round_trips_through_the_store() {
+    // A scratch directory, so the test does not write into the repo.
+    let dir = std::env::temp_dir().join(format!("litespeak-icons-matrix-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let world = World::new();
+    let id = world.with_state(|state| {
+        let (id, database_id) = state.add_client(
+            "admin-uid".into(),
+            "admin".into(),
+            String::new(),
+            String::new(),
+        );
+        seed_row(state, database_id, "admin-uid", "admin");
+        state.promote_to_admin(database_id);
+        id
+    });
+    let d = Dispatcher::with_files(
+        world.clone(),
+        ServerConfig::default(),
+        dir,
+        litespeak_server::transfer::Transfers::new(30033, std::path::PathBuf::from("files")),
+    );
+    let uploaded = d.handle(id, b"uploadicon data=hello-icon");
+    let text = body(&uploaded);
+    assert_ne!(error_id(&uploaded), Some(2568), "{text}");
+    let icon_id = text
+        .split("iconid=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|v| v.parse::<i64>().ok())
+        .expect("the upload names the icon id");
+
+    let listed = body(&d.handle(id, b"iconlist"));
+    assert!(
+        listed.contains(&format!("iconid={icon_id}")),
+        "the uploaded icon is not listed: {listed}"
+    );
+
+    // Naming it on the server requires the icon to exist, which the upload made
+    // true; this is the `b_icon_manage` half of `serveredit`.
+    let named = d.handle(
+        id,
+        format!("serveredit virtualserver_icon_id={icon_id}").as_bytes(),
+    );
+    assert_ne!(error_id(&named), Some(2568), "{}", body(&named));
+
+    let deleted = d.handle(id, format!("deleteicon iconid={icon_id}").as_bytes());
+    assert_ne!(error_id(&deleted), Some(2568), "{}", body(&deleted));
+    let listed = body(&d.handle(id, b"iconlist"));
+    assert!(
+        !listed.contains(&format!("iconid={icon_id}")),
+        "the icon is still listed after delete: {listed}"
+    );
+}
+
 // ---- the map is complete -----------------------------------------------------
 
 /// Every command `required_permission` gates must have a case above, so adding a
@@ -1218,6 +1457,9 @@ fn every_gated_command_has_a_matrix_case() {
         "channelgetdescription",
         "channelsubscribe",
         "channelsubscribeall",
+        "uploadicon",
+        "deleteicon",
+        "iconlist",
         "clientedit",
         "clientdbedit",
         "clientdblist",

@@ -284,6 +284,34 @@ impl Transfers {
             .collect()
     }
 
+    /// Bytes this client has uploaded through this table, across its live and
+    /// recently finished transfers.
+    ///
+    /// The table does not keep a per-client ledger, so this sums the transfers
+    /// it still holds. That is enough to enforce a per-client quota across a
+    /// burst of uploads in one session, which is what the quota is for; a full
+    /// accounting would need a counter that survives the slot's expiry.
+    pub fn client_uploaded(&self, client_id: u16) -> u64 {
+        let mut slots = self.lock();
+        slots.retain(|_, slot| slot.created.elapsed() < SLOT_TTL);
+        slots
+            .values()
+            .filter(|slot| slot.client_id == client_id && slot.direction == Direction::Upload)
+            .map(|slot| slot.size)
+            .sum()
+    }
+
+    /// Bytes this client has downloaded through this table.
+    pub fn client_downloaded(&self, client_id: u16) -> u64 {
+        let mut slots = self.lock();
+        slots.retain(|_, slot| slot.created.elapsed() < SLOT_TTL);
+        slots
+            .values()
+            .filter(|slot| slot.client_id == client_id && slot.direction == Direction::Download)
+            .map(|slot| slot.size)
+            .sum()
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Slot>> {
         match self.slots.lock() {
             Ok(guard) => guard,
@@ -402,11 +430,29 @@ async fn handle(mut stream: TcpStream, transfers: &Transfers) -> std::io::Result
             );
         }
         Direction::Download => {
-            let file = match files.open_read(&slot.path) {
-                Ok(file) => tokio::fs::File::from_std(file),
-                Err(_) => return Ok(()),
+            // An icon is fetched from channel 0 at `/icon_<id>`, and lives in the
+            // server-wide icon store rather than a channel tree. Serving it from
+            // the channel tree would look in `channel_0/` and fail.
+            let bytes = if slot.channel == 0 {
+                match slot
+                    .path
+                    .strip_prefix("/icon_")
+                    .and_then(|rest| rest.parse::<i64>().ok())
+                    .and_then(|id| crate::files::IconFiles::new(&transfers.base).read(id))
+                {
+                    Some(bytes) => bytes,
+                    None => return Ok(()),
+                }
+            } else {
+                let Ok(path) = files.resolve(&slot.path) else {
+                    return Ok(());
+                };
+                let Ok(bytes) = std::fs::read(path) else {
+                    return Ok(());
+                };
+                bytes
             };
-            let mut file = file;
+            let mut file = std::io::Cursor::new(bytes);
             let cap = transfers.cap(false);
             let copied = copy_limited(&mut file, &mut stream, cap).await?;
             transfers.report(false, copied);

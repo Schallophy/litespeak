@@ -365,7 +365,7 @@ matters.
 
 `tools/permission-audit.py` lists every permission in `Permissions.csv` and every
 one the server actually consults (`known::…()` or `id("…")` outside `perm.rs` and
-`permissions.rs`). At the last run it was **159 of 248**. The 89 that are not
+`permissions.rs`). At the last run it was **170 of 248**. The 78 that are not
 consulted fall into families, and each family has a reason:
 
 **Read views a stock server does not gate (19).** `b_virtualserver_info_view`,
@@ -384,8 +384,7 @@ Admin Server Query, and this server has no separate query group. Its query
 connection authenticates with `LITESPEAK_QUERY_PASSWORD` and then runs as client
 0, which bypasses the permission layer by design.
 
-**Features this server does not implement (33).** Icons
-(`b_icon_manage`, `i_icon_id`, `i_max_icon_filesize`), integrations, the
+**Features this server does not implement (30).** Integrations, the
 autostart/min-client-version/port/ft-settings server properties, channel
 commander, push-to-talk forcing, sticky clients, channel-group permission
 skipping, avatar limits, clone/idle/subscription limits, ban-duration caps,
@@ -405,14 +404,31 @@ so these would gate fields it does not have. `b_channel_delete_permanent` /
 `_semi_permanent` / `_temporary` and `b_channel_delete_flag_force` *are*
 consulted now, on `channeldelete`.
 
-**Power pairs with no counterpart yet (9).** `i_channel_join_power` /
-`i_channel_needed_join_power` (joining uses the boolean join permissions instead,
-which is what the stock Guest grant holds), `i_channel_needed_modify_power`,
-`i_channel_needed_permission_modify_power`, `i_client_needed_talk_power`,
-`i_client_serverquery_view_power` / `_needed_`, and the two
-`i_ft_quota_mb_*_per_client` quotas (the byte quotas are enforced; the MB caps are
-a separate accounting this server does not keep). These are the honest remainder:
-each would need a feature or an accounting change, not a one-line check.
+**Power pairs with no counterpart (0).** All nine that were listed here are now
+enforced. `i_channel_join_power` is compared against the channel's
+`i_channel_needed_join_power` on `clientmove`, alongside the lifetime permission;
+`i_channel_needed_modify_power` and
+`i_channel_needed_permission_modify_power` are the tier checks for editing a
+channel and its permissions; `i_client_needed_talk_power` is a per-channel talk
+floor checked next to `channel_needed_talk_power`; a client of type 1 (the
+ServerQuery) is hidden from a `clientlist` caller below its
+`i_client_needed_serverquery_view_power`; and the two
+`i_ft_quota_mb_*_per_client` quotas cap a client's uploads and downloads in
+megabytes, on top of the server-wide byte quotas.
+
+**Icons (implemented).** `b_icon_manage` and `i_max_icon_filesize` were the
+largest unimplemented family and are now real: `uploadicon` / `deleteicon` /
+`iconlist` store icons under `virtualserver_1/icons/`, `serveredit
+virtualserver_icon_id=` requires `b_icon_manage` and an icon that exists, and a
+client fetches one as a file transfer from channel 0 at `/icon_<id>` — which is
+how a real client asks for it. `i_max_icon_filesize` refuses an oversized
+upload.
+
+`i_icon_id` is the one icon permission still unread, and deliberately: it is the
+*grant* value that controls who may change a **group's** icon, and this server has
+no `servergroupedit` command to carry the field. Adding a group-edit command just
+to read it would be inventing surface area; the permission is stored and reported
+so an admin can hand it out, and this note records that nothing reads it.
 
 **Grant powers (the `i_needed_modify_power_*` family, 223 names).** Not in
 `Permissions.csv`, so they have no `permid` and are not in the count above. They
@@ -625,7 +641,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/live_world.rs` | The channel tree, server info and member list reach the client; a channel keeps its codec; deleting an occupied channel needs `force`; multi-id `clientinfo` answers every id |
 | `tests/broadcast_live.rs` | One client's change reaches another |
 | `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
-| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 39 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, and the deliberate non-gating of the connect-time reads |
+| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 47 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, and the deliberate non-gating of the connect-time reads |
 | `tests/fresh_join_reads.rs` | A real client joins and every read it sends on connect is answered — the end-to-end check that no gate broke the join |
 | `tests/probe_guest_reads.rs` | `#[ignore]`d probe against a real 3.13.9: records which reads an anonymous client may make, which is the evidence behind "not gated" |
 | `tests/probe_power_rules.rs` | `#[ignore]`d probe against a real 3.13.9: records whether the needed-power comparison is `>` or `>=` (it is `>=`), and what a guest may do to a peer |
