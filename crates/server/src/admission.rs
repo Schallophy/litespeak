@@ -173,15 +173,28 @@ pub fn admit(
     if needed > 0 && request.key_offset < u64::from(needed) {
         return Err(Refused(error::IDENTITY_LEVEL));
     }
-    if is_banned(state) {
+    // A client holding `b_client_ignore_bans` connects through a ban. This is
+    // the "get back in" right an operator grants to a trusted uid that a ban
+    // would otherwise lock out, and it is checked before the ban itself.
+    if is_banned(state)
+        && !state.uid_allows(&request.uid, crate::perm::known::b_client_ignore_bans())
+    {
         return Err(Refused(error::BANNED));
     }
 
     // The server password. Empty means open, which is the common case. A
     // temporary password is accepted in place of it while its window is open,
     // which is the point of the feature: a guest password that expires without
-    // the operator having to rotate the real one.
-    if !state.password.is_empty() {
+    // the operator having to rotate the real one. A client holding
+    // `b_virtualserver_join_ignore_password` skips the check entirely, which is
+    // how an operator keeps a service identity able to reconnect to a locked
+    // server.
+    if !state.password.is_empty()
+        && !state.uid_allows(
+            &request.uid,
+            crate::perm::known::b_virtualserver_join_ignore_password(),
+        )
+    {
         let given = request.server_password.as_deref().unwrap_or("");
         if given != state.password && !state.temp_password_matches(given) {
             return Err(Refused(error::INVALID_SERVER_PASSWORD));

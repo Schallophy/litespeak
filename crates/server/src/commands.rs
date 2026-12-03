@@ -843,6 +843,28 @@ impl Dispatcher {
         false
     }
 
+    /// Whether the caller may touch the file repository of `channel`.
+    ///
+    /// A file command on a password-protected channel needs the right `cpw`,
+    /// unless the caller holds `b_ft_ignore_password` — a real 3.13.9 refuses
+    /// `ftgetfileinfo` on a locked channel without it. The check is separate
+    /// from the power gates because it depends on which channel the command
+    /// names, not on who the caller is.
+    fn ft_channel_open(&self, client_id: u16, channel: u64, given: &str) -> bool {
+        if client_id == 0 {
+            return true;
+        }
+        self.world.with_state(|state| {
+            let Some(ch) = state.channels.get(&channel) else {
+                return true;
+            };
+            if !ch.has_password || given == ch.password {
+                return true;
+            }
+            state.client_allows(client_id, crate::perm::known::b_ft_ignore_password())
+        })
+    }
+
     /// Whether a `clientedit` / `clientdbedit` names the caller's own client.
     ///
     /// `clientedit` names a live `clid`; `clientdbedit` names a `cldbid`. Both
@@ -967,6 +989,9 @@ impl Dispatcher {
             b"clientfind" => known::b_virtualserver_client_search(),
             b"clientdbfind" => known::b_virtualserver_client_dbsearch(),
             b"customsearch" => known::b_virtualserver_custom_search(),
+            // Reading a client's custom fields is its own view right; the search
+            // verb above finds them, this one reads them.
+            b"custominfo" => known::b_client_custom_info_view(),
             b"servergroupclientlist" => known::b_virtualserver_servergroup_client_list(),
             b"channelgroupclientlist" => known::b_virtualserver_channelgroup_client_list(),
             b"servergrouplist" => known::b_virtualserver_servergroup_list(),
@@ -2089,6 +2114,19 @@ impl Dispatcher {
         // stock Guest does not hold it and a real 3.13.9 refuses the flag.
         if is_channel_commander == Some(true) {
             let permid = crate::perm::known::b_client_use_channel_commander();
+            if !self
+                .world
+                .with_state(|state| state.client_allows(client_id, permid))
+            {
+                out.push(missing_permission_packet(permid, ""));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+        }
+        // Asking for talk power needs `b_client_request_talker`. The stock Guest
+        // holds it, so a guest can request; an operator revoking the request
+        // (`=0`) needs nothing.
+        if talk_request == Some(true) {
+            let permid = crate::perm::known::b_client_request_talker();
             if !self
                 .world
                 .with_state(|state| state.client_allows(client_id, permid))
@@ -5331,6 +5369,11 @@ impl Dispatcher {
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        // A file command on a password-protected channel needs `cpw`, unless the
+        // caller holds `b_ft_ignore_password`.
+        if !self.ft_channel_open(client_id, channel, &command.text("cpw")) {
+            return ERROR_CHANNEL_INVALID_PASSWORD;
+        }
         let path = command.text("path");
         let files = self.channel_files(channel);
 
@@ -5381,6 +5424,11 @@ impl Dispatcher {
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        // A file command on a password-protected channel needs `cpw`, unless the
+        // caller holds `b_ft_ignore_password`.
+        if !self.ft_channel_open(client_id, channel, &command.text("cpw")) {
+            return ERROR_CHANNEL_INVALID_PASSWORD;
+        }
         let path = command.text("name");
         // An icon is fetched from channel 0 at `/icon_<id>`: it is not a
         // channel's own file, so the download is served from the icon store.
@@ -5441,6 +5489,11 @@ impl Dispatcher {
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        // A file command on a password-protected channel needs `cpw`, unless the
+        // caller holds `b_ft_ignore_password`.
+        if !self.ft_channel_open(client_id, channel, &command.text("cpw")) {
+            return ERROR_CHANNEL_INVALID_PASSWORD;
+        }
         let path = command.text("dirname");
         match self.channel_files(channel).create_dir(&path) {
             Ok(()) => 0,
@@ -5461,6 +5514,11 @@ impl Dispatcher {
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        // A file command on a password-protected channel needs `cpw`, unless the
+        // caller holds `b_ft_ignore_password`.
+        if !self.ft_channel_open(client_id, channel, &command.text("cpw")) {
+            return ERROR_CHANNEL_INVALID_PASSWORD;
+        }
         let path = command.text("name");
         // An avatar is deleted at channel 0 as `/avatar`. Deleting *your own*
         // avatar is part of editing yourself; deleting *someone else's* needs
@@ -5509,6 +5567,11 @@ impl Dispatcher {
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        // A file command on a password-protected channel needs `cpw`, unless the
+        // caller holds `b_ft_ignore_password`.
+        if !self.ft_channel_open(client_id, channel, &command.text("cpw")) {
+            return ERROR_CHANNEL_INVALID_PASSWORD;
+        }
         let from = command.text("oldname");
         let to = command.text("newname");
         match self.channel_files(channel).rename(&from, &to) {
@@ -5563,6 +5626,11 @@ impl Dispatcher {
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        // A file command on a password-protected channel needs `cpw`, unless the
+        // caller holds `b_ft_ignore_password`.
+        if !self.ft_channel_open(client_id, channel, &command.text("cpw")) {
+            return ERROR_CHANNEL_INVALID_PASSWORD;
+        }
         let path = command.text("name");
         let size = command.number::<u64>("size").unwrap_or(0);
         let overwrite = command.flag("overwrite").unwrap_or(false);
@@ -5688,6 +5756,11 @@ impl Dispatcher {
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        // A file command on a password-protected channel needs `cpw`, unless the
+        // caller holds `b_ft_ignore_password`.
+        if !self.ft_channel_open(client_id, channel, &command.text("cpw")) {
+            return ERROR_CHANNEL_INVALID_PASSWORD;
+        }
         let path = command.text("name");
         let files = self.channel_files(channel);
         let Some(size) = files.size(&path) else {

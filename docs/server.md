@@ -383,7 +383,7 @@ matters.
 
 `tools/permission-audit.py` lists every permission in `Permissions.csv` and every
 one the server actually consults (`known::…()` or `id("…")` outside `perm.rs` and
-`permissions.rs`). At the last run it was **213 of 249**. The 35 that are not
+`permissions.rs`). At the last run it was **219 of 249**. The 29 that are not
 consulted fall into families, and each family has a reason:
 
 **ServerQuery-only verbs (12).** `b_serverquery_login`, `b_serverinstance_help_view`,
@@ -394,21 +394,21 @@ Admin Server Query, and this server has no separate query group. Its query
 connection authenticates with `LITESPEAK_QUERY_PASSWORD` and then runs as client
 0, which bypasses the permission layer by design.
 
-**Features this server does not implement (23).** Integrations, the
+**Features this server does not implement (17).** Integrations, the
 autostart/min-client-version/port/ft-settings server properties, push-to-talk
-forcing, channel-group permission skipping, `b_ft_ignore_password`, the group
-display fields (`b_group_is_permanent`, `i_group_sort_id`,
+forcing, the group display fields (`b_group_is_permanent`, `i_group_sort_id`,
 `i_group_show_name_in_tree`, `i_group_auto_update_*`),
-`b_client_request_talker` / `b_client_set_flag_talker`,
-`b_virtualserver_join_ignore_password`, and `b_permission_modify_power_ignore`.
-A permission for a feature that does not exist cannot be enforced without
-inventing the feature; granting it would be the decoration this audit is meant to
-catch. Each is stored and reported (an admin can hand it out) but no code path
-reads it, and that is recorded here rather than implied to work.
+`b_client_set_flag_talker`, `b_permission_modify_power_ignore`, and
+`b_client_issue_client_query_command`. A permission for a feature that does not
+exist cannot be enforced without inventing the feature; granting it would be the
+decoration this audit is meant to catch. Each is stored and reported (an admin can
+hand it out) but no code path reads it, and that is recorded here rather than
+implied to work.
 
-Channel commander, sticky clients, the idle limit, the avatar size limit and
-avatar deletion moved out of this family this round — see the client-flag section
-below.
+The exemptions moved out of this family this round: `b_client_ignore_bans`,
+`b_client_skip_channelgroup_permissions`, `b_client_custom_info_view`,
+`b_ft_ignore_password`, `b_virtualserver_join_ignore_password` and
+`b_client_request_talker` are now read where they matter.
 
 The group display fields deserve a note. `i_group_sort_id`,
 `i_group_show_name_in_tree` and `b_group_is_permanent` are real permissions a
@@ -511,6 +511,28 @@ verbs (`servercreate`, `serverdelete`, `serverstart`, `serverstop`,
 deliberate divergence: a stock server gives them to *Admin Server Query*, not to
 Server Admin, and this server has no separate query group, so a promoted admin
 holds them. Everything else keeps the stock split.
+
+### Exemption flags
+
+Some permissions do not unlock an action; they *exempt* a client from a check
+that would otherwise apply. Each is now read where the check lives:
+
+* `b_client_ignore_bans` lets a banned uid connect anyway. Checked in `admit`
+  before the ban itself, so an operator can keep a trusted identity reachable.
+* `b_virtualserver_join_ignore_password` lets a uid skip the server password.
+  The same "service identity must get back in" case, at the server rather than
+  the ban list.
+* `b_ft_ignore_password` lets a file command touch a password-protected channel
+  without sending `cpw`. A real 3.13.9 refuses `ftgetfileinfo` on a locked
+  channel with `invalid channel password` (0x030d); this server now does too, for
+  every FT verb, unless the caller holds this.
+* `b_client_skip_channelgroup_permissions` drops the client's channel-group
+  grants from permission resolution. It is itself resolved from the client's own
+  and server-group grants, not from the channel group it bypasses.
+* `b_client_custom_info_view` gates `custominfo`, the verb that reads a client's
+  custom fields (`customsearch` finds them and has its own search right).
+* `b_client_request_talker` gates `client_talk_request=1`. The stock Guest holds
+  it, so a guest may still ask to speak.
 
 ### Client flags and limits
 
@@ -719,7 +741,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/live_world.rs` | The channel tree, server info and member list reach the client; a channel keeps its codec; deleting an occupied channel needs `force`; multi-id `clientinfo` answers every id |
 | `tests/broadcast_live.rs` | One client's change reaches another |
 | `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
-| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 62 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, the per-codec create rights, quality/latency caps and private channels, the list commands each naming their own permission, the tree arriving on `channelsubscribeall`, the ban duration cap, the own-vs-any ban / complaint / permission-overview splits, channel commander, sticky, and the avatar size and delete gates |
+| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 67 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, the per-codec create rights, quality/latency caps and private channels, the list commands each naming their own permission, the tree arriving on `channelsubscribeall`, the ban duration cap, the own-vs-any ban / complaint / permission-overview splits, channel commander, sticky, the avatar size and delete gates, the ban/join/ft/file exemptions, custom-field view, and channel-group skipping |
 | `tests/fresh_join_reads.rs` | A real client joins and every read it sends on connect is answered — the end-to-end check that no gate broke the join |
 | `tests/probe_guest_reads.rs` | `#[ignore]`d probe against a real 3.13.9: records which reads a Guest may make and the `failed_permid` each refusal names. Run it with the server's default group at Guest (213), not Admin, or the "anonymous" client is an admin and every read succeeds |
 | `tests/probe_power_rules.rs` | `#[ignore]`d probe against a real 3.13.9: records whether the needed-power comparison is `>` or `>=` (it is `>=`), and what a guest may do to a peer |
