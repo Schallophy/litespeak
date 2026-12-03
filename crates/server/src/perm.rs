@@ -512,6 +512,10 @@ pub fn guest_grants() -> Grants {
 /// Everything else keeps the stock split.
 pub fn admin_grants() -> Grants {
     let rows: &[(&str, Grant)] = &[
+        ("b_client_is_sticky", Grant::allow(1)),
+        ("b_client_use_channel_commander", Grant::allow(1)),
+        ("b_client_ignore_sticky", Grant::allow(1)),
+        ("b_client_avatar_delete_other", Grant::allow(1)),
         ("b_channel_create_modify_with_codec_celtmono48", Grant::allow(1)),
         ("b_channel_create_modify_with_codec_speex32", Grant::allow(1)),
         ("b_channel_create_modify_with_codec_speex16", Grant::allow(1)),

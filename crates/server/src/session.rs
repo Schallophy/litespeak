@@ -417,7 +417,7 @@ async fn run_command_loop(
     broadcasts: &mut UnboundedReceiver<OutPacket>,
     dispatcher: &Dispatcher,
     client_id: u16,
-    _world: &Arc<World>,
+    world: &Arc<World>,
 ) -> Result<(), SessionError> {
     loop {
         let item = tokio::select! {
@@ -463,6 +463,8 @@ async fn run_command_loop(
                     return Ok(());
                 }
 
+                // Any command counts as activity for the idle check.
+                world.touch(client_id);
                 let packets = dispatcher.handle(client_id, &content);
                 for packet in packets {
                     connection.send_packet(packet)?;

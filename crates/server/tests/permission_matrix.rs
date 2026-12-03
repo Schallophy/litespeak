@@ -1005,6 +1005,87 @@ fn your_own_permission_overview_uses_the_own_permission() {
     );
 }
 
+// ---- client flags: commander, sticky, avatar --------------------------------
+
+/// Becoming channel commander needs `b_client_use_channel_commander`.
+#[test]
+fn becoming_channel_commander_needs_its_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "clientupdate client_is_channel_commander=1",
+        known::b_client_use_channel_commander(),
+    );
+}
+
+/// Pinning yourself to your channel needs `b_client_is_sticky`, and a sticky
+/// client cannot move itself without `b_client_ignore_sticky`.
+#[test]
+fn sticky_pins_a_client_to_its_channel() {
+    let (world, d, id) = admin_world();
+    // Setting the flag needs `b_client_is_sticky`.
+    gate(
+        &world,
+        &d,
+        id,
+        "clientupdate client_is_sticky=1",
+        known::b_client_is_sticky(),
+    );
+    // It is now sticky; a move without the override is refused naming it.
+    let refused = without_permission(&world, known::b_client_ignore_sticky(), || {
+        d.handle(id, b"clientmove cid=1")
+    });
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::b_client_ignore_sticky()
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
+/// An avatar upload is capped by `i_client_max_avatar_filesize`.
+#[test]
+fn an_avatar_over_the_size_cap_is_refused() {
+    let (_world, d, id) = admin_world();
+    // The stock cap is 200000 bytes; ask for more.
+    let refused = d.handle(id, b"ftinitupload cid=0 name=/avatar size=999999");
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::i_client_max_avatar_filesize()
+        )),
+        "{}",
+        body(&refused)
+    );
+    // Within the cap is accepted (a key is issued).
+    let allowed = d.handle(id, b"ftinitupload cid=0 name=/avatar size=1000");
+    assert_ne!(error_id(&allowed), Some(2568), "{}", body(&allowed));
+}
+
+/// Deleting someone else's avatar needs `b_client_avatar_delete_other`.
+#[test]
+fn deleting_another_avatar_needs_its_permission() {
+    let (world, d, id) = admin_world();
+    let refused = without_permission(&world, known::b_client_avatar_delete_other(), || {
+        d.handle(id, b"ftdeletefile cid=0 name=/avatar targetuid=someone-else")
+    });
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::b_client_avatar_delete_other()
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
 // ---- file transfer: powers, compared against the needed power -----------------
 
 /// A file command is refused when the caller's `i_ft_*_power` is below the
