@@ -329,7 +329,7 @@ pub fn default_server_groups() -> Vec<Group> {
         Group {
             id: 8,
             name: "Guest".to_string(),
-            kind: 0,
+            kind: 1,
             icon_id: 0,
             // The baseline a stock server grants every client: talk, whisper and
             // enough power to enter the default channels. Without these a fresh
@@ -341,7 +341,7 @@ pub fn default_server_groups() -> Vec<Group> {
         Group {
             id: 9,
             name: "Server Admin".to_string(),
-            kind: 2,
+            kind: 1,
             icon_id: 300,
             // Everything this server checks, so a promoted client can actually
             // administer it. The stock server grants far more; these are the
