@@ -383,7 +383,7 @@ matters.
 
 `tools/permission-audit.py` lists every permission in `Permissions.csv` and every
 one the server actually consults (`known::…()` or `id("…")` outside `perm.rs` and
-`permissions.rs`). At the last run it was **237 of 249**. The 11 that are not
+`permissions.rs`). At the last run it was **238 of 249**. The 10 that are not
 consulted fall into families, and each family has a reason:
 
 **ServerQuery verbs (enforced).** A query connection now carries the Admin Server
@@ -404,22 +404,20 @@ template group, migrate a server's machine id, or move it to another template.
 The grants are stored and reported; nothing reads them because nothing calls
 them.
 
-**Features this server does not implement (6).** Integrations, the group
-auto-update migration fields (`i_group_auto_update_type`,
-`i_group_auto_update_max_value`), `b_group_is_permanent`,
+**Features this server does not implement (5).** Integrations,
+`i_group_auto_update_max_value`, `b_group_is_permanent`,
 `b_client_issue_client_query_command`, and `b_client_force_push_to_talk`.
 A permission for a feature that does not exist cannot be enforced without
 inventing the feature; granting it would be the decoration this audit is meant to
 catch. Each is stored and reported (an admin can hand it out) but no code path
 reads it, and that is recorded here rather than implied to work.
 
-Two of these are client-side conventions, not server checks, and that is why they
-stay unread: `b_client_force_push_to_talk` tells the client to use push-to-talk,
-and a real 3.13.9 accepts `client_input_hardware=1` from a client holding it
-rather than refusing it server-side. `i_group_auto_update_type` drives the stock
-server's *permission-migration*: when the permission set is upgraded, groups with
-this value are updated from the matching default group. This server's table is
-fixed and never migrates, so there is nothing for the value to drive.
+One of these is a client-side convention, not a server check: `b_client_force_push_to_talk`
+tells the client to use push-to-talk, and a real 3.13.9 accepts
+`client_input_hardware=1` from a client holding it rather than refusing it
+server-side. `i_group_auto_update_max_value` remains unread because no behavior
+this server implements is bound to it; its stock values (`45` on Server Admin,
+`100` on Admin Server Query) do not reveal a check a client can trigger.
 
 The group display fields are real. `i_group_sort_id` and
 `i_group_show_name_in_tree` are the group's grants, and `servergrouplist`
@@ -521,6 +519,21 @@ verbs (`servercreate`, `serverdelete`, `serverstart`, `serverstop`,
 deliberate divergence: a stock server gives them to *Admin Server Query*, not to
 Server Admin, and this server has no separate query group, so a promoted admin
 holds them. Everything else keeps the stock split.
+
+### Group auto-update
+
+`servergroupautoaddperm` / `servergroupautodelperm` are real batch verbs: `sgtype`
+selects a group *class* by the group's `i_group_auto_update_type` value (15 Server
+Guest, 30 Server Normal, 45 Server Admin, 50 Query Admin, …), and the permission
+is added to or removed from **every regular** server group in that class at once.
+That reads `i_group_auto_update_type`. A group with no value, or a template/query
+group (kind 0 or 2), is never touched — measured against a live 3.13.9, where
+`sgtype=45` wrote to the regular Server Admin group and `sgtype=50` (Query Admin)
+wrote to no regular group at all.
+
+The default groups' `kind` now matches a stock 3.13.9: Guest and Server Admin are
+regular (kind 1), not template/query as they were here. Without that, a
+`sgtype=45` that is meant to hit Server Admin would have matched nothing.
 
 ### File-transfer settings and the voice port
 
@@ -788,7 +801,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/live_world.rs` | The channel tree, server info and member list reach the client; a channel keeps its codec; deleting an occupied channel needs `force`; multi-id `clientinfo` answers every id |
 | `tests/broadcast_live.rs` | One client's change reaches another |
 | `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
-| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 76 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, the per-codec create rights, quality/latency caps and private channels, the list commands each naming their own permission, the tree arriving on `channelsubscribeall`, the ban duration cap, the own-vs-any ban / complaint / permission-overview splits, channel commander, sticky, the avatar size and delete gates, the ban/join/ft/file exemptions, custom-field view, channel-group skipping, the group display fields, the talker-flag gate, the permission-edit override, the autostart / min-client-version server properties, the antiflood exemption, the file-transfer bandwidth-cap gate, and the voice-port gate |
+| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 78 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, the per-codec create rights, quality/latency caps and private channels, the list commands each naming their own permission, the tree arriving on `channelsubscribeall`, the ban duration cap, the own-vs-any ban / complaint / permission-overview splits, channel commander, sticky, the avatar size and delete gates, the ban/join/ft/file exemptions, custom-field view, channel-group skipping, the group display fields, the talker-flag gate, the permission-edit override, the autostart / min-client-version server properties, the antiflood exemption, the file-transfer bandwidth-cap gate, the voice-port gate, and the group auto-update batch semantics |
 | `tests/fresh_join_reads.rs` | A real client joins and every read it sends on connect is answered — the end-to-end check that no gate broke the join |
 | `tests/probe_guest_reads.rs` | `#[ignore]`d probe against a real 3.13.9: records which reads a Guest may make and the `failed_permid` each refusal names. Run it with the server's default group at Guest (213), not Admin, or the "anonymous" client is an admin and every read succeeds |
 | `tests/probe_power_rules.rs` | `#[ignore]`d probe against a real 3.13.9: records whether the needed-power comparison is `>` or `>=` (it is `>=`), and what a guest may do to a peer |

@@ -1043,6 +1043,12 @@ impl Dispatcher {
             // handler applies on top of the list permission above.
 
             // ---- Permission lists ----
+            // `servergrouppermlist` and the batch auto-update verbs share the
+            // server-group permission-list right. (The query documentation names
+            // `b_permission_modify_power_ignore` for the batch form, but that is
+            // an Admin Server Query grant this single-admin server does not give
+            // its voice admins; using it here would lock them out of a verb they
+            // can otherwise reach.)
             b"servergrouppermlist" | b"servergroupautoaddperm" | b"servergroupautodelperm" => {
                 known::b_virtualserver_servergroup_permission_list()
             }
@@ -3788,12 +3794,31 @@ impl Dispatcher {
     /// regular default and 1 the query default. This server has one of each, so
     /// type 0 is the guest server group and type 1 is the query group, which it
     /// does not model — a type it does not know is refused rather than guessed.
-    fn auto_group(&self, sgtype: u32) -> Option<u64> {
-        match sgtype {
-            0 => Some(crate::world::GUEST_SERVER_GROUP),
-            1 => Some(crate::world::GUEST_SERVER_GROUP),
-            _ => None,
-        }
+    /// The server groups whose `i_group_auto_update_type` equals `sgtype`.
+    ///
+    /// This is the real meaning of the field: a group belongs to a template
+    /// class (10 Channel Guest, 15 Server Guest, 30 Server Normal, 45 Server
+    /// Admin, …), and `servergroupautoaddperm`/`_delperm` apply a permission to
+    /// *every* group in that class at once. A group with no value belongs to no
+    /// class and is never touched.
+    fn auto_groups(&self, sgtype: u32) -> Vec<u64> {
+        self.world.with_state(|state| {
+            state
+                .server_groups
+                .iter()
+                .filter(|g| {
+                    // "Regular server groups" only: template (0) and query (2)
+                    // groups are never auto-updated, which is why a sgtype that
+                    // matches only a template changes nothing.
+                    g.kind == 1
+                        && g.permissions
+                            .get(&crate::perm::known::i_group_auto_update_type())
+                            .map(|grant| grant.value >= 0 && grant.value as u32 == sgtype)
+                            .unwrap_or(false)
+                })
+                .map(|g| g.id)
+                .collect()
+        })
     }
 
     /// `servergroupautoaddperm` — a permission every member of the template
@@ -3802,16 +3827,19 @@ impl Dispatcher {
         let Some(sgtype) = command.number::<u32>("sgtype") else {
             return ERROR_PARAMETER_MISSING;
         };
-        let Some(group) = self.auto_group(sgtype) else {
-            return ERROR_INVALID_GROUP_ID;
-        };
         let Some((permid, grant)) = self.parse_grant(command) else {
             return ERROR_PARAMETER_MISSING;
         };
+        let groups = self.auto_groups(sgtype);
+        // No group in that class is a valid no-op, not an error: a server with
+        // no group carrying the class simply has nothing to update.
         self.world.with_state(|state| {
-            if let Some(g) = state.server_groups.iter_mut().find(|g| g.id == group) {
-                g.permissions.insert(permid, grant);
+            for id in &groups {
+                if let Some(g) = state.server_groups.iter_mut().find(|g| g.id == *id) {
+                    g.permissions.insert(permid, grant);
+                }
             }
+            state.refresh_talk_power();
         });
         0
     }
@@ -3820,16 +3848,17 @@ impl Dispatcher {
         let Some(sgtype) = command.number::<u32>("sgtype") else {
             return ERROR_PARAMETER_MISSING;
         };
-        let Some(group) = self.auto_group(sgtype) else {
-            return ERROR_INVALID_GROUP_ID;
-        };
         let Some(permid) = self.resolve_permid(command) else {
             return ERROR_PARAMETER_MISSING;
         };
+        let groups = self.auto_groups(sgtype);
         self.world.with_state(|state| {
-            if let Some(g) = state.server_groups.iter_mut().find(|g| g.id == group) {
-                g.permissions.remove(&permid);
+            for id in &groups {
+                if let Some(g) = state.server_groups.iter_mut().find(|g| g.id == *id) {
+                    g.permissions.remove(&permid);
+                }
             }
+            state.refresh_talk_power();
         });
         0
     }
