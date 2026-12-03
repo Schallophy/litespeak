@@ -71,6 +71,40 @@ fn dispatcher() -> Dispatcher {
             created_at: 1,
             uses_left: 1,
         });
+        // Two bans, because a *single-row* list does not catch the shape bug
+        // this fixture exists for: a `count` written as its own part parses fine
+        // when it is the only part and the row follows nothing. With two rows
+        // the parser builds three parts and the first has no `banid`.
+        state.bans.push(litespeak_server::store::StoredBan {
+            id: 1,
+            ip: "10.0.0.1".into(),
+            uid: String::new(),
+            nickname: "banned".into(),
+            reason: "test".into(),
+            created_at: 1,
+            expires_at: 0,
+        });
+        state.bans.push(litespeak_server::store::StoredBan {
+            id: 2,
+            ip: "10.0.0.2".into(),
+            uid: String::new(),
+            nickname: "also".into(),
+            reason: "test".into(),
+            created_at: 1,
+            expires_at: 0,
+        });
+        // A ban by nickname alone has no address. `ip` is a required `IpAddr`
+        // on the wire, so writing the empty string dropped the whole reply; the
+        // fixture has to include this shape or the check never sees it.
+        state.bans.push(litespeak_server::store::StoredBan {
+            id: 3,
+            ip: String::new(),
+            uid: String::new(),
+            nickname: "by-name".into(),
+            reason: "test".into(),
+            created_at: 1,
+            expires_at: 0,
+        });
     });
     Dispatcher::new(world, ServerConfig::default())
 }

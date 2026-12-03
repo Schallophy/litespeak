@@ -414,7 +414,7 @@ impl Dispatcher {
             b"channelmove" => self.channel_move(client_id, command, out),
             b"clientdbedit" => self.client_db_edit(client_id, command, out),
             b"clientdbfind" => self.client_db_find(command, out),
-            b"clientdblist" => self.client_db_list(out),
+            b"clientdblist" => self.client_db_list(command, out),
             b"channelgetdescription" => self.channel_description(command, out),
             b"ftgetfilelist" => self.file_list(command, out),
             b"ftgetfileinfo" => self.file_info(command, out),
@@ -2723,11 +2723,31 @@ impl Dispatcher {
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
 
         let mut cmd = new_command("notifybanlist");
-        cmd.arg("count", bans.len());
-        for ban in &bans {
-            cmd.start_new_part();
+        for (i, ban) in bans.iter().enumerate() {
+            if i > 0 {
+                cmd.start_new_part();
+            }
+            // `count` prefixes the *first* row, not a part of its own. The
+            // parser builds one entry per `|`, so a standalone `count=2` part
+            // has no `banid` and the whole reply is rejected — the list looks
+            // lost even though every byte arrived.
+            if i == 0 {
+                cmd.arg("count", bans.len());
+            }
             cmd.arg("banid", ban.id);
-            cmd.arg("ip", &ban.ip);
+            // `ip` is a required `IpAddr` on the wire: an empty value fails to
+            // parse and the client drops the whole reply, so one name-only ban
+            // made the entire list unreadable. A ban that matches on nickname or
+            // uid alone has no address, and the unspecified address is what
+            // "matches anything" looks like on the wire.
+            cmd.arg(
+                "ip",
+                if ban.ip.is_empty() {
+                    "0.0.0.0"
+                } else {
+                    &ban.ip
+                },
+            );
             cmd.arg("name", "");
             cmd.arg("uid", &ban.uid);
             cmd.arg("lastnickname", &ban.nickname);
@@ -3543,15 +3563,34 @@ impl Dispatcher {
     }
 
     /// `clientdblist` — every row of the client database.
-    fn client_db_list(&self, out: &mut Vec<OutPacket>) -> u32 {
+    fn client_db_list(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let rows = self
             .world
             .with_state(|state| state.database.values().cloned().collect::<Vec<_>>());
         if rows.is_empty() {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
+        // `clientdblist start=… duration=…` pages the list. Paging is not a
+        // nicety here: a reply is delivered as UDP fragments and the client
+        // stops reassembling at 40 KiB. A database that has grown past that
+        // produced a reply the client could not reassemble — and that error is
+        // fatal, so the connection dropped, which looked like an unrelated
+        // failure several commands later. Honouring `start`/`duration` is what
+        // the official server does.
+        let start = command.number::<usize>("start").unwrap_or(0);
+        let duration = command.number::<usize>("duration");
+        let rows: Vec<_> = rows.into_iter().skip(start).collect();
+        // Even an unpaged request has to fit. A row is ~200 bytes, so this is a
+        // page of ~150 rows: comfortably under the limit, and the client asks
+        // for the rest with `start`.
+        const MAX_ROWS_PER_REPLY: usize = 150;
+        let rows = rows.into_iter().take(
+            duration
+                .unwrap_or(MAX_ROWS_PER_REPLY)
+                .min(MAX_ROWS_PER_REPLY),
+        );
         let mut cmd = new_command("notifyclientdblist");
-        for (i, row) in rows.iter().enumerate() {
+        for (i, row) in rows.enumerate() {
             if i > 0 {
                 cmd.start_new_part();
             }
@@ -4452,10 +4491,15 @@ impl Dispatcher {
         // `group_id_end` is required and is the last permission id: the client
         // uses it to size the table it builds from the list.
         let mut cmd = new_command("notifypermissionlist");
-        cmd.arg("group_id_end", permissions::NAMES.len());
         for (i, name) in permissions::NAMES.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
+            }
+            // Like `banlist`'s `count`: `group_id_end` belongs to the first row.
+            // A part of its own has no `permid`, and the parser rejects the
+            // whole list.
+            if i == 0 {
+                cmd.arg("group_id_end", permissions::NAMES.len());
             }
             cmd.arg("permid", i);
             cmd.arg("permname", name);
@@ -6502,6 +6546,54 @@ mod tests {
         let reply = dispatcher.handle(0, format!("ftstop ftkey={key}").as_bytes());
         let body = String::from_utf8_lossy(reply.last().expect("an answer").content()).into_owned();
         assert!(body.contains("id=2053"), "a dead key was accepted: {body}");
+    }
+
+    /// `clientdblist` pages, and an unpaged reply is capped.
+    ///
+    /// A reply the client cannot reassemble is fatal to its connection, and this
+    /// list grows with every identity the server has ever seen. Paging is what
+    /// keeps a long-lived server's reply deliverable; the cap covers a caller
+    /// that asks for everything.
+    #[test]
+    fn clientdblist_pages_and_caps_its_reply() {
+        let world = World::new();
+        world.with_state(|state| {
+            for i in 0..400u64 {
+                let uid = format!("uid{i}");
+                state.database.insert(
+                    uid.clone(),
+                    crate::store::StoredClient {
+                        database_id: i as i64 + 1,
+                        uid,
+                        nickname: format!("client{i}"),
+                        description: String::new(),
+                        icon_id: 0,
+                        name_phonetic: String::new(),
+                        server_groups: vec![crate::world::GUEST_SERVER_GROUP],
+                        channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                        first_connected: 1,
+                        last_connected: 1,
+                        total_connections: 1,
+                        permissions: Vec::new(),
+                    },
+                );
+            }
+        });
+        let dispatcher = Dispatcher::new(world, ServerConfig::default());
+
+        let rows = |command: &str| {
+            let reply = dispatcher.handle(0, command.as_bytes());
+            let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+            body.matches("cldbid=").count()
+        };
+
+        // Unpaged: capped, not the whole 400.
+        let all = rows("clientdblist");
+        assert!(all > 0 && all <= 150, "unpaged returned {all} rows");
+
+        // A page is exactly what was asked for.
+        assert_eq!(rows("clientdblist start=0 duration=10"), 10);
+        assert_eq!(rows("clientdblist start=100 duration=10"), 10);
     }
 
     /// `channelunsubscribe` confirms with the matching notification.
