@@ -100,6 +100,7 @@ pub async fn serve(
         None,
         None,
         1,
+        None,
     )
     .await
 }
@@ -118,6 +119,7 @@ pub async fn serve_with_files(
     shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
     registry: Option<Arc<crate::registry::Registry>>,
     server_id: u64,
+    voice_bind: Option<Arc<dyn Fn(u16) -> std::io::Result<u16> + Send + Sync>>,
 ) -> Result<(), SessionError> {
     let socket = ClientSocket::new(udp, peer, incoming, local);
     let mut connection = Connection::new(false, peer, Box::new(socket));
@@ -391,6 +393,7 @@ pub async fn serve_with_files(
     dispatcher.shutdown = shutdown;
     dispatcher.registry = registry;
     dispatcher.server_id = server_id;
+    dispatcher.voice_bind = voice_bind;
 
     let result = run_command_loop(
         &mut connection,
