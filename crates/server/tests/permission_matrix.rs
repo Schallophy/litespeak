@@ -520,9 +520,6 @@ fn a_fresh_guest_may_join_poke_and_chat() {
         // stock Guest group grants `b_client_channel_textmessage_send` and not
         // `b_client_server_textmessage_send`.
         "sendtextmessage targetmode=2 msg=hello",
-        "clientlist",
-        "channellist",
-        "serverinfo",
     ] {
         let reply = d.handle(guest, command.as_bytes());
         assert_ne!(
@@ -562,31 +559,78 @@ fn a_fresh_guest_may_not_administer() {
     }
 }
 
-/// The reads a client sends on connect are answered to anyone, because a stock
-/// 3.13.9 does. This pins the deliberate decision: gating them would break the
-/// desktop client, which asks for all of them before it can draw anything.
+/// The list commands each need their own permission, exactly as a stock 3.13.9
+/// enforces them. A fresh Guest holds none of the `*_list` / `*_view` grants, so
+/// every one of these is refused with the permission it names.
+///
+/// This corrects an earlier, wrong decision. The old probe connected to a real
+/// server whose default group had been left at Server Admin, so its "anonymous"
+/// client was an admin and every read succeeded. Re-run against a server with
+/// the stock Guest default, a 3.13.9 refuses all of them. A client still gets
+/// its tree: `channelsubscribeall` is not gated and pushes
+/// `notifychannelcreated` per channel, which is how the real server does it.
 #[test]
-fn the_connect_time_reads_are_not_gated() {
+fn the_list_commands_each_need_their_permission() {
     let (_world, d, guest, _admin) = two_clients();
-    for command in [
-        "clientlist",
-        "channellist",
-        "serverinfo",
-        "servergrouplist",
-        "channelgrouplist",
-        "clientdblist",
-        "banlist",
-        "complainlist",
-        "version",
+    for (command, permid) in [
+        ("clientlist", known::b_virtualserver_client_list()),
+        ("channellist", known::b_virtualserver_channel_list()),
+        ("serverinfo", known::b_virtualserver_info_view()),
+        ("clientdblist", known::b_virtualserver_client_dblist()),
+        ("banlist", known::b_client_ban_list()),
+        ("complainlist", known::b_client_complain_list()),
+        ("channelfind pattern=*", known::b_virtualserver_channel_search()),
+        ("clientfind pattern=*", known::b_virtualserver_client_search()),
+        ("clientdbfind pattern=*", known::b_virtualserver_client_dbsearch()),
+        ("servergrouplist", known::b_virtualserver_servergroup_list()),
+        ("channelgrouplist", known::b_virtualserver_channelgroup_list()),
     ] {
         let reply = d.handle(guest, command.as_bytes());
-        assert_ne!(
+        assert_eq!(
             error_id(&reply),
             Some(2568),
-            "`{command}` was gated; a real 3.13.9 answers it for a guest: {}",
+            "`{command}` was not gated: {}",
+            body(&reply)
+        );
+        assert!(
+            body(&reply).contains(&format!("failed_permid={permid}")),
+            "`{command}` named the wrong permission: {}",
             body(&reply)
         );
     }
+    // `version` is the one connect-time read a real Guest is allowed, and it
+    // stays allowed here.
+    assert_ne!(
+        error_id(&d.handle(guest, b"version")),
+        Some(2568),
+        "a guest must still be able to read the version"
+    );
+}
+
+/// A guest that cannot list channels still gets the whole tree: subscribing
+/// pushes a `notifychannelcreated` for every channel, the way a real server
+/// delivers it.
+#[test]
+fn subscribing_delivers_the_channel_tree() {
+    let (world, d, guest, _admin) = two_clients();
+    // A second channel, so "the tree" means more than the default one.
+    world.with_state(|state| {
+        let mut extra = state.channels.get(&1).expect("default").clone();
+        extra.id = 2;
+        extra.name = "Second".into();
+        extra.is_default = false;
+        state.channels.insert(2, extra);
+    });
+    let packets = d.handle(guest, b"channelsubscribeall");
+    let text = body(&packets);
+    assert!(
+        text.contains("notifychannelcreated") && text.contains("channel_name=Second"),
+        "subscribing did not deliver the tree: {text}"
+    );
+    assert!(
+        text.contains("channel_name=Default"),
+        "the default channel is missing from the tree: {text}"
+    );
 }
 
 // ---- clientedit: own description vs someone else's ---------------------------
@@ -679,6 +723,145 @@ fn channelcreate_password_uses_the_create_permission() {
         "channelcreate channel_name=Locked channel_password=secret",
         known::b_channel_create_with_password(),
     );
+}
+
+/// Creating a channel with a codec needs that codec's own permission, not just
+/// the right to create a channel. A stock Guest holds only the Opus-voice one.
+#[test]
+fn channelcreate_codec_needs_that_codecs_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "channelcreate channel_name=Music channel_codec=5",
+        known::b_channel_create_modify_with_codec_opusmusic(),
+    );
+}
+
+/// The codec quality is capped by `i_channel_create_modify_with_codec_maxquality`.
+/// The admin's value is 10, so asking for 11 is refused and naming the cap.
+#[test]
+fn channelcreate_quality_is_capped() {
+    let (world, d, id) = admin_world();
+    // A cap is a value, not a presence flag: removing it would fall back to the
+    // default of 10 and the request would pass. Set the admin's cap to 5 and ask
+    // for 10, which is what a guest would hit.
+    world.with_state(|state| {
+        let admin = state
+            .server_groups
+            .iter_mut()
+            .find(|g| g.id == litespeak_server::world::SERVER_ADMIN_GROUP)
+            .expect("admin group");
+        admin.permissions.insert(
+            known::i_channel_create_modify_with_codec_maxquality(),
+            Grant::allow(5),
+        );
+    });
+    let refused = d.handle(
+        id,
+        b"channelcreate channel_name=Hi channel_codec_quality=10",
+    );
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::i_channel_create_modify_with_codec_maxquality()
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
+/// Setting a channel password needs `b_channel_create_modify_with_force_password`,
+/// separate from the channel's own password field permission.
+#[test]
+fn channelcreate_password_needs_the_force_password_permission() {
+    let (world, d, id) = admin_world();
+    let refused = without_permission(
+        &world,
+        known::b_channel_create_modify_with_force_password(),
+        || d.handle(id, b"channelcreate channel_name=Locked channel_password=secret"),
+    );
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::b_channel_create_modify_with_force_password()
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
+/// Creating a private channel needs `b_channel_create_private`, and the flag is
+/// stored: a private channel is hidden from a client that is not in it.
+#[test]
+fn channelcreate_private_needs_its_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "channelcreate channel_name=Hidden channel_flag_private=1",
+        known::b_channel_create_private(),
+    );
+}
+
+/// Making an existing channel temporary needs `b_channel_modify_make_temporary`.
+#[test]
+fn channeledit_making_a_channel_temporary_needs_its_permission() {
+    let (world, d, id) = admin_world();
+    let refused = without_permission(&world, known::b_channel_modify_make_temporary(), || {
+        d.handle(id, b"channeledit cid=1 channel_flag_temporary=1")
+    });
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::b_channel_modify_make_temporary()
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
+/// A private channel is hidden from a client that is not in it, and shown to
+/// one that is.
+#[test]
+fn a_private_channel_is_hidden_from_a_stranger() {
+    let (world, d, guest, admin) = two_clients();
+    // Admin creates a private channel; both stay in the default channel.
+    let created = d.handle(
+        admin,
+        b"channelcreate channel_name=Hidden channel_flag_private=1",
+    );
+    assert_ne!(error_id(&created), Some(2568), "{}", body(&created));
+    let private_id = world.with_state(|state| {
+        state
+            .channels
+            .values()
+            .find(|c| c.name == "Hidden")
+            .map(|c| c.id)
+            .expect("the private channel exists")
+    });
+
+    // The guest, not in it, does not see it. (Its `channellist` is refused by
+    // permission, so ask as an admin who is also outside it: the admin is in the
+    // default channel, not the private one.)
+    let list = body(&d.handle(admin, b"channellist"));
+    assert!(
+        !list.contains(&format!("cid={private_id} ")),
+        "a private channel leaked into a stranger's list: {list}"
+    );
+    // Move the admin into it; now it is its own channel and it is shown.
+    d.handle(admin, format!("clientmove cid={private_id}").as_bytes());
+    let list = body(&d.handle(admin, b"channellist"));
+    assert!(
+        list.contains(&format!("cid={private_id} ")),
+        "the occupant cannot see its own private channel: {list}"
+    );
+    let _ = guest;
 }
 
 // ---- file transfer: powers, compared against the needed power -----------------
@@ -1463,6 +1646,17 @@ fn every_gated_command_has_a_matrix_case() {
         "clientedit",
         "clientdbedit",
         "clientdblist",
+        "channellist",
+        "clientlist",
+        "serverinfo",
+        "clientdbinfo",
+        "channelfind",
+        "clientfind",
+        "clientdbfind",
+        "customsearch",
+        "servergrouplist",
+        "channelgrouplist",
+        "channelinfo",
         "banlist",
         "complainlist",
         "getconnectioninfo",

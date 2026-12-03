@@ -21,6 +21,8 @@ use crate::world::State;
 pub mod error {
     /// `client_nickname` is already used by another connection.
     pub const NICKNAME_IN_USE: u32 = 0x0201;
+    /// `client_too_many_clones_connected` — `i_client_max_clones_uid` reached.
+    pub const CLIENT_LIMIT_REACHED: u32 = 0x0209;
     /// The server is full.
     pub const SERVER_FULL: u32 = 0x0403;
     /// The server password is wrong.
@@ -203,6 +205,30 @@ pub fn admit(
         }
     }
 
+    // A client may not hold more live connections than
+    // `i_client_max_clones_uid`. `-1` is unlimited and `0` is the stock Guest
+    // value, which a real server reads as "no limit" as well; a positive value
+    // caps the clones. The same uid asking for the same nickname is a reconnect,
+    // not a clone, so it is excluded from the count.
+    let max_clones = state.permission(
+        0,
+        crate::world::DEFAULT_CHANNEL,
+        crate::perm::known::i_client_max_clones_uid(),
+    );
+    if max_clones > 0 {
+        let clones = state
+            .clients
+            .values()
+            .filter(|c| {
+                c.uid == request.uid
+                    && !c.nickname.eq_ignore_ascii_case(&request.nickname)
+            })
+            .count();
+        if clones as i32 >= max_clones {
+            return Err(Refused(error::CLIENT_LIMIT_REACHED));
+        }
+    }
+
     // The nickname has to be unique among *live* connections. Two clients may
     // share a uid (the same identity on two machines), but not a name: the
     // member list would be ambiguous.
@@ -222,12 +248,11 @@ pub fn admit(
         state.clients.remove(&stale);
         replaced = Some(stale);
     }
-    if let Some(other) = state
+    if state
         .clients
         .values()
-        .find(|c| c.nickname.eq_ignore_ascii_case(&request.nickname))
+        .any(|c| c.nickname.eq_ignore_ascii_case(&request.nickname))
     {
-        let _ = other;
         return Err(Refused(error::NICKNAME_IN_USE));
     }
 

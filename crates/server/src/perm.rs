@@ -102,6 +102,22 @@ pub mod known {
     pub fn b_virtualserver_channel_list() -> u32 {
         id("b_virtualserver_channel_list")
     }
+    /// May create a channel with each codec (`0` Speex narrowband through `5`
+    /// Opus music).
+    pub fn b_channel_create_modify_with_codec_speex8() -> u32 { id("b_channel_create_modify_with_codec_speex8") }
+    pub fn b_channel_create_modify_with_codec_speex16() -> u32 { id("b_channel_create_modify_with_codec_speex16") }
+    pub fn b_channel_create_modify_with_codec_speex32() -> u32 { id("b_channel_create_modify_with_codec_speex32") }
+    pub fn b_channel_create_modify_with_codec_celtmono48() -> u32 { id("b_channel_create_modify_with_codec_celtmono48") }
+    pub fn b_channel_create_modify_with_codec_opusvoice() -> u32 { id("b_channel_create_modify_with_codec_opusvoice") }
+    pub fn b_channel_create_modify_with_codec_opusmusic() -> u32 { id("b_channel_create_modify_with_codec_opusmusic") }
+    /// May set a channel password on create / make a channel temporary or its
+    /// codec encrypted, and end group inheritance.
+    pub fn b_channel_create_modify_with_force_password() -> u32 { id("b_channel_create_modify_with_force_password") }
+    pub fn b_channel_modify_make_codec_encrypted() -> u32 { id("b_channel_modify_make_codec_encrypted") }
+    /// Caps and floors for the codec quality, latency and temp delete delay.
+    pub fn i_channel_create_modify_with_codec_maxquality() -> u32 { id("i_channel_create_modify_with_codec_maxquality") }
+    pub fn i_channel_create_modify_with_codec_latency_factor_min() -> u32 { id("i_channel_create_modify_with_codec_latency_factor_min") }
+    pub fn i_channel_create_modify_with_temp_delete_delay() -> u32 { id("i_channel_create_modify_with_temp_delete_delay") }
     /// May create channels.
     pub fn b_channel_create_child() -> u32 {
         id("b_channel_create_child")
@@ -496,6 +512,13 @@ pub fn guest_grants() -> Grants {
 /// Everything else keeps the stock split.
 pub fn admin_grants() -> Grants {
     let rows: &[(&str, Grant)] = &[
+        ("b_channel_create_modify_with_codec_celtmono48", Grant::allow(1)),
+        ("b_channel_create_modify_with_codec_speex32", Grant::allow(1)),
+        ("b_channel_create_modify_with_codec_speex16", Grant::allow(1)),
+        ("b_channel_create_modify_with_codec_speex8", Grant::allow(1)),
+        ("b_channel_group_inheritance_end", Grant::allow(1)),
+        ("b_channel_create_private", Grant::allow(1)),
+        ("b_channel_create_modify_with_force_password", Grant::allow(1)),
         // The query-only verbs; see the doc comment.
         ("b_virtualserver_create", Grant::allow(1)),
         ("b_virtualserver_delete", Grant::allow(1)),
