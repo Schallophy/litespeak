@@ -864,6 +864,147 @@ fn a_private_channel_is_hidden_from_a_stranger() {
     let _ = guest;
 }
 
+// ---- bans: duration cap and own-vs-any ---------------------------------------
+
+/// `i_client_ban_max_bantime` caps how long a ban may last, and refuses a
+/// permanent one (`time=0`) because permanent is longer than any cap.
+#[test]
+fn a_ban_longer_than_the_cap_is_refused() {
+    let (world, d, id) = admin_world();
+    // A real 3.13.9 requires `i_client_ban_max_bantime` to be *present* to ban
+    // at all: a caller with `b_client_ban_create` but no cap is refused every
+    // ban, naming the cap. Removing it here proves that presence rule.
+    let refused = without_permission(&world, known::i_client_ban_max_bantime(), || {
+        d.handle(id, b"banadd ip=9.9.9.9 time=30")
+    });
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::i_client_ban_max_bantime()
+        )),
+        "{}",
+        body(&refused)
+    );
+
+    // The admin's stock cap is -1 (no limit); set it to 60 seconds.
+    world.with_state(|state| {
+        state
+            .server_groups
+            .iter_mut()
+            .find(|g| g.id == litespeak_server::world::SERVER_ADMIN_GROUP)
+            .expect("admin group")
+            .permissions
+            .insert(known::i_client_ban_max_bantime(), Grant::allow(60));
+    });
+    // 3600 is over the cap.
+    let refused = d.handle(id, b"banadd ip=9.9.9.9 time=3600");
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    // Permanent (time=0) is also over a finite cap.
+    let refused = d.handle(id, b"banadd ip=9.9.9.9");
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    // Within the cap succeeds.
+    let allowed = d.handle(id, b"banadd ip=9.9.9.9 time=30");
+    assert_ne!(error_id(&allowed), Some(2568), "{}", body(&allowed));
+}
+
+/// A ban's author can lift it with `b_client_ban_delete_own`; someone else needs
+/// `b_client_ban_delete`.
+#[test]
+fn lifting_your_own_ban_uses_the_own_permission() {
+    let (world, d, id) = admin_world();
+    // Add a ban as the admin, so it records the admin as its creator.
+    let added = d.handle(id, b"banadd ip=9.9.9.9 time=30");
+    assert_ne!(error_id(&added), Some(2568), "{}", body(&added));
+    let ban_id = world.with_state(|state| state.bans.first().map(|b| b.id).expect("a ban"));
+
+    // Without the broader delete, the author still lifts it via the own right.
+    let refused = without_permission(&world, known::b_client_ban_delete(), || {
+        d.handle(id, format!("bandel banid={ban_id}").as_bytes())
+    });
+    assert_ne!(
+        error_id(&refused),
+        Some(2568),
+        "the author could not lift their own ban: {}",
+        body(&refused)
+    );
+
+    // Without the own right either, it is refused naming the own permission.
+    let added = d.handle(id, b"banadd ip=9.9.9.8 time=30");
+    assert_ne!(error_id(&added), Some(2568), "{}", body(&added));
+    let ban_id = world.with_state(|state| state.bans.last().map(|b| b.id).expect("a ban"));
+    let refused = without_permission(&world, known::b_client_ban_delete_own(), || {
+        without_permission(&world, known::b_client_ban_delete(), || {
+            d.handle(id, format!("bandel banid={ban_id}").as_bytes())
+        })
+    });
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::b_client_ban_delete_own()
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
+/// Deleting your own complaint needs `b_client_complain_delete_own`; deleting
+/// someone else's needs `b_client_complain_delete`.
+#[test]
+fn deleting_your_own_complaint_uses_the_own_permission() {
+    let (world, d, id) = admin_world();
+    // Record a complaint from the admin about someone.
+    world.with_state(|state| {
+        let db = state.clients[&id].database_id;
+        state.complaints.push(litespeak_server::world::Complaint {
+            target: 999,
+            target_name: "target".into(),
+            from: db,
+            from_name: "admin".into(),
+            message: "test".into(),
+            timestamp: 0,
+        });
+    });
+    // With neither delete right, the own right is what is named.
+    let refused = without_permission(&world, known::b_client_complain_delete_own(), || {
+        without_permission(&world, known::b_client_complain_delete(), || {
+            d.handle(id, b"complaindel tcldbid=999")
+        })
+    });
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::b_client_complain_delete_own()
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
+/// Your own permission overview needs `b_client_permissionoverview_own`;
+/// anyone else's needs `b_client_permissionoverview_view`.
+#[test]
+fn your_own_permission_overview_uses_the_own_permission() {
+    let (world, d, id) = admin_world();
+    let db = world.with_state(|state| state.clients[&id].database_id);
+    let refused = without_permission(&world, known::b_client_permissionoverview_own(), || {
+        without_permission(&world, known::b_client_permissionoverview_view(), || {
+            d.handle(id, format!("permoverview cldbid={db} cid=1").as_bytes())
+        })
+    });
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::b_client_permissionoverview_own()
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
 // ---- file transfer: powers, compared against the needed power -----------------
 
 /// A file command is refused when the caller's `i_ft_*_power` is below the
