@@ -415,9 +415,15 @@ reads it, and that is recorded here rather than implied to work.
 One of these is a client-side convention, not a server check: `b_client_force_push_to_talk`
 tells the client to use push-to-talk, and a real 3.13.9 accepts
 `client_input_hardware=1` from a client holding it rather than refusing it
-server-side. `i_group_auto_update_max_value` remains unread because no behavior
-this server implements is bound to it; its stock values (`45` on Server Admin,
-`100` on Admin Server Query) do not reveal a check a client can trigger.
+server-side. `i_group_auto_update_max_value` remains unread, and now with evidence rather
+than a guess. Four plausible meanings were tested against a live 3.13.9 and none
+held: it does not cap the value a `servergroupautoaddperm` sets (a requested
+`999` landed as `999` on a group whose value was `45`); it does not bound which
+`sgtype` a group accepts (setting the group's value to `10` did not stop a
+`sgtype=45` add from landing); it does not constrain the `i_group_auto_update_type`
+a group may be given (setting it to `50` on a group whose max was `45`
+succeeded); and it does not gate deletion. It appears to be permission-migration
+metadata only, which this fixed-table server never runs.
 
 The group display fields are real. `i_group_sort_id` and
 `i_group_show_name_in_tree` are the group's grants, and `servergrouplist`
@@ -548,11 +554,15 @@ is enforced live — the transfer loop reads it per chunk — so this was a real
 escalation, not a naming detail.
 
 `virtualserver_port` is stored in `ServerSettings` and reported by
-`serverinfo` / `initserver`, gated on `b_virtualserver_modify_port`. The stored
-value is what the server *advertises*; moving the live UDP listener to it is not
-done, because this server binds its voice socket once at startup and the dispatch
-loop reads from that one socket. The value is recorded and reported; the socket
-does not move. That is the honest scope of this property here.
+`serverinfo` / `initserver`, gated on `b_virtualserver_modify_port`. Setting it
+also moves the listener: the process installs a rebind hook, and `serveredit`
+binds a fresh UDP socket on the requested port and starts a second dispatch loop
+on it. The original loop keeps running, so clients already connected stay on their
+port while new clients use the advertised one — a port change does not drop the
+sockets people are talking on. A bind failure is reported as
+`unable to bind network port` instead of silently storing a dead port. Measured
+end to end: after `serveredit virtualserver_port=9944`, a fresh client connected
+to 9944 succeeded while the session on the old port stayed up.
 
 ### Antiflood
 
@@ -801,7 +811,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/live_world.rs` | The channel tree, server info and member list reach the client; a channel keeps its codec; deleting an occupied channel needs `force`; multi-id `clientinfo` answers every id |
 | `tests/broadcast_live.rs` | One client's change reaches another |
 | `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
-| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 78 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, the per-codec create rights, quality/latency caps and private channels, the list commands each naming their own permission, the tree arriving on `channelsubscribeall`, the ban duration cap, the own-vs-any ban / complaint / permission-overview splits, channel commander, sticky, the avatar size and delete gates, the ban/join/ft/file exemptions, custom-field view, channel-group skipping, the group display fields, the talker-flag gate, the permission-edit override, the autostart / min-client-version server properties, the antiflood exemption, the file-transfer bandwidth-cap gate, the voice-port gate, and the group auto-update batch semantics |
+| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 79 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, the per-codec create rights, quality/latency caps and private channels, the list commands each naming their own permission, the tree arriving on `channelsubscribeall`, the ban duration cap, the own-vs-any ban / complaint / permission-overview splits, channel commander, sticky, the avatar size and delete gates, the ban/join/ft/file exemptions, custom-field view, channel-group skipping, the group display fields, the talker-flag gate, the permission-edit override, the autostart / min-client-version server properties, the antiflood exemption, the file-transfer bandwidth-cap gate, the voice-port gate, the group auto-update batch semantics, and the voice-port rebind hook |
 | `tests/fresh_join_reads.rs` | A real client joins and every read it sends on connect is answered — the end-to-end check that no gate broke the join |
 | `tests/probe_guest_reads.rs` | `#[ignore]`d probe against a real 3.13.9: records which reads a Guest may make and the `failed_permid` each refusal names. Run it with the server's default group at Guest (213), not Admin, or the "anonymous" client is an admin and every read succeeds |
 | `tests/probe_power_rules.rs` | `#[ignore]`d probe against a real 3.13.9: records whether the needed-power comparison is `>` or `>=` (it is `>=`), and what a guest may do to a peer |

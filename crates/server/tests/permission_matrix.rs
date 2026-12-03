@@ -1359,6 +1359,32 @@ fn permission_modify_power_ignore_bypasses_the_ceiling() {
     );
 }
 
+/// With a rebind hook installed, `serveredit virtualserver_port` actually binds
+/// a new socket and stores the *bound* port, not the requested number.
+#[test]
+fn serveredit_voice_port_rebinds_when_a_hook_is_installed() {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    let (world, mut d, id) = admin_world();
+    let bound = std::sync::Arc::new(AtomicU16::new(0));
+    let seen = bound.clone();
+    d.set_voice_bind(std::sync::Arc::new(move |port: u16| {
+        let socket = std::net::UdpSocket::bind(("127.0.0.1", port))?;
+        let actual = socket.local_addr()?.port();
+        seen.store(actual, Ordering::Relaxed);
+        Ok(actual)
+    }));
+    // Ask for port 0: the hook binds an ephemeral port and reports the real one.
+    let reply = d.handle(id, b"serveredit virtualserver_port=0");
+    assert_eq!(error_id(&reply), Some(0), "{}", body(&reply));
+    let actual = bound.load(Ordering::Relaxed);
+    assert!(actual > 0, "the hook was not called");
+    assert_eq!(
+        world.with_state(|state| state.settings.voice_port),
+        actual,
+        "the stored voice port is not the bound port"
+    );
+}
+
 // ---- group auto-update -------------------------------------------------------
 
 /// `servergroupautoaddperm`/`_delperm` target every group whose

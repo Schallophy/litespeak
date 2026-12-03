@@ -47,6 +47,7 @@ async fn spawn_server() -> SocketAddr {
                     None,
                     Some(registry),
                     server.id,
+                    None,
                 )
                 .await;
                 let _ = finished.send(true);
