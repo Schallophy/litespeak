@@ -5960,12 +5960,16 @@ impl Dispatcher {
         let kind = command.number::<u32>("type").unwrap_or(1);
         self.world.with_state(|state| {
             let id = state.server_groups.iter().map(|g| g.id).max().unwrap_or(0) + 1;
+            let mut permissions = BTreeMap::new();
+            // A group created this way is permanent (`savedb=1`), which is what
+            // a real 3.13.9 reports for a freshly `servergroupadd`-ed group.
+            permissions.insert(crate::perm::known::b_group_is_permanent(), crate::perm::Grant::allow(1));
             state.server_groups.push(Group {
                 id,
                 name,
                 kind,
                 icon_id: 0,
-                permissions: BTreeMap::new(),
+                permissions,
             });
         });
         // A real server answers `servergroupadd` with the whole group list, not
@@ -7713,9 +7717,22 @@ fn push_group_list(name: &str, id_field: &str, groups: &[Group], out: &mut Vec<O
         cmd.arg("name", &group.name);
         cmd.arg("type", group.kind);
         cmd.arg("iconid", group.icon_id);
-        // A group that lives in the database is `savedb=1`; the stock groups are
-        // written by `default_server_groups` and are not user-saved rows.
-        cmd.arg("savedb", 1);
+        // `savedb` is the group's own `b_group_is_permanent` grant, measured
+        // against a 3.13.9: the stock Server Admin and Guest report `savedb=0`
+        // because neither holds the grant, Normal reports `1` because it does,
+        // and a `servergroupadd`-created group reports `1` because creation sets
+        // it. Absence reads as 0, matching those stock groups.
+        let savedb = if group
+            .permissions
+            .get(&crate::perm::known::b_group_is_permanent())
+            .map(|grant| grant.value >= 1)
+            .unwrap_or(false)
+        {
+            1
+        } else {
+            0
+        };
+        cmd.arg("savedb", savedb);
         // `sortid` and `namemode` are the group's own `i_group_sort_id` and
         // `i_group_show_name_in_tree` grants. A real 3.13.9 surfaces them here:
         // setting `i_group_sort_id=42` on a group makes its `sortid` 42 and

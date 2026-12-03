@@ -383,7 +383,7 @@ matters.
 
 `tools/permission-audit.py` lists every permission in `Permissions.csv` and every
 one the server actually consults (`known::…()` or `id("…")` outside `perm.rs` and
-`permissions.rs`). At the last run it was **238 of 249**. The 10 that are not
+`permissions.rs`). At the last run it was **239 of 249**. The 9 that are not
 consulted fall into families, and each family has a reason:
 
 **ServerQuery verbs (enforced).** A query connection now carries the Admin Server
@@ -404,9 +404,9 @@ template group, migrate a server's machine id, or move it to another template.
 The grants are stored and reported; nothing reads them because nothing calls
 them.
 
-**Features this server does not implement (5).** Integrations,
-`i_group_auto_update_max_value`, `b_group_is_permanent`,
-`b_client_issue_client_query_command`, and `b_client_force_push_to_talk`.
+**Features this server does not implement (4).** Integrations,
+`i_group_auto_update_max_value`, `b_client_issue_client_query_command`, and
+`b_client_force_push_to_talk`.
 A permission for a feature that does not exist cannot be enforced without
 inventing the feature; granting it would be the decoration this audit is meant to
 catch. Each is stored and reported (an admin can hand it out) but no code path
@@ -430,9 +430,11 @@ The group display fields are real. `i_group_sort_id` and
 reports them as `sortid` and `namemode` — a 3.13.9 does the same: setting
 `i_group_sort_id=42` on a group makes its listed `sortid` 42. An earlier note
 here claimed the opposite; it was wrong, because the probe had used the wrong
-permid. `b_group_is_permanent` remains unread: it marks a group as permanent,
-but this server never auto-deletes a group, so there is no check for it to
-gate.
+permid. `b_group_is_permanent` is now read: `servergrouplist`'s `savedb` is that
+grant. A 3.13.9 reports `savedb=0` for the stock Server Admin and Guest (neither
+holds the grant), `1` for Normal (it does), and `1` for a `servergroupadd`-created
+group, because creation sets the grant. This server matches that: absence reads
+as 0, creation sets it to 1.
 
 **Channel and codec attribute permissions (0).** The per-codec create rights
 (`b_channel_create_modify_with_codec_*`), `b_channel_create_private`,
@@ -811,7 +813,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/live_world.rs` | The channel tree, server info and member list reach the client; a channel keeps its codec; deleting an occupied channel needs `force`; multi-id `clientinfo` answers every id |
 | `tests/broadcast_live.rs` | One client's change reaches another |
 | `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
-| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 79 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, the per-codec create rights, quality/latency caps and private channels, the list commands each naming their own permission, the tree arriving on `channelsubscribeall`, the ban duration cap, the own-vs-any ban / complaint / permission-overview splits, channel commander, sticky, the avatar size and delete gates, the ban/join/ft/file exemptions, custom-field view, channel-group skipping, the group display fields, the talker-flag gate, the permission-edit override, the autostart / min-client-version server properties, the antiflood exemption, the file-transfer bandwidth-cap gate, the voice-port gate, the group auto-update batch semantics, and the voice-port rebind hook |
+| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 80 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, the per-codec create rights, quality/latency caps and private channels, the list commands each naming their own permission, the tree arriving on `channelsubscribeall`, the ban duration cap, the own-vs-any ban / complaint / permission-overview splits, channel commander, sticky, the avatar size and delete gates, the ban/join/ft/file exemptions, custom-field view, channel-group skipping, the group display fields, the talker-flag gate, the permission-edit override, the autostart / min-client-version server properties, the antiflood exemption, the file-transfer bandwidth-cap gate, the voice-port gate, the group auto-update batch semantics, the voice-port rebind hook, and the group `savedb` flag |
 | `tests/fresh_join_reads.rs` | A real client joins and every read it sends on connect is answered — the end-to-end check that no gate broke the join |
 | `tests/probe_guest_reads.rs` | `#[ignore]`d probe against a real 3.13.9: records which reads a Guest may make and the `failed_permid` each refusal names. Run it with the server's default group at Guest (213), not Admin, or the "anonymous" client is an admin and every read succeeds |
 | `tests/probe_power_rules.rs` | `#[ignore]`d probe against a real 3.13.9: records whether the needed-power comparison is `>` or `>=` (it is `>=`), and what a guest may do to a peer |

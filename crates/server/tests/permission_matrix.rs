@@ -1385,6 +1385,49 @@ fn serveredit_voice_port_rebinds_when_a_hook_is_installed() {
     );
 }
 
+/// `servergrouplist`'s `savedb` is the group's `b_group_is_permanent` grant: a
+/// fresh group is permanent (1), and clearing the grant makes it 0.
+#[test]
+fn savedb_is_the_group_permanent_grant() {
+    use litespeak_server::world::State;
+    let (world, d, id) = admin_world();
+    let created = d.handle(id, b"servergroupadd name=SavedProbe");
+    assert_ne!(error_id(&created), Some(2568), "{}", body(&created));
+    let savedb_of = |state: &mut State| -> i32 {
+        let group = state
+            .server_groups
+            .iter()
+            .find(|g| g.name == "SavedProbe")
+            .expect("group");
+        match group.permissions.get(&known::b_group_is_permanent()) {
+            Some(g) if g.value >= 1 => 1,
+            _ => 0,
+        }
+    };
+    // Newly created: permanent.
+    assert_eq!(world.with_state(savedb_of), 1, "a new group is not permanent");
+
+    // Clear the grant and the list reports savedb=0 for it.
+    world.with_state(|state: &mut State| {
+        state
+            .server_groups
+            .iter_mut()
+            .find(|g| g.name == "SavedProbe")
+            .expect("group")
+            .permissions
+            .insert(known::b_group_is_permanent(), Grant::allow(0));
+    });
+    assert_eq!(world.with_state(savedb_of), 0, "the grant did not clear savedb");
+
+    // The list body carries it.
+    let list = body(&d.handle(id, b"servergrouplist"));
+    let row = list
+        .split('|')
+        .find(|part| part.contains("name=SavedProbe"))
+        .expect("the group row");
+    assert!(row.contains("savedb=0"), "the list did not report savedb=0: {row}");
+}
+
 // ---- group auto-update -------------------------------------------------------
 
 /// `servergroupautoaddperm`/`_delperm` target every group whose
