@@ -1412,6 +1412,51 @@ fn temp_passwords_split_own_from_any() {
     assert_eq!(error_id(&deleted), Some(0), "{}", body(&deleted));
 }
 
+// ---- server properties: autostart and min client version ---------------------
+
+/// `virtualserver_autostart` needs `b_virtualserver_modify_autostart`, and the
+/// value is stored and reported.
+#[test]
+fn serveredit_autostart_needs_its_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "serveredit virtualserver_autostart=1",
+        known::b_virtualserver_modify_autostart(),
+    );
+    assert!(
+        world.with_state(|state| state.settings.autostart),
+        "the autostart flag was not stored"
+    );
+}
+
+/// `virtualserver_min_client_version` needs
+/// `b_virtualserver_modify_min_client_version`, and the value is stored and
+/// reported.
+#[test]
+fn serveredit_min_client_version_needs_its_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "serveredit virtualserver_min_client_version=12345",
+        known::b_virtualserver_modify_min_client_version(),
+    );
+    assert_eq!(
+        world.with_state(|state| state.settings.min_client_version),
+        12345,
+        "the minimum client version was not stored"
+    );
+    let info = body(&d.handle(id, b"serverinfo"));
+    assert!(
+        info.contains("virtualserver_min_client_version=12345"),
+        "serverinfo did not report the stored minimum: {info}"
+    );
+}
+
 // ---- file transfer: powers, compared against the needed power -----------------
 
 /// A file command is refused when the caller's `i_ft_*_power` is below the
