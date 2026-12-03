@@ -1,0 +1,386 @@
+//! Migration from an official `ts3server.sqlitedb`.
+//!
+//! The fixture is a hand-built database with the tables the importer reads, so
+//! the test does not depend on a real server being installed. It still uses the
+//! real column names and the real id conventions (the default channel is not id
+//! 1, the stock groups are 211/212/213, and so on).
+
+use std::path::{Path, PathBuf};
+
+use litespeak_server::official;
+
+fn fixture(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "litespeak-official-{}-{name}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn create_database(path: &Path) {
+    let connection = rusqlite::Connection::open(path).unwrap();
+    connection
+        .execute_batch(
+            r#"
+            create table servers (server_id integer primary key, server_port integer, server_machine_id text);
+            create table channels (channel_id integer primary key, channel_parent_id integer, server_id integer);
+            create table channel_properties (server_id integer, id integer, ident text, value text);
+            create table clients (client_id integer primary key, server_id integer, client_unique_id text,
+                client_nickname text, client_login_name text, client_login_password text,
+                client_lastconnected integer, client_totalconnections integer);
+            create table client_properties (server_id integer, id integer, ident text, value text);
+            create table groups_server (group_id integer, server_id integer, name text, type integer);
+            create table groups_channel (group_id integer, server_id integer, name text, type integer);
+            create table group_server_to_client (group_id integer, server_id integer, id1 integer, id2 integer);
+            create table group_channel_to_client (group_id integer, server_id integer, id1 integer, id2 integer);
+            create table perm_server_group (server_id integer, id1 integer, id2 integer, perm_id text,
+                perm_value integer, perm_negated integer, perm_skip integer);
+            create table perm_channel_groups (server_id integer, id1 integer, id2 integer, perm_id text,
+                perm_value integer, perm_negated integer, perm_skip integer);
+            create table perm_channel (server_id integer, id1 integer, id2 integer, perm_id text,
+                perm_value integer, perm_negated integer, perm_skip integer);
+            create table perm_client (server_id integer, id1 integer, id2 integer, perm_id text,
+                perm_value integer, perm_negated integer, perm_skip integer);
+            create table tokens (server_id integer, token_key text, token_type integer, token_id1 integer,
+                token_id2 integer, token_created integer, token_description text);
+            create table bans (ban_id integer primary key, server_id integer, ban_ip text, ban_name text,
+                ban_uid text, ban_timestamp integer, ban_length integer, ban_invoker_client_id integer,
+                ban_reason text);
+            create table messages (message_id integer primary key, server_id integer,
+                message_from_client_id integer, message_from_client_uid text, message_to_client_id integer,
+                message_subject text, message_msg text, message_timestamp integer, message_flag_read integer);
+            create table complains (server_id integer, complain_from_client_id integer,
+                complain_to_client_id integer, complain_message text, complain_timestamp integer);
+            create table temporary_passwords (server_id integer, temporary_password_hash text,
+                temporary_password_plaintext text, temporary_password_creator_id integer,
+                temporary_password_start_timestamp integer, temporary_password_end_timestamp integer,
+                temporary_password_channel_id integer, temporary_password_channel_password text,
+                temporary_password_description text);
+            create table server_properties (server_id integer, id integer, ident text, value text);
+            "#,
+        )
+        .unwrap();
+
+    connection
+        .execute(
+            "insert into servers (server_id, server_port, server_machine_id) values (1, 9987, '')",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "insert into servers (server_id, server_port, server_machine_id) values (2, 9988, '')",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "insert into server_properties (server_id, id, ident, value) \
+             values (2, 2, 'virtualserver_name', 'Second')",
+            [],
+        )
+        .unwrap();
+
+    let props = [
+        ("virtualserver_name", "Imported server"),
+        ("virtualserver_welcomemessage", "Welcome back"),
+        ("virtualserver_maxclients", "64"),
+        ("virtualserver_default_server_group", "213"),
+        ("virtualserver_default_channel_group", "202"),
+        ("virtualserver_default_channel_admin_group", "199"),
+        ("virtualserver_hostmessage", "maintenance"),
+        ("virtualserver_reserved_slots", "3"),
+        ("virtualserver_machine_id", "machine-1"),
+    ];
+    for (ident, value) in props {
+        connection
+            .execute(
+                "insert into server_properties (server_id, id, ident, value) values (1, 1, ?1, ?2)",
+                (ident, value),
+            )
+            .unwrap();
+    }
+
+    let channels = [(198i64, 0i64), (250, 198)];
+    for (id, parent) in channels {
+        connection
+            .execute(
+                "insert into channels (channel_id, channel_parent_id, server_id) values (?1, ?2, 1)",
+                (id, parent),
+            )
+            .unwrap();
+    }
+    let channel_props = [
+        (198i64, "channel_flag_default", "1"),
+        (198, "channel_name", "Lobby"),
+        (198, "channel_order", "0"),
+        (250, "channel_name", "Secret"),
+        (250, "channel_password", "hash"),
+        (250, "channel_flag_password", "1"),
+        (250, "channel_flag_private", "1"),
+        (250, "channel_codec", "4"),
+        (250, "channel_codec_quality", "7"),
+        (250, "channel_maxclients", "12"),
+        (250, "channel_needed_talk_power", "25"),
+        (250, "channel_name_phonetic", "secret"),
+    ];
+    for (id, ident, value) in channel_props {
+        connection
+            .execute(
+                "insert into channel_properties (server_id, id, ident, value) values (1, ?1, ?2, ?3)",
+                (id, ident, value),
+            )
+            .unwrap();
+    }
+
+    connection
+        .execute(
+            "insert into clients (client_id, server_id, client_unique_id, client_nickname, \
+             client_lastconnected, client_totalconnections) values (42, 1, 'uid-42', 'Alice', 100, 4)",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "insert into client_properties (server_id, id, ident, value) values (1, 42, 'client_description', 'regular')",
+            [],
+        )
+        .unwrap();
+
+    for (id, name, kind) in [
+        (211i64, "Server Admin", 1i64),
+        (212, "Normal", 1),
+        (213, "Guest", 1),
+        (3, "Server Admin", 0),
+    ] {
+        connection
+            .execute(
+                "insert into groups_server (group_id, server_id, name, type) values (?1, 1, ?2, ?3)",
+                (id, name, kind),
+            )
+            .unwrap();
+    }
+    for (id, name, kind) in [
+        (199i64, "Channel Admin", 1i64),
+        (200, "Operator", 1),
+        (201, "Voice", 1),
+        (202, "Guest", 1),
+        (1, "Channel Admin", 0),
+    ] {
+        connection
+            .execute(
+                "insert into groups_channel (group_id, server_id, name, type) values (?1, 1, ?2, ?3)",
+                (id, name, kind),
+            )
+            .unwrap();
+    }
+
+    // Alice is in Normal and has Voice as her channel group.
+    connection
+        .execute(
+            "insert into group_server_to_client (group_id, server_id, id1, id2) values (212, 1, 42, 0)",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "insert into group_channel_to_client (group_id, server_id, id1, id2) values (201, 1, 42, 198)",
+            [],
+        )
+        .unwrap();
+
+    for (group, perm) in [
+        (212i64, "b_client_is_sticky"),
+        (213, "b_virtualserver_client_list"),
+        (211, "b_virtualserver_modify_name"),
+        (211, "i_needed_modify_power_b_virtualserver_kick_client"),
+    ] {
+        connection
+            .execute(
+                "insert into perm_server_group (server_id, id1, id2, perm_id, perm_value, perm_negated, perm_skip) \
+                 values (1, ?1, 0, ?2, 1, 0, 0)",
+                (group, perm),
+            )
+            .unwrap();
+    }
+    for (channel, perm, value) in [
+        (198i64, "i_channel_needed_permission_modify_power", 50),
+        (250, "i_channel_needed_delete_power", 100),
+    ] {
+        connection
+            .execute(
+                "insert into perm_channel (server_id, id1, id2, perm_id, perm_value, perm_negated, perm_skip) \
+                 values (1, ?1, 0, ?2, ?3, 0, 0)",
+                (channel, perm, value),
+            )
+            .unwrap();
+    }
+    connection
+        .execute(
+            "insert into perm_client (server_id, id1, id2, perm_id, perm_value, perm_negated, perm_skip) \
+             values (1, 42, 0, 'b_client_is_priority_speaker', 1, 0, 0)",
+            [],
+        )
+        .unwrap();
+
+    connection
+        .execute(
+            "insert into tokens (server_id, token_key, token_type, token_id1, token_id2, token_created, token_description) \
+             values (1, 'token-1', 1, 201, 198, 5, 'voice token')",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "insert into bans (ban_id, server_id, ban_ip, ban_name, ban_uid, ban_timestamp, ban_length, \
+             ban_invoker_client_id, ban_reason) values (7, 1, '1.2.3.4', '', '', 100, 0, 42, 'test ban')",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "insert into messages (message_id, server_id, message_from_client_id, message_from_client_uid, \
+             message_to_client_id, message_subject, message_msg, message_timestamp, message_flag_read) \
+             values (3, 1, 42, 'uid-42', 42, 'subject', 'body', 100, 0)",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "insert into temporary_passwords (server_id, temporary_password_hash, temporary_password_plaintext, \
+             temporary_password_creator_id, temporary_password_start_timestamp, temporary_password_end_timestamp, \
+             temporary_password_channel_id, temporary_password_description) \
+             values (1, 'hash', 'guest-pass', 42, 100, 200, 198, 'temp')",
+            [],
+        )
+        .unwrap();
+}
+
+#[test]
+fn imports_channels_groups_clients_and_blocks() {
+    let dir = fixture("full");
+    let db = dir.join("ts3server.sqlitedb");
+    create_database(&db);
+
+    let stored = official::import(&db).expect("import");
+
+    assert_eq!(stored.name, "Imported server");
+    assert_eq!(stored.welcome_message, "Welcome back");
+    assert_eq!(stored.max_clients, 64);
+    assert_eq!(stored.settings.hostmessage, "maintenance");
+    assert_eq!(stored.settings.reserved_slots, 3);
+    assert_eq!(stored.settings.machine_id, "machine-1");
+
+    // The stock default channel is 198; a joining client lands on this server's
+    // channel 1, so the import has to move it.
+    let lobby = stored.channels.iter().find(|c| c.id == 1).expect("default");
+    assert_eq!(lobby.name, "Lobby");
+    assert!(lobby.is_default);
+    let secret = stored.channels.iter().find(|c| c.name == "Secret").expect("secret");
+    assert_eq!(secret.parent, 1);
+    assert_eq!(secret.password, "hash");
+    assert!(secret.has_password);
+    assert!(secret.is_private);
+    assert_eq!(secret.codec, 4);
+    assert_eq!(secret.codec_quality, 7);
+    assert_eq!(secret.max_clients, 12);
+    assert_eq!(secret.needed_talk_power, 25);
+    assert_eq!(secret.name_phonetic, "secret");
+
+    // Stock groups keep this server's ids, and the imported ids are rewritten
+    // in the settings.
+    let admin = stored
+        .server_groups
+        .iter()
+        .find(|g| g.id == litespeak_server::world::SERVER_ADMIN_GROUP)
+        .expect("admin group");
+    assert_eq!(admin.name, "Server Admin");
+    // The official grant is present, and the server's own baseline is added so
+    // an imported admin can run every command this server checks.
+    assert!(admin
+        .permissions
+        .iter()
+        .any(|(id, _, _, _)| *id == litespeak_server::permissions::id("b_virtualserver_modify_name").unwrap()));
+    assert!(admin.permissions.iter().any(|(id, _, _, _)| {
+        *id == litespeak_server::perm::known::b_virtualserver_modify_password()
+    }));
+    let guest = stored
+        .server_groups
+        .iter()
+        .find(|g| g.id == litespeak_server::world::GUEST_SERVER_GROUP)
+        .expect("guest group");
+    assert!(guest.permissions.iter().any(|(id, _, _, _)| *id
+        == litespeak_server::permissions::id("b_virtualserver_client_list").unwrap()));
+    assert_eq!(stored.settings.default_server_group, 8);
+    assert_eq!(stored.settings.default_channel_group, 8);
+    assert_eq!(stored.settings.default_channel_admin_group, 9);
+
+    // The template group was not mapped onto a stock id.
+    assert!(stored.server_groups.iter().any(|g| g.kind == 0 && g.name == "Server Admin"));
+
+    let alice = stored.clients.iter().find(|c| c.database_id == 42).expect("client");
+    assert_eq!(alice.nickname, "Alice");
+    assert_eq!(alice.description, "regular");
+    assert!(alice.server_groups.contains(&10), "Normal must map to 10");
+    assert_eq!(alice.channel_group, 12, "Voice has no stock slot and gets a new id");
+    assert_eq!(alice.total_connections, 4);
+    assert!(alice.permissions.iter().any(|(id, _, _, _)| {
+        *id == litespeak_server::perm::known::b_client_is_priority_speaker()
+    }));
+
+    assert!(stored
+        .tokens
+        .iter()
+        .any(|t| t.token == "token-1" && t.token_type == 1 && t.channel_group == 12));
+    assert_eq!(stored.bans.len(), 1);
+    assert_eq!(stored.bans[0].reason, "test ban");
+    assert_eq!(stored.bans[0].expires_at, 0);
+    assert_eq!(stored.messages.len(), 1);
+    assert_eq!(stored.messages[0].uid, "uid-42");
+    assert_eq!(stored.temp_passwords.len(), 1);
+    assert_eq!(stored.temp_passwords[0].password, "guest-pass");
+    assert_eq!(stored.temp_passwords[0].channel, 1);
+
+    // A second official server becomes a `virtual_servers` entry, not part of
+    // the first server's tree.
+    assert_eq!(stored.virtual_servers.len(), 1);
+    assert_eq!(stored.virtual_servers[0].id, 2);
+    assert_eq!(stored.virtual_servers[0].server.name, "Second");
+    assert_eq!(stored.virtual_servers[0].server.channels.len(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ini_supplies_ports_and_database_path() {
+    let dir = fixture("ini");
+    let ini = dir.join("ts3server.ini");
+    std::fs::write(
+        &ini,
+        "default_voice_port=9989\nquery_port=10013\nfiletransfer_port=30035\n\
+         dbsqlite3_path=ts3server.sqlitedb\n",
+    )
+    .unwrap();
+    let config = official::read_ini(&ini).expect("read ini");
+    assert_eq!(config.voice_port, Some(9989));
+    assert_eq!(config.query_port, Some(10013));
+    assert_eq!(config.ft_port, Some(30035));
+    assert_eq!(config.db_path.unwrap(), dir.join("ts3server.sqlitedb"));
+    assert_eq!(config.files_dir.unwrap(), dir.join("files"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_non_sqlite_backend_is_refused() {
+    let dir = fixture("mariadb");
+    let ini = dir.join("ts3server.ini");
+    std::fs::write(&ini, "dbplugin=ts3db_mariadb\ndbsqlite3_path=ignored\n").unwrap();
+    let error = official::read_ini(&ini).expect_err("must refuse");
+    assert!(error.to_string().contains("not SQLite"), "{error}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
