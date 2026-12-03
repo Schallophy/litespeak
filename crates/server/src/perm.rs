@@ -134,6 +134,30 @@ pub mod known {
     pub fn i_channel_join_power() -> u32 {
         id("i_channel_join_power")
     }
+    /// The floor a channel can set for joining it.
+    pub fn i_channel_needed_join_power() -> u32 {
+        id("i_channel_needed_join_power")
+    }
+    /// The floor a channel can set for editing it.
+    pub fn i_channel_needed_modify_power() -> u32 {
+        id("i_channel_needed_modify_power")
+    }
+    /// The floor a channel can set for editing its permissions.
+    pub fn i_channel_needed_permission_modify_power() -> u32 {
+        id("i_channel_needed_permission_modify_power")
+    }
+    /// The floor a client can set for being whispered at.
+    pub fn i_client_needed_talk_power() -> u32 {
+        id("i_client_needed_talk_power")
+    }
+    /// May see a client that is on the ServerQuery.
+    pub fn i_client_serverquery_view_power() -> u32 {
+        id("i_client_serverquery_view_power")
+    }
+    /// The floor a client sets for being seen while on the ServerQuery.
+    pub fn i_client_needed_serverquery_view_power() -> u32 {
+        id("i_client_needed_serverquery_view_power")
+    }
     /// May talk.
     pub fn i_client_talk_power() -> u32 {
         id("i_client_talk_power")
@@ -272,8 +296,6 @@ pub mod known {
     pub fn i_client_complain_power() -> u32 { id("i_client_complain_power") }
     pub fn i_client_ban_max_bantime() -> u32 { id("i_client_ban_max_bantime") }
     pub fn i_client_needed_permission_modify_power() -> u32 { id("i_client_needed_permission_modify_power") }
-    pub fn i_client_needed_serverquery_view_power() -> u32 { id("i_client_needed_serverquery_view_power") }
-    pub fn i_client_serverquery_view_power() -> u32 { id("i_client_serverquery_view_power") }
     pub fn i_client_max_clones_uid() -> u32 { id("i_client_max_clones_uid") }
     pub fn i_client_max_idletime() -> u32 { id("i_client_max_idletime") }
     pub fn i_client_max_avatar_filesize() -> u32 { id("i_client_max_avatar_filesize") }
@@ -315,15 +337,12 @@ pub mod known {
     pub fn i_channel_modify_power() -> u32 { id("i_channel_modify_power") }
     pub fn i_channel_max_depth() -> u32 { id("i_channel_max_depth") }
     pub fn i_channel_min_depth() -> u32 { id("i_channel_min_depth") }
-    pub fn i_channel_needed_modify_power() -> u32 { id("i_channel_needed_modify_power") }
     pub fn i_channel_delete_power() -> u32 { id("i_channel_delete_power") }
     pub fn i_channel_needed_delete_power() -> u32 { id("i_channel_needed_delete_power") }
-    pub fn i_channel_needed_join_power() -> u32 { id("i_channel_needed_join_power") }
     pub fn i_channel_subscribe_power() -> u32 { id("i_channel_subscribe_power") }
     pub fn i_channel_needed_subscribe_power() -> u32 { id("i_channel_needed_subscribe_power") }
     pub fn i_channel_needed_description_view_power() -> u32 { id("i_channel_needed_description_view_power") }
     pub fn i_channel_description_view_power() -> u32 { id("i_channel_description_view_power") }
-    pub fn i_channel_needed_permission_modify_power() -> u32 { id("i_channel_needed_permission_modify_power") }
     pub fn b_channel_create_permanent() -> u32 { id("b_channel_create_permanent") }
     pub fn b_channel_create_semi_permanent() -> u32 { id("b_channel_create_semi_permanent") }
     pub fn b_channel_create_temporary() -> u32 { id("b_channel_create_temporary") }
@@ -383,6 +402,7 @@ pub mod known {
     // ---- Misc ----
     pub fn b_group_is_permanent() -> u32 { id("b_group_is_permanent") }
     pub fn b_icon_manage() -> u32 { id("b_icon_manage") }
+    pub fn i_max_icon_filesize() -> u32 { id("i_max_icon_filesize") }
     pub fn b_permission_modify_power_ignore() -> u32 { id("b_permission_modify_power_ignore") }
     pub fn i_permission_modify_power() -> u32 { id("i_permission_modify_power") }
     pub fn b_serverquery_login() -> u32 { id("b_serverquery_login") }
