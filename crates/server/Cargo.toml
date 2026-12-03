@@ -9,7 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 # No platform dependencies, same rule as the core: this crate has to build for
-# every target a server might run on.
+# every target a server might run on. The one C dependency is the bundled
+# SQLite used only to read an official database during migration; it compiles
+# from source, so it does not depend on a system library.
 [dependencies]
 # The protocol engine, not the client session. `tsproto` is direction-agnostic
 # (`Connection::new(is_client, …)`), so the packet codec, resender, encryption
@@ -27,6 +29,8 @@ base64.workspace = true
 num-bigint.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Migration only: read the official `ts3server.sqlitedb` once, then use JSON.
+rusqlite.workspace = true
 thiserror = "2"
 time = "0.3"
 env_logger = "0.11"
@@ -36,6 +40,8 @@ env_logger = "0.11"
 # connection completes the handshake against this server, not a reimplementation
 # of it — a mock client would only prove the mock agrees with itself.
 litespeak-core = { path = "../core" }
+# A fixture official database is built with the same driver the importer uses.
+rusqlite.workspace = true
 # The message declarations, so a reply can be checked against the same parser
 # the client uses before it goes on the wire. Test-only: the server does not
 # depend on the client's bookkeeping to produce packets.

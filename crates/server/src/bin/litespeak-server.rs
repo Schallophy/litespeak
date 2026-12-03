@@ -27,20 +27,70 @@ use litespeak_server::transfer::Transfers;
 async fn main() -> std::io::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
-    let address = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "0.0.0.0:9987".to_string());
+    // `--config <ts3server.ini>` makes this server read an official config and,
+    // when its own state is still missing, import the official SQLite database
+    // once. The positional argument stays the voice address, as before.
+    let mut positional = None;
+    let mut config_path = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--config" {
+            config_path = args.next();
+        } else if let Some(value) = arg.strip_prefix("--config=") {
+            config_path = Some(value.to_string());
+        } else if arg == "--help" || arg == "-h" {
+            println!("usage: litespeak-server [--config ts3server.ini] [address]");
+            return Ok(());
+        } else {
+            positional = Some(arg);
+        }
+    }
+    let official = match &config_path {
+        Some(path) => Some(litespeak_server::official::read_ini(
+            std::path::Path::new(path),
+        )?),
+        None => None,
+    };
+    let config_dir = config_path.as_ref().and_then(|path| {
+        std::path::Path::new(path)
+            .parent()
+            .map(std::path::Path::to_path_buf)
+    });
 
-    let state_path = std::env::var("LITESPEAK_SERVER_STATE")
-        .unwrap_or_else(|_| "litespeak-server.json".to_string());
+    let state_path = std::env::var("LITESPEAK_SERVER_STATE").unwrap_or_else(|_| {
+        config_dir
+            .as_ref()
+            .map(|dir| dir.join("litespeak-server.json").display().to_string())
+            .unwrap_or_else(|| "litespeak-server.json".to_string())
+    });
     let store = Arc::new(Store::new(&state_path));
 
     // A corrupt file is an error, not a reason to start fresh: starting fresh
     // would silently delete every channel the operator built.
-    let stored = store.load()?.unwrap_or_else(|| {
-        log::info!("no state at {state_path}; starting a new server");
-        Stored::fresh(0)
-    });
+    let stored = match store.load()? {
+        Some(stored) => stored,
+        None => {
+            let database = official.as_ref().and_then(|config| config.db_path.as_ref());
+            match database.filter(|path| path.exists()) {
+                Some(path) => {
+                    log::info!("no state at {state_path}; importing {}", path.display());
+                    let stored = litespeak_server::official::import(path)
+                        .map_err(|error| std::io::Error::other(error.to_string()))?;
+                    log::info!(
+                        "imported {} server(s), {} channels, {} known clients",
+                        stored.virtual_servers.len() + 1,
+                        stored.channels.len(),
+                        stored.clients.len()
+                    );
+                    stored
+                }
+                None => {
+                    log::info!("no state at {state_path}; starting a new server");
+                    Stored::fresh(0)
+                }
+            }
+        }
+    };
     log::info!(
         "loaded `{}` ({} channels, {} known clients)",
         stored.name,
@@ -72,6 +122,12 @@ async fn main() -> std::io::Result<()> {
         println!("litespeak-admin-token {token}");
         log::info!("no Server Admin exists; printed a one-use bootstrap key");
     }
+    let voice_port = std::env::var("LITESPEAK_VOICE_PORT")
+        .ok()
+        .and_then(|port| port.parse::<u16>().ok())
+        .or_else(|| official.as_ref().and_then(|config| config.voice_port))
+        .unwrap_or(9987);
+    let address = positional.unwrap_or_else(|| format!("0.0.0.0:{voice_port}"));
     let socket = Arc::new(UdpSocket::bind(&address).await?);
     let local = socket.local_addr()?;
     log::info!("listening on {local}");
@@ -87,10 +143,16 @@ async fn main() -> std::io::Result<()> {
     let transfer_port: u16 = std::env::var("LITESPEAK_FT_PORT")
         .ok()
         .and_then(|p| p.parse().ok())
+        .or_else(|| official.as_ref().and_then(|config| config.ft_port))
         .unwrap_or(30033);
     let files_dir = std::env::var("LITESPEAK_FILES_DIR")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::path::PathBuf::from("files"));
+        .unwrap_or_else(|_| {
+            official
+                .as_ref()
+                .and_then(|config| config.files_dir.clone())
+                .unwrap_or_else(|| std::path::PathBuf::from("files"))
+        });
     let transfer_listener = tokio::net::TcpListener::bind(("0.0.0.0", transfer_port)).await?;
     // With `LITESPEAK_FT_PORT=0` the OS picks; the advertised port has to be the
     // one actually bound, or every `ftinit*` reply points at nothing.
@@ -191,6 +253,7 @@ async fn main() -> std::io::Result<()> {
     let query_port: u16 = std::env::var("LITESPEAK_QUERY_PORT")
         .ok()
         .and_then(|p| p.parse().ok())
+        .or_else(|| official.as_ref().and_then(|config| config.query_port))
         .unwrap_or(10011);
     let query_account = QueryAccount {
         name: std::env::var("LITESPEAK_QUERY_USER")
