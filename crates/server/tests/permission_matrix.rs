@@ -1428,6 +1428,122 @@ fn savedb_is_the_group_permanent_grant() {
     assert!(row.contains("savedb=0"), "the list did not report savedb=0: {row}");
 }
 
+/// `serveredit virtualserver_machine_id` needs
+/// `b_virtualserver_change_machine_id`, and the value is stored and reported.
+#[test]
+fn serveredit_machine_id_needs_its_permission() {
+    use litespeak_server::world::State;
+    let (world, d, id) = admin_world();
+    // The stock Server Admin does not hold this query-role grant; add it on the
+    // caller's own row.
+    let db = world.with_state(|state: &mut State| state.clients[&id].database_id);
+    world.with_state(|state: &mut State| {
+        state
+            .database
+            .values_mut()
+            .find(|r| r.database_id == db)
+            .expect("row")
+            .permissions
+            .push((
+                known::b_virtualserver_change_machine_id(),
+                1,
+                false,
+                false,
+            ));
+    });
+    // Granted: the edit lands and is reported.
+    let allowed = d.handle(id, b"serveredit virtualserver_machine_id=machine-1");
+    assert_ne!(error_id(&allowed), Some(2568), "{}", body(&allowed));
+    assert_eq!(
+        world.with_state(|state| state.settings.machine_id.clone()),
+        "machine-1",
+        "the machine id was not stored"
+    );
+    let info = body(&d.handle(id, b"serverinfo"));
+    assert!(
+        info.contains("virtualserver_machine_id=machine-1"),
+        "serverinfo did not report the machine id: {info}"
+    );
+
+    // Without it, the field is refused naming the permission.
+    let refused = without_permission(&world, known::b_virtualserver_change_machine_id(), || {
+        d.handle(id, b"serveredit virtualserver_machine_id=other")
+    });
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::b_virtualserver_change_machine_id()
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
+// ---- instance group types -----------------------------------------------------
+
+/// Creating a template group (type 0) needs `b_serverinstance_modify_templates`;
+/// creating a query group (type 2) needs `b_serverinstance_modify_querygroup`.
+/// A regular group (type 1) needs neither.
+#[test]
+fn template_and_query_group_creation_need_the_instance_permission() {
+    use litespeak_server::world::State;
+    let (world, d, id) = admin_world();
+    let db = world.with_state(|state: &mut State| state.clients[&id].database_id);
+    // The stock Server Admin holds neither instance grant; add both on the row.
+    world.with_state(|state: &mut State| {
+        let row = state
+            .database
+            .values_mut()
+            .find(|r| r.database_id == db)
+            .expect("row");
+        row.permissions
+            .push((known::b_serverinstance_modify_templates(), 1, false, false));
+        row.permissions
+            .push((known::b_serverinstance_modify_querygroup(), 1, false, false));
+    });
+
+    // A regular group is unaffected (it only needs the servergroup-create right).
+    assert_ne!(
+        error_id(&d.handle(id, b"servergroupadd name=Reg type=1")),
+        Some(2568),
+        "a regular group was refused"
+    );
+
+    // Template: granted -> ok; stripped -> refused naming the permission.
+    assert_ne!(
+        error_id(&d.handle(id, b"servergroupadd name=Tpl type=0")),
+        Some(2568),
+        "a template group was refused with the grant"
+    );
+    let refused = without_permission(&world, known::b_serverinstance_modify_templates(), || {
+        d.handle(id, b"servergroupadd name=Tpl2 type=0")
+    });
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::b_serverinstance_modify_templates()
+        )),
+        "{}",
+        body(&refused)
+    );
+
+    // Query: same, on its own permission.
+    let refused = without_permission(&world, known::b_serverinstance_modify_querygroup(), || {
+        d.handle(id, b"servergroupadd name=Qry type=2")
+    });
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::b_serverinstance_modify_querygroup()
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
 // ---- group auto-update -------------------------------------------------------
 
 /// `servergroupautoaddperm`/`_delperm` target every group whose
