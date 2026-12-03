@@ -237,6 +237,36 @@ and "the rule is enforced" are different claims, and only the second is worth
 testing. A test that cannot be made to fail by deleting the code is not testing
 the code.
 
+### The audit is a tool, not a claim
+
+`tools/permission-audit.py` is what makes "how much of the permission table is
+enforced" a number instead of an impression. It lists every permission in
+`Permissions.csv` and every one the server consults. Run it before claiming
+completeness; it reported 27 of 249 at the start of this work and 159 of 248 now,
+and the 89 that remain are grouped and justified in `docs/server.md`.
+
+Two traps in the audit itself:
+
+* **A `known::` constant is not a check.** The first version counted constants
+  declared in `perm.rs`, which is why it reported "only 1 unused" while 107
+  permissions were never compared. The tool skips `perm.rs` and
+  `permissions.rs` for exactly this reason.
+* **The Grant-Power family is not in the CSV.** `i_needed_modify_power_<name>`
+  exists in a real server but has no row in the vendored table, so no `permid`.
+  A permission audit that reads only the CSV will never mention it, and that was
+  the largest hole: any client could hand out any permission it held. It is
+  stored under `GRANT_POWER_BASE + permid` and checked by `grant_refusal`.
+
+Isolating a needed-power case takes more than removing a permission. The
+command-level gate runs first, so a test that strips `i_client_complain_power`
+is refused by that and never reaches the target's needed power — deleting the
+needed-power check would leave it green. Those cases grant the caller the
+command-level power first, then raise the *target's* floor, so the floor is the
+only thing that can refuse. The same applies to the grant-power rules: rule 5
+(the Grant-Power ceiling) refuses a positive value that rule 1 would also refuse,
+so the rule-1 case grants a value of 0, which only "you hold no Grant-Power" can
+reject.
+
 ## Transport boundaries
 
 Upstream's client declaration table was written partly from the ServerQuery
