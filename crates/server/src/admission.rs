@@ -679,6 +679,7 @@ mod tests {
             channel: 0,
             start: now - 10,
             end: now + 60,
+            creator: 0,
         });
 
         let mut req = request("probe");

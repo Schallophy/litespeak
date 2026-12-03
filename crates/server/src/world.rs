@@ -461,6 +461,8 @@ pub struct TempPassword {
     pub channel: u64,
     pub start: i64,
     pub end: i64,
+    /// The database id of whoever added it, for the own-vs-any split.
+    pub creator: i64,
 }
 
 impl From<&crate::store::StoredTempPassword> for TempPassword {
@@ -471,6 +473,7 @@ impl From<&crate::store::StoredTempPassword> for TempPassword {
             channel: stored.channel,
             start: stored.start,
             end: stored.end,
+            creator: stored.creator,
         }
     }
 }
@@ -483,6 +486,7 @@ impl From<&TempPassword> for crate::store::StoredTempPassword {
             channel: entry.channel,
             start: entry.start,
             end: entry.end,
+            creator: entry.creator,
         }
     }
 }
