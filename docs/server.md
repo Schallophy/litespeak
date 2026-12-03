@@ -12,17 +12,27 @@ Run it with:
 cargo run -p litespeak-server --bin litespeak-server -- 0.0.0.0:9987
 ```
 
+or, to migrate from an official server, with its ini:
+
+```text
+cargo run -p litespeak-server --bin litespeak-server -- --config /srv/teamspeak/ts3server.ini
+```
+
 ## Configuration
 
-The address is the only argument; everything else is an environment variable, so
-a service manager can set them without rewriting a command line.
+The voice address is the positional argument. `--config ts3server.ini` reads an
+official ini for the ports and the SQLite database, and is described under
+[Migrating from an official server](#migrating-from-an-official-server).
+Everything else is an environment variable, so a service manager can set them
+without rewriting a command line.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `LITESPEAK_SERVER_STATE` | `litespeak-server.json` | The state file. Created on first start. |
-| `LITESPEAK_FT_PORT` | `30033` | The file-transfer port. `0` asks the OS. |
-| `LITESPEAK_FILES_DIR` | `files` | Where channel file trees live. |
-| `LITESPEAK_QUERY_PORT` | `10011` | The ServerQuery port. `0` asks the OS. |
+| `LITESPEAK_SERVER_STATE` | `litespeak-server.json` | The state file. Created on first start; with `--config`, next to the ini unless this is set. |
+| `LITESPEAK_VOICE_PORT` | `9987` | The voice UDP port. `0` asks the OS. Overrides the ini. |
+| `LITESPEAK_FT_PORT` | `30033` | The file-transfer port. `0` asks the OS. Overrides the ini. |
+| `LITESPEAK_FILES_DIR` | `files` | Where channel file trees live. Overrides the ini's directory. |
+| `LITESPEAK_QUERY_PORT` | `10011` | The ServerQuery port. `0` asks the OS. Overrides the ini. |
 | `LITESPEAK_QUERY_USER` | `serveradmin` | The ServerQuery login name. |
 | `LITESPEAK_QUERY_PASSWORD` | *(unset)* | The ServerQuery password. **Unset disables login.** |
 | `RUST_LOG` | `info` | Log filter; `litespeak_server=debug` for the command trace. |
@@ -681,6 +691,48 @@ crowded channel, and both flags exist to be heard in one.
 The first client to ever join is promoted to Server Admin. A server nobody can
 administer is unusable, and the operator answers the security question with a
 password.
+
+## Migrating from an official server
+
+`--config ts3server.ini` reads the official file's `default_voice_port`,
+`query_port`, `filetransfer_port` and `dbsqlite3_path`; an unsupported `dbplugin`
+(MariaDB/PostgreSQL) is refused instead of silently starting with no data. The
+file root becomes the ini's `files` directory, whose
+`virtualserver_<id>/channel_<cid>` layout is already the one this server uses, so
+channel files, icons and avatars are served in place.
+
+If the state file does not exist yet, the official `ts3server.sqlitedb` is
+imported once and written to JSON; the official database is opened read-only and
+never changed. The import carries over:
+
+- the channel tree, ids, parentage, order, passwords, codec, limits, talk power,
+  private/default/temporary flags and channel permissions;
+- server and channel groups with their permissions and grant powers, rewritten
+  onto this server's stock group ids (Guest 8, Server Admin 9, Normal 10,
+  Channel Admin 6/9, Operator 7/10) and the settings that point at them;
+- client identities (database id, UID, nickname, description, icon, phonetic
+  name), server-group memberships, channel group and client permissions;
+- privilege keys, bans, offline messages, complaints and temporary passwords.
+
+It does **not** carry over:
+
+- the server identity. SQLite stores the public UID but not the private key, so a
+  new key and UID are generated. A bookmark that pins the old UID must be added
+  again; the address and channels are unchanged.
+- ServerQuery logins. The official table stores a password hash; this server's
+  query login compares the plaintext it was given. Mint new logins with
+  `clientsetserverquerylogin`.
+- API keys, custom client fields and complaint hashes, which this server does not
+  model.
+
+The import runs only when the JSON state is missing. To re-import, stop the
+server, move the JSON away, and start it again with `--config`; the previous
+state is not overwritten. Do not run the official server and this one at the same
+time: they would compete for the same ports and file tree.
+
+When no imported client is a Server Admin (the official `serveradmin` is a query
+identity and is not imported), the bootstrap key described under
+[Getting in](#getting-in) is printed on the first start.
 
 ## Persistence
 
