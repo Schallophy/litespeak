@@ -714,6 +714,69 @@ impl State {
         Some(self.permission(client.database_id, client.channel, permid))
     }
 
+    /// A client's Grant-Power for a named permission.
+    ///
+    /// The `i_needed_modify_power_<name>` family is not in the vendored
+    /// `Permissions.csv`, so it has no `permid` and cannot be resolved the normal
+    /// way. It is stored in the same grant maps under a synthetic id:
+    /// `GRANT_POWER_BASE + permid`, so it persists, resolves through the normal
+    /// precedence, and never collides with a real permission (the table has 249
+    /// rows). A Grant-Power of 0 — the default, because a stock guest holds none
+    /// — means the client may not grant that permission at all, which is what
+    /// makes the escalation rules hold.
+    pub fn grant_power(&self, client_id: u16, permission: &str) -> i32 {
+        let Some(key) = grant_power_key(permission) else {
+            return 0;
+        };
+        let Some(client) = self.clients.get(&client_id) else {
+            return 0;
+        };
+        // A Grant-Power is a *ceiling* on what may be handed out, so the highest
+        // source wins rather than the sum. Summing would let a client that is in
+        // two groups with a Grant-Power of 75 each claim 150 and hand out more
+        // than either group allows.
+        self.permission_sources(client.database_id, client.channel)
+            .iter()
+            .filter_map(|grants| grants.get(&key))
+            .map(|grant| if grant.negated { -grant.value } else { grant.value })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// How deep a channel sits in the tree: 0 for a top-level channel.
+    pub fn channel_depth(&self, channel_id: u64) -> i64 {
+        let mut depth = 0;
+        let mut current = channel_id;
+        // A cycle in the parent links would loop forever; the create path never
+        // makes one, but a corrupt state file could, so bound the walk.
+        while let Some(channel) = self.channels.get(&current) {
+            if channel.parent == 0 || depth > 1000 {
+                break;
+            }
+            depth += 1;
+            current = channel.parent;
+        }
+        depth
+    }
+
+    /// A group's value for one `i_group_needed_*` permission, 0 when unset.
+    pub fn group_needed_power(&self, group_id: u64, permid: u32) -> i32 {
+        self.server_groups
+            .iter()
+            .find(|g| g.id == group_id)
+            .and_then(|g| g.permissions.get(&permid))
+            .map(|g| g.value)
+            .unwrap_or(0)
+    }
+
+    /// A group's `i_group_needed_modify_power`, 0 when it has none.
+    pub fn group_needed_modify_power(&self, group_id: u64) -> i32 {
+        self.group_needed_power(
+            group_id,
+            crate::perm::known::i_group_needed_modify_power(),
+        )
+    }
+
     /// Whether `invoker` may act on `target`: its power must meet the target's
     /// `needed` power.
     ///
@@ -1269,6 +1332,28 @@ impl State {
         self.next_channel_id += 1;
         id
     }
+}
+
+/// The synthetic `permid` a Grant-Power is stored under.
+///
+/// The `i_needed_modify_power_*` family exists in the real server but not in the
+/// vendored `Permissions.csv`, so it has no row index and no `permid`. Storing it
+/// above the table keeps the same map, the same persistence and the same
+/// precedence; the only difference is that nothing in the table can name it.
+pub const GRANT_POWER_BASE: u32 = 100_000;
+
+/// The synthetic id for a permission's Grant-Power, or `None` when the name is
+/// not a permission this table knows.
+///
+/// Accepts both a plain permission name and an `i_needed_modify_power_<name>`
+/// one, so editing a Grant-Power resolves to that Grant-Power's own id (rule 5).
+pub fn grant_power_key(permission: &str) -> Option<u32> {
+    let base = permission.strip_prefix("i_needed_modify_power_");
+    let name = base.unwrap_or(permission);
+    let permid = crate::permissions::id(name)?;
+    // A Grant-Power of a Grant-Power is not itself a grantable permission; it is
+    // the same Grant-Power, which is what rule 5 compares against.
+    Some(GRANT_POWER_BASE + permid)
 }
 
 /// Reverses the escaping `snapshot_text` applies.

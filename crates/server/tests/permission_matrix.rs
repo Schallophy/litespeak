@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use litespeak_server::commands::{Dispatcher, ServerConfig};
-use litespeak_server::perm::known;
+use litespeak_server::perm::{known, Grant};
 use litespeak_server::world::World;
 use tsproto_packets::packets::OutPacket;
 
@@ -837,6 +837,368 @@ fn moving_a_channel_needs_its_permission() {
     );
 }
 
+// ---- grant powers: the escalation vector --------------------------------------
+
+/// A client with no Grant-Power for a permission cannot hand it out, even if it
+/// holds the permission-edit power. This is rule 1 of `permissiondoc.txt`.
+#[test]
+fn granting_a_permission_needs_its_grant_power() {
+    let (world, d, guest, admin) = two_clients();
+    // The guest holds the edit power but no Grant-Power for this permission.
+    world.with_state(|state| {
+        state
+            .database
+            .values_mut()
+            .find(|row| row.uid == "guest-uid")
+            .expect("guest row")
+            .permissions
+            .push((known::i_permission_modify_power(), 75, false, false));
+        state
+            .database
+            .values_mut()
+            .find(|row| row.uid == "guest-uid")
+            .expect("guest row")
+            .permissions
+            .push((
+                known::i_client_permission_modify_power(),
+                75,
+                false,
+                false,
+            ));
+        // The tier check needs this too; the point of the test is the Grant-Power
+        // step, so clear every other hurdle first.
+        state
+            .database
+            .values_mut()
+            .find(|row| row.uid == "guest-uid")
+            .expect("guest row")
+            .permissions
+            .push((known::i_group_modify_power(), 75, false, false));
+    });
+    // `permvalue=0` isolates rule 1: rule 5 (raising a Grant-Power above your
+    // own) would also refuse a positive value, so a zero-value edit is the case
+    // only "you hold no Grant-Power for this" can refuse.
+    let refused = d.handle(
+        guest,
+        b"servergroupaddperm sgid=8 permsid=b_channel_join_permanent permvalue=0",
+    );
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::i_permission_modify_power()
+        )),
+        "{}",
+        body(&refused)
+    );
+
+    // The admin, which holds every Grant-Power, is allowed.
+    let allowed = d.handle(
+        admin,
+        b"servergroupaddperm sgid=8 permsid=b_channel_join_permanent permvalue=1",
+    );
+    assert_ne!(error_id(&allowed), Some(2568), "{}", body(&allowed));
+}
+
+/// Rule 3: a client cannot raise a group's `i_group_modify_power` above its own.
+#[test]
+fn raising_group_modify_power_above_your_own_is_refused() {
+    let (world, d, id) = admin_world();
+    // Isolate rule 3. Set the caller's own `i_group_modify_power` to 10, and its
+    // Grant-Power for `i_group_modify_power` to 50, so rules 1, 2 and 5 all pass
+    // for a new value of 20 — which is above the caller's own 10, so only rule 3
+    // can refuse it.
+    world.with_state(|state| {
+        let group = state
+            .server_groups
+            .iter_mut()
+            .find(|g| g.id == litespeak_server::world::SERVER_ADMIN_GROUP)
+            .expect("admin group");
+        group
+            .permissions
+            .insert(known::i_group_modify_power(), Grant::allow(10));
+        let key =
+            litespeak_server::world::grant_power_key("i_group_modify_power").expect("key");
+        group.permissions.insert(key, Grant::allow(50));
+        // Group 8's own tier must also be below the caller's 10, or the tier
+        // check refuses the allowed case for an unrelated reason.
+        let guest_group = state
+            .server_groups
+            .iter_mut()
+            .find(|g| g.id == 8)
+            .expect("guest group");
+        guest_group
+            .permissions
+            .insert(known::i_group_needed_modify_power(), Grant::allow(5));
+    });
+    let refused = d.handle(
+        id,
+        b"servergroupaddperm sgid=8 permsid=i_group_modify_power permvalue=20",
+    );
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!("failed_permid={}", known::i_group_modify_power())),
+        "{}",
+        body(&refused)
+    );
+
+    // At or below its own 10 it is allowed.
+    let allowed = d.handle(
+        id,
+        b"servergroupaddperm sgid=8 permsid=i_group_modify_power permvalue=10",
+    );
+    assert_ne!(error_id(&allowed), Some(2568), "{}", body(&allowed));
+}
+
+/// The tier check: editing a group whose `i_group_needed_modify_power` is above
+/// your `i_group_modify_power` is refused.
+#[test]
+fn editing_a_group_above_your_modify_power_is_refused() {
+    let (world, d, id) = admin_world();
+    world.with_state(|state| {
+        let group = state
+            .server_groups
+            .iter_mut()
+            .find(|g| g.id == 8)
+            .expect("guest group");
+        group
+            .permissions
+            .insert(known::i_group_needed_modify_power(), Grant::allow(500));
+    });
+    let refused = d.handle(
+        id,
+        b"servergroupaddperm sgid=8 permsid=b_channel_join_permanent permvalue=1",
+    );
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!("failed_permid={}", known::i_group_modify_power())),
+        "{}",
+        body(&refused)
+    );
+}
+
+/// Adding a client to a group needs `i_group_member_add_power` at least the
+/// group's `i_group_needed_member_add_power`.
+#[test]
+fn adding_to_a_group_needs_the_member_add_power() {
+    let (world, d, guest, _admin) = two_clients();
+    // Clear the command-level gate (`i_group_member_add_power` >= 1) so the
+    // *needed* power is the only thing that can refuse. Group 9's needed
+    // member-add power is raised above the guest's 75.
+    world.with_state(|state| {
+        let guest_row = state
+            .database
+            .values_mut()
+            .find(|row| row.uid == "guest-uid")
+            .expect("guest row");
+        guest_row
+            .permissions
+            .push((known::i_group_member_add_power(), 75, false, false));
+        guest_row.permissions.push((
+            known::i_client_permission_modify_power(),
+            75,
+            false,
+            false,
+        ));
+        let group = state
+            .server_groups
+            .iter_mut()
+            .find(|g| g.id == 9)
+            .expect("admin group");
+        group
+            .permissions
+            .insert(known::i_group_needed_member_add_power(), Grant::allow(500));
+    });
+    let guest_db = world.with_state(|state| {
+        state
+            .database
+            .values()
+            .find(|row| row.uid == "guest-uid")
+            .expect("guest row")
+            .database_id
+    });
+    let refused = d.handle(
+        guest,
+        format!("servergroupaddclient sgid=9 cldbid={guest_db}").as_bytes(),
+    );
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::i_group_member_add_power()
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
+/// Removing a client from a group needs the remove pair, separately from add.
+#[test]
+fn removing_from_a_group_needs_the_member_remove_power() {
+    let (world, d, guest, _admin) = two_clients();
+    world.with_state(|state| {
+        let guest_row = state
+            .database
+            .values_mut()
+            .find(|row| row.uid == "guest-uid")
+            .expect("guest row");
+        guest_row
+            .permissions
+            .push((known::i_group_member_remove_power(), 75, false, false));
+        guest_row.permissions.push((
+            known::i_client_permission_modify_power(),
+            75,
+            false,
+            false,
+        ));
+        let group = state
+            .server_groups
+            .iter_mut()
+            .find(|g| g.id == 9)
+            .expect("admin group");
+        group.permissions.insert(
+            known::i_group_needed_member_remove_power(),
+            Grant::allow(500),
+        );
+    });
+    let guest_db = world.with_state(|state| {
+        state
+            .database
+            .values()
+            .find(|row| row.uid == "guest-uid")
+            .expect("guest row")
+            .database_id
+    });
+    let refused = d.handle(
+        guest,
+        format!("servergroupdelclient sgid=9 cldbid={guest_db}").as_bytes(),
+    );
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::i_group_member_remove_power()
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
+// ---- channel powers: delete, description, subscribe, depth -------------------
+
+/// Deleting a channel is a power against the channel's own needed delete power.
+#[test]
+fn deleting_a_channel_needs_the_delete_power() {
+    let (world, d, id) = admin_world();
+    // Make a second channel to delete, and raise its floor above the admin's 75.
+    let cid = world.with_state(|state| {
+        let cid = state.next_channel_id();
+        let mut channel = litespeak_server::world::Channel::default_channel();
+        channel.id = cid;
+        channel.name = "Doomed".into();
+        channel.permissions.insert(
+            known::i_channel_needed_delete_power(),
+            Grant::allow(500),
+        );
+        state.channels.insert(cid, channel);
+        cid
+    });
+    let refused = d.handle(id, format!("channeldelete cid={cid} force=1").as_bytes());
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!("failed_permid={}", known::i_channel_delete_power())),
+        "{}",
+        body(&refused)
+    );
+}
+
+/// Reading a channel description is a power against the channel's needed view
+/// power.
+#[test]
+fn reading_a_description_needs_the_view_power() {
+    let (world, d, id) = admin_world();
+    world.with_state(|state| {
+        state
+            .channels
+            .get_mut(&1)
+            .expect("default channel")
+            .permissions
+            .insert(
+                known::i_channel_needed_description_view_power(),
+                Grant::allow(500),
+            );
+    });
+    let refused = d.handle(id, b"channelgetdescription cid=1");
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::i_channel_description_view_power()
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
+/// Subscribing is a power against the channel's needed subscribe power.
+#[test]
+fn subscribing_needs_the_subscribe_power() {
+    let (world, d, id) = admin_world();
+    world.with_state(|state| {
+        state
+            .channels
+            .get_mut(&1)
+            .expect("default channel")
+            .permissions
+            .insert(
+                known::i_channel_needed_subscribe_power(),
+                Grant::allow(500),
+            );
+    });
+    let refused = d.handle(id, b"channelsubscribe cid=1");
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            known::i_channel_subscribe_power()
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
+/// A channel tree deeper than `i_channel_max_depth` is refused.
+#[test]
+fn a_channel_deeper_than_the_limit_is_refused() {
+    let (world, d, id) = admin_world();
+    // The admin's `i_channel_max_depth` is -1 (no limit); set it to 0 so only a
+    // top-level channel may be created.
+    world.with_state(|state| {
+        let group = state
+            .server_groups
+            .iter_mut()
+            .find(|g| g.id == litespeak_server::world::SERVER_ADMIN_GROUP)
+            .expect("admin group");
+        group
+            .permissions
+            .insert(known::i_channel_max_depth(), Grant::allow(0));
+    });
+    let refused = d.handle(
+        id,
+        b"channelcreate channel_name=Child cpid=1",
+    );
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!("failed_permid={}", known::i_channel_max_depth())),
+        "{}",
+        body(&refused)
+    );
+
+    // A top-level channel is still allowed.
+    let allowed = d.handle(id, b"channelcreate channel_name=Top");
+    assert_ne!(error_id(&allowed), Some(2568), "{}", body(&allowed));
+}
+
 // ---- the map is complete -----------------------------------------------------
 
 /// Every command `required_permission` gates must have a case above, so adding a
@@ -853,6 +1215,9 @@ fn every_gated_command_has_a_matrix_case() {
         "channelcreate",
         "channeldelete",
         "channelmove",
+        "channelgetdescription",
+        "channelsubscribe",
+        "channelsubscribeall",
         "clientedit",
         "clientdbedit",
         "clientdblist",
@@ -933,6 +1298,8 @@ fn every_gated_command_has_a_matrix_case() {
         "channelgroupdel",
         "servergroupaddclient",
         "servergroupdelclient",
+        "servergroupaddperm",
+        "servergroupdelperm",
         "privilegekeyadd",
         "tokenadd",
         "privilegekeylist",
