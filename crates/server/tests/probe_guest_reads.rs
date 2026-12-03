@@ -41,6 +41,7 @@ fn probe_guest_reads() {
         address: address.clone(),
         identity: String::new(),
         nickname,
+        server_password: std::env::var("LITESPEAK_TEST_PASSWORD").ok(),
         ..Default::default()
     })
     .expect("the client starts");
@@ -72,6 +73,15 @@ fn probe_guest_reads() {
         ("version", r#"{}"#),
         ("host_info", r#"{}"#),
         ("instance_info", r#"{}"#),
+        ("channel_find", r#"{"pattern":"*"}"#),
+        ("client_find", r#"{"pattern":"*"}"#),
+        ("client_db_find", r#"{"pattern":"*"}"#),
+        ("custom_search", r#"{"ident":"x","pattern":"*"}"#),
+        ("client_db_info", r#"{"clientDbId":1}"#),
+        ("server_group_client_list", r#"{"groupId":6}"#),
+        ("channel_group_client_list", r#"{}"#),
+        ("channel_info", r#"{"channelId":198}"#),
+        ("client_info", r#"{"clientId":1}"#),
     ] {
         handle.send(
             litespeak_core::command::parse(label, json).expect("a valid command"),

@@ -306,6 +306,24 @@ Two of those maps are not a straight rename of the other:
   else's needs `b_client_modify_description`. `field_refusal` decides that from
   the target's `clid` / `cldbid`.
 
+The codec a channel is created with has its own right, chosen from the codec
+number: `b_channel_create_modify_with_codec_*` for the six codecs the protocol
+names. A stock Guest holds only the Opus-voice one, so a guest can make a voice
+channel but not a music one. The codec's *quality* is bounded by
+`i_channel_create_modify_with_codec_maxquality` and its *latency* floored by
+`i_channel_create_modify_with_codec_latency_factor_min`, both compared against
+the value the client sent — not against the protocol default, because a stock
+Guest's cap (7) is below that default (10) and a real 3.13.9 still lets a guest
+create a channel without naming a quality. These are caps, so they resolve to the
+*highest* value across a client's sources (`State::highest_permission`), not the
+sum: two groups granting 7 and 10 mean 10, not 17.
+
+A private channel (`channel_flag_private`) is stored and honoured: it is left out
+of `channellist` and out of the tree `channelsubscribeall` pushes, unless the
+viewer is in it. A real 3.13.9 hides it the same way — a guest on a stock server
+does not see a private channel it has not joined. Creating one needs
+`b_channel_create_private`.
+
 Some gates are in the handler rather than in `required_permission`, because they
 depend on what the command is aimed at:
 
@@ -365,16 +383,8 @@ matters.
 
 `tools/permission-audit.py` lists every permission in `Permissions.csv` and every
 one the server actually consults (`known::…()` or `id("…")` outside `perm.rs` and
-`permissions.rs`). At the last run it was **170 of 248**. The 78 that are not
+`permissions.rs`). At the last run it was **203 of 249**. The 45 that are not
 consulted fall into families, and each family has a reason:
-
-**Read views a stock server does not gate (19).** `b_virtualserver_info_view`,
-`_channel_list`, `_client_list`, `_client_dblist`, `_servergroup_list`, the
-`*_search` verbs, `b_client_info_view`, `b_channel_info_view`,
-`b_client_complain_list`, `b_client_ban_list` and their siblings. A real 3.13.9
-answers all of these to an anonymous client (see
-[`tests/probe_guest_reads.rs`](#what-is-deliberately-not-gated)); gating them
-would break the reads a desktop client sends on connect.
 
 **ServerQuery-only verbs (12).** `b_serverquery_login`, `b_serverinstance_help_view`,
 `_version_view`, `_virtualserver_list`, `_log_view`, `_log_add`,
@@ -384,25 +394,29 @@ Admin Server Query, and this server has no separate query group. Its query
 connection authenticates with `LITESPEAK_QUERY_PASSWORD` and then runs as client
 0, which bypasses the permission layer by design.
 
-**Features this server does not implement (30).** Integrations, the
+**Features this server does not implement (32).** Integrations, the
 autostart/min-client-version/port/ft-settings server properties, channel
 commander, push-to-talk forcing, sticky clients, channel-group permission
-skipping, avatar limits, clone/idle/subscription limits, ban-duration caps,
-own-ban and own-complaint deletion, `b_ft_ignore_password`. A permission for a
+skipping, avatar and idle limits, ban-duration caps, own-ban and own-complaint
+deletion, own permission overview, `b_ft_ignore_password`, the group display
+fields (`b_group_is_permanent`, `i_group_sort_id`, `i_group_show_name_in_tree`,
+`i_group_auto_update_*`), and `b_client_avatar_delete_other`. A permission for a
 feature that does not exist cannot be enforced without inventing the feature;
 granting it would be the decoration this audit is meant to catch. Each is stored
 and reported (an admin can hand it out) but no code path reads it, and that is
 recorded here rather than implied to work.
 
-**Channel and codec attribute permissions (16).** The per-codec create rights
+**Channel and codec attribute permissions (0).** The per-codec create rights
 (`b_channel_create_modify_with_codec_*`), `b_channel_create_private`,
 `b_channel_create_modify_with_force_password`, `b_channel_modify_make_temporary`,
 `_make_codec_encrypted`, `b_channel_group_inheritance_end`, and the
-`i_channel_create_modify_with_codec_*` quality/latency caps. This server accepts
-one codec per channel and does not model private channels or inheritance breaks,
-so these would gate fields it does not have. `b_channel_delete_permanent` /
-`_semi_permanent` / `_temporary` and `b_channel_delete_flag_force` *are*
-consulted now, on `channeldelete`.
+`i_channel_create_modify_with_codec_*` quality/latency caps were all listed here
+as unenforced. They are now consulted: `channelcreate` and `channeledit` gate the
+codec on its own `b_channel_create_modify_with_codec_*` right, compare the
+requested quality against `i_channel_create_modify_with_codec_maxquality` and the
+latency against `..._latency_factor_min`, and refuse a password, a private
+channel, a temporary flag, an encrypted codec or an inheritance break without the
+matching permission.
 
 **Power pairs with no counterpart (0).** All nine that were listed here are now
 enforced. `i_channel_join_power` is compared against the channel's
@@ -442,21 +456,38 @@ enforced" was false when this thread started (27 of 249) and is still not the
 literal truth; what is true is that every permission for a feature this server
 implements is enforced, and the rest are listed here with the reason.
 
-### What is deliberately not gated
+### The list commands each need their permission
 
-A stock 3.13.9 answers the connect-time reads to *anyone*, even though its Guest
-group holds none of the `*_view` / `*_list` permissions the query documentation
-names. That is not an oversight in the stock server, it is how a desktop client
-can draw anything at all: it asks for `clientlist`, `channellist`, `serverinfo`,
-`servergrouplist`, `channelgrouplist`, `clientdblist`, `banlist`,
-`complainlist` and `version` before it has a tree. Gating them here would refuse
-those and leave a shell with an empty window.
+A stock 3.13.9 does **not** answer the connect-time reads to an anonymous client.
+Its Guest group holds none of the `*_view` / `*_list` grants, and a real server
+refuses `clientlist`, `channellist`, `serverinfo`, `clientdblist`, `banlist`,
+`complainlist`, the `*find` verbs and the group-client lists, each naming the
+permission it wants. `version` is the one read it allows.
 
-This was verified rather than assumed: `tests/probe_guest_reads.rs` connects an
-anonymous client to a real server and prints each answer. The real server accepts
-`client_list`, `channel_list`, `server_info`, `client_db_list`, `ban_list`,
-`complain_list` and `version`, and refuses `host_info` and `instance_info` with
-`b_serverinstance_info_view`. Those two *are* gated here; the rest are not.
+This corrects an earlier, wrong decision in this document. The old text said the
+stock server answers these to anyone, and cited `tests/probe_guest_reads.rs` as
+the proof. That probe was run against a real server whose default server group
+had been left at **Server Admin (211)**, so the "anonymous" client was in fact an
+admin and every read succeeded. Re-run against a server with the stock Guest
+default (213), the same probe records a refusal for every one of them. The
+mistake is fixed in the probe, which now takes an optional
+`LITESPEAK_TEST_PASSWORD` and prints the `failed_permid` each refusal names.
+
+A client still draws its tree. `channelsubscribeall` is not gated, and a real
+server answers it by pushing one `notifychannelcreated` per channel; the desktop
+client builds its channel list from those events, not from `channellist`. This
+server now does the same: `channelsubscribeall` sends the tree, while a single
+`channelsubscribe cid=` sends only `notifychannelsubscribed`. Sending the tree
+for the single-channel form would make a fully-subscribed client re-subscribe to
+each channel it is told about, forever — which is exactly what happened when the
+tree was sent unconditionally.
+
+`clientinfo` and `channelinfo` are gated by `b_client_info_view` /
+`b_channel_info_view` like everything else, and `clientinfo` additionally hides a
+peer's address without `b_client_remoteaddress_view`. What a client still sees
+without any list permission is what the server pushes: `notifycliententerview`
+for everyone who joins, and the channel tree on subscribe. A real Guest receives
+`user_joined` for other members too, so broadcasting those is correct.
 
 The Guest and Admin grant tables are transcribed from a real 3.13.9 database
 (`guest_grants`, `admin_grants`), not guessed. The values matter — several are
@@ -641,9 +672,9 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/live_world.rs` | The channel tree, server info and member list reach the client; a channel keeps its codec; deleting an occupied channel needs `force`; multi-id `clientinfo` answers every id |
 | `tests/broadcast_live.rs` | One client's change reaches another |
 | `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
-| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 47 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, and the deliberate non-gating of the connect-time reads |
+| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 54 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, the per-codec create rights, quality/latency caps and private channels, the list commands each naming their own permission, and the tree arriving on `channelsubscribeall` |
 | `tests/fresh_join_reads.rs` | A real client joins and every read it sends on connect is answered — the end-to-end check that no gate broke the join |
-| `tests/probe_guest_reads.rs` | `#[ignore]`d probe against a real 3.13.9: records which reads an anonymous client may make, which is the evidence behind "not gated" |
+| `tests/probe_guest_reads.rs` | `#[ignore]`d probe against a real 3.13.9: records which reads a Guest may make and the `failed_permid` each refusal names. Run it with the server's default group at Guest (213), not Admin, or the "anonymous" client is an admin and every read succeeds |
 | `tests/probe_power_rules.rs` | `#[ignore]`d probe against a real 3.13.9: records whether the needed-power comparison is `>` or `>=` (it is `>=`), and what a guest may do to a peer |
 | `tests/persistence_live.rs` | A channel, a server setting and the identity survive a restart |
 | `tests/files_live.rs` | An upload lands on disk, a download returns it, the byte counter moves, the download quota refuses an over-quota transfer, and a moved file port serves the next upload |
