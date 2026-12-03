@@ -122,6 +122,16 @@ pub struct ServerSettings {
     /// `b_virtualserver_change_machine_id`. Empty by default.
     #[serde(default)]
     pub machine_id: String,
+    /// An opaque integrations string this server stores and reports. A stock
+    /// 3.13.9 has no server-level integrations field, so this is additive; it is
+    /// gated on `b_virtualserver_modify_integrations` so the right is real.
+    #[serde(default)]
+    pub integrations: String,
+    /// The template id this server reports, gated on
+    /// `b_virtualserver_change_template`. Additive for the same reason: the
+    /// stock server assigns templates through the *instance*, not per server.
+    #[serde(default)]
+    pub template_id: u64,
     /// The voice UDP port this virtual server advertises. `0` means "the port
     /// the process is actually bound to", which is the normal case; setting it
     /// records a different value to report. Moving the live listener is a

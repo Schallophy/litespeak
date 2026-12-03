@@ -258,6 +258,8 @@ pub mod known {
     pub fn b_virtualserver_select() -> u32 { id("b_virtualserver_select") }
     pub fn b_virtualserver_create() -> u32 { id("b_virtualserver_create") }
     pub fn b_virtualserver_delete() -> u32 { id("b_virtualserver_delete") }
+    pub fn b_virtualserver_change_template() -> u32 { id("b_virtualserver_change_template") }
+    pub fn b_virtualserver_modify_integrations() -> u32 { id("b_virtualserver_modify_integrations") }
     pub fn b_virtualserver_start() -> u32 { id("b_virtualserver_start") }
     pub fn b_virtualserver_stop() -> u32 { id("b_virtualserver_stop") }
     pub fn b_virtualserver_start_any() -> u32 { id("b_virtualserver_start_any") }
@@ -432,7 +434,6 @@ pub mod known {
     pub fn i_permission_modify_power() -> u32 { id("i_permission_modify_power") }
     pub fn b_serverquery_login() -> u32 { id("b_serverquery_login") }
     pub fn b_virtualserver_join_ignore_password() -> u32 { id("b_virtualserver_join_ignore_password") }
-    pub fn b_virtualserver_modify_integrations() -> u32 { id("b_virtualserver_modify_integrations") }
     pub fn b_virtualserver_modify_min_client_version() -> u32 { id("b_virtualserver_modify_min_client_version") }
     pub fn b_virtualserver_modify_temporary_passwords() -> u32 { id("b_virtualserver_modify_temporary_passwords") }
     pub fn b_virtualserver_modify_temporary_passwords_own() -> u32 { id("b_virtualserver_modify_temporary_passwords_own") }
