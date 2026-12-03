@@ -89,7 +89,7 @@ async fn spawn_server_with(
             let transfers = transfers.clone();
             tokio::spawn(async move {
                 let _ = litespeak_server::session::serve_with_files(
-                    udp, peer, address, incoming, world, config, files, transfers, None, None, 1,
+                    udp, peer, address, incoming, world, config, files, transfers, None, None, 1, None,
                 )
                 .await;
                 let _ = finished.send(true);

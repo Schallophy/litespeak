@@ -86,6 +86,12 @@ pub struct Dispatcher {
     pub registry: Option<Arc<crate::registry::Registry>>,
     /// This server's id, when it came from a registry.
     pub server_id: u64,
+    /// Rebinds the live voice UDP socket, when the process wired one up.
+    ///
+    /// `serveredit virtualserver_port` calls this to start listening on a new
+    /// port; tests and the query dispatcher leave it `None`, in which case the
+    /// value is stored and reported but the socket does not move.
+    pub voice_bind: Option<Arc<dyn Fn(u16) -> std::io::Result<u16> + Send + Sync>>,
 }
 
 /// A command body, split into its name and its arguments.
@@ -164,6 +170,7 @@ impl Dispatcher {
             shutdown: None,
             registry: None,
             server_id: 1,
+            voice_bind: None,
         }
     }
 
@@ -185,6 +192,7 @@ impl Dispatcher {
             shutdown: None,
             registry: Some(registry),
             server_id,
+            voice_bind: None,
         }
     }
 
@@ -204,6 +212,7 @@ impl Dispatcher {
             shutdown: None,
             registry: None,
             server_id: 1,
+            voice_bind: None,
         }
     }
 
@@ -226,7 +235,16 @@ impl Dispatcher {
             self.transfers.clone(),
         );
         selected.shutdown = self.shutdown.clone();
+        selected.voice_bind = self.voice_bind.clone();
         Some(selected)
+    }
+
+    /// Installs the voice-port rebind hook (see [`Dispatcher::voice_bind`]).
+    pub fn set_voice_bind(
+        &mut self,
+        bind: Arc<dyn Fn(u16) -> std::io::Result<u16> + Send + Sync>,
+    ) {
+        self.voice_bind = Some(bind);
     }
 
     /// Asks the process to stop, if this dispatcher has a shutdown flag.
@@ -4852,6 +4870,25 @@ impl Dispatcher {
                 }
             }
         }
+        // Start listening on the new voice port when the process installed a
+        // rebind hook and the target is this server. A bind failure is reported,
+        // so the caller knows the port did not take. Without a hook the value is
+        // stored and reported only.
+        let bound_voice = match command.number::<u16>("virtualserver_port") {
+            None => Ok(None),
+            Some(port) => {
+                let is_this_server = target_sid.is_none() || target_sid == Some(self.server_id);
+                match (is_this_server, self.voice_bind.as_ref()) {
+                    (true, Some(bind)) => bind(port).map(Some).map_err(|_| ()),
+                    _ => Ok(Some(port)),
+                }
+            }
+        };
+        let bound_voice = match bound_voice {
+            Ok(port) => port,
+            Err(()) => return ERROR_UNABLE_TO_BIND_PORT,
+        };
+
         let updated = target_world.with_state(|state| {
             if let Some(name) = name {
                 if !name.is_empty() {
@@ -4967,7 +5004,7 @@ impl Dispatcher {
             if let Some(value) = command.number::<u32>("virtualserver_complain_remove_time") {
                 settings.complain_remove_time = value;
             }
-            if let Some(value) = command.number::<u16>("virtualserver_port") {
+            if let Some(value) = bound_voice {
                 settings.voice_port = value;
             }
             if let Some(value) = command.number::<u32>("virtualserver_autostart") {

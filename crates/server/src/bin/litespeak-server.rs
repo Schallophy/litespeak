@@ -234,54 +234,50 @@ async fn main() -> std::io::Result<()> {
     // `serverprocessstop` raises this flag; the process saves and exits. A
     // dispatcher cannot end the process it runs inside, so it asks here.
     let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let accept_shutdown = shutdown.clone();
-    let accept_registry = registry.clone();
-    let accept_udp = socket.clone();
-    tokio::spawn(litespeak_server::socket::dispatch(
+
+    // A rebindable voice listener. The hook binds a new socket on the requested
+    // port and starts a second dispatch loop on it; the original loop keeps
+    // running, so clients already connected stay on their port while new clients
+    // use the advertised one. The hook reaches itself through the cell so a
+    // session created on the new port can rebind again.
+    let voice_hook_cell: Arc<std::sync::OnceLock<Arc<VoiceBind>>> =
+        Arc::new(std::sync::OnceLock::new());
+    let voice_hook: Arc<VoiceBind> = {
+        let cell = voice_hook_cell.clone();
+        let files_dir = files_dir.clone();
+        let transfers = transfers.clone();
+        let shutdown = shutdown.clone();
+        let registry = registry.clone();
+        Arc::new(move |port: u16| -> std::io::Result<u16> {
+            let std = std::net::UdpSocket::bind(("0.0.0.0", port))?;
+            std.set_nonblocking(true)?;
+            let bound = std.local_addr()?.port();
+            let fresh = Arc::new(tokio::net::UdpSocket::from_std(std)?);
+            let local_addr: std::net::SocketAddr = format!("0.0.0.0:{bound}").parse().unwrap();
+            let hook = cell.get().cloned();
+            spawn_dispatch(
+                fresh,
+                local_addr,
+                files_dir.clone(),
+                transfers.clone(),
+                shutdown.clone(),
+                registry.clone(),
+                hook,
+            );
+            Ok(bound)
+        })
+    };
+    let _ = voice_hook_cell.set(voice_hook.clone());
+
+    spawn_dispatch(
         socket,
-        move |peer, incoming, finished| {
-            let udp = accept_udp.clone();
-            let files_dir = files_dir.clone();
-            let transfers = transfers.clone();
-            let shutdown = accept_shutdown.clone();
-            let registry = accept_registry.clone();
-            // A client lands on the first server that accepts joins. The
-            // handshake carries no server id, so the instance chooses; the query
-            // picks with `use sid=`.
-            let Some(server) = registry.first_running() else {
-                return;
-            };
-            let server_id = server.id;
-            let world = server.world.clone();
-            // The session's `initserver`, `whoami` and `clientdbinfo` describe
-            // the server the client landed on. Its config comes from that
-            // server's live world, not the process-wide one, or a client on the
-            // second virtual server would be told it joined the first.
-            let config = server.config(local.port());
-            tokio::spawn(async move {
-                let result = litespeak_server::session::serve_with_files(
-                    udp,
-                    peer,
-                    local,
-                    incoming,
-                    world,
-                    config,
-                    files_dir,
-                    transfers,
-                    Some(shutdown),
-                    Some(registry),
-                    server_id,
-                )
-                .await;
-                // Tells the dispatcher this peer is free, so its next packet
-                // starts a new session rather than joining a dead queue.
-                let _ = finished.send(true);
-                if let Err(e) = result {
-                    log::info!("session for {peer} ended: {e}");
-                }
-            });
-        },
-    ));
+        local,
+        files_dir.clone(),
+        transfers.clone(),
+        shutdown.clone(),
+        registry.clone(),
+        Some(voice_hook),
+    );
 
     // Wait for the stop request, then save and exit.
     while !shutdown.load(std::sync::atomic::Ordering::Acquire) {
@@ -290,6 +286,87 @@ async fn main() -> std::io::Result<()> {
     log::info!("serverprocessstop received; saving and shutting down");
     save(&store, &registry);
     Ok(())
+}
+
+/// The voice-port rebind hook's shared type.
+type VoiceBind = dyn Fn(u16) -> std::io::Result<u16> + Send + Sync;
+
+/// Reads one UDP socket and spawns a session per peer.
+#[allow(clippy::too_many_arguments)]
+fn spawn_dispatch(
+    socket: Arc<UdpSocket>,
+    local: std::net::SocketAddr,
+    files_dir: std::path::PathBuf,
+    transfers: Arc<Transfers>,
+    shutdown: Arc<std::sync::atomic::AtomicBool>,
+    registry: Arc<Registry>,
+    voice_bind: Option<Arc<VoiceBind>>,
+) {
+    let accept_udp = socket.clone();
+    tokio::spawn(litespeak_server::socket::dispatch(
+        socket,
+        move |peer, incoming, finished| {
+            spawn_session(
+                accept_udp.clone(),
+                local,
+                peer,
+                incoming,
+                finished,
+                files_dir.clone(),
+                transfers.clone(),
+                shutdown.clone(),
+                registry.clone(),
+                voice_bind.clone(),
+            );
+        },
+    ));
+}
+
+/// Serves one peer on the server it lands on.
+#[allow(clippy::too_many_arguments)]
+fn spawn_session(
+    udp: Arc<UdpSocket>,
+    local: std::net::SocketAddr,
+    peer: std::net::SocketAddr,
+    incoming: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    finished: tokio::sync::watch::Sender<bool>,
+    files_dir: std::path::PathBuf,
+    transfers: Arc<Transfers>,
+    shutdown: Arc<std::sync::atomic::AtomicBool>,
+    registry: Arc<Registry>,
+    voice_bind: Option<Arc<VoiceBind>>,
+) {
+    // A client lands on the first server that accepts joins; the query picks
+    // with `use sid=`. The handshake carries no server id.
+    let Some(server) = registry.first_running() else {
+        return;
+    };
+    let server_id = server.id;
+    let world = server.world.clone();
+    let config = server.config(local.port());
+    tokio::spawn(async move {
+        let result = litespeak_server::session::serve_with_files(
+            udp,
+            peer,
+            local,
+            incoming,
+            world,
+            config,
+            files_dir,
+            transfers,
+            Some(shutdown),
+            Some(registry),
+            server_id,
+            voice_bind,
+        )
+        .await;
+        // Tells the dispatcher this peer is free, so its next packet starts a
+        // new session rather than joining a dead queue.
+        let _ = finished.send(true);
+        if let Err(e) = result {
+            log::info!("session for {peer} ended: {e}");
+        }
+    });
 }
 
 /// Writes the current world, logging rather than failing on a disk error.
