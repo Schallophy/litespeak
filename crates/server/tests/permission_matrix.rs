@@ -1480,6 +1480,45 @@ fn serveredit_machine_id_needs_its_permission() {
     );
 }
 
+/// The group list's `iconid` is the group's `i_icon_id` grant.
+#[test]
+fn group_iconid_is_the_i_icon_id_grant() {
+    use litespeak_server::world::State;
+    let (world, d, id) = admin_world();
+    let created = d.handle(id, b"servergroupadd name=IconProbe");
+    assert_ne!(error_id(&created), Some(2568), "{}", body(&created));
+    // The new group starts with no icon.
+    let row_of = |state: &mut State| -> String {
+        let group = state
+            .server_groups
+            .iter()
+            .find(|g| g.name == "IconProbe")
+            .expect("group");
+        match group.permissions.get(&known::i_icon_id()) {
+            Some(g) => format!("grant={}", g.value),
+            None => "no-grant".to_string(),
+        }
+    };
+    assert_eq!(world.with_state(row_of), "no-grant");
+
+    // Setting the grant makes the list report that icon id.
+    world.with_state(|state: &mut State| {
+        state
+            .server_groups
+            .iter_mut()
+            .find(|g| g.name == "IconProbe")
+            .expect("group")
+            .permissions
+            .insert(known::i_icon_id(), Grant::allow(42));
+    });
+    let list = body(&d.handle(id, b"servergrouplist"));
+    let row = list
+        .split('|')
+        .find(|part| part.contains("name=IconProbe"))
+        .expect("the group row");
+    assert!(row.contains("iconid=42"), "the grant did not drive iconid: {row}");
+}
+
 // ---- instance group types -----------------------------------------------------
 
 /// Creating a template group (type 0) needs `b_serverinstance_modify_templates`;

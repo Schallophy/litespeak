@@ -7747,7 +7747,16 @@ fn push_group_list(name: &str, id_field: &str, groups: &[Group], out: &mut Vec<O
         cmd.arg(id_field, group.id);
         cmd.arg("name", &group.name);
         cmd.arg("type", group.kind);
-        cmd.arg("iconid", group.icon_id);
+        // `iconid` is the group's `i_icon_id` grant — measured on a 3.13.9:
+        // setting `i_icon_id=42` on a group makes its listed `iconid` 42. The
+        // stored `icon_id` is the fallback for a group that has no grant, which
+        // is how the default channel groups keep their stock icons.
+        let iconid = group
+            .permissions
+            .get(&crate::perm::known::i_icon_id())
+            .map(|grant| i64::from(grant.value))
+            .unwrap_or(group.icon_id);
+        cmd.arg("iconid", iconid);
         // `savedb` is the group's own `b_group_is_permanent` grant, measured
         // against a 3.13.9: the stock Server Admin and Guest report `savedb=0`
         // because neither holds the grant, Normal reports `1` because it does,
