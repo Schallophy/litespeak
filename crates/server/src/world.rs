@@ -190,6 +190,12 @@ pub struct Client {
     pub away_message: String,
     pub is_priority_speaker: bool,
     pub is_channel_commander: bool,
+    /// Unix seconds of the last command this client sent. `i_client_max_idletime`
+    /// is measured from here; 0 disables the check.
+    pub last_activity: i64,
+    /// Pinned to its current channel (`b_client_is_sticky`): it cannot move
+    /// itself until the flag is cleared.
+    pub is_sticky: bool,
     pub is_talker: bool,
     /// Whether the client is asking for talk power (`client_talk_request`).
     ///
@@ -261,6 +267,8 @@ impl Client {
             away_message: String::new(),
             is_priority_speaker: false,
             is_channel_commander: false,
+            last_activity: 0,
+            is_sticky: false,
             is_talker: false,
             talk_request: false,
             talk_request_message: String::new(),
@@ -1648,6 +1656,45 @@ impl World {
     /// the peer from the broadcast table, and the session notices on its next
     /// send or when the socket reports the peer gone. The kick/ban packet has
     /// already been sent by then, which is what the client acts on.
+    /// Records that a client was active now, for the idle check.
+    pub fn touch(&self, client_id: u16) {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        self.with_state(|state| {
+            if let Some(client) = state.clients.get_mut(&client_id) {
+                client.last_activity = now;
+            }
+        });
+    }
+
+    /// The clients that have been idle longer than their own
+    /// `i_client_max_idletime`, as `(id, nickname)`.
+    ///
+    /// `i_client_max_idletime` is per client (a group may grant a longer window,
+    /// `-1` or `0` disables it), so the comparison is per client rather than
+    /// against one server value.
+    pub fn idle_clients(&self) -> Vec<(u16, String)> {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        self.with_state(|state| {
+            state
+                .clients
+                .values()
+                .filter(|c| c.client_type == 0)
+                .filter_map(|c| {
+                    let max = state.permission(
+                        c.database_id,
+                        c.channel,
+                        crate::perm::known::i_client_max_idletime(),
+                    );
+                    if max > 0 && c.last_activity > 0 && now - c.last_activity >= i64::from(max) {
+                        Some((c.id, c.nickname.clone()))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        })
+    }
+
     pub fn disconnect(&self, client_id: u16) {
         self.with_peers(|peers| peers.retain(|p| p.id != PeerId::Client(client_id)));
         self.with_state(|state| {
@@ -1882,5 +1929,58 @@ mod tests {
         world.broadcast(Some(1), &command("notifytest").into_packet());
         assert!(rx_a.try_recv().is_err());
         assert!(rx_b.try_recv().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+
+    #[test]
+    fn an_idle_client_is_reported_and_a_fresh_one_is_not() {
+        let world = World::new();
+        let (idle, fresh) = world.with_state(|state| {
+            let (a, a_db) = state.add_client("a".into(), "idle".into(), String::new(), String::new());
+            let (b, b_db) = state.add_client("b".into(), "fresh".into(), String::new(), String::new());
+            // A database row per client, with a 60-second idle window.
+            for (db, uid, nick) in [(a_db, "a", "idle"), (b_db, "b", "fresh")] {
+                state.database.insert(
+                    uid.into(),
+                    crate::store::StoredClient {
+                        database_id: db,
+                        uid: uid.into(),
+                        nickname: nick.into(),
+                        description: String::new(),
+                        icon_id: 0,
+                        name_phonetic: String::new(),
+                        server_groups: vec![GUEST_SERVER_GROUP],
+                        channel_group: GUEST_CHANNEL_GROUP,
+                        first_connected: 0,
+                        last_connected: 0,
+                        total_connections: 1,
+                        permissions: vec![(
+                            crate::perm::known::i_client_max_idletime(),
+                            60,
+                            false,
+                            false,
+                        )],
+                    },
+                );
+            }
+            // `idle` last spoke two minutes ago; `fresh` just now.
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+            state.clients.get_mut(&a).expect("a").last_activity = now - 120;
+            state.clients.get_mut(&b).expect("b").last_activity = now;
+            (a, b)
+        });
+        let reported = world.idle_clients();
+        assert!(
+            reported.iter().any(|(id, _)| *id == idle),
+            "the idle client was not reported: {reported:?}"
+        );
+        assert!(
+            !reported.iter().any(|(id, _)| *id == fresh),
+            "the fresh client was reported as idle: {reported:?}"
+        );
     }
 }

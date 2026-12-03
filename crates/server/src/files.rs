@@ -231,6 +231,50 @@ impl ChannelFiles {
 /// `/icon_<id>`, which is why the file-transfer path for an icon has to be
 /// served from here rather than from a channel's tree. The files live under
 /// `virtualserver_1/icons/` so a channel named `icons` cannot collide with them.
+/// Avatars, stored per uid.
+///
+/// An avatar is uploaded as a file transfer to channel 0 at `/avatar`, exactly
+/// like an icon; the difference is that it is keyed by the uploader's uid rather
+/// than a numeric id, so each client has at most one. Kept beside the icons
+/// because both are "channel 0" files that do not live in a channel tree.
+pub struct AvatarFiles {
+    root: PathBuf,
+}
+
+impl AvatarFiles {
+    pub fn new(base: impl AsRef<Path>) -> Self {
+        Self {
+            root: base.as_ref().join("virtualserver_1").join("avatars"),
+        }
+    }
+
+    /// A filesystem-safe file name for a uid.
+    ///
+    /// Uids are base64 and can contain `/`, `+` and `=`, none of which is safe in
+    /// a path. Hex-encoding the bytes keeps the mapping reversible and avoids
+    /// collisions.
+    fn name(uid: &str) -> String {
+        uid.bytes().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn path(&self, uid: &str) -> PathBuf {
+        self.root.join(Self::name(uid))
+    }
+
+    pub fn write(&self, uid: &str, bytes: &[u8]) -> Result<(), u32> {
+        std::fs::create_dir_all(&self.root).map_err(|_| error::FILE_NOT_FOUND)?;
+        std::fs::write(self.path(uid), bytes).map_err(|_| error::FILE_NOT_FOUND)
+    }
+
+    pub fn read(&self, uid: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.path(uid)).ok()
+    }
+
+    pub fn remove(&self, uid: &str) -> bool {
+        std::fs::remove_file(self.path(uid)).is_ok()
+    }
+}
+
 pub struct IconFiles {
     root: PathBuf,
 }

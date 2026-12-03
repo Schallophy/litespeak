@@ -34,6 +34,8 @@ const SLOT_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 #[derive(Debug, Clone)]
 struct Slot {
     client_id: u16,
+    /// The uploader's uid, for the channel-0 `/avatar` file that is keyed by it.
+    uid: String,
     channel: u64,
     path: String,
     /// Expected size for an upload; the file's size for a download.
@@ -207,27 +209,30 @@ impl Transfers {
     pub fn open_upload(
         &self,
         client_id: u16,
+        uid: String,
         channel: u64,
         path: String,
         size: u64,
     ) -> Option<(String, u16)> {
-        self.open(client_id, channel, path, size, Direction::Upload)
+        self.open(client_id, uid, channel, path, size, Direction::Upload)
     }
 
     /// Registers a download and returns its key.
     pub fn open_download(
         &self,
         client_id: u16,
+        uid: String,
         channel: u64,
         path: String,
         size: u64,
     ) -> Option<(String, u16)> {
-        self.open(client_id, channel, path, size, Direction::Download)
+        self.open(client_id, uid, channel, path, size, Direction::Download)
     }
 
     fn open(
         &self,
         client_id: u16,
+        uid: String,
         channel: u64,
         path: String,
         size: u64,
@@ -240,6 +245,7 @@ impl Transfers {
             key.clone(),
             Slot {
                 client_id,
+                uid,
                 channel,
                 path,
                 size,
@@ -409,8 +415,24 @@ async fn handle(mut stream: TcpStream, transfers: &Transfers) -> std::io::Result
     let files = transfers.files(slot.channel);
     let _ = slot.client_id;
 
+    // The channel-0 `/avatar` file is keyed by the uploader's uid, not stored in
+    // a channel tree: it is one picture per client, not a channel's file.
+    let is_avatar = slot.channel == 0 && slot.path == "/avatar";
+
     match slot.direction {
         Direction::Upload => {
+            if is_avatar {
+                let avatars = crate::files::AvatarFiles::new(&transfers.base);
+                let mut buf = Vec::new();
+                let cap = transfers.cap(true);
+                let copied =
+                    copy_limited(&mut (&mut stream).take(slot.size), &mut buf, cap).await?;
+                if avatars.write(&slot.uid, &buf).is_ok() {
+                    transfers.report(true, copied);
+                    log::info!("received avatar for `{}` ({copied} bytes)", slot.uid);
+                }
+                return Ok(());
+            }
             let file = match files.open_write(&slot.path) {
                 Ok(file) => tokio::fs::File::from_std(file),
                 Err(_) => return Ok(()),
@@ -433,7 +455,12 @@ async fn handle(mut stream: TcpStream, transfers: &Transfers) -> std::io::Result
             // An icon is fetched from channel 0 at `/icon_<id>`, and lives in the
             // server-wide icon store rather than a channel tree. Serving it from
             // the channel tree would look in `channel_0/` and fail.
-            let bytes = if slot.channel == 0 {
+            let bytes = if is_avatar {
+                match crate::files::AvatarFiles::new(&transfers.base).read(&slot.uid) {
+                    Some(bytes) => bytes,
+                    None => return Ok(()),
+                }
+            } else if slot.channel == 0 {
                 match slot
                     .path
                     .strip_prefix("/icon_")
@@ -606,7 +633,7 @@ mod tests {
         .expect("write");
 
         let (key, advertised) = transfers
-            .open_download(1, 4, "/hello.txt".into(), 11)
+            .open_download(1, String::new(), 4, "/hello.txt".into(), 11)
             .expect("slot");
         assert_eq!(advertised, port);
 
@@ -628,7 +655,7 @@ mod tests {
         const TEST_NAME: &str = "upload";
         let (listener, transfers, port) = listener(TEST_NAME).await;
         let (key, _) = transfers
-            .open_upload(1, 4, "/up.txt".into(), 5)
+            .open_upload(1, String::new(), 4, "/up.txt".into(), 5)
             .expect("slot");
 
         let server = tokio::spawn(serve(listener, transfers.clone()));
@@ -659,7 +686,7 @@ mod tests {
         let (listener, transfers, port) = listener(TEST_NAME).await;
         transfers.files(4).open_write("/a.txt").expect("file");
         let (key, _) = transfers
-            .open_download(1, 4, "/a.txt".into(), 0)
+            .open_download(1, String::new(), 4, "/a.txt".into(), 0)
             .expect("slot");
 
         let server = tokio::spawn(serve(listener, transfers.clone()));
