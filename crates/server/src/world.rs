@@ -79,6 +79,10 @@ pub struct Channel {
     pub needed_talk_power: i32,
     pub is_default: bool,
     pub is_permanent: bool,
+    /// Whether the channel is hidden from clients outside it
+    /// (`channel_flag_private`). A private channel is not listed to a client
+    /// that has not joined it.
+    pub is_private: bool,
     pub has_password: bool,
     /// The password a client must send to join, when `has_password`.
     pub password: String,
@@ -115,6 +119,7 @@ impl Channel {
             max_family_clients: -1,
             needed_talk_power: 0,
             is_default: true,
+            is_private: false,
             is_permanent: true,
             has_password: false,
             password: String::new(),
@@ -714,6 +719,23 @@ impl State {
         Some(self.permission(client.database_id, client.channel, permid))
     }
 
+    /// The highest value of a permission across the client's sources.
+    ///
+    /// Some permissions are *caps* or *floors* rather than additive grants: a
+    /// quality ceiling of 7 from one group and 10 from another means the client
+    /// may use 10, not 17. `permission` sums the sources, which is right for the
+    /// powers that are meant to add up and wrong for these. This takes the
+    /// maximum instead, and ignores negations because a cap cannot be negative.
+    pub fn highest_permission(&self, client_id: u16, permid: u32) -> Option<i32> {
+        let client = self.clients.get(&client_id)?;
+        self.permission_sources(client.database_id, client.channel)
+            .iter()
+            .filter_map(|grants| grants.get(&permid))
+            .filter(|grant| !grant.negated)
+            .map(|grant| grant.value)
+            .max()
+    }
+
     /// A client's Grant-Power for a named permission.
     ///
     /// The `i_needed_modify_power_<name>` family is not in the vendored
@@ -1264,6 +1286,9 @@ impl State {
                 max_family_clients: -1,
                 needed_talk_power: 0,
                 is_default: false,
+                is_private: get(row, "channel_flag_private")
+                    .map(|v| v == "1")
+                    .unwrap_or(false),
                 is_permanent: get(row, "channel_flag_permanent")
                     .map(|v| v != "0")
                     .unwrap_or(true),

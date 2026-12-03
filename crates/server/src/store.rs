@@ -51,6 +51,8 @@ pub struct StoredChannel {
     pub needed_talk_power: i32,
     #[serde(default)]
     pub is_default: bool,
+    #[serde(default)]
+    pub is_private: bool,
     #[serde(default = "yes")]
     pub is_permanent: bool,
     #[serde(default)]
@@ -104,6 +106,7 @@ impl From<&Channel> for StoredChannel {
             max_family_clients: channel.max_family_clients,
             needed_talk_power: channel.needed_talk_power,
             is_default: channel.is_default,
+            is_private: channel.is_private,
             is_permanent: channel.is_permanent,
             has_password: channel.has_password,
             password: channel.password.clone(),
@@ -134,6 +137,7 @@ impl From<StoredChannel> for Channel {
             max_family_clients: stored.max_family_clients,
             needed_talk_power: stored.needed_talk_power,
             is_default: stored.is_default,
+            is_private: stored.is_private,
             is_permanent: stored.is_permanent,
             has_password: stored.has_password,
             password: stored.password,
@@ -555,6 +559,7 @@ mod tests {
             max_family_clients: -1,
             needed_talk_power: 0,
             is_default: false,
+            is_private: false,
             is_permanent: true,
             has_password: false,
             password: String::new(),
