@@ -193,6 +193,11 @@ pub struct Client {
     /// Unix seconds of the last command this client sent. `i_client_max_idletime`
     /// is measured from here; 0 disables the check.
     pub last_activity: i64,
+    /// Antiflood points accumulated by recent commands. Decays with
+    /// `settings.antiflood_points_tick_reduce` per second.
+    pub flood_points: f64,
+    /// Unix milliseconds of the last antiflood tick, for the decay.
+    pub flood_last_ms: i64,
     /// Pinned to its current channel (`b_client_is_sticky`): it cannot move
     /// itself until the flag is cleared.
     pub is_sticky: bool,
@@ -268,6 +273,8 @@ impl Client {
             is_priority_speaker: false,
             is_channel_commander: false,
             last_activity: 0,
+            flood_points: 0.0,
+            flood_last_ms: 0,
             is_sticky: false,
             is_talker: false,
             talk_request: false,
@@ -1690,6 +1697,37 @@ impl World {
                 client.last_activity = now;
             }
         });
+    }
+
+    /// Charges one antiflood point to a client and reports whether it is now
+    /// over the command-block threshold.
+    ///
+    /// Points decay by `antiflood_points_tick_reduce` per elapsed second, so a
+    /// burst trips the limit and a steady client does not. A threshold of 0
+    /// (the disabled setting) always allows.
+    pub fn antiflood_blocks(&self, client_id: u16) -> bool {
+        self.with_state(|state| {
+            let tick = i64::from(state.settings.antiflood_points_tick_reduce);
+            let threshold = state.settings.antiflood_points_to_command_block;
+            if threshold == 0 {
+                return false;
+            }
+            let now_ms =
+                time::OffsetDateTime::now_utc().unix_timestamp_nanos() as i64 / 1_000_000;
+            let Some(client) = state.clients.get_mut(&client_id) else {
+                return false;
+            };
+            if client.flood_last_ms != 0 && tick > 0 {
+                let elapsed = ((now_ms - client.flood_last_ms).max(0) as f64) / 1000.0;
+                client.flood_points -= elapsed * tick as f64;
+                if client.flood_points < 0.0 {
+                    client.flood_points = 0.0;
+                }
+            }
+            client.flood_last_ms = now_ms;
+            client.flood_points += 1.0;
+            client.flood_points >= f64::from(threshold)
+        })
     }
 
     /// The clients that have been idle longer than their own

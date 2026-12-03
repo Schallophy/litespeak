@@ -166,7 +166,7 @@ that edits it and reads it back.
 | Setting | Who acts on it |
 | --- | --- |
 | `priority_speaker_dimm_modificator` | The client. A gain in **dB** applied to every speaker *except* the priority speaker while one is talking; the stock value is `-18.0` (about an eighth of the linear amplitude, so the priority speaker is clearly louder). The server cannot apply it: it relays encoded Opus packets untouched, and scaling loudness means multiplying a *decoded* sample stream — decoding and re-encoding every packet for every listener would add latency, lose quality, and cost CPU per listener. So the client mixes, and the server's job is to hold the value and hand it over in `serverinfo` / `initserver`. That is all the value itself needs. The *flag* is a different matter and the server does enforce it: `client_is_priority_speaker` needs `b_client_is_priority_speaker` to set, and a priority speaker is exempt from forced silence (see below). |
-| `weblist_enabled`, `hostmessage`, `hostbanner_*`, `hostbutton_*`, `icon_id`, `nickname`, `name_phonetic`, `autostart`, `min_client_version` | The client. Banners, buttons, the host message, the icon and the phonetic name are drawn by the client from what `serverinfo` / `initserver` report. `autostart` and `min_client_version` are stored and reported the same way; each is gated on its own `serveredit` permission (`b_virtualserver_modify_autostart`, `b_virtualserver_modify_min_client_version`). `serveredit` stores the whole set and a test round-trips every field, so a property added to one side and forgotten in the other fails there. |
+| `weblist_enabled`, `hostmessage`, `hostbanner_*`, `hostbutton_*`, `icon_id`, `nickname`, `name_phonetic`, `autostart` | The client. Banners, buttons, the host message, the icon and the phonetic name are drawn by the client from what `serverinfo` / `initserver` report. `autostart` is stored and reported the same way, gated on `b_virtualserver_modify_autostart`. `min_client_version` is gated on `b_virtualserver_modify_min_client_version` *and enforced*: a client whose announced `[Build: N]` is below it is refused with `client_version_outdated` (0x020a), which is why it is not in this table's store-only category. `serveredit` stores the whole set and a test round-trips every field, so a property added to one side and forgotten in the other fails there. |
 
 There is no third category. A setting that changes what the *server* does is
 enforced, and the list above is only the settings where the server is a
@@ -383,7 +383,7 @@ matters.
 
 `tools/permission-audit.py` lists every permission in `Permissions.csv` and every
 one the server actually consults (`known::…()` or `id("…")` outside `perm.rs` and
-`permissions.rs`). At the last run it was **234 of 249**. The 14 that are not
+`permissions.rs`). At the last run it was **235 of 249**. The 13 that are not
 consulted fall into families, and each family has a reason:
 
 **ServerQuery verbs (enforced).** A query connection now carries the Admin Server
@@ -404,11 +404,10 @@ template group, migrate a server's machine id, or move it to another template.
 The grants are stored and reported; nothing reads them because nothing calls
 them.
 
-**Features this server does not implement (9).** Integrations, the
+**Features this server does not implement (8).** Integrations, the
 port/ft-settings server properties, the group auto-update migration fields
 (`i_group_auto_update_type`, `i_group_auto_update_max_value`),
-`b_group_is_permanent`, `b_client_issue_client_query_command`,
-`b_client_ignore_antiflood`, and `b_client_force_push_to_talk`.
+`b_group_is_permanent`, `b_client_issue_client_query_command`, and `b_client_force_push_to_talk`.
 A permission for a feature that does not exist cannot be enforced without
 inventing the feature; granting it would be the decoration this audit is meant to
 catch. Each is stored and reported (an admin can hand it out) but no code path
@@ -522,6 +521,15 @@ verbs (`servercreate`, `serverdelete`, `serverstart`, `serverstop`,
 deliberate divergence: a stock server gives them to *Admin Server Query*, not to
 Server Admin, and this server has no separate query group, so a promoted admin
 holds them. Everything else keeps the stock split.
+
+### Antiflood
+
+`antiflood_points_to_command_block` is now a real limit: every command charges a
+point, points decay by `antiflood_points_tick_reduce` per second, and a caller
+over the threshold is refused with `client is flooding` (0x020c) before the
+command reaches its handler. `b_client_ignore_antiflood` exempts a caller — an
+operator's script is not throttled by a limit meant for misbehaving clients.
+`0` disables the limit, which is why it can be turned off per server.
 
 ### Exemption flags
 
@@ -761,7 +769,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/live_world.rs` | The channel tree, server info and member list reach the client; a channel keeps its codec; deleting an occupied channel needs `force`; multi-id `clientinfo` answers every id |
 | `tests/broadcast_live.rs` | One client's change reaches another |
 | `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
-| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 73 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, the per-codec create rights, quality/latency caps and private channels, the list commands each naming their own permission, the tree arriving on `channelsubscribeall`, the ban duration cap, the own-vs-any ban / complaint / permission-overview splits, channel commander, sticky, the avatar size and delete gates, the ban/join/ft/file exemptions, custom-field view, channel-group skipping, the group display fields, the talker-flag gate, the permission-edit override, and the autostart / min-client-version server properties |
+| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 74 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, the per-codec create rights, quality/latency caps and private channels, the list commands each naming their own permission, the tree arriving on `channelsubscribeall`, the ban duration cap, the own-vs-any ban / complaint / permission-overview splits, channel commander, sticky, the avatar size and delete gates, the ban/join/ft/file exemptions, custom-field view, channel-group skipping, the group display fields, the talker-flag gate, the permission-edit override, the autostart / min-client-version server properties, and the antiflood exemption |
 | `tests/fresh_join_reads.rs` | A real client joins and every read it sends on connect is answered — the end-to-end check that no gate broke the join |
 | `tests/probe_guest_reads.rs` | `#[ignore]`d probe against a real 3.13.9: records which reads a Guest may make and the `failed_permid` each refusal names. Run it with the server's default group at Guest (213), not Admin, or the "anonymous" client is an admin and every read succeeds |
 | `tests/probe_power_rules.rs` | `#[ignore]`d probe against a real 3.13.9: records whether the needed-power comparison is `>` or `>=` (it is `>=`), and what a guest may do to a peer |
