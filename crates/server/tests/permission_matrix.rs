@@ -1086,6 +1086,204 @@ fn deleting_another_avatar_needs_its_permission() {
     );
 }
 
+// ---- admission exemptions ----------------------------------------------------
+
+/// A client holding `b_client_ignore_bans` connects through a ban.
+#[test]
+fn a_ban_ignoring_client_is_admitted() {
+    use litespeak_server::admission::{admit, Request};
+    use litespeak_server::world::State;
+
+    let world = World::new();
+    world.with_state(|state: &mut State| {
+        state.bans.push(litespeak_server::store::StoredBan {
+            id: 1,
+            ip: String::new(),
+            uid: "banned".into(),
+            nickname: String::new(),
+            reason: "test".into(),
+            created_at: 0,
+            expires_at: 0,
+            creator: 0,
+        });
+    });
+    let request = Request {
+        uid: "banned".into(),
+        nickname: "banned".into(),
+        ..Default::default()
+    };
+    let is_banned = |state: &State| state.is_banned("banned", "", "banned");
+
+    // Without the exemption the ban refuses.
+    assert!(
+        world.with_state(|state| admit(state, &request, is_banned).is_err()),
+        "the ban did not refuse"
+    );
+
+    // Seed the row with the exemption and the client is admitted.
+    let admitted = world.with_state(|state| {
+        state.database.insert(
+            "banned".into(),
+            litespeak_server::store::StoredClient {
+                database_id: 7,
+                uid: "banned".into(),
+                nickname: "banned".into(),
+                description: String::new(),
+                icon_id: 0,
+                name_phonetic: String::new(),
+                server_groups: vec![litespeak_server::world::GUEST_SERVER_GROUP],
+                channel_group: litespeak_server::world::GUEST_CHANNEL_GROUP,
+                first_connected: 0,
+                last_connected: 0,
+                total_connections: 1,
+                permissions: vec![(known::b_client_ignore_bans(), 1, false, false)],
+            },
+        );
+        admit(state, &request, is_banned).is_ok()
+    });
+    assert!(
+        admitted,
+        "b_client_ignore_bans did not let the banned client through"
+    );
+}
+
+/// `b_client_skip_channelgroup_permissions` drops the channel-group grants.
+#[test]
+fn skipping_channel_group_permissions_drops_them() {
+    let world = World::new();
+    // Give the Guest *channel* group a permission; a client in it normally gets
+    // it. Then grant the skip right on the client itself and confirm the group's
+    // grant no longer resolves.
+    world.with_state(|state| {
+        state
+            .channel_groups
+            .iter_mut()
+            .find(|g| g.id == litespeak_server::world::GUEST_CHANNEL_GROUP)
+            .expect("guest channel group")
+            .permissions
+            .insert(known::i_channel_join_power(), Grant::allow(50));
+    });
+    let probe = 42;
+    let with_group = world.with_state(|state| {
+        let row = litespeak_server::store::StoredClient {
+            database_id: 1,
+            uid: "u".into(),
+            nickname: "u".into(),
+            description: String::new(),
+            icon_id: 0,
+            name_phonetic: String::new(),
+            server_groups: vec![litespeak_server::world::GUEST_SERVER_GROUP],
+            channel_group: litespeak_server::world::GUEST_CHANNEL_GROUP,
+            first_connected: 0,
+            last_connected: 0,
+            total_connections: 1,
+            permissions: Vec::new(),
+        };
+        state.database.insert("u".into(), row);
+        state.permission(1, 1, known::i_channel_join_power())
+    });
+    assert_eq!(with_group, 50, "the channel group grant did not resolve");
+
+    let without_group = world.with_state(|state| {
+        let row = state.database.get_mut("u").expect("row");
+        row.permissions
+            .push((known::b_client_skip_channelgroup_permissions(), 1, false, false));
+        state.permission(1, 1, known::i_channel_join_power())
+    });
+    let _ = probe;
+    assert_eq!(
+        without_group, 0,
+        "skipping did not drop the channel group's grant"
+    );
+}
+
+/// Reading a client's custom fields needs `b_client_custom_info_view`.
+#[test]
+fn reading_custom_fields_needs_its_permission() {
+    let (world, d, id) = admin_world();
+    let db = world.with_state(|state| state.clients[&id].database_id);
+    gate(
+        &world,
+        &d,
+        id,
+        &format!("custominfo cldbid={db}"),
+        known::b_client_custom_info_view(),
+    );
+}
+
+/// A file command on a locked channel needs `cpw` unless the caller holds
+/// `b_ft_ignore_password`.
+#[test]
+fn a_locked_channel_needs_its_password_or_the_ignore_permission() {
+    let (world, d, id) = admin_world();
+    world.with_state(|state| {
+        let ch = state.channels.get_mut(&1).expect("default");
+        ch.has_password = true;
+        ch.password = "secret".into();
+    });
+    // Without the password and without the exemption: refused as a channel
+    // password failure.
+    let refused = without_permission(&world, known::b_ft_ignore_password(), || {
+        d.handle(id, b"ftgetfilelist cid=1 cpw= path=/")
+    });
+    assert_eq!(
+        error_id(&refused),
+        Some(0x030d),
+        "the locked channel was not enforced: {}",
+        body(&refused)
+    );
+    // With the exemption it is accepted.
+    let allowed = d.handle(id, b"ftgetfilelist cid=1 cpw= path=/");
+    assert_ne!(error_id(&allowed), Some(0x030d), "{}", body(&allowed));
+}
+
+/// A locked server is skipped for a uid holding
+/// `b_virtualserver_join_ignore_password`.
+#[test]
+fn a_service_identity_joins_a_locked_server() {
+    use litespeak_server::admission::{admit, Request};
+    use litespeak_server::world::State;
+    let world = World::new();
+    world.with_state(|state: &mut State| {
+        state.password = "secret".into();
+    });
+    let request = Request {
+        uid: "svc".into(),
+        nickname: "svc".into(),
+        ..Default::default()
+    };
+    assert!(
+        world.with_state(|state| admit(state, &request, |_| false).is_err()),
+        "the locked server did not refuse"
+    );
+    let admitted = world.with_state(|state| {
+        state.database.insert(
+            "svc".into(),
+            litespeak_server::store::StoredClient {
+                database_id: 9,
+                uid: "svc".into(),
+                nickname: "svc".into(),
+                description: String::new(),
+                icon_id: 0,
+                name_phonetic: String::new(),
+                server_groups: vec![litespeak_server::world::GUEST_SERVER_GROUP],
+                channel_group: litespeak_server::world::GUEST_CHANNEL_GROUP,
+                first_connected: 0,
+                last_connected: 0,
+                total_connections: 1,
+                permissions: vec![(
+                    known::b_virtualserver_join_ignore_password(),
+                    1,
+                    false,
+                    false,
+                )],
+            },
+        );
+        admit(state, &request, |_| false).is_ok()
+    });
+    assert!(admitted, "the ignore-password right did not admit the client");
+}
+
 // ---- file transfer: powers, compared against the needed power -----------------
 
 /// A file command is refused when the caller's `i_ft_*_power` is below the
@@ -1876,6 +2074,7 @@ fn every_gated_command_has_a_matrix_case() {
         "clientfind",
         "clientdbfind",
         "customsearch",
+        "custominfo",
         "servergrouplist",
         "channelgrouplist",
         "channelinfo",
