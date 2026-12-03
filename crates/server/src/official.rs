@@ -1215,19 +1215,26 @@ fn write_server(
         rusqlite::params![sid, server.settings.machine_id],
     )?;
 
-    write_properties(tx, sid, server)?;
+    let server_group_map = export_server_group_map(server);
+    let channel_group_map = export_channel_group_map(server);
+    write_properties(tx, sid, server, &server_group_map, &channel_group_map)?;
     let channel_map = channel_id_map(tx, server)?;
     let channel_orders = channel_orders(server, &channel_map);
     write_channels(tx, sid, server, &channel_map, &channel_orders)?;
-    write_server_groups(tx, sid, server)?;
-    write_channel_groups(tx, sid, server)?;
-    write_clients(tx, sid, server, &channel_map)?;
+    write_server_groups(tx, sid, server, &server_group_map)?;
+    write_channel_groups(tx, sid, server, &channel_group_map)?;
+    write_clients(tx, sid, server, &channel_map, &server_group_map, &channel_group_map)?;
 
     for token in &server.tokens {
         let (group, channel_group) = if token.token_type == 1 {
-            (0, token.channel_group)
+            (
+                0,
+                *channel_group_map
+                    .get(&token.channel_group)
+                    .unwrap_or(&token.channel_group),
+            )
         } else {
-            (token.group, 0)
+            (*server_group_map.get(&token.group).unwrap_or(&token.group), 0)
         };
         tx.execute(
             "insert into tokens (server_id, token_key, token_type, token_id1, token_id2, \
@@ -1362,6 +1369,8 @@ fn write_properties(
     tx: &rusqlite::Transaction<'_>,
     sid: i64,
     server: &Stored,
+    server_group_map: &HashMap<u64, u64>,
+    channel_group_map: &HashMap<u64, u64>,
 ) -> Result<(), rusqlite::Error> {
     let settings = &server.settings;
     set_property(tx, sid, "virtualserver_name", &server.name)?;
@@ -1378,19 +1387,28 @@ fn write_properties(
         tx,
         sid,
         "virtualserver_default_server_group",
-        &settings.default_server_group.to_string(),
+        &server_group_map
+            .get(&settings.default_server_group)
+            .unwrap_or(&settings.default_server_group)
+            .to_string(),
     )?;
     set_property(
         tx,
         sid,
         "virtualserver_default_channel_group",
-        &settings.default_channel_group.to_string(),
+        &channel_group_map
+            .get(&settings.default_channel_group)
+            .unwrap_or(&settings.default_channel_group)
+            .to_string(),
     )?;
     set_property(
         tx,
         sid,
         "virtualserver_default_channel_admin_group",
-        &settings.default_channel_admin_group.to_string(),
+        &channel_group_map
+            .get(&settings.default_channel_admin_group)
+            .unwrap_or(&settings.default_channel_admin_group)
+            .to_string(),
     )?;
     set_property(tx, sid, "virtualserver_hostmessage", &settings.hostmessage)?;
     set_property(tx, sid, "virtualserver_hostmessage_mode", &settings.hostmessage_mode.to_string())?;
@@ -1682,12 +1700,54 @@ fn channel_id_map(
     Ok(map)
 }
 
+fn export_server_group_map(server: &Stored) -> HashMap<u64, u64> {
+    let mut map = HashMap::new();
+    for group in &server.server_groups {
+        // The three stock regular groups get their official ids back, so tools
+        // and scripts that expect 211/212/213 keep working. Groups this server
+        // created keep their own id.
+        let id = if group.kind == 1 {
+            match group.name.as_str() {
+                "Server Admin" => 211,
+                "Normal" => 212,
+                "Guest" => 213,
+                _ => group.id,
+            }
+        } else {
+            group.id
+        };
+        map.insert(group.id, id);
+    }
+    map
+}
+
+fn export_channel_group_map(server: &Stored) -> HashMap<u64, u64> {
+    let mut map = HashMap::new();
+    for group in &server.channel_groups {
+        let id = if group.kind == 1 {
+            match group.name.as_str() {
+                "Channel Admin" => 199,
+                "Operator" => 200,
+                "Voice" => 201,
+                "Guest" => 202,
+                _ => group.id,
+            }
+        } else {
+            group.id
+        };
+        map.insert(group.id, id);
+    }
+    map
+}
+
 fn write_server_groups(
     tx: &rusqlite::Transaction<'_>,
     sid: i64,
     server: &Stored,
+    map: &HashMap<u64, u64>,
 ) -> Result<(), rusqlite::Error> {
     for group in &server.server_groups {
+        let group_id = map[&group.id];
         let group_sid = if group.kind == 1 { sid } else { 0 };
         let org = if group.kind == 1 {
             template_id(tx, "groups_server", &group.name)?
@@ -1697,7 +1757,7 @@ fn write_server_groups(
         tx.execute(
             "insert into groups_server (group_id, server_id, name, type, org_group_id) \
              values (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![group.id as i64, group_sid, group.name, group.kind as i64, org],
+            rusqlite::params![group_id as i64, group_sid, group.name, group.kind as i64, org],
         )?;
         for &(permid, value, negated, skip) in &group.permissions {
             let Some(name) = permission_name(permid) else { continue };
@@ -1722,8 +1782,10 @@ fn write_channel_groups(
     tx: &rusqlite::Transaction<'_>,
     sid: i64,
     server: &Stored,
+    map: &HashMap<u64, u64>,
 ) -> Result<(), rusqlite::Error> {
     for group in &server.channel_groups {
+        let group_id = map[&group.id];
         let group_sid = if group.kind == 1 { sid } else { 0 };
         let org = if group.kind == 1 {
             template_id(tx, "groups_channel", &group.name)?
@@ -1733,7 +1795,7 @@ fn write_channel_groups(
         tx.execute(
             "insert into groups_channel (group_id, server_id, name, type, org_group_id) \
              values (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![group.id as i64, group_sid, group.name, group.kind as i64, org],
+            rusqlite::params![group_id as i64, group_sid, group.name, group.kind as i64, org],
         )?;
         for &(permid, value, negated, skip) in &group.permissions {
             let Some(name) = permission_name(permid) else { continue };
@@ -1742,7 +1804,7 @@ fn write_channel_groups(
                  values (?1, ?2, 0, ?3, ?4, ?5, ?6)",
                 rusqlite::params![
                     group_sid,
-                    group.id as i64,
+                    group_id as i64,
                     name,
                     value,
                     if negated { 1 } else { 0 },
@@ -1772,6 +1834,8 @@ fn write_clients(
     sid: i64,
     server: &Stored,
     channel_map: &HashMap<u64, u64>,
+    server_group_map: &HashMap<u64, u64>,
+    channel_group_map: &HashMap<u64, u64>,
 ) -> Result<(), rusqlite::Error> {
     let default_channel = server
         .channels
@@ -1806,7 +1870,11 @@ fn write_clients(
         for group in &client.server_groups {
             tx.execute(
                 "insert into group_server_to_client (group_id, server_id, id1, id2) values (?1, ?2, ?3, 0)",
-                rusqlite::params![*group as i64, sid, client.database_id],
+                rusqlite::params![
+                    *server_group_map.get(group).unwrap_or(group) as i64,
+                    sid,
+                    client.database_id
+                ],
             )?;
         }
         if client.channel_group != 0 {
@@ -1814,7 +1882,9 @@ fn write_clients(
                 "insert into group_channel_to_client (group_id, server_id, id1, id2) \
                  values (?1, ?2, ?3, ?4)",
                 rusqlite::params![
-                    client.channel_group as i64,
+                    *channel_group_map
+                        .get(&client.channel_group)
+                        .unwrap_or(&client.channel_group) as i64,
                     sid,
                     client.database_id,
                     default_channel as i64,
