@@ -225,7 +225,11 @@ details decide whether a reply is usable at all:
   unparsable value (`-1` for an unsigned bandwidth field) drops the whole answer.
 
 `tests/reply_contract.rs` pins both against `ts-bookkeeping`'s generated parser —
-the same code the client runs on every packet.
+the same code the client runs on every packet. It also pins the *list shapes* that
+a single-row or empty fixture hides: `count` belongs on the first row rather than
+in a `|`-part of its own, and a ban with no address still needs a parseable `ip`.
+Both were real defects that made a whole list unreadable once the fixture had the
+right shape.
 
 ## Voice
 
@@ -414,7 +418,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/query_live.rs` | ServerQuery login and a listing; `servernotifyregister` delivers only the registered categories, and unregistering stops them; a snapshot round-trips through `serversnapshotdeploy` over TCP |
 | `tests/command_coverage.rs` | Every command the generated parser declares *and* every command the ServerQuery docs list reaches a handler; no dispatch arm is a silent `ok` |
 | `tests/command_behaviour.rs` | Every command that takes arguments does what it says: a valid argument set, then the data or state change it promises — including the ones the docs used to call unverified |
-| `tests/reply_contract.rs` | Every reply parses with the client's own parser |
+| `tests/reply_contract.rs` | Every reply parses with the client's own parser, including the multi-row list shapes a small fixture hides |
 | `tests/error_contract.rs` | Every error code matches `Errors.csv` |
 | `tests/kick_live.rs` | A kicked session ends and its owner is told |
 | `tests/direct_message_live.rs` | A direct message reaches its target only |

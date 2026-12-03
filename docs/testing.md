@@ -100,17 +100,21 @@ Rules that came out of using them:
   came out with twelve entries for four workers, two repeated and one worker's
   three missing; every omission was an object left behind. Read the server's own
   list and delete what carries the run's prefix.
-* **Keep the fixture small.** A server keeps a database row per client identity,
-  and those rows are part of `serversnapshotcreate`'s reply. A fixture reused for
-  a few dozen runs grows one from ~5 KB to ~45 KB, which is split across many UDP
-  fragments, and one lost fragment makes the command time out — which reads as a
-  broken declaration and is not one. `tools/live-server-clean.py` resets it.
+* **A reply has to fit what the client can reassemble.** A reply is delivered as
+  UDP fragments and the client stops at 40 KiB (`MAX_FRAGMENTS_LENGTH`), and that
+  error is fatal to the connection. A list that grows with the fixture —
+  `clientdblist` is one row per identity the server has ever seen — will pass
+  that limit after a few dozen runs. The server now pages `clientdblist` and caps
+  an unpaged reply, so the reply is always deliverable; `tools/live-server-clean.py`
+  still resets the fixture, but a reused server no longer turns a growing list
+  into a dropped connection.
 
-  The same growth makes the *reply* flaky before it makes it fail: `banlist`
-  with a few dozen accumulated bans is several fragments, and a case that reads
-  "acknowledged but its reply never arrived" on a reused server passes on a fresh
-  one. Run the reset before a suite, not after a failure — otherwise the flake
-  looks like a server bug and the real answer is "the fixture is dirty".
+  Two shapes were *also* wrong regardless of size and are now fixed: `banlist`
+  wrote `count` as its own `|`-part (the parser then saw a row with no `banid`
+  and dropped the whole list), and a name-only ban wrote an empty `ip` (a required
+  `IpAddr`, so one such ban made the list unparseable). Both are pinned by
+  `tests/reply_contract.rs`, which parses every reply with the client's own
+  parser.
 
 ## What is verified, and what is not
 
@@ -181,5 +185,16 @@ transport.
 * `perm_list` reports `permid=0`, so a client cannot learn numeric ids from it;
   `permidgetbyname` needs instance permissions a virtual-server admin does not
   have.
-* A large snapshot reply is the one place where the client protocol is
-  unreliable; see the fixture note above.
+* The client's `channel_unsubscribe_all` is not inert: its bookkeeping drops
+  every member it knew from those channels, itself included, because a channel it
+  no longer subscribes to is a channel it stops tracking. A parallel suite that
+  ran it mid-list emptied the member list for every case after it, which then
+  failed for "no own client row" — a test-ordering bug, not a server defect. It
+  runs last.
+* `set_input_muted` / `set_output_muted` only produce a book event on a *change*.
+  The test client connects with `start_muted: true` (input only), so a case must
+  ask for the transition — `false` for input, `true` for output — or it waits out
+  the ceiling for an event that cannot fire.
+* A large reply is not a protocol limit to design around any more: `clientdblist`
+  pages, and an unpaged reply is capped, so no single reply can exceed what the
+  client reassembles. See the fixture note above.

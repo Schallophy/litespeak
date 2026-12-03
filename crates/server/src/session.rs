@@ -302,6 +302,15 @@ pub async fn serve_with_files(
                         if let Some(params) = connection.params.as_mut() {
                             params.c_id = client_id;
                         }
+                        // The handshake is over, so the resender moves to its
+                        // connected state. Leaving it in `Connecting` keeps the
+                        // 5-second timeout instead of the 30-second one, and
+                        // under a burst of connections a healthy session is then
+                        // dropped for one unacked packet — the server logs
+                        // "Packet was not acked" for a client that is still
+                        // there. The client does the same switch when it receives
+                        // this packet.
+                        connection.resender.set_state(ResenderState::Connected);
 
                         // A client that joined while another was mid-handshake
                         // missed that one's announcement, because broadcasts only
@@ -314,8 +323,15 @@ pub async fn serve_with_files(
 
                         // Announce the newcomer: the others need to hear about it,
                         // and it needs its own `notifycliententerview` to fill its
-                        // book.
-                        world.broadcast(None, &enter);
+                        // book. Sent directly as well as broadcast: the broadcast
+                        // reaches this peer through the session channel, but the
+                        // command loop has not started polling it yet, and under
+                        // load that queued packet can be missed. Sending it on the
+                        // connection that is already being driven here makes the
+                        // newcomer's own row unconditional. The client ignores a
+                        // duplicate it already has.
+                        connection.send_packet(enter.clone())?;
+                        world.broadcast(Some(client_id), &enter);
 
                         // Offline messages are delivered once, on the connect
                         // that follows the one they were sent for. A client
