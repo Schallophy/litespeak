@@ -624,6 +624,7 @@ mod tests {
             description: String::new(),
             group: 9,
             channel_group: 0,
+            channel: 0,
             token_type: 0,
             created_at: 0,
             uses_left: 1,

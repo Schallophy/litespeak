@@ -73,6 +73,11 @@ pub struct StoredChannel {
     /// The phonetic spelling of the name, for screen readers.
     #[serde(default)]
     pub name_phonetic: String,
+    /// The official `channel_filepath`, when the channel came from a database.
+    /// The channel id may be remapped on import; keeping the original path is
+    /// what lets the existing file tree keep working on both sides.
+    #[serde(default)]
+    pub filepath: String,
     /// `permid -> (value, negated, skip)`.
     #[serde(default)]
     pub permissions: Vec<(u32, i32, bool, bool)>,
@@ -113,6 +118,7 @@ impl From<&Channel> for StoredChannel {
             created_at: channel.created_at,
             delete_delay: channel.delete_delay,
             name_phonetic: channel.name_phonetic.clone(),
+            filepath: String::new(),
             permissions: channel
                 .permissions
                 .iter()
@@ -339,6 +345,11 @@ pub struct StoredToken {
     pub group: u64,
     /// The channel group the token grants, or 0.
     pub channel_group: u64,
+    /// The channel a channel-group token belongs to, or 0. The official
+    /// database keeps this as `token_id2`; without it a channel-group token
+    /// would round-trip into the wrong place.
+    #[serde(default)]
+    pub channel: u64,
     /// `tokentype`: 0 server group, 1 channel group.
     ///
     /// Kept rather than derived: a token that grants *both* ids is a channel
@@ -455,27 +466,60 @@ impl Stored {
     }
 }
 
-/// Reads and writes the state file.
+/// Reads and writes the state.
+///
+/// The default backend is this server's JSON file. With `--config`, the official
+/// `ts3server.sqlitedb` is the backend instead: every start reads it and every
+/// save writes it back, so the official server can be run on the same database
+/// after this one stops and sees the changes. The two are never used at the same
+/// time.
 pub struct Store {
     path: PathBuf,
+    official: Option<PathBuf>,
 }
 
 impl Store {
     /// A store at `path`. The file is not read here; [`Self::load`] does that.
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            official: None,
+        }
     }
 
+    /// A store whose live state is an official SQLite database.
+    pub fn official(database: impl Into<PathBuf>, json_backup: impl Into<PathBuf>) -> Self {
+        Self {
+            path: json_backup.into(),
+            official: Some(database.into()),
+        }
+    }
+
+    /// The path to report in logs: the database when one is in use.
     pub fn path(&self) -> &Path {
-        &self.path
+        self.official.as_deref().unwrap_or(&self.path)
     }
 
-    /// Reads the file, or returns `None` when it does not exist yet.
+    /// Reads the current state, or returns `None` when there is none yet.
     ///
     /// A file that exists but cannot be parsed is an error: silently starting
     /// fresh would throw away every channel the user built, and the only sign
     /// would be that they are gone.
     pub fn load(&self) -> std::io::Result<Option<Stored>> {
+        if let Some(database) = &self.official {
+            if !database.exists() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!(
+                        "official database {} does not exist; refusing to start with an empty world",
+                        database.display()
+                    ),
+                ));
+            }
+            let stored = crate::official::import(database)
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            return Ok(Some(stored));
+        }
         let text = match std::fs::read_to_string(&self.path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -506,6 +550,10 @@ impl Store {
     /// would then refuse to run. Writing a sibling and renaming it is the
     /// portable way to make the replacement all-or-nothing.
     pub fn save(&self, stored: &Stored) -> std::io::Result<()> {
+        if let Some(database) = &self.official {
+            return crate::official::export(stored, database)
+                .map_err(|error| std::io::Error::other(error.to_string()));
+        }
         if let Some(parent) = self.path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
@@ -576,6 +624,7 @@ mod tests {
             created_at: 1,
             delete_delay: 0,
             name_phonetic: String::new(),
+            filepath: String::new(),
             permissions: Vec::new(),
         });
 
