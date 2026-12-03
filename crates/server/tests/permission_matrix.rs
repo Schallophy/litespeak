@@ -1359,6 +1359,46 @@ fn permission_modify_power_ignore_bypasses_the_ceiling() {
     );
 }
 
+// ---- file-transfer settings and voice port -----------------------------------
+
+/// The bandwidth caps are `b_virtualserver_modify_ft_settings`, a different
+/// permission from the quota one.
+#[test]
+fn ft_bandwidth_caps_need_the_ft_settings_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "serveredit virtualserver_max_upload_total_bandwidth=123456",
+        known::b_virtualserver_modify_ft_settings(),
+    );
+}
+
+/// Setting the advertised voice port needs `b_virtualserver_modify_port`, and
+/// the value is stored and reported.
+#[test]
+fn serveredit_voice_port_needs_its_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "serveredit virtualserver_port=12345",
+        known::b_virtualserver_modify_port(),
+    );
+    assert_eq!(
+        world.with_state(|state| state.settings.voice_port),
+        12345,
+        "the voice port was not stored"
+    );
+    let info = body(&d.handle(id, b"serverinfo"));
+    assert!(
+        info.contains("virtualserver_port=12345"),
+        "serverinfo did not report the stored port: {info}"
+    );
+}
+
 // ---- antiflood ---------------------------------------------------------------
 
 /// A client over the command-block threshold is refused with `client is

@@ -409,12 +409,18 @@ impl Dispatcher {
             | b"virtualserver_antiflood_points_needed_ip_block" => {
                 known::b_virtualserver_modify_antiflood()
             }
-            b"virtualserver_upload_quota"
-            | b"virtualserver_download_quota"
-            | b"virtualserver_max_upload_total_bandwidth"
-            | b"virtualserver_max_download_total_bandwidth" => {
+            // The two quotas are `_ft_quotas`; the two bandwidth caps are
+            // `_ft_settings` — a different permission, and they were gated on
+            // the quota one before, which let a client that could change the
+            // quota also change the bandwidth.
+            b"virtualserver_upload_quota" | b"virtualserver_download_quota" => {
                 known::b_virtualserver_modify_ft_quotas()
             }
+            b"virtualserver_max_upload_total_bandwidth"
+            | b"virtualserver_max_download_total_bandwidth" => {
+                known::b_virtualserver_modify_ft_settings()
+            }
+            b"virtualserver_port" => known::b_virtualserver_modify_port(),
             b"virtualserver_codec_encryption_mode" => {
                 known::b_virtualserver_modify_codec_encryption_mode()
             }
@@ -1860,7 +1866,7 @@ impl Dispatcher {
         cmd.arg("virtualserver_month_bytes_uploaded", uploaded);
         cmd.arg("virtualserver_total_bytes_downloaded", downloaded);
         cmd.arg("virtualserver_total_bytes_uploaded", uploaded);
-        cmd.arg("virtualserver_port", port);
+        cmd.arg("virtualserver_port", if settings.voice_port != 0 { i32::from(settings.voice_port) } else { i32::from(port) });
         cmd.arg("virtualserver_autostart", bool_int(settings.autostart));
         cmd.arg("virtualserver_machine_id", "");
         cmd.arg(
@@ -2033,7 +2039,7 @@ impl Dispatcher {
         cmd.arg("virtualserver_month_bytes_uploaded", uploaded);
         cmd.arg("virtualserver_total_bytes_downloaded", downloaded);
         cmd.arg("virtualserver_total_bytes_uploaded", uploaded);
-        cmd.arg("virtualserver_port", self.config.port);
+        cmd.arg("virtualserver_port", if settings.voice_port != 0 { i32::from(settings.voice_port) } else { i32::from(self.config.port) });
         cmd.arg("virtualserver_autostart", bool_int(settings.autostart));
         cmd.arg("virtualserver_machine_id", "");
         cmd.arg(
@@ -4931,6 +4937,9 @@ impl Dispatcher {
             }
             if let Some(value) = command.number::<u32>("virtualserver_complain_remove_time") {
                 settings.complain_remove_time = value;
+            }
+            if let Some(value) = command.number::<u16>("virtualserver_port") {
+                settings.voice_port = value;
             }
             if let Some(value) = command.number::<u32>("virtualserver_autostart") {
                 settings.autostart = value != 0;

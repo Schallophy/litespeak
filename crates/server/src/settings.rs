@@ -118,6 +118,12 @@ pub struct ServerSettings {
     /// server reports. `0` means no minimum.
     #[serde(default)]
     pub min_client_version: u64,
+    /// The voice UDP port this virtual server advertises. `0` means "the port
+    /// the process is actually bound to", which is the normal case; setting it
+    /// records a different value to report. Moving the live listener is a
+    /// separate operation this single-socket server does not perform.
+    #[serde(default)]
+    pub voice_port: u16,
 
     // ---- What is logged ----
     #[serde(default)]
