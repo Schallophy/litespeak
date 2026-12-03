@@ -109,6 +109,15 @@ pub struct ServerSettings {
     pub channel_temp_delete_delay_default: u32,
     #[serde(default)]
     pub weblist_enabled: bool,
+    /// Whether the server should be started automatically when the instance
+    /// starts. Stored and reported; this server always starts its one server,
+    /// so the value is a record of intent, not a switch it acts on.
+    #[serde(default)]
+    pub autostart: bool,
+    /// The minimum client build a client must announce, as the number the real
+    /// server reports. `0` means no minimum.
+    #[serde(default)]
+    pub min_client_version: u64,
 
     // ---- What is logged ----
     #[serde(default)]
