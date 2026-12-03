@@ -323,6 +323,11 @@ pub struct StoredTempPassword {
     pub channel: u64,
     pub start: i64,
     pub end: i64,
+    /// The database id of whoever added it, so its author can delete it with
+    /// `b_virtualserver_modify_temporary_passwords_own`. `0` for a query-added
+    /// one, which has no database identity.
+    #[serde(default)]
+    pub creator: i64,
 }
 
 /// A privilege key (`token=…` on `clientinit`).

@@ -383,7 +383,7 @@ matters.
 
 `tools/permission-audit.py` lists every permission in `Permissions.csv` and every
 one the server actually consults (`known::…()` or `id("…")` outside `perm.rs` and
-`permissions.rs`). At the last run it was **231 of 249**. The 17 that are not
+`permissions.rs`). At the last run it was **232 of 249**. The 16 that are not
 consulted fall into families, and each family has a reason:
 
 **ServerQuery verbs (enforced).** A query connection now carries the Admin Server
@@ -404,12 +404,11 @@ template group, migrate a server's machine id, or move it to another template.
 The grants are stored and reported; nothing reads them because nothing calls
 them.
 
-**Features this server does not implement (12).** Integrations, the
+**Features this server does not implement (11).** Integrations, the
 autostart/min-client-version/port/ft-settings server properties, the group
 auto-update migration fields (`i_group_auto_update_type`,
 `i_group_auto_update_max_value`), `b_group_is_permanent`,
-`b_client_issue_client_query_command`, `b_client_ignore_antiflood`, and
-`b_virtualserver_modify_temporary_passwords_own`.
+`b_client_issue_client_query_command`, and `b_client_ignore_antiflood`.
 A permission for a feature that does not exist cannot be enforced without
 inventing the feature; granting it would be the decoration this audit is meant to
 catch. Each is stored and reported (an admin can hand it out) but no code path
@@ -565,6 +564,15 @@ Several client flags are permissions, not cosmetics:
 * `b_client_avatar_delete_other` is required to delete someone else's avatar
   (`ftdeletefile cid=0 name=/avatar targetuid=…`); your own needs only the file
   delete power.
+
+### Temporary passwords
+
+`servertemppasswordadd` / `list` / `del` split own-vs-any, like bans and
+complaints. The broader `b_virtualserver_modify_temporary_passwords` manages
+anyone's entries; the own variant `b_virtualserver_modify_temporary_passwords_own`
+manages only the entries the caller created. A temp password records its creator
+so the split can be decided, and the list filters to the caller's own when they
+hold only the own right. A caller with neither is refused, naming the broad one.
 
 ### Bans
 
