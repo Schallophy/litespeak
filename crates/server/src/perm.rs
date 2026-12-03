@@ -313,6 +313,8 @@ pub mod known {
 
     // ---- Channel powers ----
     pub fn i_channel_modify_power() -> u32 { id("i_channel_modify_power") }
+    pub fn i_channel_max_depth() -> u32 { id("i_channel_max_depth") }
+    pub fn i_channel_min_depth() -> u32 { id("i_channel_min_depth") }
     pub fn i_channel_needed_modify_power() -> u32 { id("i_channel_needed_modify_power") }
     pub fn i_channel_delete_power() -> u32 { id("i_channel_delete_power") }
     pub fn i_channel_needed_delete_power() -> u32 { id("i_channel_needed_delete_power") }
@@ -677,13 +679,25 @@ pub fn admin_grants() -> Grants {
         ("i_max_icon_filesize", Grant::allow(8192)),
         ("i_permission_modify_power", Grant::allow(75)),
     ];
-    rows.iter()
+    let mut grants: Grants = rows
+        .iter()
         .map(|(name, grant)| {
             let permid = crate::permissions::id(name)
                 .unwrap_or_else(|| panic!("unknown permission {name}"));
             (permid, *grant)
         })
-        .collect()
+        .collect();
+    // A Grant-Power for every permission: the right to hand it out. A stock
+    // Server Admin holds all of them, and without them it could not edit any
+    // group's permissions at all. The family has no `permid`, so it lives above
+    // the table under `GRANT_POWER_BASE + permid`.
+    for (permid, _) in crate::permissions::NAMES.iter().enumerate() {
+        grants.insert(
+            crate::world::GRANT_POWER_BASE + permid as u32,
+            Grant::allow(75),
+        );
+    }
+    grants
 }
 
 /// The permission value needed to pass a check, defaulting to "any non-negative
