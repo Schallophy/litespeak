@@ -141,7 +141,9 @@ Settings that change behaviour are not decorative:
   channel, and the documented way to *remove* forced silence is to raise it to
   99999. `channel_forced_silence` in `channellist` / `channelinfo` is computed
   from the same predicate, so the tree and the audio agree. `0` disables the
-  check rather than muting everything.
+  check rather than muting everything. A priority speaker and a client granted
+  `client_is_talker` are exempt: both flags exist so their holder is heard in a
+  crowded channel, so silencing them would make the flag decorative.
 - `max_download_bandwidth_total` / `max_upload_bandwidth_total` pace the
   file-transfer loop: the copy is done in chunks and each chunk waits until the
   running byte count divided by the cap has elapsed. The value is read per
@@ -163,7 +165,7 @@ that edits it and reads it back.
 
 | Setting | Who acts on it |
 | --- | --- |
-| `priority_speaker_dimm_modificator` | The client. This is the amount to dim other speakers by while a priority speaker talks, and dimming means scaling a *decoded* audio stream. The server relays encoded packets, so it cannot apply the factor; what it owes the client is the value in `serverinfo` and the `client_is_priority_speaker` flag, and it delivers both. |
+| `priority_speaker_dimm_modificator` | The client. This is the amount to dim other speakers by while a priority speaker talks, and dimming means scaling a *decoded* audio stream. The server relays encoded packets (Opus bytes pass through untouched, so every listener gets the speaker's own settings), and it cannot scale a stream it does not decode — doing so would mean decoding and re-encoding every packet for every listener, adding latency and losing quality. What the server owes the client is the value in `serverinfo` and the `client_is_priority_speaker` flag, and it delivers both. The *flag* is not merely reported: a priority speaker is exempt from forced silence, which the server does enforce (see below). |
 | `weblist_enabled`, `hostmessage`, `hostbanner_*`, `hostbutton_*`, `icon_id`, `nickname`, `name_phonetic` | The client. Banners, buttons, the host message, the icon and the phonetic name are drawn by the client from what `serverinfo` / `initserver` report. `serveredit` stores the whole set and a test round-trips every field, so a property added to one side and forgotten in the other fails there. |
 
 There is no third category. A setting that changes what the *server* does is
@@ -255,6 +257,39 @@ a refused command never touches the world. The answer is
 `error id=2568 … failed_permid=…`, the shape a client turns into "you need
 permission X". Moving *yourself* is deliberately not gated on
 `i_client_move_power`; otherwise a client could never change channel.
+
+Some fields inside an allowed command need a *different* permission from the
+command itself, and those are checked in the handler:
+
+* `clientupdate client_is_priority_speaker=1` needs `b_client_is_priority_speaker`.
+  The flag exempts its holder from forced silence, so it is not a cosmetic
+  self-set field.
+* `clientedit client_is_talker=1` needs `i_client_talk_power`. That is the
+  approve step of the talk-request dance; a client can *ask* with
+  `client_talk_request`, but only a holder of the power can *grant*.
+* `channeledit`/`channelcreate` with a non-zero `channel_needed_talk_power` need
+  `b_channel_modify_needed_talk_power`, so a guest cannot lock a channel or open
+  one that was gated.
+
+A handler that refuses pushes the same `error id=2568` packet, so the wire form
+is identical whether the check ran before the handler or inside it.
+
+### Talk power
+
+`client_talk_power` is not a stored field; it is the resolved value of
+`i_client_talk_power` for the client in its current channel, recomputed whenever
+the client's groups, its channel group, a relevant grant, or its channel changes.
+A move checks it against the destination's `channel_needed_talk_power` before the
+move, so a client that cannot talk there cannot sit there and listen either. The
+Guest group grants 75, which is what makes a fresh client able to enter the
+default channels; an admin grant raises it.
+
+`client_is_talker` is the server's answer to a request, reached through
+`clientedit`, and it is deliberately *not* writable through `clientupdate` — that
+would let a client grant itself speaking rights. Granting clears the pending
+request. A granted talker and a priority speaker are both exempt from
+`min_clients_in_channel_before_forced_silence`: the setting exists to quiet a
+crowded channel, and both flags exist to be heard in one.
 
 The first client to ever join is promoted to Server Admin. A server nobody can
 administer is unusable, and the operator answers the security question with a
@@ -423,6 +458,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/kick_live.rs` | A kicked session ends and its owner is told |
 | `tests/direct_message_live.rs` | A direct message reaches its target only |
 | `tests/voice.rs` | Voice, whisper targeting, the whisper permission check, and forced silence on both sides of the limit |
+| `commands.rs` unit tests | Talk power resolved from `i_client_talk_power` and recomputed on change; the three in-handler permission gates (priority speaker, talker grant, needed talk power); a priority speaker heard over the forced-silence limit |
 | `tests/multi_server_live.rs` | A second server is created, edited by `sid`, listed and deleted; a client lands on a running one and sees its name; server settings round-trip |
 
 The live tests run the real `litespeak-core` client against the server. A mock

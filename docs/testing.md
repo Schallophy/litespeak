@@ -153,11 +153,31 @@ matters:
   `client_recording=1` — is accepted on the same connection, so the refusal is
   the talk-power field and not the command, the transport, or the account.
 
-So the field is *correct for this server* and *rejected by 3.13.9*. That is the
-bounded answer: a stock 3.13.9 server does not support a client-side talk-power
-request over `clientupdate`, which is why the feature could not be verified
-against one. Nothing here is unimplemented; the field is stored and reported, and
-the one server that refuses it is recorded with the evidence.
+So the *request field* is correct for this server and rejected by 3.13.9. That
+part is a fact about 3.13.9's `clientupdate` parser, not about whether talk power
+exists as a feature — 3.13.9 gates speaking on `i_client_talk_power` and grants it
+through `clientedit`, and this server does the same.
+
+The talk-power *feature* was, until recently, half implemented here, and saying
+"nothing is unimplemented" was wrong:
+
+* `client.talk_power` was a hard-coded 75 and never resolved from
+  `i_client_talk_power`, so a channel asking for more than 75 turned away an
+  admin. It is now resolved from the permission sources and recomputed on every
+  group, channel-group, grant or channel change (`State::refresh_talk_power`).
+* A client could set `client_is_talker` on itself through `clientupdate`, and
+  `client_is_priority_speaker` with no permission at all — both are privilege
+  escalation. `clientupdate` no longer writes `is_talker`; the grant is
+  `clientedit`, gated on `i_client_talk_power`, and priority speaker needs
+  `b_client_is_priority_speaker`.
+* `channel_needed_talk_power` could be raised by anyone; it now needs
+  `b_channel_modify_needed_talk_power` on both create and edit.
+* `is_talker` had no effect on audio. A priority speaker and a granted talker are
+  now exempt from `min_clients_in_channel_before_forced_silence`, which is what
+  those flags are for.
+
+Each is pinned by a test in `commands.rs`, and reverting the resolution to the
+fixed 75 makes `talk_power_comes_from_the_permission_not_a_fixed_number` fail.
 
 ## Transport boundaries
 
