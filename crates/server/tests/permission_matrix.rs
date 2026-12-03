@@ -1359,6 +1359,74 @@ fn permission_modify_power_ignore_bypasses_the_ceiling() {
     );
 }
 
+// ---- group auto-update -------------------------------------------------------
+
+/// `servergroupautoaddperm`/`_delperm` target every group whose
+/// `i_group_auto_update_type` equals `sgtype`, and only those.
+#[test]
+fn auto_update_applies_to_the_template_class() {
+    use litespeak_server::world::State;
+    let (world, d, id) = admin_world();
+    // The batch verbs require the root permission; the stock Server Admin does
+    // not hold it, so grant it on the caller's row.
+    let db = world.with_state(|state: &mut State| state.clients[&id].database_id);
+    world.with_state(|state: &mut State| {
+        state
+            .database
+            .values_mut()
+            .find(|r| r.database_id == db)
+            .expect("row")
+            .permissions
+            .push((known::b_permission_modify_power_ignore(), 1, false, false));
+    });
+
+    let admin_group = litespeak_server::world::SERVER_ADMIN_GROUP; // type 45
+    let guest_group = litespeak_server::world::GUEST_SERVER_GROUP; // type 15
+
+    // Add to the 45 class: the admin group gets it, the guest group does not.
+    d.handle(
+        id,
+        b"servergroupautoaddperm sgtype=45 permsid=i_client_max_idletime permvalue=60",
+    );
+    let (admin_has, guest_has) = world.with_state(|state: &mut State| {
+        let perm = known::i_client_max_idletime();
+        (
+            state
+                .server_groups
+                .iter()
+                .find(|g| g.id == admin_group)
+                .and_then(|g| g.permissions.get(&perm))
+                .map(|g| g.value),
+            state
+                .server_groups
+                .iter()
+                .find(|g| g.id == guest_group)
+                .and_then(|g| g.permissions.get(&perm))
+                .map(|g| g.value),
+        )
+    });
+    assert_eq!(admin_has, Some(60), "the type-45 group was not updated");
+    assert_eq!(
+        guest_has, None,
+        "the type-15 group was changed by a sgtype=45 command"
+    );
+
+    // Remove from the 45 class.
+    d.handle(
+        id,
+        b"servergroupautodelperm sgtype=45 permsid=i_client_max_idletime",
+    );
+    let admin_has = world.with_state(|state: &mut State| {
+        state
+            .server_groups
+            .iter()
+            .find(|g| g.id == admin_group)
+            .and_then(|g| g.permissions.get(&known::i_client_max_idletime()))
+            .map(|g| g.value)
+    });
+    assert_eq!(admin_has, None, "the type-45 group was not cleaned");
+}
+
 // ---- file-transfer settings and voice port -----------------------------------
 
 /// The bandwidth caps are `b_virtualserver_modify_ft_settings`, a different
