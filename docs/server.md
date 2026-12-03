@@ -383,7 +383,7 @@ matters.
 
 `tools/permission-audit.py` lists every permission in `Permissions.csv` and every
 one the server actually consults (`known::…()` or `id("…")` outside `perm.rs` and
-`permissions.rs`). At the last run it was **207 of 249**. The 41 that are not
+`permissions.rs`). At the last run it was **213 of 249**. The 35 that are not
 consulted fall into families, and each family has a reason:
 
 **ServerQuery-only verbs (12).** `b_serverquery_login`, `b_serverinstance_help_view`,
@@ -394,18 +394,21 @@ Admin Server Query, and this server has no separate query group. Its query
 connection authenticates with `LITESPEAK_QUERY_PASSWORD` and then runs as client
 0, which bypasses the permission layer by design.
 
-**Features this server does not implement (29).** Integrations, the
-autostart/min-client-version/port/ft-settings server properties, channel
-commander, push-to-talk forcing, sticky clients, channel-group permission
-skipping, avatar and idle limits, `b_ft_ignore_password`, the group display
-fields (`b_group_is_permanent`, `i_group_sort_id`, `i_group_show_name_in_tree`,
-`i_group_auto_update_*`), `b_client_avatar_delete_other`,
+**Features this server does not implement (23).** Integrations, the
+autostart/min-client-version/port/ft-settings server properties, push-to-talk
+forcing, channel-group permission skipping, `b_ft_ignore_password`, the group
+display fields (`b_group_is_permanent`, `i_group_sort_id`,
+`i_group_show_name_in_tree`, `i_group_auto_update_*`),
 `b_client_request_talker` / `b_client_set_flag_talker`,
 `b_virtualserver_join_ignore_password`, and `b_permission_modify_power_ignore`.
 A permission for a feature that does not exist cannot be enforced without
 inventing the feature; granting it would be the decoration this audit is meant to
 catch. Each is stored and reported (an admin can hand it out) but no code path
 reads it, and that is recorded here rather than implied to work.
+
+Channel commander, sticky clients, the idle limit, the avatar size limit and
+avatar deletion moved out of this family this round — see the client-flag section
+below.
 
 The group display fields deserve a note. `i_group_sort_id`,
 `i_group_show_name_in_tree` and `b_group_is_permanent` are real permissions a
@@ -508,6 +511,26 @@ verbs (`servercreate`, `serverdelete`, `serverstart`, `serverstop`,
 deliberate divergence: a stock server gives them to *Admin Server Query*, not to
 Server Admin, and this server has no separate query group, so a promoted admin
 holds them. Everything else keeps the stock split.
+
+### Client flags and limits
+
+Several client flags are permissions, not cosmetics:
+
+* `client_is_channel_commander` needs `b_client_use_channel_commander`. A stock
+  Guest is refused it, which a real 3.13.9 confirms by naming permid 186.
+* `client_is_sticky` pins a client to its channel. Setting it on yourself needs
+  `b_client_is_sticky`; a sticky client that tries to move needs
+  `b_client_ignore_sticky`, which is also the right an operator needs to move it.
+* `i_client_max_idletime` is a per-client window in seconds. The command loop
+  stamps `last_activity` on every command, and a 30-second sweep drops a client
+  whose window has passed, with a `notifyclientleftview` first. `0` or `-1`
+  disables it, which is the stock value.
+* `i_client_max_avatar_filesize` caps an avatar upload. An avatar is uploaded to
+  channel 0 at `/avatar`, keyed by the uploader's uid, and served back the same
+  way an icon is; a stock server grants 200000 bytes.
+* `b_client_avatar_delete_other` is required to delete someone else's avatar
+  (`ftdeletefile cid=0 name=/avatar targetuid=…`); your own needs only the file
+  delete power.
 
 ### Bans
 
@@ -696,7 +719,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/live_world.rs` | The channel tree, server info and member list reach the client; a channel keeps its codec; deleting an occupied channel needs `force`; multi-id `clientinfo` answers every id |
 | `tests/broadcast_live.rs` | One client's change reaches another |
 | `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
-| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 58 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, the per-codec create rights, quality/latency caps and private channels, the list commands each naming their own permission, the tree arriving on `channelsubscribeall`, the ban duration cap and own-vs-any ban / complaint / permission-overview splits |
+| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 62 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, the per-codec create rights, quality/latency caps and private channels, the list commands each naming their own permission, the tree arriving on `channelsubscribeall`, the ban duration cap, the own-vs-any ban / complaint / permission-overview splits, channel commander, sticky, and the avatar size and delete gates |
 | `tests/fresh_join_reads.rs` | A real client joins and every read it sends on connect is answered — the end-to-end check that no gate broke the join |
 | `tests/probe_guest_reads.rs` | `#[ignore]`d probe against a real 3.13.9: records which reads a Guest may make and the `failed_permid` each refusal names. Run it with the server's default group at Guest (213), not Admin, or the "anonymous" client is an admin and every read succeeds |
 | `tests/probe_power_rules.rs` | `#[ignore]`d probe against a real 3.13.9: records whether the needed-power comparison is `>` or `>=` (it is `>=`), and what a guest may do to a peer |

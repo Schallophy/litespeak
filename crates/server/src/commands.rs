@@ -2056,6 +2056,11 @@ impl Dispatcher {
         let output_hardware = command.flag("client_output_hardware");
         let is_recording = command.flag("client_is_recording");
         let is_channel_commander = command.flag("client_is_channel_commander");
+        // Sticky is set by a client on itself with `b_client_is_sticky`, and by
+        // an operator on someone else with `b_client_ignore_sticky` (the
+        // "override sticky" right). Which one applies depends on the target,
+        // handled below.
+        let is_sticky = command.flag("client_is_sticky");
         // A client marks itself as a priority speaker; the server relays the flag
         // so other clients can dim it. It is not a permission here.
         let is_priority_speaker = command.flag("client_is_priority_speaker");
@@ -2072,6 +2077,31 @@ impl Dispatcher {
         // is gated by its own permission, so a guest cannot grant itself one.
         if is_priority_speaker == Some(true) {
             let permid = crate::perm::known::b_client_is_priority_speaker();
+            if !self
+                .world
+                .with_state(|state| state.client_allows(client_id, permid))
+            {
+                out.push(missing_permission_packet(permid, ""));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+        }
+        // Becoming channel commander needs `b_client_use_channel_commander`; a
+        // stock Guest does not hold it and a real 3.13.9 refuses the flag.
+        if is_channel_commander == Some(true) {
+            let permid = crate::perm::known::b_client_use_channel_commander();
+            if !self
+                .world
+                .with_state(|state| state.client_allows(client_id, permid))
+            {
+                out.push(missing_permission_packet(permid, ""));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+        }
+        // Pinning yourself to your channel needs `b_client_is_sticky`. Pinning
+        // *someone else* (via `clientedit`) needs `b_client_ignore_sticky`; here
+        // the target is always the caller, so it is the own permission.
+        if is_sticky == Some(true) {
+            let permid = crate::perm::known::b_client_is_sticky();
             if !self
                 .world
                 .with_state(|state| state.client_allows(client_id, permid))
@@ -2114,6 +2144,9 @@ impl Dispatcher {
             }
             if let Some(v) = is_channel_commander {
                 client.is_channel_commander = v;
+            }
+            if let Some(v) = is_sticky {
+                client.is_sticky = v;
             }
             if let Some(v) = is_priority_speaker {
                 client.is_priority_speaker = v;
@@ -2159,6 +2192,7 @@ impl Dispatcher {
             "client_is_channel_commander",
             bool_int(client.is_channel_commander),
         );
+        cmd.arg("client_is_sticky", bool_int(client.is_sticky));
         cmd.arg(
             "client_is_priority_speaker",
             bool_int(client.is_priority_speaker),
@@ -2198,6 +2232,33 @@ impl Dispatcher {
         {
             out.push(missing_permission_packet(
                 crate::perm::known::i_client_move_power(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
+
+        // A sticky client is pinned to its channel. Moving *itself* is refused
+        // unless it holds `b_client_ignore_sticky`; an operator moving it also
+        // needs that override, which is the point of the flag.
+        let sticky = self.world.with_state(|state| {
+            state
+                .clients
+                .get(&target_client)
+                .map(|c| c.is_sticky)
+                .unwrap_or(false)
+        });
+        if sticky
+            && !self.world.with_state(|state| {
+                state.client_allows(target_client, crate::perm::known::b_client_ignore_sticky())
+                    || (target_client != client_id
+                        && state.client_allows(
+                            client_id,
+                            crate::perm::known::b_client_ignore_sticky(),
+                        ))
+            })
+        {
+            out.push(missing_permission_packet(
+                crate::perm::known::b_client_ignore_sticky(),
                 "",
             ));
             return ERROR_INSUFFICIENT_PERMISSIONS;
@@ -4105,6 +4166,13 @@ impl Dispatcher {
         })
     }
 
+    /// The caller's uid, or empty when it is not a live client (the query).
+    fn caller_uid(&self, client_id: u16) -> String {
+        self.world
+            .with_state(|state| state.clients.get(&client_id).map(|c| c.uid.clone()))
+            .unwrap_or_default()
+    }
+
     /// The longest ban this caller may set, in seconds; `-1` is no cap.
     ///
     /// `i_client_ban_max_bantime` is the authority, and a real 3.13.9 requires
@@ -5325,9 +5393,10 @@ impl Dispatcher {
                 let Some(size) = icons.size(id) else {
                     return ERROR_FILE_NOT_FOUND;
                 };
+                let uid = self.caller_uid(client_id);
                 let Some((key, port)) =
                     self.transfers
-                        .open_download(client_id, 0, path.clone(), size)
+                        .open_download(client_id, uid, 0, path.clone(), size)
                 else {
                     return ERROR_FILE_INVALID_TRANSFER_ID;
                 };
@@ -5393,6 +5462,34 @@ impl Dispatcher {
             return ERROR_PARAMETER_MISSING;
         };
         let path = command.text("name");
+        // An avatar is deleted at channel 0 as `/avatar`. Deleting *your own*
+        // avatar is part of editing yourself; deleting *someone else's* needs
+        // `b_client_avatar_delete_other`, which a stock Guest does not hold.
+        // `target_uid` is the protocol's way to name whose avatar: absent means
+        // your own.
+        if channel == 0 && path == "/avatar" {
+            let caller = self.caller_uid(client_id);
+            let target = command.text("targetuid");
+            let target = if target.is_empty() { caller.clone() } else { target };
+            if target != caller
+                && !self
+                    .world
+                    .with_state(|state| {
+                        state.client_allows(
+                            client_id,
+                            crate::perm::known::b_client_avatar_delete_other(),
+                        )
+                    })
+            {
+                out.push(missing_permission_packet(
+                    crate::perm::known::b_client_avatar_delete_other(),
+                    "",
+                ));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+            let avatars = crate::files::AvatarFiles::new(self.files_base());
+            return if avatars.remove(&target) { 0 } else { ERROR_FILE_NOT_FOUND };
+        }
         match self.channel_files(channel).delete(&path) {
             Ok(()) => 0,
             Err(code) => code,
@@ -5470,6 +5567,45 @@ impl Dispatcher {
         let size = command.number::<u64>("size").unwrap_or(0);
         let overwrite = command.flag("overwrite").unwrap_or(false);
 
+        // An avatar is uploaded to channel 0 at `/avatar`, capped by
+        // `i_client_max_avatar_filesize`. A stock server grants 200000 bytes; 0
+        // means no avatar at all. Checked before a key is issued, like the
+        // quotas below.
+        if channel == 0 && path == "/avatar" {
+            let max = self
+                .world
+                .with_state(|state| {
+                    state
+                        .effective_permission(
+                            client_id,
+                            crate::perm::known::i_client_max_avatar_filesize(),
+                        )
+                        .unwrap_or(0)
+                });
+            if max <= 0 || size > max as u64 {
+                out.push(missing_permission_packet(
+                    crate::perm::known::i_client_max_avatar_filesize(),
+                    "",
+                ));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+            let uid = self.caller_uid(client_id);
+            let Some((key, port)) = self
+                .transfers
+                .open_upload(client_id, uid, 0, path.clone(), size)
+            else {
+                return ERROR_FILE_INVALID_TRANSFER_ID;
+            };
+            let clientftfid = command.number::<u32>("clientftfid").unwrap_or(0);
+            let mut cmd = new_command("notifystartupload");
+            cmd.arg("clientftfid", clientftfid);
+            cmd.arg("serverftfid", 1);
+            cmd.arg("ftkey", &key);
+            cmd.arg("port", port);
+            cmd.arg("seekpos", 0);
+            out.push(cmd.into_packet());
+            return 0;
+        }
         let files = self.channel_files(channel);
         if !overwrite && files.size(&path).is_some() {
             return ERROR_FILE_ALREADY_EXISTS;
@@ -5509,9 +5645,10 @@ impl Dispatcher {
             return code;
         }
 
+        let uid = self.caller_uid(client_id);
         let Some((key, port)) = self
             .transfers
-            .open_upload(client_id, channel, path.clone(), size)
+            .open_upload(client_id, uid, channel, path.clone(), size)
         else {
             return ERROR_FILE_INVALID_TRANSFER_ID;
         };
@@ -5582,9 +5719,10 @@ impl Dispatcher {
             }
         }
 
+        let uid = self.caller_uid(client_id);
         let Some((key, port)) =
             self.transfers
-                .open_download(client_id, channel, path.clone(), size)
+                .open_download(client_id, uid, channel, path.clone(), size)
         else {
             return ERROR_FILE_INVALID_TRANSFER_ID;
         };
@@ -7375,6 +7513,7 @@ fn write_client_list_part(cmd: &mut OutCommand, client: &Client) {
         "client_is_channel_commander",
         bool_int(client.is_channel_commander),
     );
+    cmd.arg("client_is_sticky", bool_int(client.is_sticky));
     cmd.arg("client_created", client.connected_at);
     cmd.arg("client_lastconnected", client.connected_at);
     cmd.arg("client_servergroups", join_ids(&client.server_groups));
@@ -7564,6 +7703,7 @@ fn write_client_info_part(cmd: &mut OutCommand, client: &Client, show_address: b
         "client_is_channel_commander",
         bool_int(client.is_channel_commander),
     );
+    cmd.arg("client_is_sticky", bool_int(client.is_sticky));
     cmd.arg("client_country", &client.country);
     cmd.arg("client_badges", &client.badges);
     cmd.arg("client_created", client.connected_at);
@@ -7643,6 +7783,19 @@ fn channel_created_packet(
     cmd.into_packet()
 }
 
+/// A `notifyclientleftview` for a client that is being dropped by the server,
+/// with a reason. Used by the idle sweep, which lives in the binary and cannot
+/// reach the private builders here.
+pub fn client_left_view(client_id: u16, channel: u64, reason: u32, message: &str) -> OutPacket {
+    let mut cmd = new_command("notifyclientleftview");
+    cmd.arg("reasonid", reason);
+    cmd.arg("reasonmsg", message);
+    cmd.arg("clid", client_id);
+    cmd.arg("cfid", channel);
+    cmd.arg("ctid", 0);
+    cmd.into_packet()
+}
+
 pub fn client_enter_view(client: &Client) -> OutPacket {
     let mut cmd = new_command("notifycliententerview");
     cmd.arg("reasonid", 0);
@@ -7689,6 +7842,7 @@ pub fn client_enter_view(client: &Client) -> OutPacket {
         "client_is_channel_commander",
         bool_int(client.is_channel_commander),
     );
+    cmd.arg("client_is_sticky", bool_int(client.is_sticky));
     cmd.arg("client_country", &client.country);
     cmd.arg("client_badges", &client.badges);
     cmd.arg("client_myteamspeak_id", "");
@@ -8287,8 +8441,11 @@ mod tests {
     fn clientupdate_stores_the_declared_flags() {
         let world = World::new();
         let id = world.with_state(|state| {
-            let (id, _) =
+            let (id, database_id) =
                 state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            // Becoming channel commander needs `b_client_use_channel_commander`;
+            // a promoted admin holds it, a fresh guest does not.
+            state.promote_to_admin(database_id);
             id
         });
         let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
@@ -8762,7 +8919,7 @@ mod tests {
         let dispatcher = Dispatcher::new(world, ServerConfig::default());
         let (key, _) = dispatcher
             .transfers
-            .open_download(1, 1, "/x".into(), 1)
+            .open_download(1, String::new(), 1, "/x".into(), 1)
             .expect("a slot");
 
         let reply = dispatcher.handle(0, format!("ftstop ftkey={key}").as_bytes());

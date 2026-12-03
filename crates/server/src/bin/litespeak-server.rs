@@ -148,6 +148,27 @@ async fn main() -> std::io::Result<()> {
         litespeak_server::transfer::serve_current(transfer_table).await;
     });
 
+    // Drop clients that have been idle past their `i_client_max_idletime`. The
+    // check is cheap and per client, so it runs on a coarse timer rather than
+    // inside the command path.
+    let idle_world = world.clone();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+        loop {
+            ticker.tick().await;
+            for (id, nickname) in idle_world.idle_clients() {
+                log::info!("client {id} (`{nickname}`) exceeded its idle time; dropping");
+                let channel = idle_world
+                    .with_state(|state| state.clients.get(&id).map(|c| c.channel))
+                    .unwrap_or(0);
+                let packet =
+                    litespeak_server::commands::client_left_view(id, channel, 8, "idle timeout");
+                idle_world.send_to(id, &packet);
+                idle_world.disconnect(id);
+            }
+        }
+    });
+
     // Write once at startup so a first run leaves a file the next run reads.
     save(&store, &registry);
 
