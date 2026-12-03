@@ -383,22 +383,33 @@ matters.
 
 `tools/permission-audit.py` lists every permission in `Permissions.csv` and every
 one the server actually consults (`known::…()` or `id("…")` outside `perm.rs` and
-`permissions.rs`). At the last run it was **223 of 249**. The 25 that are not
+`permissions.rs`). At the last run it was **231 of 249**. The 17 that are not
 consulted fall into families, and each family has a reason:
 
-**ServerQuery-only verbs (12).** `b_serverquery_login`, `b_serverinstance_help_view`,
-`_version_view`, `_virtualserver_list`, `_log_view`, `_log_add`,
-`_modify_querygroup`, `_modify_templates`, `b_virtualserver_change_machine_id`,
-`_change_template`, `b_virtualserver_start`, `_stop`. A stock server gives these to
-Admin Server Query, and this server has no separate query group. Its query
-connection authenticates with `LITESPEAK_QUERY_PASSWORD` and then runs as client
-0, which bypasses the permission layer by design.
+**ServerQuery verbs (enforced).** A query connection now carries the Admin Server
+Query grant set (`admin_server_query_grants`, the server-admin set plus the
+instance verbs) instead of running as the bypassing client 0. Its query-only
+verbs are gated on that set: `login` on `b_serverquery_login`, `help` on
+`b_serverinstance_help_view`, `version` on `_version_view`, `serverlist` on
+`_virtualserver_list`, `logview` / `logadd` on `_log_view` / `_log_add`, and
+`serverstart` / `serverstop` on `b_virtualserver_start` / `_stop`. Each was
+verified by removing the grant and watching the verb refused with
+`insufficient client permissions`.
 
-**Features this server does not implement (13).** Integrations, the
-autostart/min-client-version/port/ft-settings server properties, push-to-talk
-forcing, the group auto-update migration fields (`i_group_auto_update_type`,
+**Query role grants with no verb (4).** `b_serverinstance_modify_querygroup`,
+`_modify_templates`, `b_virtualserver_change_machine_id`, `_change_template`.
+A stock server hands these to Admin Server Query, but none of them has a
+ServerQuery verb this server implements — there is no command to change a
+template group, migrate a server's machine id, or move it to another template.
+The grants are stored and reported; nothing reads them because nothing calls
+them.
+
+**Features this server does not implement (12).** Integrations, the
+autostart/min-client-version/port/ft-settings server properties, the group
+auto-update migration fields (`i_group_auto_update_type`,
 `i_group_auto_update_max_value`), `b_group_is_permanent`,
-`b_client_issue_client_query_command`, and `b_client_ignore_antiflood`.
+`b_client_issue_client_query_command`, `b_client_ignore_antiflood`, and
+`b_virtualserver_modify_temporary_passwords_own`.
 A permission for a feature that does not exist cannot be enforced without
 inventing the feature; granting it would be the decoration this audit is meant to
 catch. Each is stored and reported (an admin can hand it out) but no code path

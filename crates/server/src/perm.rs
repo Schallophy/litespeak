@@ -256,6 +256,8 @@ pub mod known {
     pub fn b_virtualserver_select() -> u32 { id("b_virtualserver_select") }
     pub fn b_virtualserver_create() -> u32 { id("b_virtualserver_create") }
     pub fn b_virtualserver_delete() -> u32 { id("b_virtualserver_delete") }
+    pub fn b_virtualserver_start() -> u32 { id("b_virtualserver_start") }
+    pub fn b_virtualserver_stop() -> u32 { id("b_virtualserver_stop") }
     pub fn b_virtualserver_start_any() -> u32 { id("b_virtualserver_start_any") }
     pub fn b_virtualserver_stop_any() -> u32 { id("b_virtualserver_stop_any") }
     pub fn b_virtualserver_change_machine_id() -> u32 { id("b_virtualserver_change_machine_id") }
@@ -745,6 +747,35 @@ pub fn admin_grants() -> Grants {
             crate::world::GRANT_POWER_BASE + permid as u32,
             Grant::allow(75),
         );
+    }
+    grants
+}
+
+/// The grants a ServerQuery connection runs with.
+///
+/// A real server puts a query login in the *Admin Server Query* group, which
+/// holds the whole server-admin set plus the instance verbs the query interface
+/// speaks (`help`, `version`, `serverlist`, the log verbs and start/stop) — verbs
+/// an ordinary voice client never calls. This server has one query port and no
+/// per-login group assignment, so it hands every query connection this fixed set
+/// instead. The set is what lets the query verbs be gated rather than bypassed:
+/// a query that somehow lacked a grant would be refused exactly as a client
+/// would.
+pub fn admin_server_query_grants() -> Grants {
+    let mut grants = admin_grants();
+    for permid in [
+        known::b_serverquery_login(),
+        known::b_serverinstance_help_view(),
+        known::b_serverinstance_version_view(),
+        known::b_serverinstance_virtualserver_list(),
+        known::b_serverinstance_log_view(),
+        known::b_serverinstance_log_add(),
+        known::b_virtualserver_start(),
+        known::b_virtualserver_stop(),
+    ] {
+        grants
+            .entry(permid)
+            .or_insert_with(|| Grant::allow(1));
     }
     grants
 }
