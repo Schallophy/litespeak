@@ -4167,30 +4167,28 @@ fn handle_command(
         }
 
         Command::ClientChatClose { client_id } => {
-            // The protocol wants the uid as well as the id, and the snapshot is
-            // where it lives; a client that already left has no entry, and then
-            // the close is moot anyway.
-            let uid = inner.with_state(|snapshot| {
-                snapshot
-                    .users
-                    .iter()
-                    .find(|user| user.id == client_id)
-                    .map(|user| user.uid.clone())
+            // The protocol wants the uid as well as the id. Read it from the
+            // book, not the published snapshot: the snapshot is rebuilt once per
+            // batch, so a peer that joined moments ago can be in the book and
+            // still missing from it. Asking the snapshot made this fail
+            // intermittently with "that client is no longer connected" for a
+            // client that was connected.
+            let uid = connection.get_state().ok().and_then(|book| {
+                book.clients
+                    .get(&ClientId(client_id.max(0) as u16))
+                    .and_then(|client| client.uid.clone())
             });
             let Some(uid) = uid else {
                 push_command_error(inner, "that client is no longer connected");
                 return true;
             };
-            match decode_uid(&uid) {
-                Ok(uid) => {
-                    let part = c2s::OutClientChatClosePart {
-                        client_id: ClientId(client_id.max(0) as u16),
-                        client_uid: std::borrow::Cow::Owned(uid),
-                    };
-                    send_message(inner, connection, part, "clientchatclose");
-                }
-                Err(message) => push_command_error(inner, &message),
-            }
+            // The book stores the uid decoded, so there is nothing to parse here
+            // — unlike the snapshot, which carries the base64 text.
+            let part = c2s::OutClientChatClosePart {
+                client_id: ClientId(client_id.max(0) as u16),
+                client_uid: std::borrow::Cow::Owned(uid),
+            };
+            send_message(inner, connection, part, "clientchatclose");
         }
 
         Command::FiletransferList => {
