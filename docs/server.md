@@ -383,7 +383,7 @@ matters.
 
 `tools/permission-audit.py` lists every permission in `Permissions.csv` and every
 one the server actually consults (`known::…()` or `id("…")` outside `perm.rs` and
-`permissions.rs`). At the last run it was **203 of 249**. The 45 that are not
+`permissions.rs`). At the last run it was **207 of 249**. The 41 that are not
 consulted fall into families, and each family has a reason:
 
 **ServerQuery-only verbs (12).** `b_serverquery_login`, `b_serverinstance_help_view`,
@@ -394,17 +394,28 @@ Admin Server Query, and this server has no separate query group. Its query
 connection authenticates with `LITESPEAK_QUERY_PASSWORD` and then runs as client
 0, which bypasses the permission layer by design.
 
-**Features this server does not implement (32).** Integrations, the
+**Features this server does not implement (29).** Integrations, the
 autostart/min-client-version/port/ft-settings server properties, channel
 commander, push-to-talk forcing, sticky clients, channel-group permission
-skipping, avatar and idle limits, ban-duration caps, own-ban and own-complaint
-deletion, own permission overview, `b_ft_ignore_password`, the group display
+skipping, avatar and idle limits, `b_ft_ignore_password`, the group display
 fields (`b_group_is_permanent`, `i_group_sort_id`, `i_group_show_name_in_tree`,
-`i_group_auto_update_*`), and `b_client_avatar_delete_other`. A permission for a
-feature that does not exist cannot be enforced without inventing the feature;
-granting it would be the decoration this audit is meant to catch. Each is stored
-and reported (an admin can hand it out) but no code path reads it, and that is
-recorded here rather than implied to work.
+`i_group_auto_update_*`), `b_client_avatar_delete_other`,
+`b_client_request_talker` / `b_client_set_flag_talker`,
+`b_virtualserver_join_ignore_password`, and `b_permission_modify_power_ignore`.
+A permission for a feature that does not exist cannot be enforced without
+inventing the feature; granting it would be the decoration this audit is meant to
+catch. Each is stored and reported (an admin can hand it out) but no code path
+reads it, and that is recorded here rather than implied to work.
+
+The group display fields deserve a note. `i_group_sort_id`,
+`i_group_show_name_in_tree` and `b_group_is_permanent` are real permissions a
+client can hold, but a 3.13.9 stores them as ordinary group grants and does *not*
+surface them as columns: setting `i_group_sort_id` on a group leaves its
+`sortid` in `servergrouplist` at 0, and the database has no sort or namemode
+column at all. Reporting a real value would mean inventing a group-edit command
+that the protocol does not have. The group list therefore reports `sortid=0` /
+`namemode=0`, as the stock reply does, and the permissions stay unread on
+purpose.
 
 **Channel and codec attribute permissions (0).** The per-codec create rights
 (`b_channel_create_modify_with_codec_*`), `b_channel_create_private`,
@@ -497,6 +508,19 @@ verbs (`servercreate`, `serverdelete`, `serverstart`, `serverstop`,
 deliberate divergence: a stock server gives them to *Admin Server Query*, not to
 Server Admin, and this server has no separate query group, so a promoted admin
 holds them. Everything else keeps the stock split.
+
+### Bans
+
+`i_client_ban_max_bantime` is required to ban at all, not merely a limit on a
+ban that is already allowed: a 3.13.9 refuses `banadd` for a caller holding
+`b_client_ban_create` but not the cap, naming the cap. `-1` means no limit, a
+finite value caps the duration, and a permanent ban (`time=0`) is only allowed
+when the cap is `-1`. `banclient` follows the same rule. Both record the ban's
+author, so the person who set a ban can lift it with
+`b_client_ban_delete_own` even without `b_client_ban_delete`. The same own-vs-any
+split applies to `complaindel` (`b_client_complain_delete_own`) and to
+`permoverview` (`b_client_permissionoverview_own`), where asking for your own
+data is a different right from asking for someone else's.
 
 ### Talk power
 
@@ -672,7 +696,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `tests/live_world.rs` | The channel tree, server info and member list reach the client; a channel keeps its codec; deleting an occupied channel needs `force`; multi-id `clientinfo` answers every id |
 | `tests/broadcast_live.rs` | One client's change reaches another |
 | `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
-| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 54 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, the per-codec create rights, quality/latency caps and private channels, the list commands each naming their own permission, and the tree arriving on `channelsubscribeall` |
+| `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 58 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, the per-codec create rights, quality/latency caps and private channels, the list commands each naming their own permission, the tree arriving on `channelsubscribeall`, the ban duration cap and own-vs-any ban / complaint / permission-overview splits |
 | `tests/fresh_join_reads.rs` | A real client joins and every read it sends on connect is answered — the end-to-end check that no gate broke the join |
 | `tests/probe_guest_reads.rs` | `#[ignore]`d probe against a real 3.13.9: records which reads a Guest may make and the `failed_permid` each refusal names. Run it with the server's default group at Guest (213), not Admin, or the "anonymous" client is an admin and every read succeeds |
 | `tests/probe_power_rules.rs` | `#[ignore]`d probe against a real 3.13.9: records whether the needed-power comparison is `>` or `>=` (it is `>=`), and what a guest may do to a peer |

@@ -83,6 +83,7 @@ fn dispatcher() -> Dispatcher {
             reason: "test".into(),
             created_at: 1,
             expires_at: 0,
+            creator: 0,
         });
         state.bans.push(litespeak_server::store::StoredBan {
             id: 2,
@@ -92,6 +93,7 @@ fn dispatcher() -> Dispatcher {
             reason: "test".into(),
             created_at: 1,
             expires_at: 0,
+            creator: 0,
         });
         // A ban by nickname alone has no address. `ip` is a required `IpAddr`
         // on the wire, so writing the empty string dropped the whole reply; the
@@ -104,6 +106,7 @@ fn dispatcher() -> Dispatcher {
             reason: "test".into(),
             created_at: 1,
             expires_at: 0,
+            creator: 0,
         });
     });
     Dispatcher::new(world, ServerConfig::default())
