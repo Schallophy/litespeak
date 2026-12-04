@@ -1009,6 +1009,22 @@ impl State {
             .unwrap_or(0)
     }
 
+    /// A *channel* group's `i_group_needed_modify_power`.
+    ///
+    /// Channel group ids overlap the server group templates (1-4 are both), so
+    /// this cannot reuse the server-group lookup.
+    pub fn channel_group_needed_modify_power(&self, group_id: u64) -> i32 {
+        self.channel_groups
+            .iter()
+            .find(|g| g.id == group_id)
+            .and_then(|g| {
+                g.permissions
+                    .get(&crate::perm::known::i_group_needed_modify_power())
+            })
+            .map(|g| g.value)
+            .unwrap_or(0)
+    }
+
     /// A group's `i_group_needed_modify_power`, 0 when it has none.
     pub fn group_needed_modify_power(&self, group_id: u64) -> i32 {
         self.group_needed_power(
