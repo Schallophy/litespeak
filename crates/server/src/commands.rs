@@ -760,6 +760,33 @@ impl Dispatcher {
         new_value: i32,
         out: &mut Vec<OutPacket>,
     ) -> Option<u32> {
+        // Client 0 is the server/query itself and bypasses the permission layer,
+        // the same as `handle` and `permits` do.
+        if client_id == 0 {
+            return None;
+        }
+        // `i_group_auto_update_type` is capped by the caller's
+        // `i_group_auto_update_max_value`, and that maximum cannot itself be
+        // raised above the cap. This is checked *before* the ignore override
+        // because the override does not lift it.
+        let auto_update_cap = self.world.with_state(|state| {
+            state
+                .highest_permission(
+                    client_id,
+                    crate::perm::known::i_group_auto_update_max_value(),
+                )
+                .unwrap_or(0)
+        });
+        if new_value > auto_update_cap
+            && (permid == crate::perm::known::i_group_auto_update_type()
+                || permid == crate::perm::known::i_group_auto_update_max_value())
+        {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_group_auto_update_max_value(),
+                "",
+            ));
+            return Some(ERROR_INSUFFICIENT_PERMISSIONS);
+        }
         // `b_permission_modify_power_ignore` is a full override: a caller holding
         // it may set any permission to any value without the Grant-Power ceiling.
         // It is the "root" escape hatch, and it is checked before any of the five
@@ -858,13 +885,35 @@ impl Dispatcher {
         group_id: u64,
         out: &mut Vec<OutPacket>,
     ) -> Option<u32> {
-        let (own, needed) = self.world.with_state(|state| {
-            (
-                state
-                    .effective_permission(client_id, crate::perm::known::i_group_modify_power())
-                    .unwrap_or(0),
-                state.group_needed_modify_power(group_id),
-            )
+        let needed = self
+            .world
+            .with_state(|state| state.group_needed_modify_power(group_id));
+        self.group_tier_refusal(client_id, needed, out)
+    }
+
+    /// The same tier check for a channel group, whose ids are a separate space.
+    fn channel_group_edit_refusal(
+        &self,
+        client_id: u16,
+        group_id: u64,
+        out: &mut Vec<OutPacket>,
+    ) -> Option<u32> {
+        let needed = self
+            .world
+            .with_state(|state| state.channel_group_needed_modify_power(group_id));
+        self.group_tier_refusal(client_id, needed, out)
+    }
+
+    fn group_tier_refusal(
+        &self,
+        client_id: u16,
+        needed: i32,
+        out: &mut Vec<OutPacket>,
+    ) -> Option<u32> {
+        let own = self.world.with_state(|state| {
+            state
+                .effective_permission(client_id, crate::perm::known::i_group_modify_power())
+                .unwrap_or(0)
         });
         if own < needed {
             out.push(missing_permission_packet(
@@ -1205,12 +1254,12 @@ impl Dispatcher {
             b"permoverview" => self.perm_overview(client_id, command, out),
             b"servergroupaddperm" => self.server_group_add_perm(client_id, command, out),
             b"servergroupdelperm" => self.server_group_del_perm(client_id, command, out),
-            b"channelgroupaddperm" => self.channel_group_add_perm(command, out),
-            b"channelgroupdelperm" => self.channel_group_del_perm(command, out),
+            b"channelgroupaddperm" => self.channel_group_add_perm(client_id, command, out),
+            b"channelgroupdelperm" => self.channel_group_del_perm(client_id, command, out),
             b"channeladdperm" => self.channel_add_perm(client_id, command, out),
             b"channeldelperm" => self.channel_del_perm(client_id, command, out),
-            b"clientaddperm" => self.client_add_perm(command, out),
-            b"clientdelperm" => self.client_del_perm(command, out),
+            b"clientaddperm" => self.client_add_perm(client_id, command, out),
+            b"clientdelperm" => self.client_del_perm(client_id, command, out),
             b"channelclientaddperm" => self.channel_client_add_perm(client_id, command, out),
             b"channelclientdelperm" => self.channel_client_del_perm(client_id, command, out),
             b"banlist" => self.ban_list(out),
@@ -4037,13 +4086,24 @@ impl Dispatcher {
         0
     }
 
-    fn channel_group_add_perm(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn channel_group_add_perm(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(group) = command.number::<u64>("cgid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        if let Some(code) = self.channel_group_edit_refusal(client_id, group, out) {
+            return code;
+        }
         let Some((permid, grant)) = self.parse_grant(command) else {
             return ERROR_PARAMETER_MISSING;
         };
+        if let Some(code) = self.grant_refusal(client_id, permid, grant.value, out) {
+            return code;
+        }
         let found = self.world.with_state(|state| {
             let Some(g) = state.channel_groups.iter_mut().find(|g| g.id == group) else {
                 return false;
@@ -4059,13 +4119,24 @@ impl Dispatcher {
         0
     }
 
-    fn channel_group_del_perm(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn channel_group_del_perm(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(group) = command.number::<u64>("cgid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        if let Some(code) = self.channel_group_edit_refusal(client_id, group, out) {
+            return code;
+        }
         let Some(permid) = self.resolve_permid(command) else {
             return ERROR_PARAMETER_MISSING;
         };
+        if let Some(code) = self.grant_refusal(client_id, permid, 0, out) {
+            return code;
+        }
         let found = self.world.with_state(|state| {
             let Some(g) = state.channel_groups.iter_mut().find(|g| g.id == group) else {
                 return false;
@@ -4096,6 +4167,9 @@ impl Dispatcher {
         let Some((permid, grant)) = self.parse_grant(command) else {
             return ERROR_PARAMETER_MISSING;
         };
+        if let Some(code) = self.grant_refusal(client_id, permid, grant.value, out) {
+            return code;
+        }
         let found = self.world.with_state(|state| {
             let Some(c) = state.channels.get_mut(&channel) else {
                 return false;
@@ -4126,6 +4200,9 @@ impl Dispatcher {
         let Some(permid) = self.resolve_permid(command) else {
             return ERROR_PARAMETER_MISSING;
         };
+        if let Some(code) = self.grant_refusal(client_id, permid, 0, out) {
+            return code;
+        }
         let found = self.world.with_state(|state| {
             let Some(c) = state.channels.get_mut(&channel) else {
                 return false;
@@ -4141,13 +4218,21 @@ impl Dispatcher {
         0
     }
 
-    fn client_add_perm(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn client_add_perm(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
         let Some((permid, grant)) = self.parse_grant(command) else {
             return ERROR_PARAMETER_MISSING;
         };
+        if let Some(code) = self.grant_refusal(client_id, permid, grant.value, out) {
+            return code;
+        }
         let found = self.world.with_state(|state| {
             let Some(row) = state
                 .database
@@ -4170,13 +4255,21 @@ impl Dispatcher {
         0
     }
 
-    fn client_del_perm(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn client_del_perm(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
         let Some(permid) = self.resolve_permid(command) else {
             return ERROR_PARAMETER_MISSING;
         };
+        if let Some(code) = self.grant_refusal(client_id, permid, 0, out) {
+            return code;
+        }
         let found = self.world.with_state(|state| {
             let Some(row) = state
                 .database
@@ -4214,6 +4307,9 @@ impl Dispatcher {
         let Some((permid, grant)) = self.parse_grant(command) else {
             return ERROR_PARAMETER_MISSING;
         };
+        if let Some(code) = self.grant_refusal(client_id, permid, grant.value, out) {
+            return code;
+        }
         let found = self.world.with_state(|state| {
             if !state.channels.contains_key(&channel) {
                 return false;
@@ -4258,6 +4354,9 @@ impl Dispatcher {
         let Some(permid) = self.resolve_permid(command) else {
             return ERROR_PARAMETER_MISSING;
         };
+        if let Some(code) = self.grant_refusal(client_id, permid, 0, out) {
+            return code;
+        }
         self.world.with_state(|state| {
             if let Some(grants) = state
                 .channel_client_permissions
@@ -9325,6 +9424,61 @@ mod tests {
         let reply = dispatcher.handle(0, b"channellist");
         let body = String::from_utf8_lossy(reply[0].content()).into_owned();
         assert!(body.contains("channel_codec_is_unencrypted=0"), "{body}");
+    }
+
+    /// `i_group_auto_update_type` and the maximum itself are capped by the
+    /// caller's `i_group_auto_update_max_value`; the cap is not lifted by
+    /// `b_permission_modify_power_ignore`.
+    #[test]
+    fn auto_update_values_are_capped_by_the_callers_max_value() {
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, database_id) =
+                state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            state.promote_to_admin(database_id);
+            // A lower ceiling than the stock 45, so setting 46 is visibly over.
+            state
+                .server_groups
+                .iter_mut()
+                .find(|g| g.id == 211)
+                .expect("Server Admin")
+                .permissions
+                .insert(
+                    crate::perm::known::i_group_auto_update_max_value(),
+                    crate::perm::Grant::allow(10),
+                );
+            id
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+
+        let denied = |command: &str| {
+            let reply = dispatcher.handle(id, command.as_bytes());
+            let body = String::from_utf8_lossy(reply.last().expect("error").content()).into_owned();
+            body.contains("error id=2568")
+        };
+
+        // Raising the auto-update class above the ceiling is refused ...
+        assert!(denied(
+            "servergroupaddperm sgid=212 permsid=i_group_auto_update_type permvalue=46"
+        ));
+        // ... and the same value at the ceiling is allowed.
+        let reply = dispatcher.handle(
+            id,
+            b"servergroupaddperm sgid=212 permsid=i_group_auto_update_type permvalue=10",
+        );
+        let body = String::from_utf8_lossy(reply.last().expect("error").content()).into_owned();
+        assert!(body.contains("error id=0"), "{body}");
+
+        // The maximum itself cannot be raised above the caller's own.
+        assert!(denied(
+            "servergroupaddperm sgid=212 permsid=i_group_auto_update_max_value permvalue=46"
+        ));
+        let reply = dispatcher.handle(
+            id,
+            b"servergroupaddperm sgid=212 permsid=i_group_auto_update_max_value permvalue=10",
+        );
+        let body = String::from_utf8_lossy(reply.last().expect("error").content()).into_owned();
+        assert!(body.contains("error id=0"), "{body}");
     }
 
     /// A client with the permission can mark itself a priority speaker.
