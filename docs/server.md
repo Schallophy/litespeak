@@ -105,14 +105,28 @@ public key, and the private key that belongs to the derived point is
 derived_priv = seed_priv * hash_key + root_priv
 ```
 
-which the server can compute because it holds both. `licence.rs` builds that
-chain under a root the server generates, and a test pins that the client's
-derivation and the server's private key land on the same point.
+A chain built under a root this server generates is only usable by a client that
+honours the `root` argument. tsproto does; the stock 3.6.2 desktop client does
+not — it always derives from TeamSpeak's hardcoded root, which is why a
+self-signed chain produced a wrong-MAC there.
 
-The chain is sent with a `root` argument so the client does not fall back to
-TeamSpeak's key. Without it the client refuses a chain this server signed, which
-is the correct behaviour for an unlicensed server — and exactly why a server has
-to send its own root.
+So this server sends the same chain a stock **unlicensed** 3.13.9 sends: the
+fixed Server block TeamSpeak embeds in the official binary (issuer `Anonymous`,
+type `Default`, 32 slots, valid 2022-02-01..2027-07-01), followed by a fresh
+Ephemeral block per handshake. The fixed block's derived private scalar, `K1`,
+is also embedded in that binary and is what makes the derivation work:
+
+```text
+derived_priv = ephemeral_seed * sha512(ephemeral_block) + K1
+```
+
+This is TeamSpeak's fallback material, not a licence granted to this project.
+The choice to use it is the operator's; a real `licensekey.dat` remains the
+legally clean path, and a future official build may change the block. Unit tests
+pin that the client's derivation and our private key land on the same point, and
+that `proof` verifies against the server identity. If the fixed block is
+unusable (expired), `licence.rs` falls back to a self-signed chain and logs it;
+stock clients then reject that chain again.
 
 ## The world
 
@@ -805,15 +819,49 @@ like the official database) and write them back to `api_keys`. The hash is
 `base64(SHA-256(key))` and the scope is the official integer bitmask (1 read,
 2 write, 4 manage) — a stock server stores neither the SHA-1 spelling nor a text
 scope, and rejects either. Keys belonging to the instance (`server_id = 0`) are
-imported alongside the server's own; `queryloginadd/
-del/list` manage the same login store. Query connections are filtered by the
-official `query_ip_allowlist.txt` / `query_ip_denylist.txt` (exact IPs and CIDR
-blocks), loaded from the ini directory with `--config`. With `--config`, the
-query flood limit is read from the official `instance_properties` (10 commands
-per 3 seconds in a stock database) and an over-limit burst is answered with
-`error id=524` and closed. A JSON-only server keeps the limit off. The HTTP and
-SSH query listeners are not implemented, so an API key is not yet usable over
-those transports.
+imported alongside the server's own; `queryloginadd/del/list` manage the same
+login store. Query connections are filtered by the official
+`query_ip_allowlist.txt` / `query_ip_denylist.txt` (exact IPs and CIDR blocks),
+loaded from the ini directory with `--config`. With `--config`, the query flood
+limit is read from the official `instance_properties` (10 commands per 3 seconds
+in a stock database) and an over-limit burst is answered with `error id=524` and
+closed; the per-address connection cap
+(`serverinstance_serverquery_max_connections_per_ip`, stock 5) is enforced on
+both the raw and the HTTP listener, and a cap of 0 (a JSON-only server) leaves
+it unlimited.
+
+### WebQuery
+
+`webquery.rs` is the official HTTP query on port 10080
+(`LITESPEAK_HTTP_PORT`, `LITESPEAK_HTTP_IP`; `0` picks an ephemeral port and
+prints `litespeak-http-port`, `off` disables it). One request per connection,
+`Connection: close`, GET or POST; anything else answers
+`invalid verb, only GET and POST are allowed.`
+
+Routes are `/{command}`, `/{sid}/{command}`, `/byid/{sid}/{command}` and
+`/byport/{port}/{command}`. A port that maps to more than one virtual server is
+an error rather than a guess. Query parameters become command arguments
+(`?-topic&-icon` are flags, `api-key` is stripped), and the JSON body is an
+object, an array of objects (several commands), or an array value (a repeated
+argument). The reply is
+`{"body":[{"field":"value","count":"1"}],"status":{"code":0,"message":"ok"}}`
+with every body value a JSON string; an error omits `body`.
+
+Authentication is `X-API-KEY` or `?api-key`, never the body. Missing → 401
+`5124 missing apikey`, wrong → 401 `5122 invalid api key`, both at once → 400
+`5123 api key has been specified more then once`. Keys are verified against the
+stored `base64(SHA-256(key))`; a legacy 20-byte hash is accepted too. The scope
+bitmask is enforced (1 read, 2 write, 4 manage; manage implies the others), and
+an out-of-scope command answers 403 `5120 command not in api key scope`. A
+state with no key mints one manage key at first start and prints
+`litespeak-api-key <plaintext>` once.
+
+`whoami` is answered from the key's owner because HTTP has no live client;
+`apikeyadd` without `cldbid` uses that owner. `ft*`, `login`, `logout`, `quit`
+and `servernotify*` are refused (1538); `help` and `use` are out of scope.
+
+The SSH query (10022) is not implemented; an API key is usable over HTTP and
+the raw query, not over SSH.
 
 ## Files
 
@@ -927,13 +975,14 @@ server exposed four real protocol gaps, all now fixed:
 - the licence must be a **Server + Ephemeral** chain with an `Anonymous` issuer,
   not the one-block Intermediate shape tsproto accepts.
 
-After those fixes the desktop client parses the handshake and reaches the
-encrypted command exchange, where it stops with a wrong-MAC error: it derives the
-licence key from TeamSpeak's built-in root and does not honour the custom `root`
-argument (3.6.2 predates it), so a self-signed chain cannot produce the IV it
-expects. A stock 3.13.9 avoids this by carrying a TeamSpeak-signed licence chain.
-This server has no such chain; official-desktop-client compatibility is blocked
-on a real `licensekey.dat`/signed licence, not on further protocol work.
+With the built-in chain, 3.6.2 decrypts the handshake, encrypts `clientinit`
+and reports `Connect status: Connected`; the wrong-MAC error is gone. Two
+follow-ups remain in the command exchange: the client stamps client-id `0` on
+its C2S packets even after `initserver`, so acknowledgements for the fragmented
+`notifycliententerview` were rejected as a wrong client id (the vendored codec
+now accepts 0 as "not assigned yet"), and the first enter-view fragment then
+has to be checked against the client's `not connected` parser state. Those are
+protocol/ordering issues, not licence cryptography.
 
 ## Whisper
 

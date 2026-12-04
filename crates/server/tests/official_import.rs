@@ -649,4 +649,9 @@ fn a_real_database_imports() {
     // Its bootstrap key is instance-wide (`server_id=0`) with scope 4 = manage.
     assert_eq!(stored.api_keys[0].scope_bits, 4);
     assert_eq!(stored.api_keys[0].scope, "manage");
+    // The query connection cap is the stock 5 per address.
+    assert_eq!(
+        official::instance_query_connection_limit(Path::new(&path)).expect("cap"),
+        5
+    );
 }
