@@ -180,8 +180,12 @@ impl Connection {
 			res.codec.outgoing_p_ids[PacketType::Command.to_usize().unwrap()] =
 				PartialPacketId { generation_id: 0, packet_id: 1 };
 		} else {
+			// Local change (litespeak): the official client starts its first
+			// command at id 0; tsproto's own client starts at 1. Starting the
+			// server window at 0 accepts both (the first-1 case is handled in
+			// `handle_command_packet`).
 			res.codec.incoming_p_ids[PacketType::Command.to_usize().unwrap()] =
-				PartialPacketId { generation_id: 0, packet_id: 1 };
+				PartialPacketId { generation_id: 0, packet_id: 0 };
 		}
 		res
 	}

@@ -862,6 +862,30 @@ LITESPEAK_TEST_DESTRUCTIVE=1 \
   cargo test -p litespeak-core --test live_parallel -- --ignored --test-threads=1
 ```
 
+### The official desktop client
+
+The client installed for this test is TeamSpeak 3.6.2. Connecting it to a fresh
+server exposed four real protocol gaps, all now fixed:
+
+- it sends its first command with packet id **0**; the server window now starts
+  at 0 and still accepts tsproto's first id 1 (documented local vendor change);
+- its `initserver` parser is positional and requires the full client echo block;
+  the field list and order now match a live 3.13.9 (including
+  `virtualserver_capability_extensions`, `virtualserver_ip`, the client state
+  echo and trailing `virtualserver_icon_id`);
+- `initivexpand2` must carry `ot`, `proof`, `tvd` and `time` in that order, and
+  the puzzle level must be 10000 rather than 1000;
+- the licence must be a **Server + Ephemeral** chain with an `Anonymous` issuer,
+  not the one-block Intermediate shape tsproto accepts.
+
+After those fixes the desktop client parses the handshake and reaches the
+encrypted command exchange, where it stops with a wrong-MAC error: it derives the
+licence key from TeamSpeak's built-in root and does not honour the custom `root`
+argument (3.6.2 predates it), so a self-signed chain cannot produce the IV it
+expects. A stock 3.13.9 avoids this by carrying a TeamSpeak-signed licence chain.
+This server has no such chain; official-desktop-client compatibility is blocked
+on a real `licensekey.dat`/signed licence, not on further protocol work.
+
 ## Whisper
 
 A whisper is addressed to specific clients, channels or groups by the speaker, so
