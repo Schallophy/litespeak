@@ -129,6 +129,12 @@ fn create_database(path: &Path) {
     let channel_props = [
         (198i64, "channel_flag_default", "1"),
         (198, "channel_filepath", "files/virtualserver_1/channel_198"),
+        (198, "channel_unique_identifier", "f745ec79-1b1f-49f9-bfce-bc96b50f7346"),
+        (198, "channel_banner_gfx_url", "https://example/banner.png"),
+        (198, "channel_banner_mode", "1"),
+        (198, "channel_codec_is_unencrypted", "0"),
+        (198, "channel_codec_latency_factor", "5"),
+        (198, "channel_security_salt", "salt"),
         (198, "channel_name", "Lobby"),
         (198, "channel_order", "0"),
         (250, "channel_name", "Secret"),
@@ -154,7 +160,10 @@ fn create_database(path: &Path) {
     connection
         .execute(
             "insert into clients (client_id, server_id, client_unique_id, client_nickname, \
-             client_lastconnected, client_totalconnections) values (42, 1, 'uid-42', 'Alice', 100, 4)",
+             client_login_name, client_login_password, client_lastconnected, client_totalconnections, \
+             client_month_upload, client_month_download, client_total_upload, client_total_download, \
+             client_lastip) values (42, 1, 'uid-42', 'Alice', 'alice-login', 'login-hash', 100, 4, \
+             11, 22, 33, 44, '9.9.9.9')",
             [],
         )
         .unwrap();
@@ -243,15 +252,19 @@ fn create_database(path: &Path) {
 
     connection
         .execute(
-            "insert into tokens (server_id, token_key, token_type, token_id1, token_id2, token_created, token_description) \
-             values (1, 'token-1', 1, 201, 198, 5, 'voice token')",
+            "insert into tokens (server_id, token_key, token_type, token_id1, token_id2, token_created, \
+             token_description, token_customset, token_from_client_id) \
+             values (1, 'token-1', 1, 201, 198, 5, 'voice token', 'id=x', 42)",
             [],
         )
         .unwrap();
     connection
         .execute(
             "insert into bans (ban_id, server_id, ban_ip, ban_name, ban_uid, ban_timestamp, ban_length, \
-             ban_invoker_client_id, ban_reason) values (7, 1, '1.2.3.4', '', '', 100, 0, 42, 'test ban')",
+             ban_invoker_client_id, ban_invoker_uid, ban_invoker_name, ban_reason, ban_enforcements, \
+             ban_hash, ban_mytsid, ban_lastnickname) \
+             values (7, 1, '1.2.3.4', 'Banned', '', 100, 0, 42, 'uid-42', 'Alice', 'test ban', 2, \
+             'ban-hash', 'mytsid', 'lastnick')",
             [],
         )
         .unwrap();
@@ -260,6 +273,13 @@ fn create_database(path: &Path) {
             "insert into messages (message_id, server_id, message_from_client_id, message_from_client_uid, \
              message_to_client_id, message_subject, message_msg, message_timestamp, message_flag_read) \
              values (3, 1, 42, 'uid-42', 42, 'subject', 'body', 100, 0)",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "insert into complains (server_id, complain_from_client_id, complain_to_client_id, \
+             complain_message, complain_timestamp, complain_hash) values (1, 42, 42, 'bad', 100, 'complain-hash')",
             [],
         )
         .unwrap();
@@ -463,6 +483,73 @@ fn export_round_trips_through_the_official_schema() {
         )
         .unwrap();
     assert!(!uid.is_empty());
+
+    // Fields this server does not model are not destroyed by a write-back.
+    let login: (Option<String>, Option<String>, i64, i64, Option<String>) = connection
+        .query_row(
+            "select client_login_name, client_login_password, client_month_upload, \
+             client_total_download, client_lastip from clients where server_id = 1 and client_id = 42",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(login, (Some("alice-login".into()), Some("login-hash".into()), 11, 44, Some("9.9.9.9".into())));
+
+    let ban: (String, String, i64, String, String, String) = connection
+        .query_row(
+            "select ban_name, ban_invoker_uid, ban_enforcements, ban_hash, ban_mytsid, \
+             ban_lastnickname from bans where server_id = 1 and ban_id = 7",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+        )
+        .unwrap();
+    assert_eq!(ban, ("Banned".into(), "uid-42".into(), 2, "ban-hash".into(), "mytsid".into(), "lastnick".into()));
+
+    let token: (String, i64) = connection
+        .query_row(
+            "select token_customset, token_from_client_id from tokens where server_id = 1 and token_key = 'token-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(token, ("id=x".into(), 42));
+
+    let message: (i64, String) = connection
+        .query_row(
+            "select message_from_client_id, message_from_client_uid from messages \
+             where server_id = 1 and message_id = 3",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(message, (42, "uid-42".into()));
+
+    let complain: String = connection
+        .query_row(
+            "select complain_hash from complains where server_id = 1 and complain_message = 'bad'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(complain, "complain-hash");
+
+    for (ident, value) in [
+        ("channel_banner_gfx_url", "https://example/banner.png"),
+        ("channel_banner_mode", "1"),
+        ("channel_codec_is_unencrypted", "0"),
+        ("channel_codec_latency_factor", "5"),
+        ("channel_security_salt", "salt"),
+        ("channel_unique_identifier", "f745ec79-1b1f-49f9-bfce-bc96b50f7346"),
+    ] {
+        let stored: String = connection
+            .query_row(
+                "select value from channel_properties where server_id = 1 and id = 198 and ident = ?1",
+                [ident],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, value, "channel property {ident} was overwritten");
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }
