@@ -42,6 +42,8 @@ pub struct VirtualServer {
     /// away the live world — channels made since the last save, connected
     /// clients, a name changed by `serveredit`.
     running: std::sync::atomic::AtomicBool,
+    /// Unix seconds when this server last started, for `virtualserver_uptime`.
+    started_at: std::sync::atomic::AtomicI64,
     /// The instance ServerQuery flood settings (`instanceinfo` reports them).
     flood_commands: std::sync::atomic::AtomicU32,
     flood_time: std::sync::atomic::AtomicU64,
@@ -57,6 +59,9 @@ impl VirtualServer {
             id,
             stored,
             running: std::sync::atomic::AtomicBool::new(true),
+            started_at: std::sync::atomic::AtomicI64::new(
+                time::OffsetDateTime::now_utc().unix_timestamp(),
+            ),
             flood_commands: std::sync::atomic::AtomicU32::new(10),
             flood_time: std::sync::atomic::AtomicU64::new(3),
             flood_ban_time: std::sync::atomic::AtomicU64::new(600),
@@ -70,9 +75,23 @@ impl VirtualServer {
     }
 
     /// Marks the server started or stopped.
+    ///
+    /// A start resets the uptime clock; a stock server counts from the moment it
+    /// was started, not from the moment the process loaded the database.
     fn set_running(&self, running: bool) {
         self.running
             .store(running, std::sync::atomic::Ordering::Release);
+        if running {
+            self.started_at.store(
+                time::OffsetDateTime::now_utc().unix_timestamp(),
+                std::sync::atomic::Ordering::Release,
+            );
+        }
+    }
+
+    fn uptime_started_at(&self) -> i64 {
+        self.started_at
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// The stored shape with the live world folded in.
@@ -110,6 +129,7 @@ impl VirtualServer {
             query_flood_ban_time: self
                 .flood_ban_time
                 .load(std::sync::atomic::Ordering::Acquire),
+            started_at: self.uptime_started_at(),
         }
     }
 }

@@ -454,6 +454,25 @@ pub mod known {
     }
 }
 
+/// Builds a grant map from a transcribed stock table.
+///
+/// Names are resolved through the generated table, so a typo fails loudly at
+/// startup instead of silently granting nothing. Grant-Power names resolve to
+/// the synthetic key the resolver already uses.
+pub fn from_rows(rows: &[crate::stock_groups::Row]) -> Grants {
+    rows.iter()
+        .map(|&(name, value, negated, skip)| {
+            let id = if name.starts_with("i_needed_modify_power_") {
+                crate::world::grant_power_key(name)
+            } else {
+                crate::permissions::id(name)
+            }
+            .unwrap_or_else(|| panic!("stock group names an unknown permission {name}"));
+            (id, Grant { value, negated, skip })
+        })
+        .collect()
+}
+
 /// The permissions every client has, at the values a stock 3.13.9 gives its
 /// Guest group.
 ///
@@ -468,46 +487,7 @@ pub mod known {
 /// any channel. This group is what makes a freshly connected client usable, so it
 /// is also the list that decides which reads a client may make on connect.
 pub fn guest_grants() -> Grants {
-    // (name, grant). Names are resolved through the generated table, so a typo
-    // fails loudly here rather than silently granting nothing.
-    let rows: &[(&str, Grant)] = &[
-        ("b_channel_create_modify_with_codec_opusvoice", Grant::allow(1)),
-        ("b_channel_create_temporary", Grant::allow(1)),
-        ("b_channel_create_with_maxclients", Grant::allow(1)),
-        ("b_channel_create_with_needed_talk_power", Grant::allow(1)),
-        ("b_channel_create_with_password", Grant::allow(1)),
-        ("b_channel_create_with_topic", Grant::allow(1)),
-        ("b_channel_info_view", Grant::allow(1)),
-        ("b_channel_join_permanent", Grant::allow(1)),
-        ("b_channel_join_semi_permanent", Grant::allow(1)),
-        ("b_channel_join_temporary", Grant::allow(1)),
-        ("b_client_channel_textmessage_send", Grant::allow(1)),
-        ("b_client_info_view", Grant::allow(1)),
-        ("b_client_request_talker", Grant::allow(1)),
-        ("b_virtualserver_token_use", Grant::allow(1)),
-        ("i_channel_create_modify_with_codec_latency_factor_min", Grant::allow(1)),
-        ("i_channel_create_modify_with_codec_maxquality", Grant::allow(7)),
-        ("i_client_max_avatar_filesize", Grant::allow(200000)),
-        ("i_client_max_channel_subscriptions", Grant::allow(-1)),
-        ("i_client_needed_ban_power", Grant::allow(25)),
-        ("i_client_needed_kick_from_channel_power", Grant::allow(25)),
-        ("i_client_needed_kick_from_server_power", Grant::allow(25)),
-        ("i_client_needed_move_power", Grant::allow(25)),
-        ("i_client_needed_serverquery_view_power", Grant::allow(75)),
-        ("i_ft_file_browse_power", Grant::allow(25)),
-        ("i_ft_file_download_power", Grant::allow(25)),
-        ("i_ft_quota_mb_download_per_client", Grant::allow(-1)),
-        ("i_ft_quota_mb_upload_per_client", Grant::allow(-1)),
-        ("i_group_auto_update_type", Grant::allow(15)),
-        ("i_group_needed_modify_power", Grant::allow(75)),
-    ];
-    rows.iter()
-        .map(|(name, grant)| {
-            let permid = crate::permissions::id(name)
-                .unwrap_or_else(|| panic!("unknown permission {name}"));
-            (permid, *grant)
-        })
-        .collect()
+    from_rows(crate::stock_groups::guest())
 }
 
 /// The permissions a stock 3.13.9 gives its Server Admin group.
@@ -537,7 +517,6 @@ pub fn admin_grants() -> Grants {
         ("b_channel_create_modify_with_codec_speex8", Grant::allow(1)),
         ("b_channel_group_inheritance_end", Grant::allow(1)),
         ("b_channel_create_private", Grant::allow(1)),
-        ("b_channel_create_modify_with_force_password", Grant::allow(1)),
         // The query-only verbs; see the doc comment.
         ("b_serverquery_login_create", Grant::allow(1)),
         ("b_serverquery_login_delete", Grant::allow(1)),

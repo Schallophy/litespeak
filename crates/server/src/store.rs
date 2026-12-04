@@ -58,6 +58,10 @@ pub struct StoredChannel {
     pub is_private: bool,
     #[serde(default = "yes")]
     pub is_permanent: bool,
+    /// The `channel_flag_semi_permanent` lifetime. Temporary channels have
+    /// both this and `is_permanent` false.
+    #[serde(default)]
+    pub is_semi: bool,
     #[serde(default)]
     pub has_password: bool,
     /// The channel password, when one is set.
@@ -117,6 +121,7 @@ impl From<&Channel> for StoredChannel {
             is_default: channel.is_default,
             is_private: channel.is_private,
             is_permanent: channel.is_permanent,
+            is_semi: channel.is_semi,
             has_password: channel.has_password,
             password: channel.password.clone(),
             created_at: channel.created_at,
@@ -150,6 +155,7 @@ impl From<StoredChannel> for Channel {
             is_default: stored.is_default,
             is_private: stored.is_private,
             is_permanent: stored.is_permanent,
+            is_semi: stored.is_semi,
             has_password: stored.has_password,
             password: stored.password,
             created_at: stored.created_at,
@@ -701,6 +707,7 @@ mod tests {
             is_default: false,
             is_private: false,
             is_permanent: true,
+            is_semi: false,
             has_password: false,
             password: String::new(),
             created_at: 1,

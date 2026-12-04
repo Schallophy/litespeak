@@ -94,6 +94,11 @@ pub struct Channel {
     pub needed_talk_power: i32,
     pub is_default: bool,
     pub is_permanent: bool,
+    /// Whether the channel is semi-permanent (`channel_flag_semi_permanent`):
+    /// it survives clients leaving but is not written as a permanent channel.
+    /// A channel is permanent, semi-permanent, or temporary; the two flags are
+    /// distinct on the wire and the client draws them differently.
+    pub is_semi: bool,
     /// Whether the channel is hidden from clients outside it
     /// (`channel_flag_private`). A private channel is not listed to a client
     /// that has not joined it.
@@ -137,6 +142,7 @@ impl Channel {
             is_default: true,
             is_private: false,
             is_permanent: true,
+            is_semi: false,
             has_password: false,
             password: String::new(),
             created_at: 0,
@@ -327,14 +333,7 @@ pub struct Group {
 }
 
 pub fn default_server_groups() -> Vec<Group> {
-    let normal_permissions = || {
-        let mut map = BTreeMap::new();
-        map.insert(
-            crate::perm::known::b_group_is_permanent(),
-            crate::perm::Grant::allow(1),
-        );
-        map
-    };
+    let normal_permissions = || crate::perm::from_rows(crate::stock_groups::normal());
     vec![
         // Instance-level query groups and templates, exactly as the stock
         // database has them (`server_id = 0`).
@@ -422,44 +421,7 @@ fn channel_group_grants(rows: &[(&str, i32)]) -> BTreeMap<u32, crate::perm::Gran
 }
 
 pub fn default_channel_groups() -> Vec<Group> {
-    // The four stock templates (1–4) and the four regular groups (199–202),
-    // with the official ids and icons. Templates exist so `channelgroupcopy`
-    // has a source; the regular set is what clients join.
-    vec![
-        Group {
-            id: 1,
-            name: "Channel Admin".to_string(),
-            kind: 0,
-            icon_id: 100,
-            permissions: BTreeMap::new(),
-        },
-        Group {
-            id: 2,
-            name: "Operator".to_string(),
-            kind: 0,
-            icon_id: 200,
-            permissions: BTreeMap::new(),
-        },
-        Group {
-            id: 3,
-            name: "Voice".to_string(),
-            kind: 0,
-            icon_id: 600,
-            permissions: BTreeMap::new(),
-        },
-        Group {
-            id: 4,
-            name: "Guest".to_string(),
-            kind: 0,
-            icon_id: 0,
-            permissions: BTreeMap::new(),
-        },
-        Group {
-            id: 199,
-            name: "Channel Admin".to_string(),
-            kind: 1,
-            icon_id: 100,
-            permissions: channel_group_grants(&[
+    let channel_admin = channel_group_grants(&[
                 ("i_channel_create_modify_with_codec_latency_factor_min", 1),
                 ("b_channel_modify_make_temporary", 1),
                 ("b_channel_modify_name", 1),
@@ -493,14 +455,8 @@ pub fn default_channel_groups() -> Vec<Group> {
                 ("i_client_needed_complain_power", 25),
                 ("i_client_talk_power", 60),
                 ("b_client_set_flag_talker", 1),
-            ]),
-        },
-        Group {
-            id: 200,
-            name: "Operator".to_string(),
-            kind: 1,
-            icon_id: 200,
-            permissions: channel_group_grants(&[
+            ]);
+    let operator = channel_group_grants(&[
                 ("i_icon_id", 200),
                 ("b_group_is_permanent", 1),
                 ("i_group_auto_update_type", 35),
@@ -512,14 +468,8 @@ pub fn default_channel_groups() -> Vec<Group> {
                 ("i_client_needed_complain_power", 25),
                 ("i_client_talk_power", 50),
                 ("b_client_set_flag_talker", 1),
-            ]),
-        },
-        Group {
-            id: 201,
-            name: "Voice".to_string(),
-            kind: 1,
-            icon_id: 600,
-            permissions: channel_group_grants(&[
+            ]);
+    let voice = channel_group_grants(&[
                 ("i_icon_id", 600),
                 ("b_group_is_permanent", 1),
                 ("i_group_auto_update_type", 25),
@@ -527,17 +477,71 @@ pub fn default_channel_groups() -> Vec<Group> {
                 ("i_group_needed_member_add_power", 25),
                 ("i_group_needed_member_remove_power", 25),
                 ("i_client_talk_power", 25),
-            ]),
+            ]);
+    let guest = channel_group_grants(&[
+                ("i_group_auto_update_type", 10),
+                ("i_group_needed_modify_power", 75),
+            ]);
+    vec![
+        // The four stock templates (1–4) and the four regular groups (199–202),
+        // with the official ids and icons. Templates exist so `channelgroupcopy`
+        // has a source; the regular set is what clients join. A template carries
+        // the same grants as its regular counterpart, as a stock database does.
+        Group {
+            id: 1,
+            name: "Channel Admin".to_string(),
+            kind: 0,
+            icon_id: 100,
+            permissions: channel_admin.clone(),
         },
         Group {
-            id: GUEST_CHANNEL_GROUP,
+            id: 2,
+            name: "Operator".to_string(),
+            kind: 0,
+            icon_id: 200,
+            permissions: operator.clone(),
+        },
+        Group {
+            id: 3,
+            name: "Voice".to_string(),
+            kind: 0,
+            icon_id: 600,
+            permissions: voice.clone(),
+        },
+        Group {
+            id: 4,
+            name: "Guest".to_string(),
+            kind: 0,
+            icon_id: 0,
+            permissions: guest.clone(),
+        },
+        Group {
+            id: 199,
+            name: "Channel Admin".to_string(),
+            kind: 1,
+            icon_id: 100,
+            permissions: channel_admin,
+        },
+        Group {
+            id: 200,
+            name: "Operator".to_string(),
+            kind: 1,
+            icon_id: 200,
+            permissions: operator,
+        },
+        Group {
+            id: 201,
+            name: "Voice".to_string(),
+            kind: 1,
+            icon_id: 600,
+            permissions: voice,
+        },
+        Group {
+            id: 202,
             name: "Guest".to_string(),
             kind: 1,
             icon_id: 0,
-            permissions: channel_group_grants(&[
-                ("i_group_auto_update_type", 10),
-                ("i_group_needed_modify_power", 75),
-            ]),
+            permissions: guest,
         },
     ]
 }
@@ -1549,6 +1553,9 @@ impl State {
                 is_permanent: get(row, "channel_flag_permanent")
                     .map(|v| v != "0")
                     .unwrap_or(true),
+                is_semi: get(row, "channel_flag_semi_permanent")
+                    .map(|v| v != "0")
+                    .unwrap_or(false),
                 has_password: false,
                 password: String::new(),
                 created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
