@@ -21,7 +21,7 @@ use litespeak_server::commands::{
     ERROR_FILE_NOT_EMPTY, ERROR_FILE_NOT_FOUND, ERROR_FILE_NO_FILES, ERROR_FILE_SERVER_QUOTA,
     ERROR_GROUP_IS_DEFAULT, ERROR_GROUP_NOT_EMPTY, ERROR_INSUFFICIENT_PERMISSIONS,
     ERROR_INVALID_GROUP_ID, ERROR_NOT_IMPLEMENTED, ERROR_OK, ERROR_PARAMETER_MISSING,
-    ERROR_PARAMETER_QUOTE,
+    ERROR_PARAMETER_QUOTE, ERROR_SLOT_LIMIT,
 };
 
 /// `name -> code` from the vendored declarations.
@@ -65,6 +65,7 @@ fn the_command_errors_match_the_declarations() {
     pin(&codes, "parameter_quote", ERROR_PARAMETER_QUOTE);
     pin(&codes, "parameter_missing", ERROR_PARAMETER_MISSING);
     pin(&codes, "database_empty_result", ERROR_DATABASE_EMPTY_RESULT);
+    pin(&codes, "accounting_slot_limit_reached", ERROR_SLOT_LIMIT);
     pin(&codes, "file_invalid_name", ERROR_FILE_INVALID_NAME);
     pin(&codes, "file_already_exists", ERROR_FILE_ALREADY_EXISTS);
     pin(&codes, "file_not_found", ERROR_FILE_NOT_FOUND);

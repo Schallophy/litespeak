@@ -132,6 +132,9 @@ Settings that change behaviour are not decorative:
 
 - `default_server_group` / `default_channel_group` decide what a new client
   joins.
+- `virtualserver_maxclients` is capped at 32, the unlicensed 3.13.9 limit:
+  `serveredit` above that answers `accounting_slot_limit_reached` (0x0b01)
+  instead of silently clamping, which is what a stock server does.
 - `reserved_slots` adds seats only a client with `b_client_use_reserved_slot`
   may take.
 - `needed_identity_security_level` refuses a weak key with
@@ -427,13 +430,17 @@ the machine-id note below.
 `b_client_issue_client_query_command`, and `b_client_force_push_to_talk`.
 A permission for a feature that does not exist cannot be enforced without
 inventing the feature; granting it would be the decoration this audit is meant to
-catch. Each is stored and reported (an admin can hand it out) but no code path
-reads it, and that is recorded here rather than implied to work.
+catch. The two client-side ones are stored and reported (an admin can hand them
+out) but no code path reads them; the removed one is not grantable at all, see
+below. That is recorded here rather than implied to work.
 
 `b_client_issue_client_query_command` is not a permission of the 3.13.9 server:
 the running server's `permissionlist` has 496 entries and this name is not among
-them. The client-query interface is local to the client, so no server command
-carries it.
+them, and the changelog removed it in 3.7.0. The client-query interface is local
+to the client, so no server command carries it. Its internal CSV row number is
+184, which is `b_client_ignore_antiflood` on the wire, so it is filtered out of
+`permidbyname`, permission writes and permission lists: accepting it would hand
+out a different permission.
 
 `b_client_force_push_to_talk` is a client-side convention, not a server check.
 Measured: a client was granted the permission while connected to a 3.13.9; the
@@ -782,7 +789,11 @@ is *disabled* rather than open, so a default install does not expose an
 unauthenticated administrative port.
 
 The official command set is covered: `apikeyadd/del/list` store keys (hash only,
-like the official database) and write them back to `api_keys`; `queryloginadd/
+like the official database) and write them back to `api_keys`. The hash is
+`base64(SHA-256(key))` and the scope is the official integer bitmask (1 read,
+2 write, 4 manage) — a stock server stores neither the SHA-1 spelling nor a text
+scope, and rejects either. Keys belonging to the instance (`server_id = 0`) are
+imported alongside the server's own; `queryloginadd/
 del/list` manage the same login store. Query connections are filtered by the
 official `query_ip_allowlist.txt` / `query_ip_denylist.txt` (exact IPs and CIDR
 blocks), loaded from the ini directory with `--config`. With `--config`, the
@@ -821,19 +832,31 @@ real server sends: a server header, `begin_channels`/`end_channels`,
 `begin_clients`/`end_clients`, then a permissions section with server-group and
 channel-group rows, per-channel grants and the empty flat sections.
 
+The permission section follows the real layout exactly: the section marker
+(`server_groups`/`channel_groups`) is on the first group only, later groups are
+bare `id=...` rows, the first grant sits on the group's header row and the rest
+follow one per row, and the order is groups, `end_group`, `end_groups`,
+`end_relations`. The four stock channel groups (199–202) carry their real
+3.13.9 grants; the templates (1–4) are not part of a snapshot.
+
 `serversnapshotdeploy` accepts both that official payload and the old plain-text
 snapshot this server used before. For an official payload it decodes zstd and
 restores the header (name, welcome message, limit, password, default groups),
 the channel tree with ids/parents/codec/limits/flags/passwords, the server and
-channel groups with their permission rows, and per-channel grants. A live
-3.13.9 snapshot (four channels, group 211/199 grants) deploys into this state in
+channel groups with their permission rows, per-channel grants, the client
+database rows (renumbered, with the old ids mapped so relation rows still
+apply) and the channel-group memberships. A live 3.13.9 snapshot (four
+channels, group 211/199 grants, clients, memberships) deploys into this state in
 the ignored `a_real_snapshot_deploys` probe; the create→deploy round trip is a
 unit test.
 
-Our generated payload is not yet accepted by a real 3.13.9 deploy: it answers
-`invalid parameter` even after matching the header, channel and group sections.
-Deploying a real 3.13.9 snapshot into this server works; the reverse direction
-still has a section/field difference to find.
+The reverse direction works too: a real 3.13.9 accepts our payload
+(`serversnapshotdeploy` → `error id=0`) and restores 211 server-group grants and
+33/11/7/2 channel-group grants from it. The one thing that must hold is the
+zstd framing: the payload is compressed with `zstd::bulk::compress`, which
+declares the uncompressed size. A streamed frame without a content-size field is
+refused as `invalid parameter` before a single row is parsed, whatever the
+text says — that was the last difference, not the document itself.
 
 A deploy keeps every channel id it can. Renumbering is only for a missing or
 already-taken id — deploying a snapshot onto the server it came from must not

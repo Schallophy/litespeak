@@ -238,10 +238,47 @@ pub struct StoredApiKey {
     pub id: u64,
     pub owner: i64,
     pub scope: String,
+    /// The official `api_key_scope` bitmask: 1 read, 2 write, 4 manage. A stock
+    /// database stores an integer here; the string is what the query protocol
+    /// uses, so both are kept and either one can fill the other in.
+    #[serde(default)]
+    pub scope_bits: u32,
     pub hash: String,
     pub created_at: i64,
     /// 0 means no expiration.
     pub expires_at: i64,
+}
+
+impl StoredApiKey {
+    /// The scope as the official integer, for the database column.
+    pub fn scope_bits(&self) -> u32 {
+        if self.scope_bits != 0 {
+            self.scope_bits
+        } else {
+            scope_bits_for_name(&self.scope)
+        }
+    }
+}
+
+/// `read`, `write` and `manage` as the official bitmask.
+pub fn scope_bits_for_name(name: &str) -> u32 {
+    match name {
+        "read" => 1,
+        "write" => 2,
+        "manage" => 4,
+        _ => 0,
+    }
+}
+
+/// The reverse, for a key imported from an official database.
+pub fn scope_name_for_bits(bits: u32) -> &'static str {
+    if bits & 4 != 0 {
+        "manage"
+    } else if bits & 2 != 0 {
+        "write"
+    } else {
+        "read"
+    }
 }
 
 /// Everything the server persists.

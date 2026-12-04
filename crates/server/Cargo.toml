@@ -34,6 +34,7 @@ rusqlite.workspace = true
 zstd.workspace = true
 thiserror = "2"
 sha1.workspace = true
+sha2.workspace = true
 time = "0.3"
 env_logger = "0.11"
 

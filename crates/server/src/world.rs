@@ -392,6 +392,19 @@ pub fn default_server_groups() -> Vec<Group> {
     ]
 }
 
+/// The stock channel group grants, taken verbatim from a live 3.13.9
+/// snapshot. A stock server gives these groups real powers, so a snapshot we
+/// create has to carry them too.
+fn channel_group_grants(rows: &[(&str, i32)]) -> BTreeMap<u32, crate::perm::Grant> {
+    rows.iter()
+        .map(|&(name, value)| {
+            let permid = crate::permissions::id(name)
+                .unwrap_or_else(|| panic!("unknown permission {name}"));
+            (permid, crate::perm::Grant::allow(value))
+        })
+        .collect()
+}
+
 pub fn default_channel_groups() -> Vec<Group> {
     // The four stock templates (1–4) and the four regular groups (199–202),
     // with the official ids and icons. Templates exist so `channelgroupcopy`
@@ -430,28 +443,85 @@ pub fn default_channel_groups() -> Vec<Group> {
             name: "Channel Admin".to_string(),
             kind: 1,
             icon_id: 100,
-            permissions: BTreeMap::new(),
+            permissions: channel_group_grants(&[
+                ("i_channel_create_modify_with_codec_latency_factor_min", 1),
+                ("b_channel_modify_make_temporary", 1),
+                ("b_channel_modify_name", 1),
+                ("b_channel_modify_topic", 1),
+                ("b_channel_modify_description", 1),
+                ("b_channel_modify_password", 1),
+                ("b_channel_modify_codec", 1),
+                ("b_channel_modify_codec_quality", 1),
+                ("b_channel_modify_codec_latency_factor", 1),
+                ("b_channel_modify_maxclients", 1),
+                ("b_channel_modify_maxfamilyclients", 1),
+                ("b_channel_modify_needed_talk_power", 1),
+                ("b_channel_modify_make_codec_encrypted", 1),
+                ("b_channel_delete_semi_permanent", 1),
+                ("b_channel_delete_temporary", 1),
+                ("b_channel_delete_flag_force", 1),
+                ("i_channel_delete_power", 50),
+                ("i_channel_description_view_power", 50),
+                ("i_icon_id", 100),
+                ("b_group_is_permanent", 1),
+                ("i_group_auto_update_type", 40),
+                ("i_group_needed_modify_power", 75),
+                ("i_group_member_add_power", 50),
+                ("i_group_needed_member_add_power", 50),
+                ("i_group_member_remove_power", 50),
+                ("i_group_needed_member_remove_power", 50),
+                ("b_client_use_channel_commander", 1),
+                ("i_client_kick_from_channel_power", 50),
+                ("i_client_needed_kick_from_channel_power", 50),
+                ("i_client_move_power", 50),
+                ("i_client_needed_complain_power", 25),
+                ("i_client_talk_power", 60),
+                ("b_client_set_flag_talker", 1),
+            ]),
         },
         Group {
             id: 200,
             name: "Operator".to_string(),
             kind: 1,
             icon_id: 200,
-            permissions: BTreeMap::new(),
+            permissions: channel_group_grants(&[
+                ("i_icon_id", 200),
+                ("b_group_is_permanent", 1),
+                ("i_group_auto_update_type", 35),
+                ("i_group_needed_modify_power", 75),
+                ("i_group_member_add_power", 30),
+                ("i_group_needed_member_add_power", 30),
+                ("i_group_member_remove_power", 30),
+                ("i_group_needed_member_remove_power", 30),
+                ("i_client_needed_complain_power", 25),
+                ("i_client_talk_power", 50),
+                ("b_client_set_flag_talker", 1),
+            ]),
         },
         Group {
             id: 201,
             name: "Voice".to_string(),
             kind: 1,
             icon_id: 600,
-            permissions: BTreeMap::new(),
+            permissions: channel_group_grants(&[
+                ("i_icon_id", 600),
+                ("b_group_is_permanent", 1),
+                ("i_group_auto_update_type", 25),
+                ("i_group_needed_modify_power", 75),
+                ("i_group_needed_member_add_power", 25),
+                ("i_group_needed_member_remove_power", 25),
+                ("i_client_talk_power", 25),
+            ]),
         },
         Group {
             id: GUEST_CHANNEL_GROUP,
             name: "Guest".to_string(),
             kind: 1,
             icon_id: 0,
-            permissions: BTreeMap::new(),
+            permissions: channel_group_grants(&[
+                ("i_group_auto_update_type", 10),
+                ("i_group_needed_modify_power", 75),
+            ]),
         },
     ]
 }
@@ -1528,6 +1598,11 @@ pub fn grant_power_key(permission: &str) -> Option<u32> {
     let base = permission.strip_prefix("i_needed_modify_power_");
     let name = base.unwrap_or(permission);
     let permid = crate::permissions::id(name)?;
+    // A client-only name the stock table dropped has no official id, so it has
+    // no Grant-Power either; accepting one would ship a colliding number.
+    if !crate::permissions::is_wire_known(permid) {
+        return None;
+    }
     // A Grant-Power of a Grant-Power is not itself a grantable permission; it is
     // the same Grant-Power, which is what rule 5 compares against.
     Some(GRANT_POWER_BASE + permid)

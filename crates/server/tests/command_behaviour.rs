@@ -209,6 +209,14 @@ fn state_changing_commands_have_an_effect() {
             "error id=0",
         );
         assert_eq!(world.with_state(|state| state.name.clone()), "Renamed");
+        // A stock server without a licence caps slots at 32 and refuses a higher
+        // value instead of clamping it.
+        let refused = run(&d, id, "serveredit virtualserver_maxclients=64");
+        assert_eq!(error_code(&refused), Some(2817), "{refused}");
+        assert_ok_with(
+            &run(&d, id, "serveredit virtualserver_maxclients=32"),
+            "error id=0",
+        );
         assert_ok_with(
             &run(&d, id, "clientedit clid=1 client_description=changed"),
             "notifyclientupdated",
@@ -1240,6 +1248,13 @@ fn api_keys_are_created_listed_and_deleted() {
     assert_ok_with(&listed, "scope=read");
     assert!(listed.contains("time_left=-1"), "{listed}");
 
+    // The stored hash has to be the official one, base64(SHA-256(key)): 44
+    // chars. SHA-1 would be 28, and a stock WebQuery would reject the key.
+    let stored = world.with_state(|state| state.api_keys[0].clone());
+    assert_eq!(stored.hash.len(), 44, "{}", stored.hash);
+    assert_eq!(stored.scope_bits, 1);
+    assert_eq!(stored.scope, "read");
+
     assert_ok_with(&run(&d, id, "apikeydel id=1"), "error id=0");
     assert!(world.with_state(|state| state.api_keys.is_empty()));
 }
@@ -1293,4 +1308,27 @@ fn clientaddservergroup_is_an_alias() {
         ),
         "error id=0",
     );
+}
+
+/// A permission the stock server removed must not be grantable: its old CSV row
+/// number collides with a real official id (`b_client_ignore_antiflood` = 184).
+#[test]
+fn a_removed_permission_is_not_on_the_wire() {
+    let (_world, d, id, _) = seeded();
+    let removed = run(
+        &d,
+        id,
+        "permidbyname permsid=b_client_issue_client_query_command",
+    );
+    assert_eq!(error_code(&removed), Some(1281), "{removed}");
+
+    let shifted = run(&d, id, "permidbyname permsid=b_client_ignore_antiflood");
+    assert_ok_with(&shifted, "permid=184");
+
+    let refused = run(
+        &d,
+        id,
+        "servergroupaddperm sgid=212 permsid=b_client_issue_client_query_command permvalue=1",
+    );
+    assert_ne!(error_code(&refused), Some(0), "{refused}");
 }

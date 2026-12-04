@@ -284,6 +284,19 @@ pub fn name(id: u32) -> &'static str {
 /// `true` when `id` names a real permission.
 pub fn is_known(id: u32) -> bool { (id as usize) < NAMES.len() }
 
+/// `true` when the official 3.13.9 permission table has this internal id.
+///
+/// The CSV also carries client-only names that a stock server removed, and
+/// their internal row numbers collide with real official ids (184 is
+/// `b_client_ignore_antiflood`). Those must never reach the wire.
+pub fn is_wire_known(permid: u32) -> bool {
+    let name = name_for_wire(permid);
+    !name.is_empty()
+        && crate::official_ids::OFFICIAL_IDS
+            .iter()
+            .any(|(official, _)| *official == name)
+}
+
 /// The official 3.13.9 numeric id for this server's internal permission id.
 ///
 /// Internal ids are the CSV row order; a real client and stock tools expect the
