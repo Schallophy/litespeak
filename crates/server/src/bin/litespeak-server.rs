@@ -312,6 +312,17 @@ async fn main() -> std::io::Result<()> {
             }
         }
     }
+    if let Some(database) = official.as_ref().and_then(|config| config.db_path.as_ref()) {
+        if database.exists() {
+            let (commands, seconds) = litespeak_server::official::instance_query_flood(database)
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            query_config.flood_commands = commands;
+            query_config.flood_time = std::time::Duration::from_secs(seconds);
+            log::info!(
+                "ServerQuery flood limit: {commands} command(s) per {seconds}s (official instance setting)"
+            );
+        }
+    }
     let query = QueryServer {
         dispatcher: query_dispatcher,
         account: Arc::new(query_account),
