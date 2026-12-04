@@ -1015,10 +1015,11 @@ channel id is `invalid channelID`), and terminates with
 `channellistfinished` after the client's own enter view. A real 3.6.2 client
 reaches `Connection established` and stays connected. The client's
 "could not validate your myTeamSpeak ID" message is expected for the unlicensed
-fallback chain: there is no accounting service behind it. Two
-`Received unknown packet` warnings remain in its log (extra packet shapes we
-send during the join); they are cosmetic and the session stays up, and are noted
-rather than claimed fixed.
+fallback chain: there is no accounting service behind it. The server sends an S2C `Ping` every 20 seconds; without it the stock client
+drops a healthy session after about 30 seconds. `servervariables` answers the
+named `notifyserverupdated`, `clientgetvariables` answers
+`notifyclientupdated`, and `channellistfinished` is bare, so the client log has
+no `Received unknown packet` lines.
 
 The remaining join-packet work uses two dev tools so a trial costs seconds, not
 a rebuild: `LITESPEAK_EXPERIMENT` on the server selects a packet-order variant
