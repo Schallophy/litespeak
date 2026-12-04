@@ -760,7 +760,7 @@ pub fn admin_grants() -> Grants {
     // Server Admin holds all of them, and without them it could not edit any
     // group's permissions at all. The family has no `permid`, so it lives above
     // the table under `GRANT_POWER_BASE + permid`.
-    for (permid, _) in crate::permissions::NAMES.iter().enumerate() {
+    for (permid, _) in crate::permissions::NAMES.iter().enumerate().skip(1) {
         grants.insert(
             crate::world::GRANT_POWER_BASE + permid as u32,
             Grant::allow(75),
