@@ -632,9 +632,10 @@ pub async fn serve_with_files(
                             // A live server sends this without arguments; in
                             // this join sequence the stock client only
                             // completes when the channel id is present.
-                            let mut cmd = new_command("channellistfinished");
-                            cmd.arg("cid", 1);
-                            let mut finished = cmd.into_packet();
+                            // A live server sends this bare; any argument is
+                            // an extra field the client does not expect.
+                            let mut finished =
+                                new_command("channellistfinished").into_packet();
                             if std::env::var("LITESPEAK_EXPERIMENT")
                                 .unwrap_or_default()
                                 .split(',')
@@ -939,8 +940,23 @@ async fn run_command_loop(
     client_id: u16,
     world: &Arc<World>,
 ) -> Result<(), SessionError> {
+    // The stock client drops an otherwise healthy connection after ~30 s
+    // without server traffic; a real server sends a Ping keepalive. Send one
+    // every 20 s (the first tick is skipped so a burst of joins does not start
+    // with an extra packet).
+    let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(20));
+    keepalive.tick().await;
     loop {
         let item = tokio::select! {
+            _ = keepalive.tick() => {
+                let ping = OutPacket::new_with_dir(
+                    Direction::S2C,
+                    Flags::empty(),
+                    PacketType::Ping,
+                );
+                connection.send_packet(ping)?;
+                continue;
+            }
             item = connection.next() => item,
             // A packet another session produced for this one. Sending it here is
             // the only way it reaches this connection.

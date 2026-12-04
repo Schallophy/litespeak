@@ -250,29 +250,29 @@ fn the_nameless_replies_parse() {
     check(&d, "whoami", Some("WhoAmI"));
 }
 
-/// `servervariables` answers the full `serverinfo` book.
+/// `servervariables` answers `notifyserverupdated`, not `serverinfo`.
 ///
-/// The stock client asks this during the join to fill its server book; the
-/// `notifyserverupdated` delta does not carry the UID or the host message mode,
-/// and the client then fails to read both.
+/// The stock client asks this during the join without registering a correlated
+/// response; it only has a handler for the named `notifyserverupdated`. A
+/// nameless `serverinfo` reply is logged as `Received unknown packet`.
 #[test]
-fn the_server_variables_reply_is_a_server_info() {
+fn the_server_variables_reply_is_a_server_updated() {
     let d = dispatcher();
     for command in ["servervariables", "servergetvariables"] {
-        check(&d, command, Some("ServerInfoResponse"));
         let packets = d.handle(1, command.as_bytes());
-        let (error, data) = packets.split_last().expect("answered");
-        assert!(error.content().starts_with(b"error "));
+        let (_, data) = packets.split_last().expect("answered");
         let reply = data.first().expect("a reply");
         let body = String::from_utf8_lossy(reply.content()).into_owned();
         assert!(
-            body.contains("virtualserver_unique_identifier="),
-            "`{command}` did not answer the UID: {body}"
+            body.starts_with("notifyserverupdated "),
+            "`{command}` answered `{}`",
+            body.split(' ').next().unwrap_or_default()
         );
         assert!(
             body.contains("virtualserver_hostmessage_mode="),
             "`{command}` did not answer the host message mode: {body}"
         );
+        check(&d, command, Some("ServerUpdated"));
     }
 }
 
