@@ -10,11 +10,17 @@
 //! decoded and rewrites it — so a unit test can check exactly what a listener
 //! would receive, including the `from` field that tells the client who spoke.
 
-use tsproto_packets::packets::{AudioData, CodecType, Direction, InPacket};
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use tokio::net::UdpSocket;
+use tsproto_packets::packets::{AudioData, CodecType, Direction, Flags, InPacket};
+
+use litespeak_core::{ConnectParams, Handle};
 use litespeak_server::commands::{Dispatcher, ServerConfig};
-use litespeak_server::session::relay_audio;
-use litespeak_server::world::{Channel, World};
+use litespeak_server::session::{relay_audio, relay_audio_with_flags};
+use litespeak_server::world::{Channel, World, DEFAULT_CHANNEL};
 
 /// A world with `speaker` and `listener` in one channel, and a third client in
 /// another.
@@ -370,4 +376,343 @@ fn the_speaker_does_not_hear_themselves() {
         rx.try_recv().is_err(),
         "the speaker must not hear themselves"
     );
+}
+
+/// Mode 1 forces encryption off, so the relayed downlink is marked plaintext.
+///
+/// The flag is what the listener's encoder reads; without it mode 1 would still
+/// send ciphertext and only the replies would claim encryption is off.
+#[test]
+fn mode_one_relays_voice_with_the_unencrypted_flag() {
+    let (world, speaker, listener, _) = world_with_three_clients();
+    world.with_state(|state| state.settings.codec_encryption_mode = 1);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    world.register(listener, tx);
+    let dispatcher = Dispatcher::new(world, ServerConfig::default());
+
+    let audio = AudioData::C2S {
+        id: 7,
+        codec: CodecType::OpusVoice,
+        data: &[1, 2, 3, 4],
+    };
+    relay_audio_with_flags(&dispatcher, speaker, &audio, false);
+
+    let packet = rx.try_recv().expect("the listener receives audio");
+    assert!(
+        packet.header().flags().contains(Flags::UNENCRYPTED),
+        "mode 1 must mark the relayed packet unencrypted"
+    );
+    let parsed = InPacket::try_new(Direction::S2C, packet.data())
+        .expect("a valid server-to-client packet")
+        .into_audio()
+        .expect("an audio packet");
+    match parsed.data() {
+        AudioData::S2C { data, .. } => {
+            assert_eq!(*data, &[1, 2, 3, 4], "the codec payload passes through");
+        }
+        other => panic!("expected channel voice, got {other:?}"),
+    }
+}
+
+/// Mode 2 forces encryption on, so the downlink carries no plaintext flag.
+#[test]
+fn mode_two_relays_voice_encrypted() {
+    let (world, speaker, listener, _) = world_with_three_clients();
+    world.with_state(|state| state.settings.codec_encryption_mode = 2);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    world.register(listener, tx);
+    let dispatcher = Dispatcher::new(world, ServerConfig::default());
+
+    let audio = AudioData::C2S {
+        id: 3,
+        codec: CodecType::OpusVoice,
+        data: &[5, 6],
+    };
+    relay_audio_with_flags(&dispatcher, speaker, &audio, false);
+
+    let packet = rx.try_recv().expect("the listener receives audio");
+    assert!(
+        !packet.header().flags().contains(Flags::UNENCRYPTED),
+        "mode 2 must leave the relayed packet for the encoder to encrypt"
+    );
+}
+
+/// Mode 2 refuses an uplink that arrived with the plaintext flag.
+///
+/// Relaying it would decrypt/re-encrypt with the server's key and make the
+/// forced-on mode look enforced while accepting plaintext from the speaker.
+#[test]
+fn mode_two_refuses_an_unencrypted_uplink() {
+    let (world, speaker, listener, _) = world_with_three_clients();
+    world.with_state(|state| state.settings.codec_encryption_mode = 2);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    world.register(listener, tx);
+    let dispatcher = Dispatcher::new(world, ServerConfig::default());
+
+    let audio = AudioData::C2S {
+        id: 4,
+        codec: CodecType::OpusVoice,
+        data: &[7],
+    };
+    relay_audio_with_flags(&dispatcher, speaker, &audio, true);
+
+    assert!(
+        rx.try_recv().is_err(),
+        "mode 2 must not relay an unencrypted uplink"
+    );
+}
+
+/// Mode 0 lets each channel decide. Both sides of the flag are pinned: the
+/// reply and the wire have to agree with `channel_codec_is_unencrypted`.
+#[test]
+fn mode_zero_follows_the_channel_policy() {
+    let (world, speaker, listener, _) = world_with_three_clients();
+    world.with_state(|state| state.settings.codec_encryption_mode = 0);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    world.register(listener, tx);
+    let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+
+    let audio = AudioData::C2S {
+        id: 8,
+        codec: CodecType::OpusVoice,
+        data: &[9],
+    };
+
+    // The default channel is unencrypted by default.
+    world.with_state(|state| {
+        state
+            .channels
+            .get_mut(&DEFAULT_CHANNEL)
+            .expect("default channel")
+            .is_unencrypted = true;
+    });
+    relay_audio_with_flags(&dispatcher, speaker, &audio, false);
+    let packet = rx.try_recv().expect("audio reaches the listener");
+    assert!(
+        packet.header().flags().contains(Flags::UNENCRYPTED),
+        "an unencrypted channel must relay plaintext"
+    );
+
+    world.with_state(|state| {
+        state
+            .channels
+            .get_mut(&DEFAULT_CHANNEL)
+            .expect("default channel")
+            .is_unencrypted = false;
+    });
+    relay_audio_with_flags(&dispatcher, speaker, &audio, false);
+    let packet = rx.try_recv().expect("audio reaches the listener");
+    assert!(
+        !packet.header().flags().contains(Flags::UNENCRYPTED),
+        "an encrypted channel must leave encryption to the encoder"
+    );
+
+    // An encrypted channel also refuses a plaintext uplink, not only mode 2.
+    relay_audio_with_flags(&dispatcher, speaker, &audio, true);
+    assert!(
+        rx.try_recv().is_err(),
+        "an encrypted channel must not relay an unencrypted uplink"
+    );
+}
+
+// ── live probe ──────────────────────────────────────────────────────────────
+//
+// The unit tests above pin the relay's decision. These drive two real
+// `litespeak-core` sessions against an in-process server and read the actual
+// datagrams on their way to the listener, so the flag is checked after the
+// encoder has run rather than only where it was set.
+
+/// A server whose world is configured before the first client joins.
+async fn spawn_server(mode: u32, channel_unencrypted: bool) -> SocketAddr {
+    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
+    let addr = socket.local_addr().expect("local addr");
+    let world = World::new();
+    world.with_state(|state| {
+        state.settings.codec_encryption_mode = mode;
+        state
+            .channels
+            .get_mut(&DEFAULT_CHANNEL)
+            .expect("default channel")
+            .is_unencrypted = channel_unencrypted;
+    });
+    let config = ServerConfig::default();
+
+    let udp = socket.clone();
+    tokio::spawn(async move {
+        let _ = litespeak_server::socket::dispatch(udp, |peer, incoming, _finished| {
+            let udp = socket.clone();
+            let world = world.clone();
+            let config = config.clone();
+            tokio::spawn(async move {
+                let _ = litespeak_server::session::serve(udp, peer, addr, incoming, world, config)
+                    .await;
+            });
+        })
+        .await;
+    });
+
+    addr
+}
+
+/// A UDP relay that records the `UNENCRYPTED` flag of every voice packet the
+/// server sends the listener, before forwarding it.
+///
+/// The listener connects to this address instead of the server, so what is
+/// recorded here is the datagram the client parses — after encryption and the
+/// shared-MAC rewrite, not the packet `relay_audio` built.
+async fn spawn_capture_proxy(target: SocketAddr) -> (SocketAddr, Arc<Mutex<Vec<bool>>>) {
+    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("proxy bind"));
+    let address = socket.local_addr().expect("proxy address");
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let frames = captured.clone();
+
+    let udp = socket.clone();
+    tokio::spawn(async move {
+        let mut client: Option<SocketAddr> = None;
+        loop {
+            let mut datagram = vec![0u8; 1500];
+            let Ok((len, from)) = udp.recv_from(&mut datagram).await else {
+                break;
+            };
+
+            if from == target {
+                if let Ok(packet) = InPacket::try_new(Direction::S2C, &datagram[..len]) {
+                    if packet.header().packet_type().is_voice() {
+                        frames
+                            .lock()
+                            .expect("proxy capture")
+                            .push(packet.header().flags().contains(Flags::UNENCRYPTED));
+                    }
+                }
+                if let Some(peer) = client {
+                    let _ = udp.send_to(&datagram[..len], peer).await;
+                }
+            } else {
+                client = Some(from);
+                let _ = udp.send_to(&datagram[..len], target).await;
+            }
+        }
+    });
+
+    (address, captured)
+}
+
+fn connect(addr: SocketAddr, nickname: &str) -> Handle {
+    Handle::create(ConnectParams {
+        address: addr.to_string(),
+        nickname: nickname.to_string(),
+        ..Default::default()
+    })
+    .expect("the handle starts")
+}
+
+/// Waits until both sessions have joined and can see each other.
+async fn wait_joined(handles: &[&Handle]) {
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        for handle in handles {
+            for _ in handle.drain_events() {}
+        }
+        let snapshots: Vec<_> = handles.iter().map(|handle| handle.snapshot()).collect();
+        if snapshots
+            .iter()
+            .all(|snapshot| snapshot.connected && snapshot.users.len() >= 2)
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the clients never joined: {:?}",
+            snapshots
+                .iter()
+                .map(|s| s.users.iter().map(|u| u.nickname.clone()).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// One 20 ms frame of a 440 Hz sine, the tone a decoded voice packet should
+/// still contain.
+fn sine_frame(offset: usize) -> Vec<i16> {
+    (0..litespeak_core::FRAME_SAMPLES)
+        .map(|index| {
+            let seconds = (offset + index) as f32 / 48_000.0;
+            let sample = (seconds * 440.0 * std::f32::consts::TAU).sin();
+            (sample * 10_000.0) as i16
+        })
+        .collect()
+}
+
+/// Runs one scenario: two core sessions, a sine from the speaker, and a check
+/// of both what the listener decoded and what the wire said.
+async fn probe(mode: u32, channel_unencrypted: bool, expect_unencrypted: bool) {
+    let server = spawn_server(mode, channel_unencrypted).await;
+    let (proxy, captured) = spawn_capture_proxy(server).await;
+    let speaker = connect(server, "speaker");
+    let listener = connect(proxy, "listener");
+
+    wait_joined(&[&speaker, &listener]).await;
+
+    let mut samples = vec![0i16; litespeak_core::FRAME_SAMPLES];
+    let mut offset = 0usize;
+    let mut sent = 0usize;
+    let mut total = 0usize;
+    let mut peak = 0i16;
+
+    // Feed the tone in real time while draining the listener, so the audio
+    // engine sees the same 20 ms cadence a shell would produce.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if sent < 40 {
+            speaker.inner().push_capture(&sine_frame(offset));
+            offset += litespeak_core::FRAME_SAMPLES;
+            sent += 1;
+        }
+
+        let read = listener.inner().read_playback(&mut samples);
+        if read > 0 {
+            total += read;
+            peak = peak.max(samples[..read].iter().map(|s| s.abs()).max().unwrap_or(0));
+        }
+        if total > 0 && peak > 100 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no decoded tone arrived: {total} samples, peak {peak} \
+             (mode {mode}, channel unencrypted {channel_unencrypted})"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let voice: Vec<bool> = captured.lock().expect("proxy capture").clone();
+    assert!(
+        !voice.is_empty(),
+        "the listener received no voice datagrams (mode {mode})"
+    );
+    assert!(
+        voice.iter().all(|flag| *flag == expect_unencrypted),
+        "wire flag is wrong for mode {mode}, channel unencrypted \
+         {channel_unencrypted}: {voice:?}"
+    );
+}
+
+/// The codec encryption mode reaches the wire, not only the replies.
+///
+/// Mode 1 must relay plaintext (flag set), mode 2 must relay ciphertext (flag
+/// clear), and mode 0 must follow each channel's `is_unencrypted`. The listener
+/// is a real `litespeak-core` session, so a wrong flag also shows up as audio
+/// the client refuses to play.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn codec_encryption_mode_is_enforced_on_the_wire() {
+    let _ = env_logger::builder().is_test(true).try_init();
+
+    // Mode 0: the channel says plaintext, then ciphertext.
+    probe(0, true, true).await;
+    probe(0, false, false).await;
+    // Mode 1 overrides an encrypted channel to plaintext.
+    probe(1, false, true).await;
+    // Mode 2 overrides a plaintext channel to ciphertext.
+    probe(2, true, false).await;
 }

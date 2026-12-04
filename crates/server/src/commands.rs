@@ -3051,7 +3051,7 @@ impl Dispatcher {
         cmd.arg("channel_codec_latency_factor", 1);
         cmd.arg(
             "channel_codec_is_unencrypted",
-            bool_int(channel_is_unencrypted(&channel, self.codec_encryption_mode())),
+            bool_int(crate::world::channel_is_unencrypted(&channel, self.codec_encryption_mode())),
         );
         cmd.arg("channel_delete_delay", channel.delete_delay);
         cmd.arg("channel_name_phonetic", &channel.name_phonetic);
@@ -8283,16 +8283,6 @@ fn write_client_list_part(cmd: &mut OutCommand, client: &Client) {
 }
 
 /// One row of `channellist`.
-/// Whether a channel's voice goes out unencrypted: mode 0 lets the channel
-/// decide, mode 1 forces encryption off, mode 2 forces it on.
-fn channel_is_unencrypted(channel: &Channel, codec_encryption_mode: u32) -> bool {
-    match codec_encryption_mode {
-        1 => true,
-        2 => false,
-        _ => channel.is_unencrypted,
-    }
-}
-
 fn write_channel_list_part(
     cmd: &mut OutCommand,
     channel: &Channel,
@@ -8323,7 +8313,7 @@ fn write_channel_list_part(
     // encrypt, so the channel is unencrypted), 1 forced off, 2 forced on.
     cmd.arg(
         "channel_codec_is_unencrypted",
-        bool_int(channel_is_unencrypted(channel, encryption_mode)),
+        bool_int(crate::world::channel_is_unencrypted(channel, encryption_mode)),
     );
     cmd.arg("channel_delete_delay", channel.delete_delay);
     cmd.arg(
@@ -8373,7 +8363,7 @@ fn write_channel_info_part(cmd: &mut OutCommand, channel: &Channel, encryption_m
     // encrypt, so the channel is unencrypted), 1 forced off, 2 forced on.
     cmd.arg(
         "channel_codec_is_unencrypted",
-        bool_int(channel_is_unencrypted(channel, encryption_mode)),
+        bool_int(crate::world::channel_is_unencrypted(channel, encryption_mode)),
     );
     cmd.arg("channel_security_salt", "");
     cmd.arg("channel_delete_delay", channel.delete_delay);
@@ -8519,7 +8509,7 @@ fn channel_created_packet(
     cmd.arg("channel_codec_latency_factor", 1);
     cmd.arg(
         "channel_codec_is_unencrypted",
-        bool_int(channel_is_unencrypted(channel, codec_encryption_mode)),
+        bool_int(crate::world::channel_is_unencrypted(channel, codec_encryption_mode)),
     );
     cmd.arg("channel_maxclients", channel.max_clients);
     cmd.arg("channel_maxfamilyclients", channel.max_family_clients);
