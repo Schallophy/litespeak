@@ -227,7 +227,7 @@ async fn a_tcp_download_with_the_key_returns_the_bytes() {
     let port = listener.local_addr().expect("addr").port();
     let transfers = Transfers::new(port, files.clone());
     let (key, advertised) = transfers
-        .open_download(1, String::new(), 1, "/data.bin".into(), 10)
+        .open_download(1, 1, String::new(), 1, "/data.bin".into(), 10)
         .expect("slot");
     assert_eq!(advertised, port);
 
