@@ -88,7 +88,7 @@ pub struct ServerSettings {
     #[serde(default = "default_channel_group")]
     pub default_channel_group: u64,
     /// The channel group a client gets when it creates a channel.
-    #[serde(default)]
+    #[serde(default = "default_channel_admin_group")]
     pub default_channel_admin_group: u64,
 
     // ---- Complaints ----
@@ -168,6 +168,9 @@ fn default_server_group() -> u64 {
 }
 fn default_channel_group() -> u64 {
     crate::world::GUEST_CHANNEL_GROUP
+}
+fn default_channel_admin_group() -> u64 {
+    199
 }
 fn default_complain_autoban_count() -> u32 {
     5

@@ -815,15 +815,29 @@ woken by it.
 
 ## Snapshots
 
-`serversnapshotcreate` writes the server as one escaped document: the header
-line (name, client limit, port) then one row per channel, separated by `\p` and
-with `\s` for spaces. `serversnapshotdeploy` reads exactly that back, so a
-create followed by a deploy is a real round trip rather than two unrelated
-commands.
+`serversnapshotcreate` now emits the official 3.13.9 shape:
+`version=3 data=<base64(zstd(text))>`. The text is the pipe-separated document a
+real server sends: a server header, `begin_channels`/`end_channels`,
+`begin_clients`/`end_clients`, then a permissions section with server-group and
+channel-group rows, per-channel grants and the empty flat sections.
+
+`serversnapshotdeploy` accepts both that official payload and the old plain-text
+snapshot this server used before. For an official payload it decodes zstd and
+restores the header (name, welcome message, limit, password, default groups),
+the channel tree with ids/parents/codec/limits/flags/passwords, the server and
+channel groups with their permission rows, and per-channel grants. A live
+3.13.9 snapshot (four channels, group 211/199 grants) deploys into this state in
+the ignored `a_real_snapshot_deploys` probe; the create→deploy round trip is a
+unit test.
+
+Our generated payload is not yet accepted by a real 3.13.9 deploy: it answers
+`invalid parameter` even after matching the header, channel and group sections.
+Deploying a real 3.13.9 snapshot into this server works; the reverse direction
+still has a section/field difference to find.
 
 A deploy keeps every channel id it can. Renumbering is only for a missing or
 already-taken id — deploying a snapshot onto the server it came from must not
-move `cid=1` out from under a client that is holding it. When something *does*
+move `cid` out from under a client that is holding it. When something *does*
 move, `-mapping` reports the `ocid`/`ncid` pairs so a caller can follow the
 change.
 
