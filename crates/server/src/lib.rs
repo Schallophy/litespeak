@@ -53,6 +53,7 @@ pub mod query;
 pub mod registry;
 pub mod session;
 pub mod settings;
+pub mod snapshot;
 pub mod socket;
 pub mod store;
 pub mod transfer;
