@@ -433,13 +433,12 @@ server-level field for either (templates are assigned through the *instance*), s
 these two are additive properties gated on the real query-role permissions; see
 the machine-id note below.
 
-**Features this server does not implement (3).** `i_group_auto_update_max_value`,
-`b_client_issue_client_query_command`, and `b_client_force_push_to_talk`.
-A permission for a feature that does not exist cannot be enforced without
-inventing the feature; granting it would be the decoration this audit is meant to
-catch. The two client-side ones are stored and reported (an admin can hand them
-out) but no code path reads them; the removed one is not grantable at all, see
-below. That is recorded here rather than implied to work.
+**Features this server does not implement (2).** `b_client_issue_client_query_command`
+and `b_client_force_push_to_talk`. A permission for a feature that does not exist
+cannot be enforced without inventing the feature; granting it would be the
+decoration this audit is meant to catch. Both are stored and reported (an admin
+can hand them out) but no code path reads them; the removed one is not grantable
+at all, see below. That is recorded here rather than implied to work.
 
 `b_client_issue_client_query_command` is not a permission of the 3.13.9 server:
 the running server's `permissionlist` has 496 entries and this name is not among
@@ -455,17 +454,23 @@ server sent no event about it and `clientinfo` was unchanged, so the client
 applies it from the permission list it already receives. The server stores and
 serves the grant but has no action to gate.
 
-`i_group_auto_update_max_value` remains unread, and now with evidence rather
-than a guess. It is carried only by the stock admin classes (Server Admin 45,
-Admin Server Query 100) alongside their `i_group_auto_update_type`. Four
-plausible meanings were tested against a live 3.13.9 and none held: it does not
-cap the value a `servergroupautoaddperm` sets (a requested `999` landed as `999`
-on a group whose value was `45`); it does not bound which `sgtype` a group
-accepts (setting the group's value to `10` did not stop a `sgtype=45` add from
-landing); it does not constrain the `i_group_auto_update_type` a group may be
-given (setting it to `50` on a group whose max was `45` succeeded); and it does
-not gate deletion. It appears to be permission-migration metadata only, which
-this fixed-table server never runs.
+`i_group_auto_update_max_value` is a **caller-side ceiling** on permission
+edits, not migration metadata. The stock defaults put it only on the admin
+classes (Server Admin 45, Admin Server Query 100) beside their
+`i_group_auto_update_type`; the server refuses a caller that tries to set
+`i_group_auto_update_type` above its own `i_group_auto_update_max_value`, and
+refuses raising that maximum above the same value. `b_permission_modify_power_ignore`
+does not lift it. This server implements that in `grant_refusal`, before the
+ignore escape, and applies it to server-group, channel-group, channel, client and
+channel-client permission writes.
+
+An earlier note here called it unread because four probes "failed". Those probes
+were run as `serveradmin`, which is Admin Server Query with a maximum of 100, so
+a target of 45 or 50 was under the *caller's* cap and correctly succeeded: they
+tested the target group's value rather than the invoker's. The ceiling was
+confirmed from the stock grants and the permission documentation, not from a
+live refusal, because no 3.13.9 was running at that point; a live check is the
+obvious follow-up.
 
 The group display fields are real. `i_group_sort_id` and
 `i_group_show_name_in_tree` are the group's grants, and `servergrouplist`
