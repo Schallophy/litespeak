@@ -180,6 +180,7 @@ pub fn import(path: &Path) -> Result<Stored, ImportError> {
     server_ids.sort_unstable();
     let first = server_ids[0];
     let mut stored = read_server(&connection, first, true)?;
+    stored.filetransfer_port = instance_filetransfer_port(&connection)?;
     for sid in &server_ids[1..] {
         // The first server is always id 1 in a state file. An extra official
         // server with the same id would collide, so skip only that impossible
@@ -193,6 +194,17 @@ pub fn import(path: &Path) -> Result<Stored, ImportError> {
         });
     }
     Ok(stored)
+}
+
+fn instance_filetransfer_port(connection: &Connection) -> Result<u16, rusqlite::Error> {
+    let mut statement = connection.prepare(
+        "select value from instance_properties where ident = 'serverinstance_filetransfer_port'",
+    )?;
+    let mut rows = statement.query([])?;
+    match rows.next()? {
+        Some(row) => Ok(row.get::<_, String>(0)?.parse().unwrap_or(30033)),
+        None => Ok(30033),
+    }
 }
 
 fn read_server(
@@ -226,6 +238,17 @@ fn read_server(
         stored.password = value.clone();
     }
     read_settings(&mut stored, &properties);
+    {
+        let mut statement = connection
+            .prepare("select server_port from servers where server_id = ?1")?;
+        let mut rows = statement.query([sid])?;
+        if let Some(row) = rows.next()? {
+            let port: i64 = row.get(0)?;
+            if port > 0 && port <= u16::MAX as i64 {
+                stored.settings.voice_port = port as u16;
+            }
+        }
+    }
 
     // Groups first: settings and client memberships both refer to their ids.
     let (server_groups, server_map) =
@@ -1194,6 +1217,10 @@ pub fn export(stored: &Stored, path: &Path) -> Result<(), ImportError> {
         let sid = if extra.id == 0 { 2 } else { extra.id };
         write_server(&transaction, sid as i64, &extra.server, false)?;
     }
+    transaction.execute(
+        "update instance_properties set value = ?1 where ident = 'serverinstance_filetransfer_port'",
+        [stored.filetransfer_port.to_string()],
+    )?;
     transaction.commit()?;
     Ok(())
 }
@@ -1427,6 +1454,12 @@ fn write_server(
         "update servers set server_machine_id = ?2 where server_id = ?1",
         rusqlite::params![sid, server.settings.machine_id],
     )?;
+    if server.settings.voice_port > 0 {
+        tx.execute(
+            "update servers set server_port = ?2 where server_id = ?1",
+            rusqlite::params![sid, server.settings.voice_port as i64],
+        )?;
+    }
 
     let server_group_map = export_server_group_map(server);
     let channel_group_map = export_channel_group_map(server);

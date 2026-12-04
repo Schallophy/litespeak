@@ -72,6 +72,8 @@ fn create_database(path: &Path) {
                 temporary_password_start_timestamp integer, temporary_password_end_timestamp integer,
                 temporary_password_channel_id integer, temporary_password_channel_password text,
                 temporary_password_description text);
+            create table instance_properties (server_id integer, string_id text, id integer,
+                ident text, value text);
             create table api_keys (api_key_id integer primary key, server_id integer,
                 api_key_hash text, api_key_owner_dbid integer, api_key_scope text,
                 api_key_created_at integer, api_key_expires_at integer);
@@ -80,6 +82,13 @@ fn create_database(path: &Path) {
         )
         .unwrap();
 
+    connection
+        .execute(
+            "insert into instance_properties (server_id, string_id, id, ident, value) \
+             values (0, '', 0, 'serverinstance_filetransfer_port', '30033')",
+            [],
+        )
+        .unwrap();
     connection
         .execute(
             "insert into servers (server_id, server_port, server_machine_id) values (1, 9987, '')",
@@ -316,6 +325,8 @@ fn imports_channels_groups_clients_and_blocks() {
     assert_eq!(stored.name, "Imported server");
     assert_eq!(stored.welcome_message, "Welcome back");
     assert_eq!(stored.max_clients, 64);
+    assert_eq!(stored.filetransfer_port, 30033);
+    assert_eq!(stored.settings.voice_port, 9987);
     assert_eq!(stored.settings.hostmessage, "maintenance");
     assert_eq!(stored.settings.reserved_slots, 3);
     assert_eq!(stored.settings.machine_id, "machine-1");
@@ -458,6 +469,8 @@ fn export_round_trips_through_the_official_schema() {
     assert_eq!(first.name, second.name);
     assert_eq!(first.welcome_message, second.welcome_message);
     assert_eq!(first.max_clients, second.max_clients);
+    assert_eq!(first.filetransfer_port, second.filetransfer_port);
+    assert_eq!(first.settings.voice_port, second.settings.voice_port);
     assert_eq!(first.settings.default_server_group, second.settings.default_server_group);
     assert_eq!(first.settings.default_channel_group, second.settings.default_channel_group);
     assert_eq!(first.settings.default_channel_admin_group, second.settings.default_channel_admin_group);
