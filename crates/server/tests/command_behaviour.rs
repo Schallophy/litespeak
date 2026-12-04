@@ -1068,7 +1068,7 @@ fn the_join_book_carries_groups_and_the_clients_permissions() {
 /// only a name is temporary.
 #[test]
 fn a_normal_client_can_create_temporary_and_semi_but_not_permanent() {
-    let (world, d, _admin, _) = seeded();
+    let (world, d, admin, _) = seeded();
     let normal = world.with_state(|state| {
         let (id, database_id) = state.add_client(
             "BBBB".into(),
@@ -1124,6 +1124,31 @@ fn a_normal_client_can_create_temporary_and_semi_but_not_permanent() {
         permanent.contains("failed_permid="),
         "no permission was named: {permanent}"
     );
+
+    // The stock client names its own `clid` when it joins a channel. That must
+    // not need `i_client_move_power`, which Normal does not hold: only moving
+    // *someone else* does.
+    let cid: u64 = temporary
+        .split("cid=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_else(|| panic!("no created channel id: {temporary}"));
+    let moved = run(
+        &d,
+        normal,
+        &format!("clientmove clid={normal} cid={cid}"),
+    );
+    assert!(
+        moved.contains("notifyclientmoved"),
+        "the client could not move itself: {moved}"
+    );
+    let blocked = run(
+        &d,
+        normal,
+        &format!("clientmove clid={admin} cid={cid}"),
+    );
+    assert_eq!(error_code(&blocked), Some(2568), "{blocked}");
 }
 
 /// `serverinfo` reports the virtual server's own uptime, counted from its
