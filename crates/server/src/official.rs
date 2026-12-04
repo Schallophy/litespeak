@@ -126,6 +126,34 @@ pub enum ImportError {
     Invalid(String),
 }
 
+/// The instance-level ServerQuery flood settings.
+///
+/// The official server stores these in `instance_properties`, not in the ini.
+/// A JSON-only server keeps the check disabled; a server using the official
+/// database gets the same values the official server would use.
+pub fn instance_query_flood(path: &Path) -> Result<(u32, u64), ImportError> {
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut commands = 10;
+    let mut seconds = 3;
+    let mut statement = connection.prepare(
+        "select ident, value from instance_properties where ident in \
+         ('serverinstance_serverquery_flood_commands', 'serverinstance_serverquery_flood_time')",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (ident, value) = row?;
+        let value: u64 = value.parse().unwrap_or(0);
+        match ident.as_str() {
+            "serverinstance_serverquery_flood_commands" => commands = value as u32,
+            "serverinstance_serverquery_flood_time" => seconds = value.max(1),
+            _ => {}
+        }
+    }
+    Ok((commands, seconds))
+}
+
 /// Import an official `ts3server.sqlitedb` into this server's stored form.
 ///
 /// The first official server becomes the file's own server (the one the handshake
