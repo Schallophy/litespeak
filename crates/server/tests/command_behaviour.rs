@@ -1228,3 +1228,69 @@ fn requires_arguments() -> BTreeSet<&'static str> {
     .into_iter()
     .collect()
 }
+
+#[test]
+fn api_keys_are_created_listed_and_deleted() {
+    let (world, d, id, _) = seeded();
+    let created = run(&d, id, "apikeyadd scope=read lifetime=0");
+    assert_ok_with(&created, "apikey=");
+    assert_ok_with(&created, "id=1");
+
+    let listed = run(&d, id, "apikeylist");
+    assert_ok_with(&listed, "scope=read");
+    assert!(listed.contains("time_left=-1"), "{listed}");
+
+    assert_ok_with(&run(&d, id, "apikeydel id=1"), "error id=0");
+    assert!(world.with_state(|state| state.api_keys.is_empty()));
+}
+
+#[test]
+fn query_logins_are_created_listed_and_deleted() {
+    let (world, d, id, database_id) = seeded();
+    let created = run(
+        &d,
+        id,
+        &format!("queryloginadd client_login_name=probe cldbid={database_id}"),
+    );
+    assert_ok_with(&created, "client_login_password=");
+
+    let listed = run(&d, id, "queryloginlist");
+    assert_ok_with(&listed, "client_login_name=probe");
+
+    assert_ok_with(
+        &run(&d, id, &format!("querylogindel cldbid={database_id}")),
+        "error id=0",
+    );
+    assert!(world.with_state(|state| state.query_logins.is_empty()));
+}
+
+#[test]
+fn clientaddservergroup_is_an_alias() {
+    let (_world, d, id, database_id) = seeded();
+    let created = run(&d, id, "servergroupadd name=Alias");
+    assert_ok_with(&created, "sgid=");
+    let sgid = created
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .find(|part| part.parse::<u64>().is_ok())
+        .expect("a group id");
+
+    let added = run(
+        &d,
+        id,
+        &format!("clientaddservergroup cldbid={database_id} sgid={sgid}"),
+    );
+    assert_ok_with(&added, "error id=0");
+    assert_ok_with(
+        &run(&d, id, &format!("servergroupclientlist sgid={sgid}")),
+        &format!("cldbid={database_id}"),
+    );
+    assert_ok_with(
+        &run(
+            &d,
+            id,
+            &format!("clientdelservergroup cldbid={database_id} sgid={sgid}"),
+        ),
+        "error id=0",
+    );
+}

@@ -231,6 +231,19 @@ impl From<&Group> for StoredGroup {
     }
 }
 
+/// An API key. The plaintext is returned once by `apikeyadd`; only the hash is
+/// kept, matching the official database.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredApiKey {
+    pub id: u64,
+    pub owner: i64,
+    pub scope: String,
+    pub hash: String,
+    pub created_at: i64,
+    /// 0 means no expiration.
+    pub expires_at: i64,
+}
+
 /// Everything the server persists.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Stored {
@@ -270,6 +283,10 @@ pub struct Stored {
     pub next_message_id: u64,
     #[serde(default)]
     pub query_logins: Vec<StoredQueryLogin>,
+    #[serde(default)]
+    pub api_keys: Vec<StoredApiKey>,
+    #[serde(default = "one_u64")]
+    pub next_api_key_id: u64,
     #[serde(default)]
     pub next_client_id: u16,
     #[serde(default = "one")]
@@ -369,12 +386,16 @@ pub struct StoredToken {
 /// and a password. Storing them here is what makes the login work on the query
 /// port; without it the command would answer with a password that authenticates
 /// nothing.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredQueryLogin {
     pub name: String,
     pub password: String,
     /// The client database id that owns it.
     pub database_id: i64,
+    /// `password` is the official base64(SHA-1) hash rather than plaintext.
+    /// Older JSON files can still carry plaintext, so both are accepted.
+    #[serde(default)]
+    pub hashed: bool,
 }
 
 /// An offline message, stored until its recipient connects.
@@ -438,6 +459,8 @@ impl Stored {
             temp_passwords: Vec::new(),
             next_message_id: 1,
             query_logins: Vec::new(),
+            api_keys: Vec::new(),
+            next_api_key_id: 1,
             next_client_id: 1,
             next_database_id: 1,
             next_channel_id: 2,
@@ -464,6 +487,14 @@ impl Stored {
             EccKeyPrivP256::create()
         })
     }
+}
+
+/// The official query-login password hash: base64(SHA-1).
+pub fn password_hash(text: &str) -> String {
+    use base64::prelude::BASE64_STANDARD;
+    use base64::Engine;
+    use sha1::{Digest, Sha1};
+    BASE64_STANDARD.encode(Sha1::digest(text.as_bytes()))
 }
 
 /// Reads and writes the state.
