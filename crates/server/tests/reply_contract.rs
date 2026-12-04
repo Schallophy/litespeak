@@ -311,9 +311,9 @@ fn the_management_replies_parse() {
         "servergroupadd name=Test",
         Some("ServerGroupAddResponse"),
     );
-    check(&d, "servergroupclientlist sgid=8", None);
+    check(&d, "servergroupclientlist sgid=213", None);
     check(&d, "servergroupsbyclientid cldbid=1", None);
-    check(&d, "channelgroupclientlist cgid=8", None);
+    check(&d, "channelgroupclientlist cgid=202", None);
     check(&d, "version", Some("VersionResponse"));
     check(&d, "hostinfo", Some("HostInfoResponse"));
     check(&d, "instanceinfo", Some("InstanceInfoResponse"));

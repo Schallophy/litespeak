@@ -35,8 +35,7 @@ use crate::store::{
     Stored, StoredBan, StoredChannel, StoredClient, StoredComplaint, StoredGroup, StoredMessage,
     StoredServer, StoredTempPassword, StoredToken,
 };
-use crate::world::{default_channel_groups, default_server_groups, SERVER_ADMIN_GROUP,
-    GUEST_SERVER_GROUP};
+use crate::world::{default_channel_groups, default_server_groups};
 
 /// What an official `ts3server.ini` says that this process needs.
 #[derive(Debug, Default, Clone)]
@@ -383,12 +382,9 @@ fn read_server_groups(
     connection: &Connection,
     sid: i64,
 ) -> Result<(Vec<StoredGroup>, HashMap<i64, u64>), rusqlite::Error> {
-    let mut groups: Vec<StoredGroup> = default_server_groups()
-        .iter()
-        .map(StoredGroup::from)
-        .collect();
+    let mut groups: Vec<StoredGroup> = Vec::new();
     let mut map = HashMap::new();
-    let mut next = 11u64;
+    let mut next = 1u64;
 
     let mut statement = connection.prepare(
         "select group_id, name, type from groups_server where server_id = ?1 order by group_id",
@@ -402,54 +398,48 @@ fn read_server_groups(
     })?;
     for row in rows {
         let (official_id, name, kind) = row?;
-        let target = if kind == 1 {
+        // Keep the official id: scripts, clients and tooling expect the same
+        // server group numbers after a migration. Only a duplicate or a zero
+        // id has to move.
+        let mut target_id = official_id.max(1) as u64;
+        if groups.iter().any(|group| group.id == target_id) {
+            while groups.iter().any(|group| group.id == next) {
+                next += 1;
+            }
+            target_id = next;
+            next += 1;
+        }
+        map.insert(official_id, target_id);
+        let mut permissions = read_permissions(connection, "perm_server_group", official_id)?;
+        // The server's own minimum grants are merged under the official set:
+        // a stock Server Admin often carries more, but this server checks a few
+        // names the official table may not include.
+        let baseline: Option<BTreeMap<u32, Grant>> = if kind == 1 {
             match name.as_str() {
-                "Server Admin" => Some(SERVER_ADMIN_GROUP),
-                "Guest" => Some(GUEST_SERVER_GROUP),
-                "Normal" => Some(10),
-                "Channel Admin" => Some(6),
-                "Operator" => Some(7),
+                "Guest" => Some(perm::guest_grants()),
+                "Server Admin" => Some(perm::admin_grants()),
                 _ => None,
             }
         } else {
             None
         };
-        let target_id = match target {
-            Some(id) => id,
-            None => {
-                let id = next;
-                next += 1;
-                id
-            }
-        };
-        map.insert(official_id, target_id);
-        let mut permissions = read_permissions(connection, "perm_server_group", official_id)?;
-        // A mapped default group keeps this server's own baseline, with the
-        // official grants overriding where both name a permission. Without the
-        // baseline, an imported admin could not run commands this server checks.
-        let baseline: Option<BTreeMap<u32, Grant>> = match target_id {
-            8 => Some(perm::guest_grants()),
-            9 => Some(perm::admin_grants()),
-            _ => None,
-        };
         if let Some(mut baseline) = baseline {
             baseline.append(&mut permissions);
             permissions = baseline;
         }
-        let permissions = grant_rows(permissions);
-        if let Some(existing) = groups.iter_mut().find(|g| g.id == target_id) {
-            existing.name = name;
-            existing.kind = kind as u32;
-            existing.permissions = permissions;
-        } else {
-            groups.push(StoredGroup {
-                id: target_id,
-                name,
-                kind: kind as u32,
-                icon_id: 0,
-                permissions,
-            });
-        }
+        groups.push(StoredGroup {
+            id: target_id,
+            name,
+            kind: kind as u32,
+            icon_id: 0,
+            permissions: grant_rows(permissions),
+        });
+    }
+    if groups.is_empty() {
+        groups = default_server_groups()
+            .iter()
+            .map(StoredGroup::from)
+            .collect();
     }
     Ok((groups, map))
 }
@@ -458,12 +448,9 @@ fn read_channel_groups(
     connection: &Connection,
     sid: i64,
 ) -> Result<(Vec<StoredGroup>, HashMap<i64, u64>), rusqlite::Error> {
-    let mut groups: Vec<StoredGroup> = default_channel_groups()
-        .iter()
-        .map(StoredGroup::from)
-        .collect();
+    let mut groups: Vec<StoredGroup> = Vec::new();
     let mut map = HashMap::new();
-    let mut next = 11u64;
+    let mut next = 1u64;
 
     let mut statement = connection.prepare(
         "select group_id, name, type from groups_channel where server_id = ?1 order by group_id",
@@ -477,40 +464,28 @@ fn read_channel_groups(
     })?;
     for row in rows {
         let (official_id, name, kind) = row?;
-        let target = if kind == 1 {
-            match name.as_str() {
-                "Channel Admin" => Some(9),
-                "Operator" => Some(10),
-                "Guest" => Some(crate::world::GUEST_CHANNEL_GROUP),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        let target_id = match target {
-            Some(id) => id,
-            None => {
-                let id = next;
+        let mut target_id = official_id.max(1) as u64;
+        if groups.iter().any(|group| group.id == target_id) {
+            while groups.iter().any(|group| group.id == next) {
                 next += 1;
-                id
             }
-        };
-        map.insert(official_id, target_id);
-        let permissions = read_permissions(connection, "perm_channel_groups", official_id)?;
-        let permissions = grant_rows(permissions);
-        if let Some(existing) = groups.iter_mut().find(|g| g.id == target_id) {
-            existing.name = name;
-            existing.kind = kind as u32;
-            existing.permissions = permissions;
-        } else {
-            groups.push(StoredGroup {
-                id: target_id,
-                name,
-                kind: kind as u32,
-                icon_id: 0,
-                permissions,
-            });
+            target_id = next;
+            next += 1;
         }
+        map.insert(official_id, target_id);
+        groups.push(StoredGroup {
+            id: target_id,
+            name,
+            kind: kind as u32,
+            icon_id: 0,
+            permissions: grant_rows(read_permissions(connection, "perm_channel_groups", official_id)?),
+        });
+    }
+    if groups.is_empty() {
+        groups = default_channel_groups()
+            .iter()
+            .map(StoredGroup::from)
+            .collect();
     }
     Ok((groups, map))
 }
@@ -580,8 +555,8 @@ fn read_channels(
     };
     rows.sort_unstable();
 
-    // The default channel becomes id 1: a client that sends no default channel
-    // lands there, and that must be the same channel the official server used.
+    // Keep the official channel ids. The default channel is found by its flag,
+    // not by assuming id 1, so scripts and file paths keep the same numbers.
     let mut default_id = 0;
     let mut all_properties = HashMap::new();
     for (id, _) in &rows {
@@ -600,26 +575,18 @@ fn read_channels(
     }
 
     let mut remap = HashMap::new();
-    let mut next = 2u64;
     for (id, _) in &rows {
-        if *id == default_id {
-            remap.insert(*id as u64, 1);
-        } else if *id == 1 {
-            remap.insert(1, next);
-            next += 1;
-        } else {
-            remap.insert(*id as u64, *id as u64);
-        }
+        remap.insert(*id as u64, *id as u64);
     }
 
     let mut channels = Vec::new();
     for (id, parent) in &rows {
         let properties = all_properties.remove(id).unwrap_or_default();
         let mapped = remap[&(*id as u64)];
-        let mapped_parent = if *id == default_id {
+        let mapped_parent = if *parent <= 0 {
             0
         } else {
-            remap.get(&(*parent as u64)).copied().unwrap_or(0)
+            *parent as u64
         };
         let mut channel = StoredChannel {
             id: mapped,
@@ -645,12 +612,6 @@ fn read_channels(
             permissions: Vec::new(),
         };
         apply_channel_properties(&mut channel, &properties);
-        // `channel_order` is the id of the previous sibling. The default
-        // channel moves to id 1, so the order chain has to move with it or the
-        // official loader rejects every later sibling.
-        if channel.order != 0 {
-            channel.order = remap.get(&channel.order).copied().unwrap_or(channel.order);
-        }
         let permissions = read_channel_permissions(connection, *id)?;
         channel.permissions = permissions
             .into_iter()
