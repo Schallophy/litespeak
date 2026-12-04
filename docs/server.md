@@ -731,10 +731,13 @@ What is carried both ways:
 - the server private key (`virtualserver_keypair`), so the UID does not change
   and client bookmarks keep working.
 
-Properties this server does not model (banners, salts, custom client fields,
-API keys, query logins) are not rewritten on existing channels and clients; the
-official server keeps them. Client-specific unknown properties are preserved by
-name, and channel/client properties whose owner was deleted are dropped.
+Fields this server does not model are carried through instead of being
+overwritten: client login name/password, traffic counters, last IP,
+client-specific custom properties, channel banner/encryption/salt/unique
+identifier and unknown channel/client properties keep their old values. Ban
+hashes, enforcements and invoker data, token custom sets and senders, message
+senders and complaint hashes are preserved as well. Properties whose owner was
+deleted are dropped.
 
 It does **not** make both servers run at once. The official server caches its
 state and would not see writes made while it runs, the two would fight for the

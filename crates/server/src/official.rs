@@ -1108,11 +1108,170 @@ pub fn export(stored: &Stored, path: &Path) -> Result<(), ImportError> {
     Ok(())
 }
 
+#[derive(Default, Clone)]
+struct ClientExtras {
+    login_name: Option<String>,
+    login_password: Option<String>,
+    month_upload: i64,
+    month_download: i64,
+    total_upload: i64,
+    total_download: i64,
+    lastip: Option<String>,
+    org_client_id: Option<i64>,
+}
+
+#[derive(Default, Clone)]
+struct BanExtras {
+    name: String,
+    invoker_uid: String,
+    invoker_name: String,
+    enforcements: i64,
+    hash: String,
+    mytsid: String,
+    lastnickname: String,
+}
+
+#[derive(Default, Clone)]
+struct TokenExtras {
+    customset: String,
+    from_client_id: i64,
+}
+
+#[derive(Default, Clone)]
+struct MessageExtras {
+    from_client_id: i64,
+    from_uid: String,
+}
+
+fn read_client_extras(
+    tx: &rusqlite::Transaction<'_>,
+    sid: i64,
+) -> Result<HashMap<i64, ClientExtras>, rusqlite::Error> {
+    let mut statement = tx.prepare(
+        "select client_id, client_login_name, client_login_password, client_month_upload, \
+         client_month_download, client_total_upload, client_total_download, client_lastip, \
+         org_client_id from clients where server_id = ?1",
+    )?;
+    let rows = statement.query_map([sid], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            ClientExtras {
+                login_name: row.get(1)?,
+                login_password: row.get(2)?,
+                month_upload: row.get(3)?,
+                month_download: row.get(4)?,
+                total_upload: row.get(5)?,
+                total_download: row.get(6)?,
+                lastip: row.get(7)?,
+                org_client_id: row.get(8)?,
+            },
+        ))
+    })?;
+    rows.collect::<Result<_, _>>()
+}
+
+fn read_ban_extras(
+    tx: &rusqlite::Transaction<'_>,
+    sid: i64,
+) -> Result<HashMap<i64, BanExtras>, rusqlite::Error> {
+    let mut statement = tx.prepare(
+        "select ban_id, ban_name, ban_invoker_uid, ban_invoker_name, ban_enforcements, \
+         ban_hash, ban_mytsid, ban_lastnickname from bans where server_id = ?1",
+    )?;
+    let rows = statement.query_map([sid], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            BanExtras {
+                name: row.get(1)?,
+                invoker_uid: row.get(2)?,
+                invoker_name: row.get(3)?,
+                enforcements: row.get(4)?,
+                hash: row.get(5)?,
+                mytsid: row.get(6)?,
+                lastnickname: row.get(7)?,
+            },
+        ))
+    })?;
+    rows.collect::<Result<_, _>>()
+}
+
+fn read_token_extras(
+    tx: &rusqlite::Transaction<'_>,
+    sid: i64,
+) -> Result<HashMap<String, TokenExtras>, rusqlite::Error> {
+    let mut statement = tx.prepare(
+        "select token_key, token_customset, token_from_client_id from tokens where server_id = ?1",
+    )?;
+    let rows = statement.query_map([sid], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            TokenExtras {
+                customset: row.get(1)?,
+                from_client_id: row.get(2)?,
+            },
+        ))
+    })?;
+    rows.collect::<Result<_, _>>()
+}
+
+fn read_message_extras(
+    tx: &rusqlite::Transaction<'_>,
+    sid: i64,
+) -> Result<HashMap<i64, MessageExtras>, rusqlite::Error> {
+    let mut statement = tx.prepare(
+        "select message_id, message_from_client_id, message_from_client_uid from messages \
+         where server_id = ?1",
+    )?;
+    let rows = statement.query_map([sid], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            MessageExtras {
+                from_client_id: row.get(1)?,
+                from_uid: row.get(2)?,
+            },
+        ))
+    })?;
+    rows.collect::<Result<_, _>>()
+}
+
+type ComplaintKey = (i64, i64, i64, String);
+
+fn read_complaint_hashes(
+    tx: &rusqlite::Transaction<'_>,
+    sid: i64,
+) -> Result<HashMap<ComplaintKey, String>, rusqlite::Error> {
+    let mut statement = tx.prepare(
+        "select complain_from_client_id, complain_to_client_id, complain_timestamp, \
+         complain_message, complain_hash from complains where server_id = ?1",
+    )?;
+    let rows = statement.query_map([sid], |row| {
+        Ok((
+            (
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+            ),
+            row.get::<_, String>(4)?,
+        ))
+    })?;
+    rows.collect::<Result<_, _>>()
+}
+
 fn write_server(
     tx: &rusqlite::Transaction<'_>,
     sid: i64,
     server: &Stored,
 ) -> Result<(), rusqlite::Error> {
+    // Read the fields this server does not model before replacing the rows, so
+    // a switch back keeps the official client login, traffic counters, ban
+    // metadata, token custom sets and message senders.
+    let client_extras = read_client_extras(tx, sid)?;
+    let ban_extras = read_ban_extras(tx, sid)?;
+    let token_extras = read_token_extras(tx, sid)?;
+    let message_extras = read_message_extras(tx, sid)?;
+    let complaint_hashes = read_complaint_hashes(tx, sid)?;
+
     // Rows owned by one virtual server. Templates and query groups live at
     // `server_id = 0`; only the ones this store wrote are removed below.
     for table in [
@@ -1184,7 +1343,15 @@ fn write_server(
     write_channels(tx, sid, server, &channel_map, &channel_orders)?;
     write_server_groups(tx, sid, server, &server_group_map)?;
     write_channel_groups(tx, sid, server, &channel_group_map)?;
-    write_clients(tx, sid, server, &channel_map, &server_group_map, &channel_group_map)?;
+    write_clients(
+        tx,
+        sid,
+        server,
+        &channel_map,
+        &server_group_map,
+        &channel_group_map,
+        &client_extras,
+    )?;
 
     for token in &server.tokens {
         let (group, channel_group) = if token.token_type == 1 {
@@ -1197,10 +1364,11 @@ fn write_server(
         } else {
             (*server_group_map.get(&token.group).unwrap_or(&token.group), 0)
         };
+        let extras = token_extras.get(&token.token).cloned().unwrap_or_default();
         tx.execute(
             "insert into tokens (server_id, token_key, token_type, token_id1, token_id2, \
              token_created, token_description, token_customset, token_from_client_id) \
-             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, '', 0)",
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             rusqlite::params![
                 sid,
                 token.token,
@@ -1213,6 +1381,8 @@ fn write_server(
                 },
                 token.created_at,
                 token.description,
+                extras.customset,
+                extras.from_client_id,
             ],
         )?;
     }
@@ -1227,22 +1397,38 @@ fn write_server(
         } else {
             0
         };
+        let extras = ban_extras.get(&(ban.id as i64)).cloned().unwrap_or_default();
+        let invoker_uid = if extras.invoker_uid.is_empty() {
+            invoker.map(|client| client.uid.as_str()).unwrap_or("").to_string()
+        } else {
+            extras.invoker_uid
+        };
+        let invoker_name = if extras.invoker_name.is_empty() {
+            invoker.map(|client| client.nickname.as_str()).unwrap_or("").to_string()
+        } else {
+            extras.invoker_name
+        };
         tx.execute(
             "insert into bans (ban_id, server_id, ban_ip, ban_name, ban_uid, ban_timestamp, \
              ban_length, ban_invoker_client_id, ban_invoker_uid, ban_invoker_name, ban_reason, \
              ban_enforcements, ban_hash, ban_mytsid, ban_lastnickname) \
-             values (?1, ?2, ?3, '', ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, '', '', '')",
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             rusqlite::params![
                 ban.id as i64,
                 sid,
                 ban.ip,
+                if extras.name.is_empty() { ban.nickname.clone() } else { extras.name },
                 ban.uid,
                 ban.created_at,
                 length,
                 ban.creator,
-                invoker.map(|client| client.uid.as_str()).unwrap_or(""),
-                invoker.map(|client| client.nickname.as_str()).unwrap_or(""),
+                invoker_uid,
+                invoker_name,
                 ban.reason,
+                extras.enforcements,
+                extras.hash,
+                extras.mytsid,
+                extras.lastnickname,
             ],
         )?;
     }
@@ -1254,14 +1440,17 @@ fn write_server(
             .find(|client| client.uid == message.uid)
             .map(|client| client.database_id)
             .unwrap_or(0);
+        let extras = message_extras.get(&(message.id as i64)).cloned().unwrap_or_default();
         tx.execute(
             "insert into messages (message_id, server_id, message_from_client_id, \
              message_from_client_uid, message_to_client_id, message_subject, message_msg, \
              message_timestamp, message_flag_read) \
-             values (?1, ?2, 0, '', ?3, ?4, ?5, ?6, ?7)",
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             rusqlite::params![
                 message.id as i64,
                 sid,
+                extras.from_client_id,
+                extras.from_uid,
                 recipient,
                 message.subject,
                 message.message,
@@ -1272,16 +1461,24 @@ fn write_server(
     }
 
     for complaint in &server.complaints {
+        let key = (
+            complaint.from,
+            complaint.target,
+            complaint.timestamp,
+            complaint.message.clone(),
+        );
+        let hash = complaint_hashes.get(&key).cloned().unwrap_or_default();
         tx.execute(
             "insert into complains (server_id, complain_from_client_id, complain_to_client_id, \
              complain_message, complain_timestamp, complain_hash) \
-             values (?1, ?2, ?3, ?4, ?5, '')",
+             values (?1, ?2, ?3, ?4, ?5, ?6)",
             rusqlite::params![
                 sid,
                 complaint.from,
                 complaint.target,
                 complaint.message,
                 complaint.timestamp,
+                hash,
             ],
         )?;
     }
@@ -1441,6 +1638,19 @@ fn set_property(
     Ok(())
 }
 
+fn channel_property_exists(
+    tx: &rusqlite::Transaction<'_>,
+    sid: i64,
+    channel: i64,
+    ident: &str,
+) -> Result<bool, rusqlite::Error> {
+    let mut statement = tx.prepare(
+        "select 1 from channel_properties where server_id = ?1 and id = ?2 and ident = ?3 limit 1",
+    )?;
+    let mut rows = statement.query(rusqlite::params![sid, channel, ident])?;
+    Ok(rows.next()?.is_some())
+}
+
 fn channel_uuid(sid: i64, id: u64) -> String {
     // Stable across writes: the official server uses this to recognise a channel
     // in snapshots, so regenerating it every save would churn that identity.
@@ -1543,15 +1753,6 @@ fn write_channels(
                 },
             ),
             (
-                "channel_unique_identifier",
-                channel_uuid(sid, id),
-            ),
-            ("channel_security_salt", String::new()),
-            ("channel_banner_gfx_url", String::new()),
-            ("channel_banner_mode", "0".to_string()),
-            ("channel_codec_is_unencrypted", "1".to_string()),
-            ("channel_codec_latency_factor", "1".to_string()),
-            (
                 "channel_flag_maxclients_unlimited",
                 if channel.max_clients < 0 { "1" } else { "0" }.to_string(),
             ),
@@ -1559,10 +1760,21 @@ fn write_channels(
                 "channel_flag_maxfamilyclients_unlimited",
                 if channel.max_family_clients < 0 { "1" } else { "0" }.to_string(),
             ),
-            ("channel_flag_maxfamilyclients_inherited", "0".to_string()),
         ];
         for (ident, value) in values {
             set_channel_property(tx, sid, id as i64, ident, &value)?;
+        }
+        // The official identifier and the channel's encryption/banner/salt
+        // properties belong to the official server. Keep them when they exist;
+        // only a channel this server created needs a fresh identifier.
+        if !channel_property_exists(tx, sid, id as i64, "channel_unique_identifier")? {
+            set_channel_property(
+                tx,
+                sid,
+                id as i64,
+                "channel_unique_identifier",
+                &channel_uuid(sid, id),
+            )?;
         }
         for &(permid, value, negated, skip) in &channel.permissions {
             let Some(name) = permission_name(permid) else { continue };
@@ -1797,6 +2009,7 @@ fn write_clients(
     channel_map: &HashMap<u64, u64>,
     server_group_map: &HashMap<u64, u64>,
     channel_group_map: &HashMap<u64, u64>,
+    extras: &HashMap<i64, ClientExtras>,
 ) -> Result<(), rusqlite::Error> {
     let default_channel = server
         .channels
@@ -1805,19 +2018,28 @@ fn write_clients(
         .map(|channel| *channel_map.get(&channel.id).unwrap_or(&channel.id))
         .unwrap_or(1);
     for client in &server.clients {
+        let keep = extras.get(&client.database_id).cloned().unwrap_or_default();
         tx.execute(
             "insert into clients (client_id, server_id, client_unique_id, client_nickname, \
              client_login_name, client_login_password, client_lastconnected, \
              client_totalconnections, client_month_upload, client_month_download, \
              client_total_upload, client_total_download, client_lastip, org_client_id) \
-             values (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, 0, 0, 0, 0, NULL, NULL)",
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             rusqlite::params![
                 client.database_id,
                 sid,
                 client.uid,
                 client.nickname,
+                keep.login_name,
+                keep.login_password,
                 client.last_connected,
                 client.total_connections as i64,
+                keep.month_upload,
+                keep.month_download,
+                keep.total_upload,
+                keep.total_download,
+                keep.lastip,
+                keep.org_client_id,
             ],
         )?;
         for (ident, value) in [
