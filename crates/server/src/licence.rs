@@ -54,27 +54,47 @@ pub struct ServerLicence {
 /// clients, and the times are wide enough that a day of clock skew is harmless.
 pub fn build(root: &EccKeyPrivEd25519) -> ServerLicence {
     let seed = EccKeyPrivEd25519::create();
+    let server = EccKeyPrivEd25519::create();
     let now = time::OffsetDateTime::now_utc();
 
-    let licences = Licenses::new()
+    // A live 3.13.9 sends a Server block followed by an Ephemeral block (not
+    // Intermediate + Server): the official client rejects any other shape with
+    // "certificate index out of range" or "certificate invalid".
+    let mut licences = Licenses::new()
         .build(|mut builder| {
-            let mut block = builder.add_block(LicenseBlockType::Intermediate);
+            let mut block = builder.add_block(LicenseBlockType::Server);
             block
                 .public_key(&seed.to_pub())
                 .not_valid_before(now - time::Duration::days(1))
                 .not_valid_after(now + time::Duration::days(3650))
+                .server_license_type(tsproto_types::LicenseType::Default)
                 .max_clients(32);
+            let mut block = builder.add_block(LicenseBlockType::Ephemeral);
+            block
+                .public_key(&server.to_pub())
+                .not_valid_before(now - time::Duration::days(1))
+                .not_valid_after(now + time::Duration::days(3650));
         })
-        .expect("a single intermediate block is always valid");
+        .expect("two well-formed blocks are valid");
 
-    // The private half of the derived point. `derive_private_key` reads the key
-    // out of the parsed block, and a parsed block only carries public keys, so
-    // the arithmetic is done here with the seed this function generated:
-    // `derived = seed * hash_key + root`.
-    let block = licences.blocks.first().expect("one block was added");
-    let data = &licences.data[1..1 + block.len];
-    let hash = block.get_hash_key(data);
-    let derived = EccKeyPrivEd25519(seed.0 * hash + root.0);
+    // The builder has no issuer setter for TS3 blocks; the official client
+    // requires one. Both real blocks carry the issuer at the end of the block
+    // (the Server block only; Ephemeral has no issuer).
+    // Server block: type at min, four max-client bytes, then a placeholder NUL
+    // where the issuer starts. Replace that placeholder with "Anonymous" and
+    // leave the parser's terminator in place.
+    let issuer_at = 1 + 42 + 5;
+    licences.data.splice(issuer_at..issuer_at, b"Anonymous".to_vec());
+    licences = Licenses::parse(licences.data).expect("the chain with issuer parses");
+
+    // The chain derives `derived = block_pub * hash + parent`, so the private
+    // half is `server * h2 + (seed * h1 + root)`.
+    let first = &licences.blocks[0];
+    let first_data = &licences.data[1..1 + first.len];
+    let first_derived = seed.0 * first.get_hash_key(first_data) + root.0;
+    let second = &licences.blocks[1];
+    let second_data = &licences.data[1 + first.len..1 + first.len + second.len];
+    let derived = EccKeyPrivEd25519(server.0 * second.get_hash_key(second_data) + first_derived);
 
     ServerLicence {
         bytes: licences.data,
