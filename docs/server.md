@@ -725,8 +725,10 @@ What is carried both ways:
   default/temporary flags and channel permissions;
 - server and channel groups with their permissions and grant powers, **keeping
   the official ids** (Server Admin 211, Normal 212, Guest 213, channel groups
-  199–202). A fresh JSON server now uses the same ids, so a stock client and
-  tool see the numbers it expects on both fresh and migrated servers;
+  199–202) and the instance-level query groups/templates (1/2 and 3–5). A fresh
+  JSON server now uses the same ids and the same template/query groups, so a
+  stock client and tool see the numbers it expects on both fresh and migrated
+  servers;
 - client identities (database id, UID, nickname, description, icon, phonetic
   name), server-group memberships, channel group and client permissions;
 - privilege keys, bans, offline messages, complaints and temporary passwords;
