@@ -497,7 +497,18 @@ async fn run_command_loop(
                 // server-to-client packet. The server does not decode it: the
                 // codec bytes pass through, so Opus and its parameters are the
                 // same for every listener as they were for the speaker.
-                relay_audio(dispatcher, client_id, audio.data().data());
+                //
+                // The packet flag decides whether the uplink was encrypted. The
+                // policy is enforced per channel in `relay_audio_with_flags`: an
+                // unencrypted packet is refused where encryption is required,
+                // rather than silently re-encrypted for the listeners.
+                let unencrypted = audio
+                    .data()
+                    .packet()
+                    .header()
+                    .flags()
+                    .contains(Flags::UNENCRYPTED);
+                relay_audio_with_flags(dispatcher, client_id, audio.data().data(), unencrypted);
             }
             _ => {}
         }
@@ -525,11 +536,27 @@ pub fn relay_audio(
     speaker: u16,
     audio: &tsproto_packets::packets::AudioData,
 ) {
+    // An encrypted uplink is the normal case; the wrapper keeps the existing
+    // call sites working and is what the in-crate relay tests use.
+    relay_audio_with_flags(dispatcher, speaker, audio, false)
+}
+
+/// `relay_audio`, carrying whether the uplink packet arrived unencrypted.
+///
+/// The session reads the packet's `UNENCRYPTED` flag and passes it here. The
+/// policy is computed from live world state, not from a cached copy: a
+/// `serveredit` or `channeledit` takes effect on the next voice packet.
+pub fn relay_audio_with_flags(
+    dispatcher: &Dispatcher,
+    speaker: u16,
+    audio: &tsproto_packets::packets::AudioData,
+    uplink_unencrypted: bool,
+) {
     use tsproto_packets::packets::{AudioData, OutAudio};
 
     match audio {
         AudioData::C2S { id, codec, data } => {
-            let Some(listeners) = dispatcher.world.with_state(|state| {
+            let Some((listeners, unencrypted)) = dispatcher.world.with_state(|state| {
                 let channel = state.clients.get(&speaker)?.channel;
                 // A channel over `min_clients_in_channel_before_forced_silence`
                 // drops normal speech: the setting is the population a channel
@@ -556,23 +583,36 @@ pub fn relay_audio(
                         occupant_ids.len() as u32,
                     )
                 {
-                    return Some(Vec::new());
+                    return Some((Vec::new(), voice_is_unencrypted(state, channel)));
                 }
-                Some(
+                Some((
                     occupant_ids
                         .into_iter()
                         .filter(|id| *id != speaker)
                         .collect::<Vec<_>>(),
-                )
+                    voice_is_unencrypted(state, channel),
+                ))
             }) else {
                 return;
             };
-            let packet = OutAudio::new(&AudioData::S2C {
+            // Encryption is required but the speaker sent plaintext. Dropping
+            // it is the honest outcome: relaying it would silently upgrade the
+            // packet with the server's key and make mode 2 look enforced when
+            // it is not.
+            if !unencrypted && uplink_unencrypted {
+                return;
+            }
+            let mut packet = OutAudio::new(&AudioData::S2C {
                 id: *id,
                 from: speaker,
                 codec: *codec,
                 data,
             });
+            if unencrypted {
+                // The flag survives into every listener's encoder, which
+                // writes the listener's own shared MAC for a plaintext packet.
+                packet.flags(packet.header().flags() | Flags::UNENCRYPTED);
+            }
             for listener in listeners {
                 dispatcher.world.send_to(listener, &packet);
             }
@@ -584,10 +624,29 @@ pub fn relay_audio(
             clients,
             data,
         } => {
-            let listeners = dispatcher
-                .world
-                .with_state(|state| whisper_listeners(state, speaker, channels, clients));
-            send_whisper(dispatcher, speaker, *id, *codec, data, listeners);
+            let (listeners, unencrypted) = dispatcher.world.with_state(|state| {
+                let unencrypted = state
+                    .clients
+                    .get(&speaker)
+                    .map(|client| voice_is_unencrypted(state, client.channel))
+                    .unwrap_or(true);
+                (
+                    whisper_listeners(state, speaker, channels, clients),
+                    unencrypted,
+                )
+            });
+            if !unencrypted && uplink_unencrypted {
+                return;
+            }
+            send_whisper(
+                dispatcher,
+                speaker,
+                *id,
+                *codec,
+                data,
+                listeners,
+                unencrypted,
+            );
         }
         AudioData::C2SWhisperNew {
             id,
@@ -597,14 +656,48 @@ pub fn relay_audio(
             target_id,
             data,
         } => {
-            let listeners = dispatcher.world.with_state(|state| {
-                group_whisper_listeners(state, speaker, *whisper_type, *target, *target_id)
+            let (listeners, unencrypted) = dispatcher.world.with_state(|state| {
+                let unencrypted = state
+                    .clients
+                    .get(&speaker)
+                    .map(|client| voice_is_unencrypted(state, client.channel))
+                    .unwrap_or(true);
+                (
+                    group_whisper_listeners(state, speaker, *whisper_type, *target, *target_id),
+                    unencrypted,
+                )
             });
-            send_whisper(dispatcher, speaker, *id, *codec, data, listeners);
+            if !unencrypted && uplink_unencrypted {
+                return;
+            }
+            send_whisper(
+                dispatcher,
+                speaker,
+                *id,
+                *codec,
+                data,
+                listeners,
+                unencrypted,
+            );
         }
         // Server-to-client audio is not something a client should be sending.
         _ => {}
     }
+}
+
+/// Whether this channel's voice goes out without encryption.
+///
+/// `virtualserver_codec_encryption_mode` 0 lets the channel decide, 1 forces
+/// encryption off, 2 forces it on. Read from live state so an edit applies to
+/// the next packet rather than the next connection.
+fn voice_is_unencrypted(state: &crate::world::State, channel: u64) -> bool {
+    state
+        .channels
+        .get(&channel)
+        .map(|channel| {
+            crate::world::channel_is_unencrypted(channel, state.settings.codec_encryption_mode)
+        })
+        .unwrap_or_else(|| state.settings.codec_encryption_mode != 2)
 }
 
 /// Sends one whisper frame to the resolved listeners.
@@ -615,15 +708,19 @@ fn send_whisper(
     codec: tsproto_packets::packets::CodecType,
     data: &[u8],
     listeners: Vec<u16>,
+    unencrypted: bool,
 ) {
     use tsproto_packets::packets::{AudioData, OutAudio};
 
-    let packet = OutAudio::new(&AudioData::S2CWhisper {
+    let mut packet = OutAudio::new(&AudioData::S2CWhisper {
         id,
         from: speaker,
         codec,
         data,
     });
+    if unencrypted {
+        packet.flags(packet.header().flags() | Flags::UNENCRYPTED);
+    }
     for listener in listeners {
         dispatcher.world.send_to(listener, &packet);
     }

@@ -155,7 +155,12 @@ Settings that change behaviour are not decorative:
   replies change immediately; anything outside 0..2 is refused with
   `invalid parameter`. The per-channel flag is stored, survives create/edit and
   the database round trip, and turning encryption on needs
-  `b_channel_modify_make_codec_encrypted`.
+  `b_channel_modify_make_codec_encrypted`. On the wire the relay sets the
+  `UNENCRYPTED` header flag when the policy says plaintext (each listener's
+  shared MAC, no encryption), and keeps encrypting per listener otherwise; an
+  unencrypted uplink is dropped when the target channel requires encryption
+  instead of being silently re-encrypted. The payload is never decoded or
+  re-encoded.
 - `reserved_slots` adds seats only a client with `b_client_use_reserved_slot`
   may take.
 - `needed_identity_security_level` refuses a weak key with
