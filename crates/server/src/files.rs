@@ -43,12 +43,12 @@ pub struct ChannelFiles {
 }
 
 impl ChannelFiles {
-    /// The tree for `channel` under `base` (normally `files`).
-    pub fn new(base: impl AsRef<Path>, channel: u64) -> Self {
+    /// The tree for `channel` of `server` under `base` (normally `files`).
+    pub fn new(base: impl AsRef<Path>, server: u64, channel: u64) -> Self {
         Self {
             root: base
                 .as_ref()
-                .join("virtualserver_1")
+                .join(format!("virtualserver_{server}"))
                 .join(format!("channel_{channel}")),
         }
     }
@@ -242,10 +242,18 @@ pub struct AvatarFiles {
 }
 
 impl AvatarFiles {
-    pub fn new(base: impl AsRef<Path>) -> Self {
+    pub fn new(base: impl AsRef<Path>, server: u64) -> Self {
         Self {
-            root: base.as_ref().join("virtualserver_1").join("avatars"),
+            root: base
+                .as_ref()
+                .join(format!("virtualserver_{server}"))
+                .join("avatars"),
         }
+    }
+
+    /// The on-disk root, for tests and logging.
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     /// A filesystem-safe file name for a uid.
@@ -280,9 +288,12 @@ pub struct IconFiles {
 }
 
 impl IconFiles {
-    pub fn new(base: impl AsRef<Path>) -> Self {
+    pub fn new(base: impl AsRef<Path>, server: u64) -> Self {
         Self {
-            root: base.as_ref().join("virtualserver_1").join("icons"),
+            root: base
+                .as_ref()
+                .join(format!("virtualserver_{server}"))
+                .join("icons"),
         }
     }
 
@@ -358,8 +369,24 @@ mod tests {
             std::env::temp_dir().join(format!("litespeak-files-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).expect("temp");
-        let files = ChannelFiles::new(&base, 4);
+        let files = ChannelFiles::new(&base, 1, 4);
         (files, base)
+    }
+
+    #[test]
+    fn servers_get_their_own_file_trees() {
+        let base = Path::new("/tmp/files");
+        let first = ChannelFiles::new(base, 1, 4);
+        let second = ChannelFiles::new(base, 2, 4);
+        assert_ne!(first.root(), second.root());
+        assert!(first.root().to_string_lossy().contains("virtualserver_1"));
+        assert!(second.root().to_string_lossy().contains("virtualserver_2"));
+        let a = crate::files::AvatarFiles::new(base, 1);
+        let b = crate::files::AvatarFiles::new(base, 2);
+        assert_ne!(a.root(), b.root());
+        let a = crate::files::IconFiles::new(base, 1);
+        let b = crate::files::IconFiles::new(base, 2);
+        assert_ne!(a.root(), b.root());
     }
 
     #[test]
