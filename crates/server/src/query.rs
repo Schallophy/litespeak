@@ -99,10 +99,25 @@ impl NetRule {
 }
 
 /// The official query access rules plus the connection's flood allowance.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct QueryConfig {
     pub allow: Vec<NetRule>,
     pub deny: Vec<NetRule>,
+    /// Commands allowed per window; 0 disables the check. The official server
+    /// defaults to 10 commands in 3 seconds; a fresh JSON server leaves it off.
+    pub flood_commands: u32,
+    pub flood_time: std::time::Duration,
+}
+
+impl Default for QueryConfig {
+    fn default() -> Self {
+        Self {
+            allow: Vec::new(),
+            deny: Vec::new(),
+            flood_commands: 0,
+            flood_time: std::time::Duration::from_secs(3),
+        }
+    }
 }
 
 impl QueryConfig {
@@ -125,6 +140,34 @@ impl QueryConfig {
     }
 }
 
+#[derive(Debug)]
+struct FloodGate {
+    start: std::time::Instant,
+    count: u32,
+}
+
+impl FloodGate {
+    fn new() -> Self {
+        Self {
+            start: std::time::Instant::now(),
+            count: 0,
+        }
+    }
+
+    fn allow(&mut self, config: &QueryConfig) -> bool {
+        if config.flood_commands == 0 {
+            return true;
+        }
+        let now = std::time::Instant::now();
+        if now.duration_since(self.start) >= config.flood_time {
+            self.start = now;
+            self.count = 0;
+        }
+        self.count += 1;
+        self.count <= config.flood_commands
+    }
+}
+
 /// The state one query connection accumulates.
 struct Session {
     /// The virtual server the connection selected with `use`. There is one
@@ -144,6 +187,7 @@ struct Session {
     /// query verbs are checked against it rather than bypassed, so a query
     /// lacking a grant is refused like a client.
     grants: crate::perm::Grants,
+    flood: FloodGate,
 }
 
 impl Session {
@@ -214,8 +258,9 @@ pub async fn serve(
         }
         let dispatcher = dispatcher.clone();
         let account = account.clone();
+        let config = config.clone();
         tokio::spawn(async move {
-            if let Err(e) = handle(stream, &dispatcher, &account).await {
+            if let Err(e) = handle(stream, &dispatcher, &account, &config).await {
                 log::debug!("query connection from {peer} ended: {e}");
             }
         });
@@ -226,6 +271,7 @@ async fn handle(
     stream: TcpStream,
     dispatcher: &Dispatcher,
     account: &QueryAccount,
+    config: &QueryConfig,
 ) -> std::io::Result<()> {
     // Notifications arrive on their own schedule, not as answers to a line, so
     // they need a writer that does not wait for the read loop. Splitting the
@@ -258,6 +304,7 @@ async fn handle(
         registration: None,
         events: Vec::new(),
         grants: crate::perm::admin_server_query_grants(),
+        flood: FloodGate::new(),
     };
 
     let mut buffer = String::new();
@@ -274,6 +321,12 @@ async fn handle(
                 let line = buffer.trim_end_matches(['\r', '\n']);
                 if line.is_empty() {
                     continue;
+                }
+                if !session.flood.allow(config) {
+                    out_tx
+                        .send(b"error id=524 msg=client is flooding\n\r".to_vec())
+                        .ok();
+                    break Ok(());
                 }
                 let (reply, keep_open) = dispatch(line, &mut session, dispatcher, account);
                 if out_tx.send(reply.into_bytes()).is_err() {
@@ -697,6 +750,7 @@ mod tests {
             registration: None,
             events: Vec::new(),
             grants: crate::perm::admin_server_query_grants(),
+            flood: FloodGate::new(),
         }
     }
 
@@ -848,6 +902,20 @@ mod tests {
     }
 
     #[test]
+    fn the_flood_gate_allows_the_configured_burst() {
+        let config = QueryConfig {
+            flood_commands: 2,
+            flood_time: std::time::Duration::from_secs(3600),
+            ..Default::default()
+        };
+        let mut gate = FloodGate::new();
+        assert!(gate.allow(&config));
+        assert!(gate.allow(&config));
+        assert!(!gate.allow(&config));
+        assert!(FloodGate::new().allow(&QueryConfig::default()));
+    }
+
+    #[test]
     fn query_ip_rules_match_exact_and_cidr() {
         use std::net::IpAddr;
         let rule = NetRule::parse("127.0.0.0/8").expect("cidr");
@@ -861,6 +929,7 @@ mod tests {
         let config = QueryConfig {
             allow: vec![NetRule::parse("127.0.0.0/8").unwrap()],
             deny: vec![NetRule::parse("127.0.0.2").unwrap()],
+            ..Default::default()
         };
         assert!(config.allows("127.0.0.1".parse::<IpAddr>().unwrap()));
         assert!(!config.allows("127.0.0.2".parse::<IpAddr>().unwrap()));
