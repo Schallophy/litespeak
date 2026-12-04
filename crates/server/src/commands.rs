@@ -1083,13 +1083,12 @@ impl Dispatcher {
             b"channelmove" => known::i_channel_modify_power(),
             b"channelgetdescription" => known::i_channel_description_view_power(),
             b"clientmove" => {
-                // Moving *another* client needs the move power; moving yourself
-                // does not, or nobody could change channel.
-                if command.number::<u16>("clid").is_some() {
-                    known::i_client_move_power()
-                } else {
-                    return None;
-                }
+                // The handler compares the target: moving yourself is never
+                // gated, while moving someone else needs the move power and the
+                // needed-power comparison. The stock client names its own clid
+                // even when joining a channel, so a presence check here refused
+                // every self-move a Normal client made.
+                return None;
             }
 
             // ---- Clients ----
