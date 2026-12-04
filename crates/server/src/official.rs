@@ -179,7 +179,7 @@ pub fn import(path: &Path) -> Result<Stored, ImportError> {
     }
     server_ids.sort_unstable();
     let first = server_ids[0];
-    let mut stored = read_server(&connection, first)?;
+    let mut stored = read_server(&connection, first, true)?;
     for sid in &server_ids[1..] {
         // The first server is always id 1 in a state file. An extra official
         // server with the same id would collide, so skip only that impossible
@@ -189,13 +189,17 @@ pub fn import(path: &Path) -> Result<Stored, ImportError> {
         }
         stored.virtual_servers.push(StoredServer {
             id: *sid as u64,
-            server: read_server(&connection, *sid)?,
+            server: read_server(&connection, *sid, false)?,
         });
     }
     Ok(stored)
 }
 
-fn read_server(connection: &Connection, sid: i64) -> Result<Stored, ImportError> {
+fn read_server(
+    connection: &Connection,
+    sid: i64,
+    include_instance_groups: bool,
+) -> Result<Stored, ImportError> {
     let mut stored = Stored::fresh(0);
     let properties = properties(connection, "server_properties", "server_id", sid)?;
 
@@ -224,9 +228,11 @@ fn read_server(connection: &Connection, sid: i64) -> Result<Stored, ImportError>
     read_settings(&mut stored, &properties);
 
     // Groups first: settings and client memberships both refer to their ids.
-    let (server_groups, server_map) = read_server_groups(connection, sid)?;
+    let (server_groups, server_map) =
+        read_server_groups(connection, sid, include_instance_groups)?;
     stored.server_groups = server_groups;
-    let (channel_groups, channel_map) = read_channel_groups(connection, sid)?;
+    let (channel_groups, channel_map) =
+        read_channel_groups(connection, sid, include_instance_groups)?;
     stored.channel_groups = channel_groups;
 
     // The default group settings name official ids; rewrite them to this
@@ -412,23 +418,26 @@ fn properties(
 fn read_server_groups(
     connection: &Connection,
     sid: i64,
+    include_instance: bool,
 ) -> Result<(Vec<StoredGroup>, HashMap<i64, u64>), rusqlite::Error> {
     let mut groups: Vec<StoredGroup> = Vec::new();
     let mut map = HashMap::new();
     let mut next = 1u64;
 
     let mut statement = connection.prepare(
-        "select group_id, name, type from groups_server where server_id = ?1 order by group_id",
+        "select group_id, name, type, server_id from groups_server \
+         where server_id = ?1 or (?2 and server_id = 0) order by server_id, group_id",
     )?;
-    let rows = statement.query_map([sid], |row| {
+    let rows = statement.query_map(rusqlite::params![sid, include_instance], |row| {
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, String>(1)?,
             row.get::<_, i64>(2)?,
+            row.get::<_, i64>(3)?,
         ))
     })?;
     for row in rows {
-        let (official_id, name, kind) = row?;
+        let (official_id, name, kind, group_server) = row?;
         // Keep the official id: scripts, clients and tooling expect the same
         // server group numbers after a migration. Only a duplicate or a zero
         // id has to move.
@@ -441,7 +450,8 @@ fn read_server_groups(
             next += 1;
         }
         map.insert(official_id, target_id);
-        let mut permissions = read_permissions(connection, "perm_server_group", official_id)?;
+        let mut permissions =
+            read_permissions(connection, "perm_server_group", group_server, official_id)?;
         // The server's own minimum grants are merged under the official set:
         // a stock Server Admin often carries more, but this server checks a few
         // names the official table may not include.
@@ -478,23 +488,26 @@ fn read_server_groups(
 fn read_channel_groups(
     connection: &Connection,
     sid: i64,
+    include_instance: bool,
 ) -> Result<(Vec<StoredGroup>, HashMap<i64, u64>), rusqlite::Error> {
     let mut groups: Vec<StoredGroup> = Vec::new();
     let mut map = HashMap::new();
     let mut next = 1u64;
 
     let mut statement = connection.prepare(
-        "select group_id, name, type from groups_channel where server_id = ?1 order by group_id",
+        "select group_id, name, type, server_id from groups_channel \
+         where server_id = ?1 or (?2 and server_id = 0) order by server_id, group_id",
     )?;
-    let rows = statement.query_map([sid], |row| {
+    let rows = statement.query_map(rusqlite::params![sid, include_instance], |row| {
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, String>(1)?,
             row.get::<_, i64>(2)?,
+            row.get::<_, i64>(3)?,
         ))
     })?;
     for row in rows {
-        let (official_id, name, kind) = row?;
+        let (official_id, name, kind, group_server) = row?;
         let mut target_id = official_id.max(1) as u64;
         if groups.iter().any(|group| group.id == target_id) {
             while groups.iter().any(|group| group.id == next) {
@@ -509,7 +522,12 @@ fn read_channel_groups(
             name,
             kind: kind as u32,
             icon_id: 0,
-            permissions: grant_rows(read_permissions(connection, "perm_channel_groups", official_id)?),
+            permissions: grant_rows(read_permissions(
+                connection,
+                "perm_channel_groups",
+                group_server,
+                official_id,
+            )?),
         });
     }
     if groups.is_empty() {
@@ -524,13 +542,14 @@ fn read_channel_groups(
 fn read_permissions(
     connection: &Connection,
     table: &str,
+    server: i64,
     group_id: i64,
 ) -> Result<BTreeMap<u32, Grant>, rusqlite::Error> {
     let sql = format!(
-        "select perm_id, perm_value, perm_negated, perm_skip from {table} where id1 = ?1"
+        "select perm_id, perm_value, perm_negated, perm_skip from {table} where server_id = ?1 and id1 = ?2"
     );
     let mut statement = connection.prepare(&sql)?;
-    let rows = statement.query_map([group_id], |row| {
+    let rows = statement.query_map([server, group_id], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, i32>(1)?,
@@ -1170,10 +1189,10 @@ pub fn export(stored: &Stored, path: &Path) -> Result<(), ImportError> {
     let mut connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     let transaction = connection.transaction()?;
-    write_server(&transaction, 1, stored)?;
+    write_server(&transaction, 1, stored, true)?;
     for extra in &stored.virtual_servers {
         let sid = if extra.id == 0 { 2 } else { extra.id };
-        write_server(&transaction, sid as i64, &extra.server)?;
+        write_server(&transaction, sid as i64, &extra.server, false)?;
     }
     transaction.commit()?;
     Ok(())
@@ -1334,6 +1353,7 @@ fn write_server(
     tx: &rusqlite::Transaction<'_>,
     sid: i64,
     server: &Stored,
+    instance: bool,
 ) -> Result<(), rusqlite::Error> {
     // Read the fields this server does not model before replacing the rows, so
     // a switch back keeps the official client login, traffic counters, ban
@@ -1369,7 +1389,7 @@ fn write_server(
     for group in server
         .server_groups
         .iter()
-        .filter(|group| group.kind != 1)
+        .filter(|group| instance && group.kind != 1)
     {
         tx.execute(
             "delete from groups_server where server_id = 0 and group_id = ?1",
@@ -1380,7 +1400,7 @@ fn write_server(
     for group in server
         .channel_groups
         .iter()
-        .filter(|group| group.kind != 1)
+        .filter(|group| instance && group.kind != 1)
     {
         tx.execute(
             "delete from groups_channel where server_id = 0 and group_id = ?1",
@@ -1414,8 +1434,8 @@ fn write_server(
     let channel_map = channel_id_map(tx, server)?;
     let channel_orders = channel_orders(server, &channel_map);
     write_channels(tx, sid, server, &channel_map, &channel_orders)?;
-    write_server_groups(tx, sid, server, &server_group_map)?;
-    write_channel_groups(tx, sid, server, &channel_group_map)?;
+    write_server_groups(tx, sid, server, &server_group_map, instance)?;
+    write_channel_groups(tx, sid, server, &channel_group_map, instance)?;
     write_clients(
         tx,
         sid,
@@ -2008,8 +2028,12 @@ fn write_server_groups(
     sid: i64,
     server: &Stored,
     map: &HashMap<u64, u64>,
+    instance: bool,
 ) -> Result<(), rusqlite::Error> {
     for group in &server.server_groups {
+        if !instance && group.kind != 1 {
+            continue;
+        }
         let group_id = map[&group.id];
         let group_sid = if group.kind == 1 { sid } else { 0 };
         let org = if group.kind == 1 {
@@ -2046,8 +2070,12 @@ fn write_channel_groups(
     sid: i64,
     server: &Stored,
     map: &HashMap<u64, u64>,
+    instance: bool,
 ) -> Result<(), rusqlite::Error> {
     for group in &server.channel_groups {
+        if !instance && group.kind != 1 {
+            continue;
+        }
         let group_id = map[&group.id];
         let group_sid = if group.kind == 1 { sid } else { 0 };
         let org = if group.kind == 1 {

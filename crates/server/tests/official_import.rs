@@ -365,6 +365,14 @@ fn imports_channels_groups_clients_and_blocks() {
     assert_eq!(stored.settings.default_server_group, 213);
     assert_eq!(stored.settings.default_channel_group, 202);
     assert_eq!(stored.settings.default_channel_admin_group, 199);
+    assert!(stored
+        .server_groups
+        .iter()
+        .any(|g| g.id == 3 && g.kind == 0 && g.name == "Server Admin"));
+    assert!(stored
+        .channel_groups
+        .iter()
+        .any(|g| g.id == 1 && g.kind == 0 && g.name == "Channel Admin"));
 
     let alice = stored.clients.iter().find(|c| c.database_id == 42).expect("client");
     assert_eq!(alice.nickname, "Alice");

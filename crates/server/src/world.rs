@@ -311,7 +311,52 @@ pub struct Group {
 }
 
 pub fn default_server_groups() -> Vec<Group> {
+    let normal_permissions = || {
+        let mut map = BTreeMap::new();
+        map.insert(
+            crate::perm::known::b_group_is_permanent(),
+            crate::perm::Grant::allow(1),
+        );
+        map
+    };
     vec![
+        // Instance-level query groups and templates, exactly as the stock
+        // database has them (`server_id = 0`).
+        Group {
+            id: 1,
+            name: "Guest Server Query".to_string(),
+            kind: 2,
+            icon_id: 0,
+            permissions: crate::perm::guest_grants(),
+        },
+        Group {
+            id: 2,
+            name: "Admin Server Query".to_string(),
+            kind: 2,
+            icon_id: 500,
+            permissions: crate::perm::admin_grants(),
+        },
+        Group {
+            id: 3,
+            name: "Server Admin".to_string(),
+            kind: 0,
+            icon_id: 300,
+            permissions: crate::perm::admin_grants(),
+        },
+        Group {
+            id: 4,
+            name: "Normal".to_string(),
+            kind: 0,
+            icon_id: 0,
+            permissions: normal_permissions(),
+        },
+        Group {
+            id: 5,
+            name: "Guest".to_string(),
+            kind: 0,
+            icon_id: 0,
+            permissions: crate::perm::guest_grants(),
+        },
         Group {
             id: SERVER_ADMIN_GROUP,
             name: "Server Admin".to_string(),
@@ -328,16 +373,9 @@ pub fn default_server_groups() -> Vec<Group> {
             name: "Normal".to_string(),
             kind: 1,
             icon_id: 0,
-            permissions: {
-                // A stock 3.13.9 gives Normal `b_group_is_permanent=1`, so its
-                // `savedb` is 1 while Server Admin and Guest report 0.
-                let mut map = BTreeMap::new();
-                map.insert(
-                    crate::perm::known::b_group_is_permanent(),
-                    crate::perm::Grant::allow(1),
-                );
-                map
-            },
+            // A stock 3.13.9 gives Normal `b_group_is_permanent=1`, so its
+            // `savedb` is 1 while Server Admin and Guest report 0.
+            permissions: normal_permissions(),
         },
         Group {
             id: GUEST_SERVER_GROUP,
