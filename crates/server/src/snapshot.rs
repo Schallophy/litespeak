@@ -85,7 +85,7 @@ fn permission_name(permid: u32) -> Option<String> {
         .then_some(name)
 }
 
-fn channel_uuid(id: u64) -> String {
+pub(crate) fn channel_uuid(id: u64) -> String {
     let hash = id.wrapping_mul(1_000_003);
     format!(
         "{:08x}-{:04x}-4{:03x}-a{:03x}-{:012x}",
