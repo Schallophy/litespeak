@@ -490,7 +490,7 @@ megabytes, on top of the server-wide byte quotas.
 
 **Icons (implemented).** `b_icon_manage` and `i_max_icon_filesize` were the
 largest unimplemented family and are now real: `uploadicon` / `deleteicon` /
-`iconlist` store icons under `virtualserver_1/icons/`, `serveredit
+`iconlist` store icons under the virtual server's `virtualserver_<id>/icons/`, `serveredit
 virtualserver_icon_id=` requires `b_icon_manage` and an icon that exists, and a
 client fetches one as a file transfer from channel 0 at `/icon_<id>` — which is
 how a real client asks for it. `i_max_icon_filesize` refuses an oversized
@@ -716,8 +716,9 @@ instead of silently starting with no data. The file root becomes the ini's
 `files` directory. Its `virtualserver_<id>/channel_<cid>` layout is the one this
 server uses. Official channel ids and `channel_filepath` are kept as they are,
 so files, channel ids and scripts do not move. A symlink is only made if a
-channel path ever has to differ from the id-based one. Icons and avatars are
-shared the same way.
+channel path ever has to differ from the id-based one. Channel files, icons and
+avatars now live under each virtual server's own `virtualserver_<id>/` tree, so
+two servers no longer share one file namespace.
 
 What is carried both ways:
 
