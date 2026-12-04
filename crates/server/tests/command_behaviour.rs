@@ -374,7 +374,7 @@ fn state_changing_commands_have_an_effect() {
             &run(
                 &d,
                 id,
-                "servergroupaddperm sgid=8 permsid=b_channel_join_permanent permvalue=1",
+                "servergroupaddperm sgid=213 permsid=b_channel_join_permanent permvalue=1",
             ),
             "error id=0",
         );
@@ -382,7 +382,7 @@ fn state_changing_commands_have_an_effect() {
             &run(
                 &d,
                 id,
-                "channelgroupaddperm cgid=8 permsid=b_channel_join_permanent permvalue=1",
+                "channelgroupaddperm cgid=202 permsid=b_channel_join_permanent permvalue=1",
             ),
             "error id=0",
         );
@@ -559,16 +559,16 @@ fn state_changing_commands_have_an_effect() {
             &run(
                 &d,
                 id,
-                "servergroupaddperm sgid=8 permsid=b_channel_join_permanent permvalue=1",
+                "servergroupaddperm sgid=213 permsid=b_channel_join_permanent permvalue=1",
             ),
             "error id=0",
         );
-        assert_ok_with(&run(&d, id, "servergrouppermlist sgid=8"), "permid=");
+        assert_ok_with(&run(&d, id, "servergrouppermlist sgid=213"), "permid=");
         assert_ok_with(
             &run(
                 &d,
                 id,
-                "servergroupdelperm sgid=8 permsid=b_channel_join_permanent",
+                "servergroupdelperm sgid=213 permsid=b_channel_join_permanent",
             ),
             "error id=0",
         );
@@ -576,16 +576,16 @@ fn state_changing_commands_have_an_effect() {
             &run(
                 &d,
                 id,
-                "channelgroupaddperm cgid=8 permsid=b_channel_join_permanent permvalue=1",
+                "channelgroupaddperm cgid=202 permsid=b_channel_join_permanent permvalue=1",
             ),
             "error id=0",
         );
-        assert_ok_with(&run(&d, id, "channelgrouppermlist cgid=8"), "permid=");
+        assert_ok_with(&run(&d, id, "channelgrouppermlist cgid=202"), "permid=");
         assert_ok_with(
             &run(
                 &d,
                 id,
-                "channelgroupdelperm cgid=8 permsid=b_channel_join_permanent",
+                "channelgroupdelperm cgid=202 permsid=b_channel_join_permanent",
             ),
             "error id=0",
         );
@@ -673,12 +673,12 @@ fn state_changing_commands_have_an_effect() {
             &run(
                 &d,
                 id,
-                &format!("setclientchannelgroup cgid=8 cid=1 cldbid={db}"),
+                &format!("setclientchannelgroup cgid=202 cid=1 cldbid={db}"),
             ),
             "error id=0",
         );
         assert_ok_with(
-            &run(&d, id, "channelgroupclientlist cid=1 cgid=8"),
+            &run(&d, id, "channelgroupclientlist cid=1 cgid=202"),
             "cldbid=",
         );
     }

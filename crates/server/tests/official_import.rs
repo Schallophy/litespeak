@@ -291,11 +291,11 @@ fn imports_channels_groups_clients_and_blocks() {
 
     // The stock default channel is 198; a joining client lands on this server's
     // channel 1, so the import has to move it.
-    let lobby = stored.channels.iter().find(|c| c.id == 1).expect("default");
+    let lobby = stored.channels.iter().find(|c| c.id == 198).expect("default");
     assert_eq!(lobby.name, "Lobby");
     assert!(lobby.is_default);
     let secret = stored.channels.iter().find(|c| c.name == "Secret").expect("secret");
-    assert_eq!(secret.parent, 1);
+    assert_eq!(secret.parent, 198);
     assert_eq!(secret.password, "hash");
     assert!(secret.has_password);
     assert!(secret.is_private);
@@ -310,8 +310,9 @@ fn imports_channels_groups_clients_and_blocks() {
     let admin = stored
         .server_groups
         .iter()
-        .find(|g| g.id == litespeak_server::world::SERVER_ADMIN_GROUP)
+        .find(|g| g.name == "Server Admin" && g.kind == 1)
         .expect("admin group");
+    assert_eq!(admin.id, 211);
     assert_eq!(admin.name, "Server Admin");
     // The official grant is present, and the server's own baseline is added so
     // an imported admin can run every command this server checks.
@@ -325,19 +326,20 @@ fn imports_channels_groups_clients_and_blocks() {
     let guest = stored
         .server_groups
         .iter()
-        .find(|g| g.id == litespeak_server::world::GUEST_SERVER_GROUP)
+        .find(|g| g.name == "Guest" && g.kind == 1)
         .expect("guest group");
+    assert_eq!(guest.id, 213);
     assert!(guest.permissions.iter().any(|(id, _, _, _)| *id
         == litespeak_server::permissions::id("b_virtualserver_client_list").unwrap()));
-    assert_eq!(stored.settings.default_server_group, 8);
-    assert_eq!(stored.settings.default_channel_group, 8);
-    assert_eq!(stored.settings.default_channel_admin_group, 9);
+    assert_eq!(stored.settings.default_server_group, 213);
+    assert_eq!(stored.settings.default_channel_group, 202);
+    assert_eq!(stored.settings.default_channel_admin_group, 199);
 
     let alice = stored.clients.iter().find(|c| c.database_id == 42).expect("client");
     assert_eq!(alice.nickname, "Alice");
     assert_eq!(alice.description, "regular");
-    assert!(alice.server_groups.contains(&10), "Normal must map to 10");
-    assert_eq!(alice.channel_group, 11, "Voice has no stock slot and gets a new id");
+    assert!(alice.server_groups.contains(&212), "Normal keeps its official id");
+    assert_eq!(alice.channel_group, 201, "Voice keeps its official id");
     assert_eq!(alice.total_connections, 4);
     assert!(alice.permissions.iter().any(|(id, _, _, _)| {
         *id == litespeak_server::perm::known::b_client_is_priority_speaker()
@@ -346,7 +348,7 @@ fn imports_channels_groups_clients_and_blocks() {
     assert!(stored
         .tokens
         .iter()
-        .any(|t| t.token == "token-1" && t.token_type == 1 && t.channel_group == 11));
+        .any(|t| t.token == "token-1" && t.token_type == 1 && t.channel_group == 201));
     assert_eq!(stored.bans.len(), 1);
     assert_eq!(stored.bans[0].reason, "test ban");
     assert_eq!(stored.bans[0].expires_at, 0);
@@ -354,7 +356,7 @@ fn imports_channels_groups_clients_and_blocks() {
     assert_eq!(stored.messages[0].uid, "uid-42");
     assert_eq!(stored.temp_passwords.len(), 1);
     assert_eq!(stored.temp_passwords[0].password, "guest-pass");
-    assert_eq!(stored.temp_passwords[0].channel, 1);
+    assert_eq!(stored.temp_passwords[0].channel, 198);
 
     // A second official server becomes a `virtual_servers` entry, not part of
     // the first server's tree.
@@ -436,8 +438,8 @@ fn export_round_trips_through_the_official_schema() {
     assert_eq!(first_client.permissions, second_client.permissions);
 
     assert_eq!(first.tokens.len(), second.tokens.len());
-    assert_eq!(second.tokens[0].channel, 1, "the channel token keeps its channel");
-    assert_eq!(second.tokens[0].channel_group, 11);
+    assert_eq!(second.tokens[0].channel, 198, "the channel token keeps its channel");
+    assert_eq!(second.tokens[0].channel_group, 201);
     assert_eq!(first.bans.len(), second.bans.len());
     assert_eq!(first.messages.len(), second.messages.len());
     assert_eq!(first.temp_passwords.len(), second.temp_passwords.len());
