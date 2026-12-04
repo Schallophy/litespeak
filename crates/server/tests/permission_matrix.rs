@@ -788,24 +788,33 @@ fn channelcreate_quality_is_capped() {
     );
 }
 
-/// Setting a channel password needs `b_channel_create_modify_with_force_password`,
-/// separate from the channel's own password field permission.
+/// A stock Server Admin does not hold `b_channel_create_modify_with_force_password`:
+/// that value makes the client demand a password for every new channel. The
+/// right to *allow* a password is `b_channel_create_with_password`, covered
+/// above, so holding 105 is a policy a stock server does not apply to admins.
 #[test]
-fn channelcreate_password_needs_the_force_password_permission() {
-    let (world, d, id) = admin_world();
-    let refused = without_permission(
-        &world,
-        known::b_channel_create_modify_with_force_password(),
-        || d.handle(id, b"channelcreate channel_name=Locked channel_password=secret"),
-    );
-    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+fn the_admin_is_not_forced_to_password_every_new_channel() {
+    let (_, d, id) = admin_world();
+    let join_book: Vec<String> = d
+        .join_book(id)
+        .iter()
+        .map(|packet| String::from_utf8_lossy(packet.content()).into_owned())
+        .collect();
+    let permissions = join_book
+        .iter()
+        .find(|body| body.starts_with("notifyclientneededpermissions "))
+        .expect("the join permission values");
+    let wire_force =
+        litespeak_server::permissions::wire_id(known::b_channel_create_modify_with_force_password());
     assert!(
-        body(&refused).contains(&format!(
-            "failed_permid={}",
-            litespeak_server::permissions::wire_id(known::b_channel_create_modify_with_force_password())
-        )),
-        "{}",
-        body(&refused)
+        !permissions.contains(&format!("permid={wire_force} permvalue=")),
+        "the admin is forced to set a password: {permissions}"
+    );
+    let wire_allow =
+        litespeak_server::permissions::wire_id(known::b_channel_create_with_password());
+    assert!(
+        permissions.contains(&format!("permid={wire_allow} permvalue=")),
+        "the admin cannot create password-protected channels: {permissions}"
     );
 }
 
@@ -2942,6 +2951,26 @@ fn numeric_permid_is_the_official_number() {
         list.contains("permname=b_virtualserver_modify_name"),
         "the permission table did not list the permission: {list}"
     );
+    // The shape matters as much as the names: the stock client numbers the
+    // rows from the category header, so a `group_id_end` on a permission row
+    // shifts every id and a value lands on the wrong permission.
+    let parts: Vec<&str> = list.split('|').collect();
+    let header = parts
+        .iter()
+        .filter(|p| p.contains("group_id_end="))
+        .count();
+    let rows: Vec<&&str> = parts
+        .iter()
+        .filter(|p| p.contains("permname="))
+        .collect();
+    assert_eq!(header, 26, "expected 26 category parts, got {header}");
+    assert_eq!(rows.len(), 248, "expected 248 permission rows");
+    for row in &rows {
+        assert!(
+            !row.contains("group_id_end=") && !row.contains("permid="),
+            "a permission row carries an id marker: {row}"
+        );
+    }
 }
 
 /// The newer ServerQuery surface names its own permission too: API keys,

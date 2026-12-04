@@ -25,6 +25,7 @@ use litespeak_server::transfer::Transfers;
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
+    litespeak_server::commands::mark_instance_start();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     // `--config <ts3server.ini>` makes this server read an official config and,

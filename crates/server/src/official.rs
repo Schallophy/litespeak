@@ -756,6 +756,7 @@ fn read_channels(
             is_default: *id == default_id,
             is_private: false,
             is_permanent: true,
+            is_semi: false,
             has_password: false,
             password: String::new(),
             created_at: 0,
@@ -830,6 +831,9 @@ fn apply_channel_properties(channel: &mut StoredChannel, properties: &HashMap<St
     }
     if let Some(value) = get("channel_flag_permanent") {
         channel.is_permanent = value != "0";
+    }
+    if let Some(value) = get("channel_flag_semi_permanent") {
+        channel.is_semi = value != "0";
     }
     if let Some(value) = get("channel_flag_password") {
         channel.has_password = value != "0";
@@ -1945,7 +1949,10 @@ fn write_channels(
             ("channel_needed_talk_power", channel.needed_talk_power.to_string()),
             ("channel_flag_default", if channel.is_default { "1" } else { "0" }.to_string()),
             ("channel_flag_permanent", if channel.is_permanent { "1" } else { "0" }.to_string()),
-            ("channel_flag_semi_permanent", if channel.is_permanent { "0" } else { "1" }.to_string()),
+            (
+                "channel_flag_semi_permanent",
+                if channel.is_semi { "1" } else { "0" }.to_string(),
+            ),
             ("channel_flag_password", if channel.has_password { "1" } else { "0" }.to_string()),
             ("channel_password", channel.password.clone()),
             ("channel_delete_delay", channel.delete_delay.to_string()),

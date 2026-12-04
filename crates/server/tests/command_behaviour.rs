@@ -864,10 +864,11 @@ fn read_commands_answer_with_what_was_asked_for() {
         &run(&d, id, "channeledit cid=1 channel_description=about"),
         "notifychanneledited",
     );
-    assert_ok_with(
-        &run(&d, id, "channelgetdescription cid=1"),
-        "channel_description=about",
-    );
+    let description = run(&d, id, "channelgetdescription cid=1");
+    assert!(description.contains("channel_description=about"), "{description}");
+    // The stock client asserts this on the reply to `channelgetdescription`;
+    // without it the channel context menu aborts the client.
+    assert!(description.contains("reasonid=9"), "{description}");
     assert_ok_with(
         &run(&d, id, &format!("servergroupsbyclientid cldbid={db}")),
         "sgid=",
@@ -969,6 +970,183 @@ fn the_documented_gaps_are_closed() {
         );
         assert_ok_with(&run(&d, id, "clientinfo clid=1"), "client_is_talker=1");
     }
+}
+
+/// A `clientupdate` for one property must not restate the unchanged nickname.
+///
+/// The stock client checks every nickname in `notifyclientupdated` against the
+/// names already in its book *before* removing the target's old entry. An
+/// unchanged nickname therefore looks like a duplicate, `editClient` returns
+/// `0x201` and the client drops the whole connection. Only a real rename may
+/// carry `client_nickname`.
+#[test]
+fn a_client_update_only_announces_a_changed_nickname() {
+    let (_, d, id, _) = seeded();
+    let away = run(&d, id, "clientupdate client_away=1");
+    assert!(away.contains("notifyclientupdated"), "{away}");
+    assert!(
+        !away.contains("client_nickname="),
+        "restated an unchanged nickname: {away}"
+    );
+    let renamed = run(&d, id, "clientupdate client_nickname=Renamed");
+    assert!(renamed.contains("client_nickname=Renamed"), "{renamed}");
+}
+
+/// A rename to a nickname another live client holds is refused, not announced.
+///
+/// Announcing it would make the member list ambiguous and the other client's
+/// book update would fail on the duplicate.
+#[test]
+fn renaming_to_a_live_clients_nickname_is_refused() {
+    let (world, d, id, _) = seeded();
+    world.with_state(|state| {
+        state.add_client("BBBB".into(), "taken".into(), String::new(), String::new());
+    });
+    let refused = run(&d, id, "clientupdate client_nickname=taken");
+    assert_eq!(error_code(&refused), Some(513), "{refused}");
+    assert_eq!(
+        world.with_state(|state| state.clients[&id].nickname.clone()),
+        "probe"
+    );
+}
+
+/// A channel edit for one property must not restate the unchanged name.
+///
+/// The client checks a `notifychanneledited` name against its channel book
+/// before removing the old entry; an unchanged name looks like a duplicate and
+/// even a no-op edit fails.
+#[test]
+fn a_channel_edit_only_announces_a_changed_name() {
+    let (_, d, id, _) = seeded();
+    let topic = run(&d, id, "channeledit cid=1 channel_topic=new topic");
+    assert!(topic.contains("notifychanneledited"), "{topic}");
+    assert!(
+        !topic.contains("channel_name="),
+        "restated an unchanged channel name: {topic}"
+    );
+    let renamed = run(&d, id, "channeledit cid=1 channel_name=Renamed");
+    assert!(renamed.contains("channel_name=Renamed"), "{renamed}");
+}
+
+/// The group tables and the client's own permission values are part of the
+/// join push: the stock client never requests them, and without them group
+/// names are unresolved and every channel dialog is disabled.
+#[test]
+fn the_join_book_carries_groups_and_the_clients_permissions() {
+    let (_, d, id, _) = seeded();
+    let bodies: Vec<String> = d
+        .join_book(id)
+        .iter()
+        .map(|packet| String::from_utf8_lossy(packet.content()).into_owned())
+        .collect();
+    assert!(
+        bodies
+            .iter()
+            .any(|b| b.starts_with("notifychannelgrouplist ") && b.contains("name=Guest")),
+        "no channel group table: {bodies:?}"
+    );
+    assert!(
+        bodies
+            .iter()
+            .any(|b| b.starts_with("notifyservergrouplist ") && b.contains("name=Server\\sAdmin")),
+        "no server group table: {bodies:?}"
+    );
+    let permissions = bodies
+        .iter()
+        .find(|b| b.starts_with("notifyclientneededpermissions "))
+        .unwrap_or_else(|| panic!("no client permissions: {bodies:?}"));
+    // 112 is the official id of `b_channel_modify_name`, which the seeded
+    // Server Admin holds. The dialog's name field is enabled by this value.
+    assert!(
+        permissions.contains("permid=112 permvalue=1"),
+        "the admin's channel-name permission is missing: {permissions}"
+    );
+}
+
+/// A stock Normal client creates temporary and semi-permanent channels, but
+/// not permanent ones. The lifetime comes from the two flags; a create with
+/// only a name is temporary.
+#[test]
+fn a_normal_client_can_create_temporary_and_semi_but_not_permanent() {
+    let (world, d, _admin, _) = seeded();
+    let normal = world.with_state(|state| {
+        let (id, database_id) = state.add_client(
+            "BBBB".into(),
+            "normal".into(),
+            "3.6.3".into(),
+            "Windows".into(),
+        );
+        state.database.insert(
+            "BBBB".into(),
+            StoredClient {
+                database_id,
+                uid: "BBBB".into(),
+                nickname: "normal".into(),
+                description: String::new(),
+                icon_id: 0,
+                name_phonetic: String::new(),
+                // 212 is the stock Normal server group: child, semi-permanent
+                // and temporary, but not permanent.
+                server_groups: vec![212],
+                channel_group: GUEST_CHANNEL_GROUP,
+                first_connected: 1,
+                last_connected: 2,
+                total_connections: 1,
+                permissions: Vec::new(),
+            },
+        );
+        id
+    });
+
+    let temporary = run(&d, normal, "channelcreate channel_name=Temp");
+    assert!(temporary.contains("notifychannelcreated"), "{temporary}");
+    assert!(temporary.contains("channel_flag_permanent=0"), "{temporary}");
+    assert!(
+        temporary.contains("channel_flag_semi_permanent=0"),
+        "{temporary}"
+    );
+
+    let semi = run(
+        &d,
+        normal,
+        "channelcreate channel_name=Semi channel_flag_semi_permanent=1",
+    );
+    assert!(semi.contains("notifychannelcreated"), "{semi}");
+    assert!(semi.contains("channel_flag_semi_permanent=1"), "{semi}");
+
+    let permanent = run(
+        &d,
+        normal,
+        "channelcreate channel_name=Perm channel_flag_permanent=1",
+    );
+    assert_eq!(error_code(&permanent), Some(2568), "{permanent}");
+    assert!(
+        permanent.contains("failed_permid="),
+        "no permission was named: {permanent}"
+    );
+}
+
+/// `serverinfo` reports the virtual server's own uptime, counted from its
+/// start, not a hardcoded zero.
+#[test]
+fn the_server_reports_its_own_uptime() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is after 1970")
+        .as_secs() as i64;
+    let config = ServerConfig {
+        started_at: now - 100,
+        ..Default::default()
+    };
+    let d = Dispatcher::new(World::new(), config);
+    let reply = run(&d, 0, "serverinfo");
+    let uptime: i64 = reply
+        .split("virtualserver_uptime=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_else(|| panic!("no uptime in {reply}"));
+    assert!((100..=102).contains(&uptime), "uptime was {uptime}: {reply}");
 }
 
 /// Commands that cannot be driven from a dispatcher, and why.

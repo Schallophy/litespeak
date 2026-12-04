@@ -504,6 +504,7 @@ pub fn deploy(
             is_default: get(&row, "channel_flag_default") == Some("1"),
             is_private: get(&row, "channel_flag_private") == Some("1"),
             is_permanent: get(&row, "channel_flag_permanent") != Some("0"),
+            is_semi: get(&row, "channel_flag_semi_permanent") == Some("1"),
             has_password: get(&row, "channel_flag_password") == Some("1"),
             is_unencrypted: get(&row, "channel_codec_is_unencrypted")
                 .map(|v| v != "0")
