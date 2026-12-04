@@ -5414,7 +5414,7 @@ impl Dispatcher {
 
     /// The channel a file command names, and its file tree.
     fn channel_files(&self, channel: u64) -> crate::files::ChannelFiles {
-        crate::files::ChannelFiles::new(self.files_base(), channel)
+        crate::files::ChannelFiles::new(self.files_base(), self.server_id, channel)
     }
 
     fn files_base(&self) -> std::path::PathBuf {
@@ -5510,7 +5510,7 @@ impl Dispatcher {
     }
 
     fn icon_files(&self) -> crate::files::IconFiles {
-        crate::files::IconFiles::new(self.files_base())
+        crate::files::IconFiles::new(self.files_base(), self.server_id)
     }
 
     /// `ftgetfilelist` — the entries of one directory.
@@ -5602,7 +5602,7 @@ impl Dispatcher {
                 let uid = self.caller_uid(client_id);
                 let Some((key, port)) =
                     self.transfers
-                        .open_download(client_id, uid, 0, path.clone(), size)
+                        .open_download(client_id, self.server_id, uid, 0, path.clone(), size)
                 else {
                     return ERROR_FILE_INVALID_TRANSFER_ID;
                 };
@@ -5703,7 +5703,7 @@ impl Dispatcher {
                 ));
                 return ERROR_INSUFFICIENT_PERMISSIONS;
             }
-            let avatars = crate::files::AvatarFiles::new(self.files_base());
+            let avatars = crate::files::AvatarFiles::new(self.files_base(), self.server_id);
             return if avatars.remove(&target) { 0 } else { ERROR_FILE_NOT_FOUND };
         }
         match self.channel_files(channel).delete(&path) {
@@ -5818,7 +5818,7 @@ impl Dispatcher {
             let uid = self.caller_uid(client_id);
             let Some((key, port)) = self
                 .transfers
-                .open_upload(client_id, uid, 0, path.clone(), size)
+                .open_upload(client_id, self.server_id, uid, 0, path.clone(), size)
             else {
                 return ERROR_FILE_INVALID_TRANSFER_ID;
             };
@@ -5874,7 +5874,7 @@ impl Dispatcher {
         let uid = self.caller_uid(client_id);
         let Some((key, port)) = self
             .transfers
-            .open_upload(client_id, uid, channel, path.clone(), size)
+            .open_upload(client_id, self.server_id, uid, channel, path.clone(), size)
         else {
             return ERROR_FILE_INVALID_TRANSFER_ID;
         };
@@ -5953,7 +5953,7 @@ impl Dispatcher {
         let uid = self.caller_uid(client_id);
         let Some((key, port)) =
             self.transfers
-                .open_download(client_id, uid, channel, path.clone(), size)
+                .open_download(client_id, self.server_id, uid, channel, path.clone(), size)
         else {
             return ERROR_FILE_INVALID_TRANSFER_ID;
         };
@@ -9540,7 +9540,7 @@ mod tests {
         let dispatcher = Dispatcher::new(world, ServerConfig::default());
         let (key, _) = dispatcher
             .transfers
-            .open_download(1, String::new(), 1, "/x".into(), 1)
+            .open_download(1, 1, String::new(), 1, "/x".into(), 1)
             .expect("a slot");
 
         let reply = dispatcher.handle(0, format!("ftstop ftkey={key}").as_bytes());
@@ -9730,7 +9730,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("litespeak-icons-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
-        crate::files::IconFiles::new(&dir)
+        crate::files::IconFiles::new(&dir, 1)
             .write(12345, b"icon bytes")
             .expect("store the icon");
         let dispatcher = Dispatcher::with_files(

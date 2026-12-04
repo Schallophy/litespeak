@@ -34,6 +34,7 @@ const SLOT_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 #[derive(Debug, Clone)]
 struct Slot {
     client_id: u16,
+    server_id: u64,
     /// The uploader's uid, for the channel-0 `/avatar` file that is keyed by it.
     uid: String,
     channel: u64,
@@ -209,29 +210,49 @@ impl Transfers {
     pub fn open_upload(
         &self,
         client_id: u16,
+        server_id: u64,
         uid: String,
         channel: u64,
         path: String,
         size: u64,
     ) -> Option<(String, u16)> {
-        self.open(client_id, uid, channel, path, size, Direction::Upload)
+        self.open(
+            client_id,
+            server_id,
+            uid,
+            channel,
+            path,
+            size,
+            Direction::Upload,
+        )
     }
 
     /// Registers a download and returns its key.
     pub fn open_download(
         &self,
         client_id: u16,
+        server_id: u64,
         uid: String,
         channel: u64,
         path: String,
         size: u64,
     ) -> Option<(String, u16)> {
-        self.open(client_id, uid, channel, path, size, Direction::Download)
+        self.open(
+            client_id,
+            server_id,
+            uid,
+            channel,
+            path,
+            size,
+            Direction::Download,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn open(
         &self,
         client_id: u16,
+        server_id: u64,
         uid: String,
         channel: u64,
         path: String,
@@ -245,6 +266,7 @@ impl Transfers {
             key.clone(),
             Slot {
                 client_id,
+                server_id,
                 uid,
                 channel,
                 path,
@@ -325,8 +347,8 @@ impl Transfers {
         }
     }
 
-    fn files(&self, channel: u64) -> ChannelFiles {
-        ChannelFiles::new(&self.base, channel)
+    fn files(&self, server: u64, channel: u64) -> ChannelFiles {
+        ChannelFiles::new(&self.base, server, channel)
     }
 }
 
@@ -412,7 +434,7 @@ async fn handle(mut stream: TcpStream, transfers: &Transfers) -> std::io::Result
         log::warn!("a file transfer presented an unknown key");
         return Ok(());
     };
-    let files = transfers.files(slot.channel);
+    let files = transfers.files(slot.server_id, slot.channel);
     let _ = slot.client_id;
 
     // The channel-0 `/avatar` file is keyed by the uploader's uid, not stored in
@@ -422,7 +444,7 @@ async fn handle(mut stream: TcpStream, transfers: &Transfers) -> std::io::Result
     match slot.direction {
         Direction::Upload => {
             if is_avatar {
-                let avatars = crate::files::AvatarFiles::new(&transfers.base);
+                let avatars = crate::files::AvatarFiles::new(&transfers.base, slot.server_id);
                 let mut buf = Vec::new();
                 let cap = transfers.cap(true);
                 let copied =
@@ -456,7 +478,7 @@ async fn handle(mut stream: TcpStream, transfers: &Transfers) -> std::io::Result
             // server-wide icon store rather than a channel tree. Serving it from
             // the channel tree would look in `channel_0/` and fail.
             let bytes = if is_avatar {
-                match crate::files::AvatarFiles::new(&transfers.base).read(&slot.uid) {
+                match crate::files::AvatarFiles::new(&transfers.base, slot.server_id).read(&slot.uid) {
                     Some(bytes) => bytes,
                     None => return Ok(()),
                 }
@@ -465,7 +487,7 @@ async fn handle(mut stream: TcpStream, transfers: &Transfers) -> std::io::Result
                     .path
                     .strip_prefix("/icon_")
                     .and_then(|rest| rest.parse::<i64>().ok())
-                    .and_then(|id| crate::files::IconFiles::new(&transfers.base).read(id))
+                    .and_then(|id| crate::files::IconFiles::new(&transfers.base, slot.server_id).read(id))
                 {
                     Some(bytes) => bytes,
                     None => return Ok(()),
@@ -625,7 +647,7 @@ mod tests {
     async fn a_download_sends_the_file() {
         const TEST_NAME: &str = "download";
         let (listener, transfers, port) = listener(TEST_NAME).await;
-        let files = transfers.files(4);
+        let files = transfers.files(1, 4);
         std::io::Write::write_all(
             &mut files.open_write("/hello.txt").expect("file"),
             b"hello world",
@@ -633,7 +655,7 @@ mod tests {
         .expect("write");
 
         let (key, advertised) = transfers
-            .open_download(1, String::new(), 4, "/hello.txt".into(), 11)
+            .open_download(1, 1, String::new(), 4, "/hello.txt".into(), 11)
             .expect("slot");
         assert_eq!(advertised, port);
 
@@ -655,7 +677,7 @@ mod tests {
         const TEST_NAME: &str = "upload";
         let (listener, transfers, port) = listener(TEST_NAME).await;
         let (key, _) = transfers
-            .open_upload(1, String::new(), 4, "/up.txt".into(), 5)
+            .open_upload(1, 1, String::new(), 4, "/up.txt".into(), 5)
             .expect("slot");
 
         let server = tokio::spawn(serve(listener, transfers.clone()));
@@ -669,12 +691,12 @@ mod tests {
 
         // Give the handler a moment to finish writing.
         for _ in 0..50 {
-            if transfers.files(4).size("/up.txt") == Some(5) {
+            if transfers.files(1, 4).size("/up.txt") == Some(5) {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        assert_eq!(transfers.files(4).size("/up.txt"), Some(5));
+        assert_eq!(transfers.files(1, 4).size("/up.txt"), Some(5));
 
         server.abort();
     }
@@ -684,9 +706,9 @@ mod tests {
     async fn a_key_cannot_be_reused() {
         const TEST_NAME: &str = "reuse";
         let (listener, transfers, port) = listener(TEST_NAME).await;
-        transfers.files(4).open_write("/a.txt").expect("file");
+        transfers.files(1, 4).open_write("/a.txt").expect("file");
         let (key, _) = transfers
-            .open_download(1, String::new(), 4, "/a.txt".into(), 0)
+            .open_download(1, 1, String::new(), 4, "/a.txt".into(), 0)
             .expect("slot");
 
         let server = tokio::spawn(serve(listener, transfers.clone()));
