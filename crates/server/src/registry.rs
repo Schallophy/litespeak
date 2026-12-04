@@ -42,6 +42,10 @@ pub struct VirtualServer {
     /// away the live world — channels made since the last save, connected
     /// clients, a name changed by `serveredit`.
     running: std::sync::atomic::AtomicBool,
+    /// The instance ServerQuery flood settings (`instanceinfo` reports them).
+    flood_commands: std::sync::atomic::AtomicU32,
+    flood_time: std::sync::atomic::AtomicU64,
+    flood_ban_time: std::sync::atomic::AtomicU64,
     pub world: Arc<World>,
 }
 
@@ -53,6 +57,9 @@ impl VirtualServer {
             id,
             stored,
             running: std::sync::atomic::AtomicBool::new(true),
+            flood_commands: std::sync::atomic::AtomicU32::new(10),
+            flood_time: std::sync::atomic::AtomicU64::new(3),
+            flood_ban_time: std::sync::atomic::AtomicU64::new(600),
             world,
         }
     }
@@ -94,6 +101,15 @@ impl VirtualServer {
             max_clients,
             identity: self.stored.identity_key(),
             settings,
+            query_flood_commands: self
+                .flood_commands
+                .load(std::sync::atomic::Ordering::Acquire),
+            query_flood_time: self
+                .flood_time
+                .load(std::sync::atomic::Ordering::Acquire),
+            query_flood_ban_time: self
+                .flood_ban_time
+                .load(std::sync::atomic::Ordering::Acquire),
         }
     }
 }
@@ -120,6 +136,21 @@ impl Registry {
             servers: std::sync::Mutex::new(servers),
             next_id: std::sync::atomic::AtomicU64::new(id + 1),
         })
+    }
+
+    /// Applies the instance ServerQuery flood settings to every live server.
+    pub fn set_query_flood(&self, commands: u32, time: u64, ban_time: u64) {
+        for server in self.lock().values() {
+            server
+                .flood_commands
+                .store(commands, std::sync::atomic::Ordering::Release);
+            server
+                .flood_time
+                .store(time, std::sync::atomic::Ordering::Release);
+            server
+                .flood_ban_time
+                .store(ban_time, std::sync::atomic::Ordering::Release);
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, Arc<VirtualServer>>> {

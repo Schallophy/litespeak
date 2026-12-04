@@ -104,6 +104,33 @@ async fn main() -> std::io::Result<()> {
     // "first client becomes admin" rule only fires once, and the client database
     // remembers who that was. A real server prints a privilege key on first
     // start for exactly this; so does this one, and it is single-use.
+    // Licence presence and weblist reporting are both external dependencies.
+    // Report their state honestly instead of pretending to use them: a paid
+    // `licensekey.dat` needs the TeamSpeak accounting service and its signed
+    // chain, and the public weblist has been offline since 2022.
+    let license_path = std::env::var("LITESPEAK_LICENSE_FILE")
+        .ok()
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            config_dir
+                .as_ref()
+                .map(|dir| dir.join("licensekey.dat"))
+        });
+    match license_path {
+        Some(path) if path.exists() => log::info!(
+            "found {}; paid-licence parsing is not implemented, running on the built-in fallback chain",
+            path.display()
+        ),
+        _ => log::info!(
+            "no licensekey.dat; unlicensed fallback: 32 slots and the built-in licence chain"
+        ),
+    }
+    if stored.settings.weblist_enabled {
+        log::warn!(
+            "weblist reporting is enabled but the public weblist service is offline; nothing is sent"
+        );
+    }
+
     // The registry owns every virtual server. The one read from the file is the
     // first; `servercreate` adds more at runtime.
     let registry = Registry::from_stored(&stored);
@@ -353,6 +380,11 @@ async fn main() -> std::io::Result<()> {
     let query_limiter = Arc::new(litespeak_server::query::ConnectionLimiter::new(
         query_config.max_connections_per_ip,
     ));
+    registry.set_query_flood(
+        query_config.flood_commands,
+        query_config.flood_time.as_secs(),
+        600,
+    );
     let query = QueryServer {
         dispatcher: query_dispatcher.clone(),
         account: query_account.clone(),
@@ -371,6 +403,12 @@ async fn main() -> std::io::Result<()> {
     // surface as the raw port; SSH only adds the encrypted transport and the
     // password check before a shell exists. `off` keeps the port closed, and
     // `0` asks the OS for one so a test does not race the real 10022.
+    let protocols = official.as_ref().and_then(|config| config.query_protocols.clone());
+    let protocol_enabled = |name: &str| {
+        protocols
+            .as_ref()
+            .is_none_or(|list| list.iter().any(|protocol| protocol == name))
+    };
     let ssh_port = match std::env::var("LITESPEAK_SSH_PORT").ok().as_deref() {
         Some("off" | "disabled") => None,
         Some(value) => match value.parse::<u16>() {
@@ -382,10 +420,25 @@ async fn main() -> std::io::Result<()> {
                 None
             }
         },
-        None => Some(10022),
+        None => {
+            if protocol_enabled("ssh") {
+                official
+                    .as_ref()
+                    .and_then(|config| config.query_ssh_port)
+                    .or(Some(10022))
+            } else {
+                log::info!("query_protocols disables SSH ServerQuery");
+                None
+            }
+        }
     };
     if let Some(ssh_port) = ssh_port {
-        let ssh_ip = std::env::var("LITESPEAK_SSH_IP").unwrap_or_else(|_| "0.0.0.0".to_string());
+        let ssh_ip = std::env::var("LITESPEAK_SSH_IP").ok().or_else(|| {
+            official
+                .as_ref()
+                .and_then(|config| config.query_ssh_ip.clone())
+                .and_then(|value| value.split(',').next().map(|ip| ip.trim().to_string()))
+        }).unwrap_or_else(|| "0.0.0.0".to_string());
         let key_path =
             litespeak_server::ssh_query::host_key_path(std::path::Path::new(&state_path));
         let had_key = key_path.exists();
@@ -437,10 +490,25 @@ async fn main() -> std::io::Result<()> {
                 None
             }
         },
-        None => Some(10080),
+        None => {
+            if protocol_enabled("http") {
+                official
+                    .as_ref()
+                    .and_then(|config| config.query_http_port)
+                    .or(Some(10080))
+            } else {
+                log::info!("query_protocols disables WebQuery");
+                None
+            }
+        }
     };
     if let Some(http_port) = http_port {
-        let http_ip = std::env::var("LITESPEAK_HTTP_IP").unwrap_or_else(|_| "0.0.0.0".to_string());
+        let http_ip = std::env::var("LITESPEAK_HTTP_IP").ok().or_else(|| {
+            official
+                .as_ref()
+                .and_then(|config| config.query_http_ip.clone())
+                .and_then(|value| value.split(',').next().map(|ip| ip.trim().to_string()))
+        }).unwrap_or_else(|| "0.0.0.0".to_string());
         match format!("{http_ip}:{http_port}").parse::<std::net::SocketAddr>() {
             Ok(address) => {
                 let web = litespeak_server::webquery::WebQueryServer::with_limiter(
