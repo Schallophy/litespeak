@@ -859,7 +859,9 @@ stored `base64(SHA-256(key))`; a legacy 20-byte hash is accepted too. The scope
 bitmask is enforced (1 read, 2 write, 4 manage; manage implies the others), and
 an out-of-scope command answers 403 `5120 command not in api key scope`. A
 state with no key mints one manage key at first start and prints
-`litespeak-api-key <plaintext>` once.
+`litespeak-api-key <plaintext>` once. With `--config`, `query_http_port`,
+`query_http_ip` and `query_protocols` from the official ini are honoured (`http`
+absent from the list disables it); the environment variables above win.
 
 `whoami` is answered from the key's owner because HTTP has no live client;
 `apikeyadd` without `cldbid` uses that owner. `ft*`, `login`, `logout`, `quit`
@@ -881,8 +883,13 @@ The RSA host key is `LITESPEAK_SSH_KEY` or `<state dir>/ssh_host_rsa_key`; an
 existing OpenSSH or official PKCS#1 PEM is read, otherwise a 2048-bit key is
 generated once (mode 0600) so `known_hosts` stays valid across restarts.
 
-`query_ssh_port`/`query_protocols` from an official ini are not read yet; the
-listener follows the environment and defaults above.
+With `--config`, the listener honours `query_ssh_port`, `query_ssh_ip` and
+`query_protocols` from the official ini (`ssh` absent from the list disables
+it); `LITESPEAK_SSH_PORT`/`LITESPEAK_SSH_IP` still win over the file.
+
+The WebQuery listener reads `query_http_port`, `query_http_ip` and
+`query_protocols` from the same ini, with `LITESPEAK_HTTP_PORT`/`IP` taking
+precedence.
 
 ## Files
 
