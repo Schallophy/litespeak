@@ -60,6 +60,17 @@ pub fn forced_silence(threshold: u32, clients: u32) -> bool {
     threshold > 0 && clients > threshold
 }
 
+/// Whether a channel's voice goes out unencrypted under the server's
+/// `virtualserver_codec_encryption_mode`: 0 lets the channel decide, 1 forces
+/// plaintext, 2 forces encryption.
+pub fn channel_is_unencrypted(channel: &Channel, codec_encryption_mode: u32) -> bool {
+    match codec_encryption_mode {
+        1 => true,
+        2 => false,
+        _ => channel.is_unencrypted,
+    }
+}
+
 /// One channel on the server.
 #[derive(Debug, Clone)]
 pub struct Channel {

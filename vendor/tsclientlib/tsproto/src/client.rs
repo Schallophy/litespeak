@@ -945,7 +945,7 @@ mod tests {
 				PartialPacketId { generation_id: 0, packet_id: 1 };
 
 			// Set params
-			let mut params = ConnectedParams::new(other_key, [0; 64], [0x42; 8]);
+			let mut params = ConnectedParams::new(other_key, vec![0; 64], [0x42; 8]);
 			params.c_id = 1;
 			con.params = Some(params);
 		}
