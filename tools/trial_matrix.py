@@ -67,6 +67,18 @@ def ensure_client():
 
 
 def start_server(variant, log_path):
+    # A leftover server from an earlier trial keeps the UDP port and would
+    # answer the client instead of this variant, which silently corrupts every
+    # verdict. Kill the port owner first.
+    out = subprocess.run(
+        ["lsof", "-ti", f"UDP:{PORT}"], capture_output=True, text=True
+    )
+    for pid in out.stdout.split():
+        try:
+            os.kill(int(pid), 9)
+        except (ProcessLookupError, ValueError):
+            pass
+    time.sleep(0.3)
     shutil.rmtree(STATE, ignore_errors=True)
     os.makedirs(os.path.join(STATE, "files"))
     env = dict(os.environ)
@@ -143,27 +155,34 @@ FRESH = "--reuse" not in sys.argv
 
 def stock_trial(variant):
     server = start_server(variant, "/tmp/stock-server.log")
-    if FRESH:
-        # A long-lived client accumulates tabs and then silently stops opening
-        # new ones, which showed up as bogus "Connecting" timeouts. A fresh
-        # process costs ~2 s and gives one clean log per trial.
-        subprocess.run(["pkill", "-f", "ts3client_mac"], check=False)
-        time.sleep(0.6)
-        open("/tmp/trial-marker", "w").close()
-        subprocess.run(["open", f"ts3server://127.0.0.1?port={PORT}"], check=False)
-        log = None
-        deadline = time.time() + 6
-        while time.time() < deadline:
-            candidate = newest_log()
-            if candidate and os.path.getmtime(candidate) > os.path.getmtime("/tmp/trial-marker"):
+    # Restart the client for a clean log file. `pgrep`/`pkill` are unreliable
+    # on this machine, so find the pid through `ps` and kill it directly.
+    out = subprocess.run(
+        ["ps", "-ax", "-o", "pid=,command="], capture_output=True, text=True
+    )
+    for line in out.stdout.splitlines():
+        if "ts3client_mac" not in line:
+            continue
+        parts = line.strip().split(None, 1)
+        if parts:
+            try:
+                os.kill(int(parts[0]), 9)
+            except (ProcessLookupError, ValueError):
+                pass
+    time.sleep(0.8)
+    before = set(glob.glob(os.path.join(LOGDIR, "*.log")))
+    subprocess.run(["open", f"ts3server://127.0.0.1?port={PORT}"], check=False)
+    log = None
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        for candidate in glob.glob(os.path.join(LOGDIR, "*.log")):
+            if candidate not in before:
                 log = candidate
                 break
-            time.sleep(0.1)
-        offset = 0
-    else:
-        log = newest_log()
-        offset = os.path.getsize(log) if log else 0
-        subprocess.run(["open", f"ts3server://127.0.0.1?port={PORT}"], check=False)
+        if log:
+            break
+        time.sleep(0.1)
+    offset = 0
     deadline = time.time() + 18
     established = None
     while time.time() < deadline:
@@ -206,7 +225,7 @@ def main():
     print(f"{'variant':34} {'structure':16} {'grade':5} {'stock':10} detail")
     for variant in selected:
         structural, detail = prefilter(variant)
-        if structural != "structural-ok":
+        if structural != "structural-ok" and "--force" not in sys.argv:
             print(f"{variant:34} {structural:16} {'-':5} {'skipped':10} {detail[:110]}")
             continue
         g, status, text = stock_result(variant)

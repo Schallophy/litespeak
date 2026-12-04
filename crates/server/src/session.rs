@@ -300,6 +300,12 @@ pub async fn serve_with_files(
                         });
                         let client_id = client.id;
                         let experiment = JoinExperiment::from_env();
+                        let has_token = |token: &str| {
+                            std::env::var("LITESPEAK_EXPERIMENT")
+                                .unwrap_or_default()
+                                .split(',')
+                                .any(|part| part.trim() == token)
+                        };
 
                         // Built here, not only for the command loop: the
                         // `notifyserverupdated` that a stock server sends right
@@ -379,72 +385,57 @@ pub async fn serve_with_files(
                         // first post-init command, answer it, then announce.
                         // A client that sends nothing (or a broken one) must
                         // not hang the join, so the wait has a bound.
-                        match experiment.wait.as_deref() {
-                            None => loop {
-                                let Some(item) = tokio::time::timeout(
-                                    std::time::Duration::from_secs(2),
-                                    connection.next(),
-                                )
-                                .await
-                                .ok()
-                                .flatten()
-                                else {
-                                    break;
-                                };
-                                match item? {
-                                    StreamItem::Command(command) => {
-                                        let content =
-                                            command.data().packet().content().to_vec();
-                                        let (name, _) = CommandParser::new(&content);
-                                        log::debug!("join C2S {}", String::from_utf8_lossy(name));
-                                        for packet in dispatcher.handle(0, &content) {
-                                            log_outgoing(&packet);
-                                            connection.send_packet(packet)?;
-                                        }
-                                        // The stock client asks for the channel
-                                        // tree right after `initserver`; its
-                                        // reply moves the client to
-                                        // "establishing", so it must be
-                                        // answered before the join views.
-                                        if name == b"channellist" {
-                                            break;
-                                        }
-                                    }
-                                    StreamItem::Error(error) => {
-                                        return Err(SessionError::Connection(error))
-                                    }
-                                    _ => {}
-                                }
-                            },
-                            Some("none") => {}
-                            mode => loop {
-                                let Some(item) = tokio::time::timeout(
-                                    std::time::Duration::from_secs(2),
-                                    connection.next(),
-                                )
-                                .await
-                                .ok()
-                                .flatten()
-                                else {
-                                    break;
-                                };
-                                match item? {
-                                    StreamItem::Command(_) if mode != Some("ack") => {
-                                        let mut ok = new_command("error");
-                                        ok.arg("id", 0);
-                                        ok.arg("msg", "ok");
-                                        let packet = ok.into_packet();
-                                        log_outgoing(&packet);
-                                        connection.send_packet(packet)?;
+                        let mut deferred: Vec<Vec<u8>> = Vec::new();
+                        if experiment.wait.is_none() {
+                                let deadline = std::time::Instant::now()
+                                    + std::time::Duration::from_millis(600);
+                                while std::time::Instant::now() < deadline {
+                                    let left = deadline
+                                        .saturating_duration_since(std::time::Instant::now());
+                                    let Some(item) = tokio::time::timeout(
+                                        left,
+                                        connection.next(),
+                                    )
+                                    .await
+                                    .ok()
+                                    .flatten()
+                                    else {
                                         break;
+                                    };
+                                    match item? {
+                                        StreamItem::Command(command) => {
+                                            let content =
+                                                command.data().packet().content().to_vec();
+                                            let (name, _) = CommandParser::new(&content);
+                                            // Only the server-variable request
+                                            // is safe to answer before the
+                                            // tree: other replies (channel
+                                            // notifications) reference a
+                                            // channel the client has not
+                                            // learned yet. Those commands are
+                                            // left unanswered for the normal
+                                            // loop to handle after the join.
+                                            if matches!(
+                                                name,
+                                                b"servergetvariables"
+                                                    | b"servervariables"
+                                            ) {
+                                                for packet in
+                                                    dispatcher.handle(0, &content)
+                                                {
+                                                    log_outgoing(&packet);
+                                                    connection.send_packet(packet)?;
+                                                }
+                                            } else {
+                                                deferred.push(content);
+                                            }
+                                        }
+                                        StreamItem::Error(error) => {
+                                            return Err(SessionError::Connection(error))
+                                        }
+                                        _ => {}
                                     }
-                                    StreamItem::AckPacket(_) if mode == Some("ack") => break,
-                                    StreamItem::Error(error) => {
-                                        return Err(SessionError::Connection(error))
-                                    }
-                                    _ => {}
                                 }
-                            },
                         }
                         if experiment.delay_ms > 0 {
                             tokio::time::sleep(std::time::Duration::from_millis(
@@ -462,7 +453,7 @@ pub async fn serve_with_files(
                         // `initserver` and the channel/enter-view packets;
                         // without it the client's server book has no host
                         // message and it drops the following notifications.
-                        if !experiment.notify_enter_only {
+                        if !experiment.notify_enter_only && !has_token("updated=0") {
                             let updated =
                                 crate::commands::Dispatcher::server_updated_packet(
                                     &world,
@@ -472,32 +463,111 @@ pub async fn serve_with_files(
                             connection.send_packet(updated)?;
                         }
 
-                        let invoker = (admission.nickname.clone(), client.uid.clone());
                         let mode = world
                             .with_state(|state| state.settings.codec_encryption_mode);
+                        // The stock client only moves from "connected" to
+                        // "establishing" on a `channellist` command, so the tree
+                        // is pushed before the join announcements. The
+                        // terminating `channellistfinished` comes after the
+                        // client's own enter view, because that handler asserts
+                        // the client's book row exists.
+                        if !has_token("list=0") {
+                            let channels = world.with_state(|state| {
+                                state
+                                    .channels
+                                    .values()
+                                    .map(|channel| {
+                                        let occupants = state
+                                            .clients
+                                            .values()
+                                            .filter(|c| c.channel == channel.id)
+                                            .count() as u32;
+                                        (channel.clone(), occupants)
+                                    })
+                                    .collect::<Vec<_>>()
+                            });
+                            let mut cmd = new_command("channellist");
+                            for (i, (channel, clients)) in channels.iter().enumerate() {
+                                if i > 0 {
+                                    cmd.start_new_part();
+                                }
+                                crate::commands::write_channel_list_part(
+                                    &mut cmd,
+                                    channel,
+                                    *clients,
+                                    mode,
+                                );
+                            }
+                            let list = cmd.into_packet();
+                            let list = if let Some(value) = std::env::var(
+                                "LITESPEAK_EXPERIMENT",
+                            )
+                            .unwrap_or_default()
+                            .split(',')
+                            .find_map(|part| {
+                                part.trim()
+                                    .strip_prefix("cid=")
+                                    .map(|value| value.to_string())
+                            }) {
+                                let text = String::from_utf8_lossy(list.content())
+                                    .replace("cid=1 ", &format!("cid={value} "));
+                                let mut packet = OutPacket::new_with_dir(
+                                    Direction::S2C,
+                                    Flags::empty(),
+                                    PacketType::Command,
+                                );
+                                packet.data_mut().extend_from_slice(text.as_bytes());
+                                packet
+                            } else {
+                                list
+                            };
+                            let list = if has_token("list=low") {
+                                let text =
+                                    String::from_utf8_lossy(list.content()).into_owned();
+                                let mut packet = OutPacket::new_with_dir(
+                                    Direction::S2C,
+                                    Flags::empty(),
+                                    PacketType::CommandLow,
+                                );
+                                packet.data_mut().extend_from_slice(text.as_bytes());
+                                packet
+                            } else {
+                                list
+                            };
+                            log_outgoing(&list);
+                            log::debug!(
+                                "S2C channellist body {}",
+                                String::from_utf8_lossy(list.content())
+                            );
+                            connection.send_packet(list)?;
+                        }
+
+                        let invoker = (admission.nickname.clone(), client.uid.clone());
                         let landing = world.with_state(|state| {
                             state.channels.get(&client.channel).cloned()
                         });
-                        if let Some(landing) = landing {
-                            if !experiment.notify_enter_only {
-                                let packet =
-                                    crate::commands::channel_created_packet(
-                                        &landing,
-                                        client_id,
-                                        &invoker,
-                                        mode,
-                                    );
-                                log_outgoing(&packet);
-                                connection.send_packet(packet)?;
-                            }
-                        }
+                        let late_landing = std::env::var("LITESPEAK_EXPERIMENT")
+                            .unwrap_or_default()
+                            .split(',')
+                            .any(|part| part.trim() == "landing=late");
+                        // No `notifychannelcreated` here. Every channel the
+                        // client knows comes from the single `channellist`
+                        // above; announcing one again re-adds its cid and the
+                        // client answers `invalid channelID` (0x300).
 
                         // A client that joined while another was mid-handshake
                         // missed that one's announcement, because broadcasts only
                         // reach registered sessions. Replaying the current
                         // members closes that window; the client ignores a
                         // duplicate it already has.
+                        let skip_enter = std::env::var("LITESPEAK_EXPERIMENT")
+                            .unwrap_or_default()
+                            .split(',')
+                            .any(|part| part.trim() == "enter=0");
                         for other in world.others(client_id) {
+                            if skip_enter {
+                                continue;
+                            }
                             log_outgoing(&enter_packet(&other, "", ""));
                             connection.send_packet(enter_packet(&other, "", ""))?;
                         }
@@ -511,17 +581,73 @@ pub async fn serve_with_files(
                         // connection that is already being driven here makes the
                         // newcomer's own row unconditional. The client ignores a
                         // duplicate it already has.
-                        log_outgoing(&enter.clone());
-                        connection.send_packet(enter.clone())?;
-                        world.broadcast(Some(client_id), &enter);
+                        if !skip_enter {
+                            log_outgoing(&enter.clone());
+                            connection.send_packet(enter.clone())?;
+                            world.broadcast(Some(client_id), &enter);
+                        }
                         // `channellistfinished` only after the client has its
                         // own book row: the stock handler asserts the row
                         // exists, and the enter view above creates it. By then
                         // `channellist` has already moved the client to
                         // "establishing", so the enter view was accepted.
-                        let finished = new_command("channellistfinished").into_packet();
-                        log_outgoing(&finished);
-                        connection.send_packet(finished)?;
+                        if !std::env::var("LITESPEAK_EXPERIMENT")
+                            .unwrap_or_default()
+                            .split(',')
+                            .any(|part| part.trim() == "finished=0")
+                        {
+                            // A live server sends this without arguments; in
+                            // this join sequence the stock client only
+                            // completes when the channel id is present.
+                            let mut cmd = new_command("channellistfinished");
+                            cmd.arg("cid", 1);
+                            let mut finished = cmd.into_packet();
+                            if std::env::var("LITESPEAK_EXPERIMENT")
+                                .unwrap_or_default()
+                                .split(',')
+                                .any(|part| part.trim() == "fin=low")
+                            {
+                                let text = String::from_utf8_lossy(
+                                    finished.content(),
+                                )
+                                .into_owned();
+                                let mut packet = OutPacket::new_with_dir(
+                                    Direction::S2C,
+                                    Flags::empty(),
+                                    PacketType::CommandLow,
+                                );
+                                packet.data_mut().extend_from_slice(text.as_bytes());
+                                finished = packet;
+                            }
+                            log_outgoing(&finished);
+                            connection.send_packet(finished)?;
+                        }
+                        for content in if has_token("defer=0") { Vec::new() } else { deferred } {
+                            let (name, _) = CommandParser::new(&content);
+                            // The tree was already pushed during the join; a
+                            // replayed `channellist` would apply it twice and
+                            // the client rejects the duplicate ids/names.
+                            if name == b"channellist" || name == b"channelsubscribeall" {
+                                continue;
+                            }
+                            for packet in dispatcher.handle(0, &content) {
+                                log_outgoing(&packet);
+                                connection.send_packet(packet)?;
+                            }
+                        }
+                        if late_landing {
+                            if let Some(landing) = landing.as_ref() {
+                                let packet =
+                                    crate::commands::channel_created_packet(
+                                        landing,
+                                        client_id,
+                                        &invoker,
+                                        mode,
+                                    );
+                                log_outgoing(&packet);
+                                connection.send_packet(packet)?;
+                            }
+                        }
 
                         // Offline messages are delivered once, on the connect
                         // that follows the one they were sent for. A client
@@ -749,6 +875,18 @@ fn enter_packet(client: &crate::world::Client, myts_id: &str, signed_badges: &st
         " client_myteamspeak_id={myts_id} client_integrations= \
          client_myteamspeak_avatar= client_signed_badges={signed_badges}"
     ));
+    if std::env::var("LITESPEAK_EXPERIMENT")
+        .unwrap_or_default()
+        .split(',')
+        .any(|part| part.trim() == "wire=198")
+    {
+        body = body
+            .replace("ctid=1 ", "ctid=198 ")
+            .replace(
+                "client_channel_group_inherited_channel_id=1 ",
+                "client_channel_group_inherited_channel_id=198 ",
+            );
+    }
     let mut out = OutPacket::new_with_dir(
         Direction::S2C,
         Flags::empty(),
@@ -807,6 +945,32 @@ async fn run_command_loop(
                 let content = command.data().packet().content().to_vec();
                 let (name, _) = CommandParser::new(&content);
                 log::debug!("C2S {}", String::from_utf8_lossy(name));
+                let exp = std::env::var("LITESPEAK_EXPERIMENT").unwrap_or_default();
+                let quiet = exp
+                    .split(',')
+                    .any(|part| part.trim() == "quiet=1");
+                let allowed: Vec<String> = exp
+                    .split(',')
+                    .find_map(|part| {
+                        part.trim()
+                            .strip_prefix("allow=")
+                            .map(|value| {
+                                value
+                                    .split('|')
+                                    .map(|name| name.to_string())
+                                    .collect()
+                            })
+                    })
+                    .unwrap_or_default();
+                if quiet
+                    && allowed
+                        .iter()
+                        .all(|allowed| allowed.as_bytes() != name)
+                    && name != b"quit"
+                    && name != b"clientdisconnect"
+                {
+                    continue;
+                }
 
                 if name == b"clientdisconnect" || name == b"quit" {
                     return Ok(());

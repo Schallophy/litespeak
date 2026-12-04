@@ -996,8 +996,19 @@ server exposed four real protocol gaps, all now fixed:
 - the licence must be a **Server + Ephemeral** chain with an `Anonymous` issuer,
   not the one-block Intermediate shape tsproto accepts.
 
-With the built-in chain, 3.6.2 decrypts the handshake, encrypts `clientinit`
-and reports `Connect status: Connected`; the wrong-MAC error is gone.
+With the built-in chain, 3.6.2 decrypts the handshake, encrypts `clientinit` and
+reports `Connect status: Connected`; the wrong-MAC error is gone. The join then
+follows the client's state machine: its connection status only moves from
+"connected" to "establishing" on a `channellist` command and to "established" on
+`channellistfinished`, and every book notification is refused with
+`not connected` below that status. The server pushes one tree during the join,
+answers the client's `servergetvariables` with the full `serverinfo` fields, keeps
+`notifychannelcreated` for genuinely new channels only (a second add of a
+channel id is `invalid channelID`), and terminates with
+`channellistfinished` after the client's own enter view. A real 3.6.2 client
+reaches `Connection established` and stays connected. The client's
+"could not validate your myTeamSpeak ID" message is expected for the unlicensed
+fallback chain: there is no accounting service behind it.
 
 The remaining join-packet work uses two dev tools so a trial costs seconds, not
 a rebuild: `LITESPEAK_EXPERIMENT` on the server selects a packet-order variant
