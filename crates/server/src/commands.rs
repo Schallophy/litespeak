@@ -3676,7 +3676,9 @@ impl Dispatcher {
     /// `permidbyname` — the numeric id of a named permission.
     fn perm_id_by_name(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let name = command.text("permsid");
-        let Some(permid) = permissions::id(&name).or_else(|| crate::world::grant_power_key(&name))
+        let Some(permid) = permissions::id(&name)
+            .filter(|permid| permissions::is_wire_known(*permid))
+            .or_else(|| crate::world::grant_power_key(&name))
         else {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
@@ -3701,7 +3703,14 @@ impl Dispatcher {
         let Some(grants) = grants else {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
-        push_perm_list("notifyservergrouppermlist", "sgid", group, &grants, out);
+        push_perm_list(
+            "notifyservergrouppermlist",
+            "sgid",
+            group,
+            &grants,
+            wants_permsid(command),
+            out,
+        );
         0
     }
 
@@ -3719,7 +3728,14 @@ impl Dispatcher {
         let Some(grants) = grants else {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
-        push_perm_list("notifychannelgrouppermlist", "cgid", group, &grants, out);
+        push_perm_list(
+            "notifychannelgrouppermlist",
+            "cgid",
+            group,
+            &grants,
+            wants_permsid(command),
+            out,
+        );
         0
     }
 
@@ -3733,7 +3749,14 @@ impl Dispatcher {
         let Some(grants) = grants else {
             return ERROR_CHANNEL_INVALID_ID;
         };
-        push_perm_list("notifychannelpermlist", "cid", channel, &grants, out);
+        push_perm_list(
+            "notifychannelpermlist",
+            "cid",
+            channel,
+            &grants,
+            wants_permsid(command),
+            out,
+        );
         0
     }
 
@@ -3756,6 +3779,7 @@ impl Dispatcher {
             "cldbid",
             database_id as u64,
             &grants,
+            wants_permsid(command),
             out,
         );
         0
@@ -3777,8 +3801,11 @@ impl Dispatcher {
         let grants = grants.unwrap_or_default();
         let mut cmd = new_command("notifychannelclientpermlist");
         for (id, grant) in grants {
+            if !permissions::is_wire_known(id) {
+                continue;
+            }
             cmd.start_new_part();
-            write_perm_part(&mut cmd, id, grant);
+            write_perm_part(&mut cmd, id, grant, wants_permsid(command));
             cmd.arg("cid", channel);
             cmd.arg("cldbid", database_id);
         }
@@ -4234,7 +4261,9 @@ impl Dispatcher {
             return permissions::internal_id(id);
         }
         let name = command.text("permsid");
-        permissions::id(&name).or_else(|| crate::world::grant_power_key(&name))
+        permissions::id(&name)
+            .filter(|permid| permissions::is_wire_known(*permid))
+            .or_else(|| crate::world::grant_power_key(&name))
     }
 
     /// The grant a permission command describes.
@@ -4862,6 +4891,15 @@ impl Dispatcher {
             .get("virtualserver_welcomemessage")
             .map(|v| String::from_utf8_lossy(v).into_owned());
         let max_clients = command.number::<u16>("virtualserver_maxclients");
+        // A stock server without `licensekey.dat` caps slots at 32 and refuses
+        // a higher setting with `accounting_slot_limit_reached`; it does not
+        // silently clamp, so a caller sees the same error the official one
+        // sends.
+        if let Some(limit) = max_clients {
+            if limit > UNLICENSED_SLOT_LIMIT {
+                return ERROR_SLOT_LIMIT;
+            }
+        }
         // An empty password clears it, which is a real operation: a server that
         // was locked has to be unlockable.
         let password = command
@@ -4923,6 +4961,14 @@ impl Dispatcher {
             Ok(port) => port,
             Err(()) => return ERROR_UNABLE_TO_BIND_PORT,
         };
+        // 0 per channel, 1 forced off, 2 forced on. A stock server refuses
+        // anything else with `invalid parameter`; checking before the state
+        // update keeps the old value intact.
+        if let Some(mode) = command.number::<u32>("virtualserver_codec_encryption_mode") {
+            if mode > 2 {
+                return ERROR_PARAMETER_INVALID;
+            }
+        }
 
         let updated = target_world.with_state(|state| {
             if let Some(name) = name {
@@ -7545,6 +7591,7 @@ impl Dispatcher {
                 id,
                 owner,
                 scope: scope.clone(),
+                scope_bits: crate::store::scope_bits_for_name(&scope),
                 hash,
                 created_at: now,
                 expires_at,
@@ -7917,6 +7964,7 @@ pub const ERROR_CHANNEL_NOT_EMPTY: u32 = 0x0304;
 pub const ERROR_CHANNEL_INSUFFICIENT_TALK_POWER: u32 = 0x0a08;
 pub const ERROR_PARAMETER_QUOTE: u32 = 0x0600;
 pub const ERROR_PARAMETER_MISSING: u32 = 0x0606;
+pub const ERROR_PARAMETER_INVALID: u32 = 0x0602;
 pub const ERROR_DATABASE_EMPTY_RESULT: u32 = 0x0501;
 pub const ERROR_FILE_INVALID_NAME: u32 = 0x0800;
 pub const ERROR_FILE_ALREADY_EXISTS: u32 = 0x0802;
@@ -7941,6 +7989,10 @@ pub const ERROR_GROUP_IS_DEFAULT: u32 = 0x0a04;
 pub const ERROR_GROUP_NOT_EMPTY: u32 = 0x0a07;
 pub const ERROR_INVALID_GROUP_ID: u32 = 0x0a00;
 pub const ERROR_NOT_IMPLEMENTED: u32 = 0x0002;
+/// The unlicensed 3.13.9 slot cap: 32 concurrent clients per virtual server.
+pub const UNLICENSED_SLOT_LIMIT: u16 = 32;
+/// `accounting_slot_limit_reached` — a limit that only a licence raises.
+pub const ERROR_SLOT_LIMIT: u32 = 0x0b01;
 /// No virtual server has that id.
 pub const ERROR_SERVER_INVALID_ID: u32 = 0x0400;
 pub const ERROR_INSUFFICIENT_PERMISSIONS: u32 = 0x0a08;
@@ -8449,12 +8501,21 @@ fn stored_permissions(rows: &[(u32, i32, bool, bool)]) -> crate::perm::Grants {
         .collect()
 }
 
-/// One permission row: `permid` (or `permsid` when asked) plus its value.
-fn write_perm_part(cmd: &mut OutCommand, permid: u32, grant: crate::perm::Grant) {
+/// One permission row: `permid` plus its value. With `-permsid` a stock server
+/// also sends the permission's name as `permsid`.
+fn write_perm_part(cmd: &mut OutCommand, permid: u32, grant: crate::perm::Grant, with_names: bool) {
     cmd.arg("permid", permissions::wire_id(permid));
+    if with_names {
+        cmd.arg("permsid", permissions::name(permid));
+    }
     cmd.arg("permvalue", grant.value);
     cmd.arg("permnegated", bool_int(grant.negated));
     cmd.arg("permskip", bool_int(grant.skip));
+}
+
+/// `-permsid` asks for the permission names in a list reply.
+fn wants_permsid(command: &Command) -> bool {
+    command.flag("-permsid") == Some(true) || command.flag("permsid") == Some(true)
 }
 
 /// A permission list reply, one part per grant.
@@ -8463,24 +8524,35 @@ fn push_perm_list(
     id_field: &str,
     owner: u64,
     grants: &crate::perm::Grants,
+    with_names: bool,
     out: &mut Vec<OutPacket>,
 ) {
     let mut cmd = new_command(name);
-    for (i, (&permid, &grant)) in grants.iter().enumerate() {
-        if i > 0 {
+    let mut first = true;
+    for (&permid, &grant) in grants.iter() {
+        // A client-only name the stock table dropped has no wire id of its own;
+        // sending it would read as some other permission.
+        if !permissions::is_wire_known(permid) {
+            continue;
+        }
+        if !first {
             cmd.start_new_part();
         }
-        write_perm_part(&mut cmd, permid, grant);
+        first = false;
+        write_perm_part(&mut cmd, permid, grant, with_names);
         cmd.arg(id_field, owner);
     }
     out.push(cmd.into_packet());
 }
 
 fn hash_api_key(key: &str) -> String {
+    // The official server stores base64(SHA-256(key)) in `api_keys`. SHA-1 is
+    // only what the *query login* password uses; an API key written the old way
+    // is rejected by a stock server's WebQuery.
     use base64::prelude::BASE64_STANDARD;
     use base64::Engine;
-    use sha1::{Digest, Sha1};
-    BASE64_STANDARD.encode(Sha1::digest(key.as_bytes()))
+    use sha2::{Digest, Sha256};
+    BASE64_STANDARD.encode(Sha256::digest(key.as_bytes()))
 }
 
 /// SQL-style `%` wildcard, used by `queryloginlist`.

@@ -237,6 +237,15 @@ pub fn encode(state: &State, config: &ServerConfig) -> String {
     write_groups(&mut parts, "server_groups", &state.server_groups);
     parts.push("end_relations".to_string());
     write_groups(&mut parts, "channel_groups", &state.channel_groups);
+    // Channel group memberships: a bare `cldbid`/`gid` row is the client's
+    // default channel group. A live 3.13.9 also writes per-channel rows with
+    // `iid`, which this server's state does not model yet.
+    for client in state.database.values().filter(|c| c.channel_group != 0) {
+        parts.push(format!(
+            "cldbid={} gid={}",
+            client.database_id, client.channel_group
+        ));
+    }
     parts.push("end_relations".to_string());
     parts.push("client_flat end_flat".to_string());
     // Channel-specific grants.
@@ -270,46 +279,141 @@ pub fn encode(state: &State, config: &ServerConfig) -> String {
     parts.push("begin_apikeys end_apikeys".to_string());
 
     let mut text = parts.join("|");
-    // The official writer puts a bare name for an empty value. An `name=`
-    // followed by a separator is rejected by its deploy parser.
+    // The official writer puts a bare name for an empty value. Only strip an
+    // `=` that follows the field name itself: a value can end with `=` too
+    // (base64 padding on a client uid), and stripping that would corrupt it.
     let mut cleaned = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        cleaned.push(ch);
-        if ch == '=' && matches!(chars.peek(), Some(' ') | Some('|') | None) {
-            cleaned.pop();
+    let mut token_start = 0usize;
+    for (i, ch) in text.char_indices() {
+        if ch == '='
+            && matches!(text[i + 1..].chars().next(), Some(' ') | Some('|') | None)
+            && !text[token_start..i].contains('=')
+        {
+            token_start = i + 1;
+            continue;
         }
+        if ch == ' ' || ch == '|' {
+            token_start = i + 1;
+        }
+        cleaned.push(ch);
     }
     text = cleaned;
-    let compressed = zstd::stream::encode_all(Cursor::new(text.into_bytes()), 3).unwrap_or_default();
+    // `encode_all` streams and therefore writes a frame with no content-size
+    // field. A stock 3.13.9 rejects such a frame with `invalid parameter`
+    // before it parses a single row, so the size has to be declared: this is
+    // what `zstd::bulk::compress` does for a known input.
+    let compressed = zstd::bulk::compress(text.as_bytes(), 3).unwrap_or_default();
     BASE64_STANDARD.encode(compressed)
 }
 
 fn write_groups(parts: &mut Vec<String>, marker: &str, groups: &[crate::world::Group]) {
-    let mut first = true;
+    let mut first_group = true;
     for group in groups.iter().filter(|group| group.kind == 1) {
-        if first {
-            first = false;
-        } else {
+        if !first_group {
             parts.push("end_group".to_string());
         }
-        parts.push(format!("{marker} id={} name={}", group.id, escape(&group.name)));
+        // The first group of a section starts with the section marker; every
+        // later group is a bare `id=...` row. A live 3.13.9 also puts the first
+        // grant on the header row and one grant per row after it, in that order.
+        let mut header = if first_group {
+            format!("{marker} id={} name={}", group.id, escape(&group.name))
+        } else {
+            format!("id={} name={}", group.id, escape(&group.name))
+        };
+        let mut rows: Vec<String> = Vec::new();
+        let mut header_has_grant = false;
         for (permid, grant) in &group.permissions {
             let Some(name) = permission_name(*permid) else { continue };
-            parts.push(format!(
+            let args = format!(
                 "permid={} permvalue={} permskip={} permnegated={}",
                 name,
                 grant.value,
                 u32::from(grant.skip),
                 u32::from(grant.negated),
-            ));
+            );
+            if !header_has_grant {
+                header.push(' ');
+                header.push_str(&args);
+                header_has_grant = true;
+            } else {
+                rows.push(args);
+            }
         }
+        parts.push(header);
+        parts.extend(rows);
+        first_group = false;
     }
-    if !first {
+    if !first_group {
         parts.push("end_group".to_string());
     }
     parts.push("end_groups".to_string());
 }
+
+/// Restore the client database rows of a snapshot, mapping the snapshot's
+/// client ids to the ids this server assigns. A stock deploy renumbers them
+/// too; the `-mapping` reply only covers channels, so callers get the pairs
+/// back from here.
+fn import_clients(state: &mut State, parts: &[&str]) -> BTreeMap<i64, i64> {
+    let mut mapping = BTreeMap::new();
+    let mut inside = false;
+    for part in parts {
+        let row_text = if let Some(rest) = part.strip_prefix("begin_clients ") {
+            inside = true;
+            rest
+        } else if part.starts_with("begin_clients") {
+            inside = true;
+            continue;
+        } else if part.starts_with("end_clients") {
+            break;
+        } else if inside {
+            *part
+        } else {
+            continue;
+        };
+        let row = pairs(row_text);
+        let Some(uid) = get(&row, "client_unique_id").map(unescape) else {
+            continue;
+        };
+        let Some(old_id) = get(&row, "client_id").and_then(|v| v.parse::<i64>().ok()) else {
+            continue;
+        };
+        if uid.is_empty() || old_id <= 0 {
+            continue;
+        }
+        if let Some(existing) = state.database.get(&uid) {
+            mapping.insert(old_id, existing.database_id);
+            continue;
+        }
+        let database_id = state.next_database_id;
+        state.next_database_id = database_id + 1;
+        state.database.insert(
+            uid.clone(),
+            crate::store::StoredClient {
+                database_id,
+                uid,
+                nickname: get(&row, "client_nickname").map(unescape).unwrap_or_default(),
+                description: get(&row, "client_description").map(unescape).unwrap_or_default(),
+                icon_id: 0,
+                name_phonetic: String::new(),
+                server_groups: Vec::new(),
+                channel_group: 0,
+                first_connected: get(&row, "client_created")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0),
+                last_connected: get(&row, "client_lastconnected")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0),
+                total_connections: get(&row, "client_totalconnections")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0),
+                permissions: Vec::new(),
+            },
+        );
+        mapping.insert(old_id, database_id);
+    }
+    mapping
+}
+
 
 /// Decode an official payload. `None` when it is not base64+zstd (the legacy
 /// text snapshot this server used before).
@@ -326,6 +430,9 @@ pub fn deploy(
     _config: &ServerConfig,
 ) -> Vec<(u64, u64)> {
     let parts: Vec<&str> = text.split('|').collect();
+    // The snapshot carries the client database; restore it before the relation
+    // rows that reference the snapshot's client ids.
+    let client_map = import_clients(state, &parts);
     let Some(header) = parts.first() else {
         return Vec::new();
     };
@@ -455,6 +562,22 @@ pub fn deploy(
             add_permission(&row, grants);
             continue;
         }
+        // Channel group membership rows: `cldbid=<dbid> gid=<cgid>` (an optional
+        // `iid` names the channel, which this server does not model per channel).
+        let row = pairs(part);
+        let snapshot_id = get(&row, "cldbid").and_then(|v| v.parse::<i64>().ok());
+        let gid = get(&row, "gid").and_then(|v| v.parse::<u64>().ok());
+        if let (Some(snapshot_id), Some(gid)) = (snapshot_id, gid) {
+            let database_id = client_map.get(&snapshot_id).copied().unwrap_or(snapshot_id);
+            if let Some(client) = state
+                .database
+                .values_mut()
+                .find(|client| client.database_id == database_id)
+            {
+                client.channel_group = gid;
+            }
+            continue;
+        }
         for row in part.split('|') {
             let row = pairs(row);
             let Some(id1) = get(&row, "id1").and_then(|v| v.parse::<u64>().ok()) else {
@@ -533,6 +656,16 @@ mod tests {
     use crate::store::Stored;
 
     #[test]
+    fn the_payload_declares_its_uncompressed_size() {
+        // A stock 3.13.9 rejects a frame without a content-size field as
+        // `invalid parameter` before parsing any row, so this is load-bearing.
+        let payload = encode(&State::from_stored(&Stored::fresh(0)), &ServerConfig::default());
+        let bytes = BASE64_STANDARD.decode(payload).expect("base64");
+        assert_eq!(&bytes[..4], &[0x28, 0xb5, 0x2f, 0xfd], "zstd magic");
+        assert_ne!((bytes[4] >> 6) & 0x3, 0, "frame has no content size");
+    }
+
+    #[test]
     fn an_official_snapshot_round_trips() {
         let source = State::from_stored(&Stored::fresh(0));
         let text = encode(&source, &ServerConfig::default());
@@ -568,5 +701,46 @@ mod tests {
             .channel_groups
             .iter()
             .any(|g| g.id == 199 && !g.permissions.is_empty()));
+        // The snapshot carries the client database and the channel-group
+        // memberships; a deploy has to restore both.
+        assert!(!state.database.is_empty());
+        assert!(state.database.values().any(|c| c.channel_group == 201));
+    }
+
+    /// Clients and channel-group memberships survive a create/deploy round trip.
+    #[test]
+    fn clients_and_channel_groups_round_trip() {
+        let mut source = State::from_stored(&Stored::fresh(0));
+        source.next_database_id = 7;
+        source.database.insert(
+            "abc=".to_string(),
+            crate::store::StoredClient {
+                database_id: 7,
+                uid: "abc=".to_string(),
+                nickname: "Alice".to_string(),
+                description: "note".to_string(),
+                icon_id: 0,
+                name_phonetic: String::new(),
+                server_groups: Vec::new(),
+                channel_group: 202,
+                first_connected: 10,
+                last_connected: 20,
+                total_connections: 3,
+                permissions: Vec::new(),
+            },
+        );
+        let text = encode(&source, &ServerConfig::default());
+        let decoded = decode_payload(&text).expect("zstd payload");
+        assert!(decoded.contains("client_unique_id=abc="), "{decoded:.200}");
+        assert!(decoded.contains("cldbid=7 gid=202"), "{decoded:.200}");
+
+        let mut target = State::from_stored(&Stored::fresh(0));
+        deploy(&mut target, &decoded, &ServerConfig::default());
+        assert_eq!(target.database.len(), 1);
+        let client = target.database.values().next().expect("client");
+        assert_eq!(client.uid, "abc=");
+        assert_eq!(client.nickname, "Alice");
+        assert_eq!(client.channel_group, 202);
+        assert_eq!(client.total_connections, 3);
     }
 }
