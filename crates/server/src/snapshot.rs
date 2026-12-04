@@ -184,7 +184,8 @@ pub fn encode(state: &State, config: &ServerConfig) -> String {
              channel_description={} channel_password={} channel_codec={} channel_codec_quality={} \
              channel_maxclients={} channel_maxfamilyclients={} channel_order={} \
              channel_flag_permanent={} channel_flag_semi_permanent={} channel_flag_default={} \
-             channel_flag_password={} channel_codec_latency_factor=1 channel_codec_is_unencrypted=1 \
+             channel_flag_password={} channel_codec_latency_factor=1 \
+             channel_codec_is_unencrypted={} \
              channel_security_salt channel_unique_identifier={} channel_flag_maxclients_unlimited={} \
              channel_flag_maxfamilyclients_unlimited={} channel_flag_maxfamilyclients_inherited=0 \
              channel_filepath=files\\/virtualserver_1\\/channel_{} channel_name_phonetic={} \
@@ -204,6 +205,7 @@ pub fn encode(state: &State, config: &ServerConfig) -> String {
             u32::from(!channel.is_permanent),
             u32::from(channel.is_default),
             u32::from(channel.has_password),
+            u32::from(channel.is_unencrypted),
             channel_uuid(channel.id),
             u32::from(channel.max_clients < 0),
             u32::from(channel.max_family_clients < 0),
@@ -503,6 +505,9 @@ pub fn deploy(
             is_private: get(&row, "channel_flag_private") == Some("1"),
             is_permanent: get(&row, "channel_flag_permanent") != Some("0"),
             has_password: get(&row, "channel_flag_password") == Some("1"),
+            is_unencrypted: get(&row, "channel_codec_is_unencrypted")
+                .map(|v| v != "0")
+                .unwrap_or(true),
             password: get(&row, "channel_password").map(unescape).unwrap_or_default(),
             created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
             delete_delay: get(&row, "channel_delete_delay").and_then(|v| v.parse().ok()).unwrap_or(0),

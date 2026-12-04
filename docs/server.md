@@ -135,6 +135,13 @@ Settings that change behaviour are not decorative:
 - `virtualserver_maxclients` is capped at 32, the unlicensed 3.13.9 limit:
   `serveredit` above that answers `accounting_slot_limit_reached` (0x0b01)
   instead of silently clamping, which is what a stock server does.
+- `codec_encryption_mode`: 0 lets each channel's `channel_codec_is_unencrypted`
+  decide, 1 forces voice unencrypted, 2 forces it encrypted. The value lives in
+  world state, so a `serveredit` is announced in `notifyserveredited` and
+  replies change immediately; anything outside 0..2 is refused with
+  `invalid parameter`. The per-channel flag is stored, survives create/edit and
+  the database round trip, and turning encryption on needs
+  `b_channel_modify_make_codec_encrypted`.
 - `reserved_slots` adds seats only a client with `b_client_use_reserved_slot`
   may take.
 - `needed_identity_security_level` refuses a weak key with
