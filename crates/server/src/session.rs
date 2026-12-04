@@ -47,7 +47,7 @@ use tsproto_packets::commands::CommandParser;
 use tsproto_packets::packets::{C2SInitData, Direction, Flags, OutCommand, OutPacket, PacketType};
 use tsproto_types::crypto::EccKeyPubP256;
 
-use crate::commands::{client_enter_view, Dispatcher, ServerConfig};
+use crate::commands::{Dispatcher, ServerConfig};
 use crate::handshake::Handshake;
 use crate::socket::ClientSocket;
 use crate::wire::{command as new_command, WriteArg};
@@ -136,7 +136,7 @@ pub async fn serve_with_files(
 
     // Handshake. The loop ends when `clientinit` arrives, which is also the first
     // point at which the client has an identity and a nickname.
-    let (client_id, nickname) = loop {
+    let (client_id, nickname, dispatcher) = loop {
         let Some(item) = connection.next().await else {
             return Err(SessionError::Ended);
         };
@@ -290,11 +290,29 @@ pub async fn serve_with_files(
                             // check can read it.
                             state.refresh_talk_power();
                             let client = state.clients.get(&id).expect("just inserted");
-                            let enter = client_enter_view(client);
+                            let enter = enter_packet(
+                                client,
+                                request.myteamspeak_id.as_deref().unwrap_or(""),
+                                request.signed_badges.as_deref().unwrap_or(""),
+                            );
                             let client = client.clone();
                             (client, enter)
                         });
                         let client_id = client.id;
+
+                        // Built here, not only for the command loop: the
+                        // `notifyserverupdated` that a stock server sends right
+                        // after `initserver` is produced by the same dispatcher.
+                        let mut dispatcher = Dispatcher::with_files(
+                            world.clone(),
+                            config.clone(),
+                            files_dir,
+                            transfers,
+                        );
+                        dispatcher.shutdown = shutdown;
+                        dispatcher.registry = registry;
+                        dispatcher.server_id = server_id;
+                        dispatcher.voice_bind = voice_bind;
 
                         // Register *before* the client is told it joined. A kick
                         // that lands between adding the client and registering
@@ -304,15 +322,23 @@ pub async fn serve_with_files(
                         // first means `disconnect` always closes this channel.
                         world.register(client_id, broadcast_tx);
 
-                        let init = initserver(
-                            client_id,
-                            &client,
-                            &admission.nickname,
-                            &config,
-                            server_id,
-                        );
+                        let init =
+                            initserver(
+                                client_id,
+                                &client,
+                                &admission.nickname,
+                                &config,
+                                server_id,
+                                content,
+                            );
                         log_outgoing(&init);
                         connection.send_packet(init)?;
+                        // `initserver` gives the client its id. Start checking
+                        // headers now, before the loop below reads its first
+                        // post-init command: a stock client stamps that command
+                        // with the assigned id, while its acks for `initserver`
+                        // itself may still carry 0 (the unassigned id is
+                        // tolerated by the codec).
                         if let Some(params) = connection.params.as_mut() {
                             params.c_id = client_id;
                         }
@@ -326,14 +352,80 @@ pub async fn serve_with_files(
                         // this packet.
                         connection.resender.set_state(ResenderState::Connected);
 
+                        // The stock client sends a command (`updatemytsdata`,
+                        // `clientupdate`) right after `initserver` and only
+                        // moves to "establishing connection" once that command
+                        // has a reply. A notification that arrives before that
+                        // reply is dropped with `not connected`. Wait for the
+                        // first post-init command, answer it, then announce.
+                        // A client that sends nothing (or a broken one) must
+                        // not hang the join, so the wait has a bound.
+                        let first = tokio::time::timeout(
+                            std::time::Duration::from_secs(2),
+                            connection.next(),
+                        )
+                        .await;
+                        match first {
+                            Ok(Some(item)) => match item? {
+                                StreamItem::Command(_) => {
+                                    let mut ok = new_command("error");
+                                    ok.arg("id", 0);
+                                    ok.arg("msg", "ok");
+                                    let packet = ok.into_packet();
+                                    log_outgoing(&packet);
+                                    connection.send_packet(packet)?;
+                                }
+                                StreamItem::Error(error) => {
+                                    return Err(SessionError::Connection(error))
+                                }
+                                _ => {}
+                            },
+                            Ok(None) => return Err(SessionError::Ended),
+                            Err(_) => {}
+                        }
+
+                        // A 3.13.9 sends the default channel to the client
+                        // before its own enter view (captured from a live
+                        // server). Without it the client has no channel to put
+                        // the entering client in, rejects the enter view with
+                        // `not connected`, and then gives up on the connection.
+                        // A 3.13.9 sends `notifyserverupdated` between
+                        // `initserver` and the channel/enter-view packets;
+                        // without it the client's server book has no host
+                        // message and it drops the following notifications.
+                        let updated = crate::commands::Dispatcher::server_updated_packet(
+                            &world,
+                            config.port,
+                        );
+                        log_outgoing(&updated);
+                        connection.send_packet(updated)?;
+
+                        let invoker = (admission.nickname.clone(), client.uid.clone());
+                        let mode = world
+                            .with_state(|state| state.settings.codec_encryption_mode);
+                        let landing = world.with_state(|state| {
+                            state.channels.get(&client.channel).cloned()
+                        });
+                        if let Some(landing) = landing {
+                            let packet =
+                                crate::commands::channel_created_packet(
+                                    &landing,
+                                    client_id,
+                                    &invoker,
+                                    mode,
+                                );
+                            log_outgoing(&packet);
+                            connection.send_packet(packet)?;
+                        }
+
                         // A client that joined while another was mid-handshake
                         // missed that one's announcement, because broadcasts only
                         // reach registered sessions. Replaying the current
                         // members closes that window; the client ignores a
                         // duplicate it already has.
                         for other in world.others(client_id) {
-                            log_outgoing(&client_enter_view(&other));
-                    connection.send_packet(client_enter_view(&other))?;
+                            log_outgoing(&enter_packet(&other, "", ""));
+                            connection.send_packet(enter_packet(&other, "", ""))?;
                         }
 
                         // Announce the newcomer: the others need to hear about it,
@@ -346,7 +438,7 @@ pub async fn serve_with_files(
                         // newcomer's own row unconditional. The client ignores a
                         // duplicate it already has.
                         log_outgoing(&enter.clone());
-                    connection.send_packet(enter.clone())?;
+                        connection.send_packet(enter.clone())?;
                         world.broadcast(Some(client_id), &enter);
 
                         // Offline messages are delivered once, on the connect
@@ -384,7 +476,7 @@ pub async fn serve_with_files(
                             });
                         }
 
-                        break (client_id, admission.nickname);
+                        break (client_id, admission.nickname, dispatcher);
                     }
                     _ => {}
                 }
@@ -397,14 +489,6 @@ pub async fn serve_with_files(
     };
 
     log::info!("client {client_id} (`{nickname}`) joined from {peer}");
-
-    // Command loop. `broadcasts` carries what other sessions did; the connection
-    // stream carries what this client did.
-    let mut dispatcher = Dispatcher::with_files(world.clone(), config, files_dir, transfers);
-    dispatcher.shutdown = shutdown;
-    dispatcher.registry = registry;
-    dispatcher.server_id = server_id;
-    dispatcher.voice_bind = voice_bind;
 
     let result = run_command_loop(
         &mut connection,
@@ -423,6 +507,101 @@ pub async fn serve_with_files(
     log::info!("client {client_id} (`{nickname}`) left");
 
     result
+}
+
+/// The `notifycliententerview` the stock client expects.
+///
+/// The official builder writes `cfid`, `ctid`, `reasonid` first, and the stock
+/// parser is positional; `client_is_sticky` is not a message field at all.
+fn enter_packet(client: &crate::world::Client, myts_id: &str, signed_badges: &str) -> OutPacket {
+    // `notifycliententerview` in the order a stock 3.13.9 sends it. The 3.6.2
+    // client parses these positionally, and the declaration order used by
+    // `client_enter_view` is a different one, so rebuild the body against the
+    // order the official server writes (captured from a live 3.13.9).
+    const ORDER: &[&str] = &[
+        "cfid",
+        "ctid",
+        "reasonid",
+        "clid",
+        "client_unique_identifier",
+        "client_nickname",
+        "client_input_muted",
+        "client_output_muted",
+        "client_outputonly_muted",
+        "client_input_hardware",
+        "client_output_hardware",
+        "client_meta_data",
+        "client_is_recording",
+        "client_database_id",
+        "client_channel_group_id",
+        "client_servergroups",
+        "client_away",
+        "client_away_message",
+        "client_type",
+        "client_flag_avatar",
+        "client_talk_power",
+        "client_talk_request",
+        "client_talk_request_msg",
+        "client_description",
+        "client_is_talker",
+        "client_is_priority_speaker",
+        "client_unread_messages",
+        "client_nickname_phonetic",
+        "client_needed_serverquery_view_power",
+        "client_icon_id",
+        "client_is_channel_commander",
+        "client_country",
+        "client_channel_group_inherited_channel_id",
+        "client_badges",
+    ];
+    let packet = crate::commands::client_enter_view(client);
+    let text = String::from_utf8_lossy(packet.content()).into_owned();
+    let mut tokens: Vec<&str> = text.split(' ').filter(|t| !t.is_empty()).collect();
+    let command = tokens.remove(0);
+    let mut body = String::from(command);
+    for name in ORDER {
+        if *name == "reasonid" {
+            // A live 3.13.9 sends `reasonid=2` for a client entering the server;
+            // `client_enter_view` writes 0, which is a different action.
+            body.push(' ');
+            body.push_str("reasonid=2");
+            continue;
+        }
+        if *name == "client_channel_group_inherited_channel_id" {
+            // A stock server sends the channel the group is inherited from,
+            // which is the current channel for the default group.
+            body.push(' ');
+            body.push_str(&format!(
+                "client_channel_group_inherited_channel_id={}",
+                client.channel
+            ));
+            continue;
+        }
+        // An empty value is written as the bare name (`client_flag_avatar`),
+        // not `client_flag_avatar=`: matching only the `=` form dropped every
+        // empty-but-required field, and the client dropped the whole packet.
+        let prefix = format!("{name}=");
+        if let Some(pos) = tokens
+            .iter()
+            .position(|t| *t == *name || t.starts_with(&prefix))
+        {
+            body.push(' ');
+            body.push_str(tokens.remove(pos));
+        }
+    }
+    // The tail a stock server sends for the myTeamSpeak fields; the list stops
+    // at `client_signed_badges`, with no extra optional fields after it.
+    body.push_str(&format!(
+        " client_myteamspeak_id={myts_id} client_integrations= \
+         client_myteamspeak_avatar= client_signed_badges={signed_badges}"
+    ));
+    let mut out = OutPacket::new_with_dir(
+        Direction::S2C,
+        Flags::empty(),
+        PacketType::Command,
+    );
+    out.data_mut().extend_from_slice(body.as_bytes());
+    out
 }
 
 /// Reads commands until the connection ends.
@@ -476,6 +655,19 @@ async fn run_command_loop(
 
                 if name == b"clientdisconnect" || name == b"quit" {
                     return Ok(());
+                }
+
+                if name == b"updatemytsdata" {
+                    // myTeamSpeak badge/certificate upload: acknowledge it and
+                    // keep the client's cached identity; the message surface
+                    // this server implements does not use the payload.
+                    let mut reply = new_command("error");
+                    reply.arg("id", 0);
+                    reply.arg("msg", "ok");
+                    let packet = reply.into_packet();
+                    log_outgoing(&packet);
+                    connection.send_packet(packet)?;
+                    continue;
                 }
 
                 // Any command counts as activity for the idle check.
@@ -928,9 +1120,39 @@ fn initserver(
     nickname: &str,
     config: &ServerConfig,
     server_id: u64,
+    init_echo: &[u8],
 ) -> OutPacket {
     let created = time::OffsetDateTime::now_utc().unix_timestamp();
 
+    // Echo the fields a stock server returns from `clientinit`. The 3.6.2
+    // client uses `client_version_sign` and `client_key_offset` to recognise
+    // its own row in the book; sending empty/0 makes the following
+    // `notifycliententerview` fail with `not connected`.
+    let mut version_sign = String::new();
+    let mut security_hash = String::new();
+    let mut key_offset = 0u64;
+    let mut myteamspeak_id = String::new();
+    let mut signed_badges = String::new();
+    for item in CommandParser::new(init_echo).1 {
+        let tsproto_packets::commands::CommandItem::Argument(arg) = item else {
+            continue;
+        };
+        let raw = arg.value().get_raw();
+        match arg.name() {
+            b"client_version_sign" => version_sign = String::from_utf8_lossy(raw).into_owned(),
+            b"client_security_hash" => security_hash = String::from_utf8_lossy(raw).into_owned(),
+            b"client_key_offset" => {
+                key_offset = String::from_utf8_lossy(raw).parse().unwrap_or(0)
+            }
+            b"client_myteamspeak_id" => {
+                myteamspeak_id = String::from_utf8_lossy(raw).into_owned()
+            }
+            b"client_signed_badges" => {
+                signed_badges = String::from_utf8_lossy(raw).into_owned()
+            }
+            _ => {}
+        }
+    }
     let mut cmd = OutCommand::new(
         Direction::S2C,
         Flags::empty(),
@@ -942,7 +1164,14 @@ fn initserver(
     // missing name at a position), so do not reorder these.
     cmd.arg("virtualserver_name", &config.name);
     cmd.arg("virtualserver_welcomemessage", &config.welcome_message);
-    cmd.arg("virtualserver_platform", if std::env::consts::OS == "macos" { "OS X" } else { std::env::consts::OS });
+    cmd.arg(
+        "virtualserver_platform",
+        if std::env::consts::OS == "macos" {
+            "OS X"
+        } else {
+            std::env::consts::OS
+        },
+    );
     cmd.arg("virtualserver_version", crate::SERVER_VERSION);
     cmd.arg("virtualserver_maxclients", config.max_clients);
     cmd.arg("virtualserver_created", created);
@@ -1010,19 +1239,19 @@ fn initserver(
     cmd.arg("client_default_channel_password", "");
     cmd.arg("client_server_password", "");
     cmd.arg("client_meta_data", "");
-    cmd.arg("client_version_sign", "");
-    cmd.arg("client_security_hash", "");
-    cmd.arg("client_key_offset", 0);
+    cmd.arg("client_version_sign", &version_sign);
+    cmd.arg("client_security_hash", &security_hash);
+    cmd.arg("client_key_offset", key_offset);
     cmd.arg("client_away", u8::from(client.is_away));
     cmd.arg("client_away_message", &client.away_message);
     cmd.arg("client_nickname_phonetic", &client.name_phonetic);
     cmd.arg("client_default_token", "");
     cmd.arg("client_badges", &client.badges);
-    cmd.arg("client_myteamspeak_id", "");
+    cmd.arg("client_myteamspeak_id", &myteamspeak_id);
     cmd.arg("client_integrations", "");
     cmd.arg("client_active_integrations_info", "");
     cmd.arg("client_myteamspeak_avatar", "");
-    cmd.arg("client_signed_badges", &client.signed_badges);
+    cmd.arg("client_signed_badges", &signed_badges);
     cmd.arg("acn", nickname);
     cmd.arg("aclid", client_id);
     cmd.arg("pv", 7);
