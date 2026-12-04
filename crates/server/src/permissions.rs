@@ -262,6 +262,13 @@ pub const NAMES: &[&str] = &[
     "i_ft_needed_directory_create_power",
     "i_ft_quota_mb_download_per_client",
     "i_ft_quota_mb_upload_per_client",
+    "b_channel_create_with_banner",
+    "b_channel_modify_banner",
+    "b_serverquery_login_create",
+    "b_serverquery_login_delete",
+    "b_serverquery_login_list",
+    "b_virtualserver_apikey_add",
+    "b_virtualserver_apikey_manage",
 ];
 
 /// The `permid` for a name, if the name is known.
@@ -275,9 +282,7 @@ pub fn name(id: u32) -> &'static str {
 }
 
 /// `true` when `id` names a real permission.
-pub fn is_known(id: u32) -> bool {
-    (id as usize) < NAMES.len()
-}
+pub fn is_known(id: u32) -> bool { (id as usize) < NAMES.len() }
 
 /// The official 3.13.9 numeric id for this server's internal permission id.
 ///

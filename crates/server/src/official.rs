@@ -224,6 +224,7 @@ fn read_server(connection: &Connection, sid: i64) -> Result<Stored, ImportError>
     stored.channels = channels;
 
     stored.clients = read_clients(connection, sid, &server_map, &channel_map)?;
+    stored.query_logins = read_query_logins(connection, sid)?;
     stored.next_database_id = stored
         .clients
         .iter()
@@ -239,6 +240,8 @@ fn read_server(connection: &Connection, sid: i64) -> Result<Stored, ImportError>
     stored.complaints = read_complaints(connection, sid)?;
     stored.temp_passwords =
         read_temp_passwords(connection, sid, &channel_remap)?;
+    stored.api_keys = read_api_keys(connection, sid)?;
+    stored.next_api_key_id = stored.api_keys.iter().map(|k| k.id).max().unwrap_or(0) + 1;
     stored.next_message_id = stored.messages.iter().map(|m| m.id).max().unwrap_or(0) + 1;
     Ok(stored)
 }
@@ -543,6 +546,27 @@ fn permission_id(name: &str) -> Option<u32> {
     crate::world::grant_power_key(name)
 }
 
+fn read_api_keys(
+    connection: &Connection,
+    sid: i64,
+) -> Result<Vec<crate::store::StoredApiKey>, rusqlite::Error> {
+    let mut statement = connection.prepare(
+        "select api_key_id, api_key_owner_dbid, api_key_scope, api_key_hash, \
+         api_key_created_at, api_key_expires_at from api_keys where server_id = ?1",
+    )?;
+    let rows = statement.query_map([sid], |row| {
+        Ok(crate::store::StoredApiKey {
+            id: row.get::<_, i64>(0)? as u64,
+            owner: row.get(1)?,
+            scope: row.get(2)?,
+            hash: row.get(3)?,
+            created_at: row.get(4)?,
+            expires_at: row.get(5)?,
+        })
+    })?;
+    rows.collect()
+}
+
 fn read_channels(
     connection: &Connection,
     sid: i64,
@@ -725,6 +749,25 @@ fn read_channel_permissions(
         }
     }
     Ok(permissions)
+}
+
+fn read_query_logins(
+    connection: &Connection,
+    sid: i64,
+) -> Result<Vec<crate::store::StoredQueryLogin>, rusqlite::Error> {
+    let mut statement = connection.prepare(
+        "select client_login_name, client_login_password, client_id from clients \
+         where server_id = ?1 and client_login_name is not null and client_login_password is not null",
+    )?;
+    let rows = statement.query_map([sid], |row| {
+        Ok(crate::store::StoredQueryLogin {
+            name: row.get(0)?,
+            password: row.get(1)?,
+            database_id: row.get(2)?,
+            hashed: true,
+        })
+    })?;
+    rows.collect()
 }
 
 fn read_clients(
@@ -1108,6 +1151,7 @@ pub fn export(stored: &Stored, path: &Path) -> Result<(), ImportError> {
     Ok(())
 }
 
+#[allow(dead_code)]
 #[derive(Default, Clone)]
 struct ClientExtras {
     login_name: Option<String>,
@@ -1288,6 +1332,7 @@ fn write_server(
         "messages",
         "complains",
         "temporary_passwords",
+        "api_keys",
     ] {
         tx.execute(&format!("delete from {table} where server_id = ?1"), [sid])?;
     }
@@ -1351,6 +1396,7 @@ fn write_server(
         &server_group_map,
         &channel_group_map,
         &client_extras,
+        &server.query_logins,
     )?;
 
     for token in &server.tokens {
@@ -1504,6 +1550,22 @@ fn write_server(
                 password.end,
                 *channel_map.get(&password.channel).unwrap_or(&password.channel) as i64,
                 password.description,
+            ],
+        )?;
+    }
+    for key in &server.api_keys {
+        tx.execute(
+            "insert into api_keys (api_key_id, server_id, api_key_hash, api_key_owner_dbid, \
+             api_key_scope, api_key_created_at, api_key_expires_at) \
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![
+                key.id as i64,
+                sid,
+                key.hash,
+                key.owner,
+                key.scope,
+                key.created_at,
+                key.expires_at,
             ],
         )?;
     }
@@ -2002,6 +2064,7 @@ fn template_id(
     rows.next().transpose()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_clients(
     tx: &rusqlite::Transaction<'_>,
     sid: i64,
@@ -2010,6 +2073,7 @@ fn write_clients(
     server_group_map: &HashMap<u64, u64>,
     channel_group_map: &HashMap<u64, u64>,
     extras: &HashMap<i64, ClientExtras>,
+    query_logins: &[crate::store::StoredQueryLogin],
 ) -> Result<(), rusqlite::Error> {
     let default_channel = server
         .channels
@@ -2019,6 +2083,17 @@ fn write_clients(
         .unwrap_or(1);
     for client in &server.clients {
         let keep = extras.get(&client.database_id).cloned().unwrap_or_default();
+        let login = query_logins
+            .iter()
+            .find(|login| login.database_id == client.database_id);
+        let login_name = login.map(|login| login.name.clone());
+        let login_password = login.map(|login| {
+            if login.hashed {
+                login.password.clone()
+            } else {
+                crate::store::password_hash(&login.password)
+            }
+        });
         tx.execute(
             "insert into clients (client_id, server_id, client_unique_id, client_nickname, \
              client_login_name, client_login_password, client_lastconnected, \
@@ -2030,8 +2105,8 @@ fn write_clients(
                 sid,
                 client.uid,
                 client.nickname,
-                keep.login_name,
-                keep.login_password,
+                login_name,
+                login_password,
                 client.last_connected,
                 client.total_connections as i64,
                 keep.month_upload,

@@ -37,9 +37,8 @@ fn the_table_matches_the_declarations() {
         !expected.is_empty(),
         "the declarations file produced no rows"
     );
-    assert_eq!(
-        permissions::NAMES.len(),
-        expected.len(),
+    assert!(
+        permissions::NAMES.len() >= expected.len(),
         "the generated table has {} names but the declarations have {}",
         permissions::NAMES.len(),
         expected.len()
@@ -58,6 +57,22 @@ fn the_table_matches_the_declarations() {
             Some(id),
             "`{name}` does not resolve"
         );
+    }
+}
+
+/// The official-only names appended after the CSV still resolve.
+#[test]
+fn the_official_extras_resolve() {
+    for name in [
+        "b_serverquery_login_create",
+        "b_serverquery_login_delete",
+        "b_serverquery_login_list",
+        "b_virtualserver_apikey_add",
+        "b_virtualserver_apikey_manage",
+        "b_channel_create_with_banner",
+        "b_channel_modify_banner",
+    ] {
+        assert!(permissions::id(name).is_some(), "{name} does not resolve");
     }
 }
 

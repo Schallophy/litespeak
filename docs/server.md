@@ -745,9 +745,11 @@ same ports and file tree, and the licence accounting refuses two local
 instances. Only one runs at a time.
 
 The official `serveradmin` query login is stored in the database and therefore
-survives a switch back. This server's own query port still uses
-`LITESPEAK_QUERY_PASSWORD`; a login minted with `clientsetserverquerylogin` is
-not written back as an official query login.
+survives a switch back. This server's own query port uses
+`LITESPEAK_QUERY_PASSWORD` for the operator account and also accepts logins in
+the store. A login minted with `clientsetserverquerylogin`, `queryloginadd` is
+stored as the official base64(SHA-1) hash and written back into the owning
+client's login fields, so it works on the official server too.
 
 When no imported voice client is a Server Admin (the official `serveradmin` is a
 query identity), the bootstrap key described under [Getting in](#getting-in) is
@@ -773,6 +775,11 @@ query sees the same world a client does. Read-only commands work without a login
 anything that changes state needs one. With no `LITESPEAK_QUERY_PASSWORD`, login
 is *disabled* rather than open, so a default install does not expose an
 unauthenticated administrative port.
+
+The official command set is covered: `apikeyadd/del/list` store keys (hash only,
+like the official database) and write them back to `api_keys`; `queryloginadd/
+del/list` manage the same login store. The HTTP and SSH query listeners are not
+implemented, so an API key is not yet usable over those transports.
 
 ## Files
 
