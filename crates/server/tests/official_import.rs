@@ -75,7 +75,7 @@ fn create_database(path: &Path) {
             create table instance_properties (server_id integer, string_id text, id integer,
                 ident text, value text);
             create table api_keys (api_key_id integer primary key, server_id integer,
-                api_key_hash text, api_key_owner_dbid integer, api_key_scope text,
+                api_key_hash text, api_key_owner_dbid integer, api_key_scope integer,
                 api_key_created_at integer, api_key_expires_at integer);
             create table server_properties (server_id integer, id integer, ident text, value text);
             "#,
@@ -299,7 +299,7 @@ fn create_database(path: &Path) {
         .execute(
             "insert into api_keys (api_key_id, server_id, api_key_hash, api_key_owner_dbid, \
              api_key_scope, api_key_created_at, api_key_expires_at) \
-             values (5, 1, 'existing-hash', 42, 'read', 100, 200)",
+             values (5, 1, 'existing-hash', 42, 1, 100, 200)",
             [],
         )
         .unwrap();
@@ -414,6 +414,7 @@ fn imports_channels_groups_clients_and_blocks() {
     assert_eq!(stored.api_keys.len(), 1);
     assert_eq!(stored.api_keys[0].owner, 42);
     assert_eq!(stored.api_keys[0].scope, "read");
+    assert_eq!(stored.api_keys[0].scope_bits, 1);
     assert_eq!(stored.api_keys[0].hash, "existing-hash");
 
     // A second official server becomes a `virtual_servers` entry, not part of
@@ -507,6 +508,19 @@ fn export_round_trips_through_the_official_schema() {
     assert_eq!(first.query_logins, second.query_logins);
     assert_eq!(first.api_keys.len(), second.api_keys.len());
     assert_eq!(second.api_keys[0].hash, "existing-hash");
+    assert_eq!(second.api_keys[0].scope_bits, 1);
+    // A stock server stores the scope as an integer bitmask, not the query
+    // spelling; a text value reads back as 0 there.
+    let (scope_type, scope_value): (String, i64) = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row(
+            "select typeof(api_key_scope), api_key_scope from api_keys where api_key_id = 5",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(scope_type, "integer");
+    assert_eq!(scope_value, 1);
 
     // The official server's keypair and UID are written for the next start.
     let connection = rusqlite::Connection::open(&db).unwrap();
@@ -595,4 +609,19 @@ fn export_round_trips_through_the_official_schema() {
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Probe against a real 3.13.9 database:
+/// `LITESPEAK_OFFICIAL_DB=/path/to/ts3server.sqlitedb cargo test -p litespeak-server --test official_import -- --ignored a_real_database_imports`.
+#[test]
+#[ignore]
+fn a_real_database_imports() {
+    let path = std::env::var("LITESPEAK_OFFICIAL_DB").expect("LITESPEAK_OFFICIAL_DB");
+    let stored = official::import(Path::new(&path)).expect("import");
+    assert!(!stored.api_keys.is_empty(), "no api keys imported");
+    // The stock server writes base64(SHA-256(key)) (44 chars), not SHA-1.
+    assert!(stored.api_keys.iter().all(|key| key.hash.len() == 44));
+    // Its bootstrap key is instance-wide (`server_id=0`) with scope 4 = manage.
+    assert_eq!(stored.api_keys[0].scope_bits, 4);
+    assert_eq!(stored.api_keys[0].scope, "manage");
 }

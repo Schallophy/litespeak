@@ -622,13 +622,32 @@ fn read_api_keys(
 ) -> Result<Vec<crate::store::StoredApiKey>, rusqlite::Error> {
     let mut statement = connection.prepare(
         "select api_key_id, api_key_owner_dbid, api_key_scope, api_key_hash, \
-         api_key_created_at, api_key_expires_at from api_keys where server_id = ?1",
+         api_key_created_at, api_key_expires_at from api_keys \
+         where server_id = ?1 or server_id = 0",
     )?;
     let rows = statement.query_map([sid], |row| {
+        // A stock database stores the scope as an integer bitmask; older files
+        // (and our own previous export) used the query spelling.
+        let (scope, scope_bits) = match row.get_ref(2)? {
+            rusqlite::types::ValueRef::Integer(bits) => {
+                let bits = bits as u32;
+                (
+                    crate::store::scope_name_for_bits(bits).to_string(),
+                    bits,
+                )
+            }
+            rusqlite::types::ValueRef::Text(text) => {
+                let name = String::from_utf8_lossy(text).into_owned();
+                let bits = crate::store::scope_bits_for_name(&name);
+                (name, bits)
+            }
+            _ => ("read".to_string(), 1),
+        };
         Ok(crate::store::StoredApiKey {
             id: row.get::<_, i64>(0)? as u64,
             owner: row.get(1)?,
-            scope: row.get(2)?,
+            scope,
+            scope_bits,
             hash: row.get(3)?,
             created_at: row.get(4)?,
             expires_at: row.get(5)?,
@@ -1644,7 +1663,7 @@ fn write_server(
                 sid,
                 key.hash,
                 key.owner,
-                key.scope,
+                key.scope_bits() as i64,
                 key.created_at,
                 key.expires_at,
             ],
