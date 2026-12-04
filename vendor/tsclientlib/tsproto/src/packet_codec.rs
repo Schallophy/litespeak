@@ -265,6 +265,18 @@ impl PacketCodec {
 		let r_queue = &mut con.codec.receive_queue[cmd_i];
 		let frag_queue = &mut con.codec.fragmented_queue[cmd_i];
 		let in_ids = &mut con.codec.incoming_p_ids[type_i];
+		// Local change (litespeak): a server window starting at 0 must still
+		// accept tsproto's own client, whose first command is id 1. Treat that
+		// one packet as the in-order start instead of queueing it behind a
+		// packet that will never arrive.
+		if p_type == PacketType::Command
+			&& in_ids.packet_id == 0
+			&& id == 1
+			&& r_queue.is_empty()
+			&& frag_queue.is_none()
+		{
+			*in_ids = PartialPacketId { generation_id: 0, packet_id: 1 };
+		}
 		let cur_next = in_ids.packet_id;
 		if cur_next == id {
 			// In order

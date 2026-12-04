@@ -59,7 +59,7 @@ use tsproto_types::crypto::{EccKeyPrivEd25519, EccKeyPrivP256, EccKeyPubP256};
 ///
 /// The official client accepts anything up to ten million; this is the value a
 /// stock server uses, and a higher one only slows the client down.
-const PUZZLE_LEVEL: u32 = 1000;
+const PUZZLE_LEVEL: u32 = 10000;
 
 /// The `beta` length for the AES-256/SHA-512 mode.
 ///
@@ -264,16 +264,24 @@ impl Handshake {
             PacketType::Command,
             "initivexpand2",
         );
+        // Field order matches a live 3.13.9: the official client parses this
+        // positionally and rejects a packet missing `tvd`/`time` with
+        // "parameter not found".
         cmd.write_arg("l", &BASE64_STANDARD.encode(&licence.bytes));
         cmd.write_arg("beta", &BASE64_STANDARD.encode(beta));
         cmd.write_arg("omega", &self.private_key.to_pub().to_ts());
+        cmd.write_arg("ot", &1);
         cmd.write_arg("proof", &BASE64_STANDARD.encode(&proof));
-        // The root the chain starts from. Without it the client falls back to
-        // TeamSpeak's key and refuses a chain this server signed.
+        cmd.write_arg("tvd", &"");
+        cmd.write_arg(
+            "time",
+            &time::OffsetDateTime::now_utc().unix_timestamp(),
+        );
+        // The root the chain starts from. Without it our own client falls back
+        // to TeamSpeak's key and refuses a chain this server signed. A stock
+        // 3.13.9 does not send this field; it is appended after the official
+        // ones so a client that ignores unknown names still parses the packet.
         cmd.write_arg("root", &BASE64_STANDARD.encode(licence.root.0 .0));
-        // The client's own address, so it can compare it with what it thinks it
-        // has. Empty for a private address, which is what the official server
-        // does: a LAN address tells a client nothing.
         let ip = self.client_addr.ip();
         cmd.write_arg(
             "ip",
@@ -283,7 +291,6 @@ impl Handshake {
                 String::new()
             },
         );
-        cmd.write_arg("ot", &1);
 
         self.pending = Some(PendingIv {
             alpha,

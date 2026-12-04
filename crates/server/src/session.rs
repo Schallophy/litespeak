@@ -148,14 +148,17 @@ pub async fn serve_with_files(
                     let C2SInitData::Init0 { random0, .. } = init.data().data() else {
                         return Err(SessionError::Unexpected("Init0"));
                     };
+                    log_outgoing(&handshake.answer_init0(random0));
                     connection.send_packet(handshake.answer_init0(random0))?;
                 }
                 2 => {
+                    log_outgoing(&handshake.answer_init2());
                     connection.send_packet(handshake.answer_init2())?;
                 }
                 4 => {
                     let result = handshake.answer_init4(init.data())?;
                     client_key = Some(result.client_key);
+                    log_outgoing(&result.reply);
                     connection.send_packet(result.reply)?;
                 }
                 step => {
@@ -238,7 +241,9 @@ pub async fn serve_with_files(
                                 } else {
                                     error.arg("msg", refusal_message(refused.0));
                                 }
-                                connection.send_packet(error.into_packet())?;
+                                let err = error.into_packet();
+                                log_outgoing(&err);
+                                connection.send_packet(err)?;
                                 // `send_packet` only queues the packet; the UDP
                                 // write happens when the connection is polled.
                                 // Returning here would drop the queue with it,
@@ -299,13 +304,15 @@ pub async fn serve_with_files(
                         // first means `disconnect` always closes this channel.
                         world.register(client_id, broadcast_tx);
 
-                        connection.send_packet(initserver(
+                        let init = initserver(
                             client_id,
                             &client,
                             &admission.nickname,
                             &config,
                             server_id,
-                        ))?;
+                        );
+                        log_outgoing(&init);
+                        connection.send_packet(init)?;
                         if let Some(params) = connection.params.as_mut() {
                             params.c_id = client_id;
                         }
@@ -325,7 +332,8 @@ pub async fn serve_with_files(
                         // members closes that window; the client ignores a
                         // duplicate it already has.
                         for other in world.others(client_id) {
-                            connection.send_packet(client_enter_view(&other))?;
+                            log_outgoing(&client_enter_view(&other));
+                    connection.send_packet(client_enter_view(&other))?;
                         }
 
                         // Announce the newcomer: the others need to hear about it,
@@ -337,7 +345,8 @@ pub async fn serve_with_files(
                         // connection that is already being driven here makes the
                         // newcomer's own row unconditional. The client ignores a
                         // duplicate it already has.
-                        connection.send_packet(enter.clone())?;
+                        log_outgoing(&enter.clone());
+                    connection.send_packet(enter.clone())?;
                         world.broadcast(Some(client_id), &enter);
 
                         // Offline messages are delivered once, on the connect
@@ -360,7 +369,9 @@ pub async fn serve_with_files(
                             cmd.arg("subject", &message.subject);
                             cmd.arg("message", &message.message);
                             cmd.arg("timestamp", message.timestamp);
-                            connection.send_packet(cmd.into_packet())?;
+                            let packet = cmd.into_packet();
+                            log_outgoing(&packet);
+                            connection.send_packet(packet)?;
                             // Delivered once. The client can still list and read
                             // it; a shell that shows a toast should not repeat
                             // the same message on every reconnect.
@@ -430,7 +441,8 @@ async fn run_command_loop(
             packet = broadcasts.recv() => {
                 match packet {
                     Some(packet) => {
-                        connection.send_packet(packet)?;
+                        log_outgoing(&packet);
+                    connection.send_packet(packet)?;
                     }
                     // The world dropped this peer, which is what a kick and a
                     // ban do. The channel closing is the signal: returning is
@@ -470,6 +482,7 @@ async fn run_command_loop(
                 world.touch(client_id);
                 let packets = dispatcher.handle(client_id, &content);
                 for packet in packets {
+                    log_outgoing(&packet);
                     connection.send_packet(packet)?;
                 }
             }
@@ -806,6 +819,12 @@ fn refusal_message(code: u32) -> &'static str {
 ///
 /// The field set is pinned by `crates/core/tests/handshake_contract.rs`, which
 /// parses bodies captured from 3.11 and 3.13 servers.
+fn log_outgoing(packet: &tsproto_packets::packets::OutPacket) {
+    let content = String::from_utf8_lossy(packet.content());
+    let name = content.split(' ').next().unwrap_or("");
+    log::debug!("S2C {name}");
+}
+
 fn initserver(
     client_id: u16,
     client: &crate::world::Client,
@@ -821,11 +840,13 @@ fn initserver(
         PacketType::Command,
         "initserver",
     );
-    // Server identity.
+    // The field order is the one the official 3.x client's server-handler
+    // expects; it parses positionally (`parameter not found` is the error for a
+    // missing name at a position), so do not reorder these.
     cmd.arg("virtualserver_name", &config.name);
     cmd.arg("virtualserver_welcomemessage", &config.welcome_message);
-    cmd.arg("virtualserver_platform", std::env::consts::OS);
-    cmd.arg("virtualserver_version", env!("CARGO_PKG_VERSION"));
+    cmd.arg("virtualserver_platform", if std::env::consts::OS == "macos" { "OS X" } else { std::env::consts::OS });
+    cmd.arg("virtualserver_version", crate::SERVER_VERSION);
     cmd.arg("virtualserver_maxclients", config.max_clients);
     cmd.arg("virtualserver_created", created);
     let settings = &config.settings;
@@ -843,8 +864,6 @@ fn initserver(
         "virtualserver_default_channel_group",
         settings.default_channel_group,
     );
-    cmd.arg("virtualserver_id", server_id);
-    cmd.arg("virtualserver_ask_for_privilegekey", 0);
     cmd.arg("virtualserver_hostbanner_url", &settings.hostbanner_url);
     cmd.arg(
         "virtualserver_hostbanner_gfx_url",
@@ -858,6 +877,7 @@ fn initserver(
         "virtualserver_priority_speaker_dimm_modificator",
         format!("{:.4}", settings.priority_speaker_dimm_modificator),
     );
+    cmd.arg("virtualserver_id", server_id);
     cmd.arg(
         "virtualserver_hostbutton_tooltip",
         &settings.hostbutton_tooltip,
@@ -869,13 +889,43 @@ fn initserver(
     );
     cmd.arg("virtualserver_name_phonetic", &settings.name_phonetic);
     cmd.arg("virtualserver_icon_id", settings.icon_id);
+    cmd.arg("virtualserver_ip", "0.0.0.0, ::");
+    cmd.arg("virtualserver_ask_for_privilegekey", 0);
     cmd.arg("virtualserver_hostbanner_mode", settings.hostbanner_mode);
     cmd.arg(
         "virtualserver_channel_temp_delete_delay_default",
         settings.channel_temp_delete_delay_default,
     );
-    // This client's own state, echoed back. The client stores these and shows
-    // them until the book catches up.
+    cmd.arg("virtualserver_nickname", &settings.nickname);
+    cmd.arg("virtualserver_capability_extensions", "");
+    cmd.arg("client_nickname", nickname);
+    cmd.arg("client_version", &client.version);
+    cmd.arg("client_platform", &client.platform);
+    cmd.arg("client_input_muted", u8::from(client.input_muted));
+    cmd.arg("client_output_muted", u8::from(client.output_muted));
+    cmd.arg(
+        "client_outputonly_muted",
+        u8::from(client.output_only_muted),
+    );
+    cmd.arg("client_input_hardware", u8::from(client.input_hardware));
+    cmd.arg("client_output_hardware", u8::from(client.output_hardware));
+    cmd.arg("client_default_channel", "");
+    cmd.arg("client_default_channel_password", "");
+    cmd.arg("client_server_password", "");
+    cmd.arg("client_meta_data", "");
+    cmd.arg("client_version_sign", "");
+    cmd.arg("client_security_hash", "");
+    cmd.arg("client_key_offset", 0);
+    cmd.arg("client_away", u8::from(client.is_away));
+    cmd.arg("client_away_message", &client.away_message);
+    cmd.arg("client_nickname_phonetic", &client.name_phonetic);
+    cmd.arg("client_default_token", "");
+    cmd.arg("client_badges", &client.badges);
+    cmd.arg("client_myteamspeak_id", "");
+    cmd.arg("client_integrations", "");
+    cmd.arg("client_active_integrations_info", "");
+    cmd.arg("client_myteamspeak_avatar", "");
+    cmd.arg("client_signed_badges", &client.signed_badges);
     cmd.arg("acn", nickname);
     cmd.arg("aclid", client_id);
     cmd.arg("pv", 7);

@@ -1993,7 +1993,7 @@ impl Dispatcher {
         cmd.arg("virtualserver_name", &name);
         cmd.arg("virtualserver_welcomemessage", &welcome);
         cmd.arg("virtualserver_platform", std::env::consts::OS);
-        cmd.arg("virtualserver_version", env!("CARGO_PKG_VERSION"));
+        cmd.arg("virtualserver_version", crate::SERVER_VERSION);
         cmd.arg("virtualserver_maxclients", max_clients);
         cmd.arg("virtualserver_password", bool_int(password));
         cmd.arg("virtualserver_clientsonline", clients_online);

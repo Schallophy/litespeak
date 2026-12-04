@@ -34,6 +34,11 @@
 //! voice forwarding, file transfer and ServerQuery. Those are built on the world
 //! state rather than beside it, which is why the state is one shared struct.
 
+/// The server version a TeamSpeak client parses. It is the stock 3.13.9 text a
+/// client expects; the protocol and command surface are what matter, not the
+/// fact that the binary is this project.
+pub const SERVER_VERSION: &str = "3.13.9 [Build: 1794240694]";
+
 pub mod admission;
 pub mod commands;
 pub mod files;
