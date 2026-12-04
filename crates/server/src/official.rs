@@ -710,6 +710,7 @@ fn read_channels(
             order: 0,
             codec: 5,
             codec_quality: 10,
+            is_unencrypted: true,
             max_clients: -1,
             max_family_clients: -1,
             needed_talk_power: 0,
@@ -772,6 +773,9 @@ fn apply_channel_properties(channel: &mut StoredChannel, properties: &HashMap<St
     }
     if let Some(value) = get("channel_codec_quality").and_then(|v| v.parse().ok()) {
         channel.codec_quality = value;
+    }
+    if let Some(value) = get("channel_codec_is_unencrypted") {
+        channel.is_unencrypted = value != "0";
     }
     if let Some(value) = get("channel_maxclients").and_then(|v| v.parse().ok()) {
         channel.max_clients = value;
@@ -1893,6 +1897,10 @@ fn write_channels(
             ),
             ("channel_codec", channel.codec.to_string()),
             ("channel_codec_quality", channel.codec_quality.to_string()),
+            (
+                "channel_codec_is_unencrypted",
+                if channel.is_unencrypted { "1" } else { "0" }.to_string(),
+            ),
             ("channel_maxclients", channel.max_clients.to_string()),
             ("channel_maxfamilyclients", channel.max_family_clients.to_string()),
             ("channel_needed_talk_power", channel.needed_talk_power.to_string()),

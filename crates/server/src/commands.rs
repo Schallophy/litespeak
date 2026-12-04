@@ -605,6 +605,16 @@ impl Dispatcher {
     /// `handle` lets client 0 (the server/query itself) past the command-level
     /// gate; the in-handler checks have to do the same, or a query command that
     /// the dispatcher allowed would be refused one layer down.
+    /// The server's live `virtualserver_codec_encryption_mode`.
+    ///
+    /// A `Dispatcher` holds a `ServerConfig` snapshot taken when the session
+    /// was created; a `serveredit` after that would leave replies and
+    /// notifications stale, so this reads the world instead.
+    fn codec_encryption_mode(&self) -> u32 {
+        self.world
+            .with_state(|state| state.settings.codec_encryption_mode)
+    }
+
     fn permits(&self, client_id: u16, permid: u32) -> bool {
         client_id == 0
             || self
@@ -1444,7 +1454,7 @@ impl Dispatcher {
                 &mut cmd,
                 channel,
                 counts.get(&channel.id).copied().unwrap_or(0),
-                self.config.settings.codec_encryption_mode,
+                self.codec_encryption_mode(),
             );
         }
         out.push(cmd.into_packet());
@@ -1476,7 +1486,7 @@ impl Dispatcher {
         write_channel_info_part(
             &mut cmd,
             &channel,
-            self.config.settings.codec_encryption_mode,
+            self.codec_encryption_mode(),
         );
         out.push(cmd.into_packet());
         0
@@ -2683,6 +2693,11 @@ impl Dispatcher {
         // A private channel is hidden from clients that are not in it; the
         // field is stored so the list and the tree can honour it.
         let is_private = command.flag("channel_flag_private").unwrap_or(false);
+        // Per-channel voice encryption is a property of the channel; the server
+        // mode still overrides it.
+        let is_unencrypted = command
+            .flag("channel_codec_is_unencrypted")
+            .unwrap_or(true);
 
         let created = self.world.with_state(|state| {
             if parent != 0 && !state.channels.contains_key(&parent) {
@@ -2721,6 +2736,7 @@ impl Dispatcher {
                 needed_talk_power,
                 is_default: false,
                 is_private,
+                is_unencrypted,
                 is_permanent,
                 has_password: !password.is_empty(),
                 password,
@@ -2742,7 +2758,7 @@ impl Dispatcher {
             &channel,
             client_id,
             &self.invoker(client_id),
-            self.config.settings.codec_encryption_mode,
+            self.codec_encryption_mode(),
         );
 
         // The creator learns the id from this notification, so it is sent to
@@ -2885,8 +2901,8 @@ impl Dispatcher {
         }
         // Marking a channel's codec encrypted, and ending group inheritance, are
         // likewise separate rights.
-        if command.flag("channel_codec_is_unencrypted").is_some()
-            && self.config.settings.codec_encryption_mode == 2
+        let codec_is_unencrypted = command.flag("channel_codec_is_unencrypted");
+        if codec_is_unencrypted == Some(false)
             && !self.permits(client_id, crate::perm::known::b_channel_modify_make_codec_encrypted())
         {
             out.push(missing_permission_packet(
@@ -2951,6 +2967,9 @@ impl Dispatcher {
             if let Some(quality) = codec_quality {
                 channel.codec_quality = quality;
             }
+            if let Some(value) = codec_is_unencrypted {
+                channel.is_unencrypted = value;
+            }
             if let Some(delay) = delete_delay {
                 channel.delete_delay = delay;
             }
@@ -2983,7 +3002,7 @@ impl Dispatcher {
         cmd.arg("channel_codec_latency_factor", 1);
         cmd.arg(
             "channel_codec_is_unencrypted",
-            bool_int(self.config.settings.codec_encryption_mode != 2),
+            bool_int(channel_is_unencrypted(&channel, self.codec_encryption_mode())),
         );
         cmd.arg("channel_delete_delay", channel.delete_delay);
         cmd.arg("channel_name_phonetic", &channel.name_phonetic);
@@ -3209,7 +3228,7 @@ impl Dispatcher {
         let subscribe_all = command.name == b"channelsubscribeall";
         if subscribe_all {
             let invoker = self.invoker(client_id);
-            let mode = self.config.settings.codec_encryption_mode;
+            let mode = self.codec_encryption_mode();
             let own_channel = self.world.with_state(|state| {
                 state.clients.get(&client_id).map(|c| c.channel).unwrap_or(0)
             });
@@ -5164,6 +5183,10 @@ impl Dispatcher {
         cmd.arg("reasonid", 1);
         cmd.arg("virtualserver_name", &updated.0);
         cmd.arg("virtualserver_welcomemessage", &updated.1);
+        cmd.arg(
+            "virtualserver_codec_encryption_mode",
+            target_world.with_state(|state| state.settings.codec_encryption_mode),
+        );
         // Announce to the edited server's clients, not the caller's: a client on
         // the other server has to learn its name changed, and a client here must
         // not hear about a server it is not on.
@@ -8161,6 +8184,16 @@ fn write_client_list_part(cmd: &mut OutCommand, client: &Client) {
 }
 
 /// One row of `channellist`.
+/// Whether a channel's voice goes out unencrypted: mode 0 lets the channel
+/// decide, mode 1 forces encryption off, mode 2 forces it on.
+fn channel_is_unencrypted(channel: &Channel, codec_encryption_mode: u32) -> bool {
+    match codec_encryption_mode {
+        1 => true,
+        2 => false,
+        _ => channel.is_unencrypted,
+    }
+}
+
 fn write_channel_list_part(
     cmd: &mut OutCommand,
     channel: &Channel,
@@ -8191,7 +8224,7 @@ fn write_channel_list_part(
     // encrypt, so the channel is unencrypted), 1 forced off, 2 forced on.
     cmd.arg(
         "channel_codec_is_unencrypted",
-        bool_int(encryption_mode != 2),
+        bool_int(channel_is_unencrypted(channel, encryption_mode)),
     );
     cmd.arg("channel_delete_delay", channel.delete_delay);
     cmd.arg(
@@ -8241,7 +8274,7 @@ fn write_channel_info_part(cmd: &mut OutCommand, channel: &Channel, encryption_m
     // encrypt, so the channel is unencrypted), 1 forced off, 2 forced on.
     cmd.arg(
         "channel_codec_is_unencrypted",
-        bool_int(encryption_mode != 2),
+        bool_int(channel_is_unencrypted(channel, encryption_mode)),
     );
     cmd.arg("channel_security_salt", "");
     cmd.arg("channel_delete_delay", channel.delete_delay);
@@ -8387,7 +8420,7 @@ fn channel_created_packet(
     cmd.arg("channel_codec_latency_factor", 1);
     cmd.arg(
         "channel_codec_is_unencrypted",
-        bool_int(codec_encryption_mode != 2),
+        bool_int(channel_is_unencrypted(channel, codec_encryption_mode)),
     );
     cmd.arg("channel_maxclients", channel.max_clients);
     cmd.arg("channel_maxfamilyclients", channel.max_family_clients);
@@ -9277,9 +9310,10 @@ mod tests {
     #[test]
     fn codec_encryption_mode_reaches_the_channel_reply() {
         let world = World::new();
-        let mut config = ServerConfig::default();
-        config.settings.codec_encryption_mode = 2;
-        let dispatcher = Dispatcher::new(world.clone(), config);
+        // The mode is live state, not the config snapshot the dispatcher was
+        // built with; setting it on the world is what a `serveredit` does.
+        world.with_state(|state| state.settings.codec_encryption_mode = 2);
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
 
         let reply = dispatcher.handle(0, b"channelinfo cid=1");
         let body = String::from_utf8_lossy(reply[0].content()).into_owned();
