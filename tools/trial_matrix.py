@@ -26,15 +26,33 @@ PORT = 29487
 STATE = "/tmp/matrix-state"
 LOGDIR = os.path.expanduser("~/Library/Application Support/TeamSpeak 3/logs")
 
-VARIANTS = [
-    "baseline",
-    "notify=enteronly",
+# Single factors tried alone and then in pairs. More than one condition may be
+# required, so a single-variable failure is not evidence that a factor is
+# irrelevant: the grade is what matters.
+FACTORS = [
+    "error=clientinit",
+    "error=afterinit",
     "wait=none",
+    "wait=ack",
+    "delay=100",
     "delay=300",
-    "groups=211,reason=0",
+    "notify=enteronly",
     "cid=after",
-    "notify=enteronly,wait=none",
+    "groups=211",
+    "groups=empty",
+    "reason=0",
+    "welcome=1",
+    "defaults=official",
 ]
+
+
+def pairwise():
+    out = ["baseline"]
+    out.extend(FACTORS)
+    for i, a in enumerate(FACTORS):
+        for b in FACTORS[i + 1 :]:
+            out.append(f"{a},{b}")
+    return out
 
 
 def newest_log():
@@ -103,6 +121,23 @@ def prefilter(variant):
     return "structural-fail", " | ".join(detail[-3:])
 
 
+def grade(text):
+    """How far the stock client got, not just pass/fail.
+
+    0 = never left Connecting / first notification rejected
+    1 = Connected but never reached Establishing
+    2 = reached Establishing (or established and then dropped)
+    3 = Connection established and stayed up for the stability window
+    """
+    if "Connection established" in text:
+        return 2 if "Connect status: Disconnected" in text else 3
+    if "Establishing connection" in text:
+        return 2
+    if "Connect status: Connected" in text:
+        return 1
+    return 0
+
+
 def stock_trial(variant):
     server = start_server(variant, "/tmp/stock-server.log")
     log = newest_log()
@@ -136,21 +171,27 @@ def stock_trial(variant):
     return status, text
 
 
+def stock_result(variant):
+    status, text = stock_trial(variant)
+    return grade(text), status, text
+
+
 def main():
     ensure_client()
-    print(f"{'variant':26} {'structure':16} {'stock':10} detail")
-    for variant in sys.argv[1:] or VARIANTS:
+    selected = sys.argv[1:] or pairwise()
+    print(f"{'variant':34} {'structure':16} {'grade':5} {'stock':10} detail")
+    for variant in selected:
         structural, detail = prefilter(variant)
         if structural != "structural-ok":
-            print(f"{variant:26} {structural:16} {'skipped':10} {detail[:120]}")
+            print(f"{variant:34} {structural:16} {'-':5} {'skipped':10} {detail[:110]}")
             continue
-        status, text = stock_trial(variant)
+        g, status, text = stock_result(variant)
         keys = [
             line.split("|", 2)[-1].strip()
             for line in text.splitlines()
             if "Connect status" in line or "SCHandler" in line
         ]
-        print(f"{variant:26} {structural:16} {status:10} {' | '.join(keys[-3:])[:120]}")
+        print(f"{variant:34} {structural:16} {g:5} {status:10} {' | '.join(keys[-3:])[:110]}")
 
 
 if __name__ == "__main__":
