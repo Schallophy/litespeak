@@ -367,6 +367,19 @@ pub async fn serve_with_files(
                                 params.c_id = client_id;
                             }
                         }
+                        // Our own client marks the transport connected at
+                        // `initserver` and lets a shell run commands from that
+                        // moment; the stock client refuses book notifications
+                        // until `channellist` has moved it to "establishing".
+                        // Only the non-stock path gets the enter view this
+                        // early, so a shell's first command is not dropped
+                        // while the join push waits.
+                        let early_enter = !client.version.starts_with("3.6");
+                        if early_enter {
+                            log_outgoing(&enter.clone());
+                            connection.send_packet(enter.clone())?;
+                            world.broadcast(Some(client_id), &enter);
+                        }
                         // The handshake is over, so the resender moves to its
                         // connected state. Leaving it in `Connecting` keeps the
                         // 5-second timeout instead of the 30-second one, and
@@ -388,7 +401,7 @@ pub async fn serve_with_files(
                         let mut deferred: Vec<Vec<u8>> = Vec::new();
                         if experiment.wait.is_none() {
                                 let deadline = std::time::Instant::now()
-                                    + std::time::Duration::from_millis(600);
+                                    + std::time::Duration::from_millis(100);
                                 while std::time::Instant::now() < deadline {
                                     let left = deadline
                                         .saturating_duration_since(std::time::Instant::now());
@@ -420,6 +433,26 @@ pub async fn serve_with_files(
                                                 b"servergetvariables"
                                                     | b"servervariables"
                                             ) {
+                                                for packet in
+                                                    dispatcher.handle(0, &content)
+                                                {
+                                                    log_outgoing(&packet);
+                                                    connection.send_packet(packet)?;
+                                                }
+                                                // The client only sends this
+                                                // after processing `initserver`;
+                                                // no reason to keep sitting in
+                                                // the wait window once it is
+                                                // answered.
+                                                break;
+                                            } else if name.starts_with(b"ft")
+                                                || name == b"download"
+                                                || name == b"upload"
+                                            {
+                                                // File transfer commands do not
+                                                // touch the channel book; run
+                                                // them now instead of delaying
+                                                // the transfer behind the wait.
                                                 for packet in
                                                     dispatcher.handle(0, &content)
                                                 {
@@ -581,7 +614,7 @@ pub async fn serve_with_files(
                         // connection that is already being driven here makes the
                         // newcomer's own row unconditional. The client ignores a
                         // duplicate it already has.
-                        if !skip_enter {
+                        if !skip_enter && !early_enter {
                             log_outgoing(&enter.clone());
                             connection.send_packet(enter.clone())?;
                             world.broadcast(Some(client_id), &enter);
@@ -630,7 +663,9 @@ pub async fn serve_with_files(
                             if name == b"channellist" || name == b"channelsubscribeall" {
                                 continue;
                             }
-                            for packet in dispatcher.handle(0, &content) {
+                            // Replay as the joining client, never as client 0:
+                            // a guest's early command must still be checked.
+                            for packet in dispatcher.handle(client_id, &content) {
                                 log_outgoing(&packet);
                                 connection.send_packet(packet)?;
                             }

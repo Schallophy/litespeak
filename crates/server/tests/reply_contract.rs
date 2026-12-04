@@ -250,24 +250,29 @@ fn the_nameless_replies_parse() {
     check(&d, "whoami", Some("WhoAmI"));
 }
 
-/// `servervariables` answers `notifyserverupdated`, not `serverinfo`.
+/// `servervariables` answers the full `serverinfo` book.
 ///
-/// The two carry different fields; a client that parses the answer with the
-/// notification's shape would drop a `serverinfo` reply as a bad packet.
+/// The stock client asks this during the join to fill its server book; the
+/// `notifyserverupdated` delta does not carry the UID or the host message mode,
+/// and the client then fails to read both.
 #[test]
-fn the_server_variables_reply_is_a_server_updated() {
+fn the_server_variables_reply_is_a_server_info() {
     let d = dispatcher();
     for command in ["servervariables", "servergetvariables"] {
+        check(&d, command, Some("ServerInfoResponse"));
         let packets = d.handle(1, command.as_bytes());
-        let (_, data) = packets.split_last().expect("answered");
+        let (error, data) = packets.split_last().expect("answered");
+        assert!(error.content().starts_with(b"error "));
         let reply = data.first().expect("a reply");
         let body = String::from_utf8_lossy(reply.content()).into_owned();
         assert!(
-            body.starts_with("notifyserverupdated "),
-            "`{command}` answered `{}`",
-            body.split(' ').next().unwrap_or_default()
+            body.contains("virtualserver_unique_identifier="),
+            "`{command}` did not answer the UID: {body}"
         );
-        check(&d, command, Some("ServerUpdated"));
+        assert!(
+            body.contains("virtualserver_hostmessage_mode="),
+            "`{command}` did not answer the host message mode: {body}"
+        );
     }
 }
 

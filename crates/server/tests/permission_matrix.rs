@@ -2934,10 +2934,13 @@ fn numeric_permid_is_the_official_number() {
     let lookup = body(&d.handle(id, b"permidgetbyname permsid=b_virtualserver_modify_name"));
     assert!(lookup.contains(&format!("permid={wire}")), "{lookup}");
 
+    // The stock `notifypermissionlist` rows carry `group_id_end`, `permname`
+    // and `permdesc` (no `permid`); the numeric id is what `permidgetbyname`
+    // answers, which is checked above.
     let list = body(&d.handle(id, b"permissionlist"));
     assert!(
-        list.contains(&format!("permid={wire} permname=b_virtualserver_modify_name")),
-        "the permission table did not use the official id: {list}"
+        list.contains("permname=b_virtualserver_modify_name"),
+        "the permission table did not list the permission: {list}"
     );
 }
 
