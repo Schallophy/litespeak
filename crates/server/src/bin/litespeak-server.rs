@@ -237,10 +237,12 @@ async fn main() -> std::io::Result<()> {
     });
 
     // Write once at startup so a first run leaves a file the next run reads.
-    save(&store, &registry);
+    save(&store, &registry, transfers.port(), local.port());
 
     let save_store = store.clone();
     let save_registry = registry.clone();
+    let save_transfer_port = transfers.port();
+    let save_voice_port = local.port();
     tokio::spawn(async move {
         // Saving on every change would write the file on every mute toggle. A
         // short debounce keeps the file current without turning the disk into
@@ -248,7 +250,7 @@ async fn main() -> std::io::Result<()> {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(5));
         loop {
             ticker.tick().await;
-            save(&save_store, &save_registry);
+            save(&save_store, &save_registry, save_transfer_port, save_voice_port);
         }
     });
 
@@ -389,7 +391,7 @@ async fn main() -> std::io::Result<()> {
     // otherwise lose the last few seconds of changes.
     let reason = wait_for_shutdown(&shutdown).await;
     log::info!("{reason}; saving and shutting down");
-    save(&store, &registry);
+    save(&store, &registry, transfers.port(), local.port());
     Ok(())
 }
 
@@ -506,7 +508,7 @@ fn spawn_session(
 ///
 /// A full disk must not take the server down: the connections in memory are
 /// still serving, and losing the file is less bad than dropping everyone.
-fn save(store: &Store, registry: &Registry) {
+fn save(store: &Store, registry: &Registry, transfer_port: u16, voice_port: u16) {
     let servers = registry.snapshot_all();
     log::debug!("saving {} virtual server(s)", servers.len());
     // The file holds the first server in its original single-server shape, so a
@@ -517,6 +519,10 @@ fn save(store: &Store, registry: &Registry) {
         return;
     };
     let mut stored = first.clone();
+    stored.filetransfer_port = transfer_port;
+    if voice_port > 0 {
+        stored.settings.voice_port = voice_port;
+    }
     stored.virtual_servers = servers
         .iter()
         .skip(1)
