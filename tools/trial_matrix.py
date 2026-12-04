@@ -85,7 +85,7 @@ def start_server(variant, log_path):
         stdout=open(log_path, "w"),
         stderr=subprocess.STDOUT,
     )
-    time.sleep(0.35)
+    time.sleep(0.8)
     return server
 
 
@@ -138,11 +138,32 @@ def grade(text):
     return 0
 
 
+FRESH = "--reuse" not in sys.argv
+
+
 def stock_trial(variant):
     server = start_server(variant, "/tmp/stock-server.log")
-    log = newest_log()
-    offset = os.path.getsize(log) if log else 0
-    subprocess.run(["open", f"ts3server://127.0.0.1?port={PORT}"], check=False)
+    if FRESH:
+        # A long-lived client accumulates tabs and then silently stops opening
+        # new ones, which showed up as bogus "Connecting" timeouts. A fresh
+        # process costs ~2 s and gives one clean log per trial.
+        subprocess.run(["pkill", "-f", "ts3client_mac"], check=False)
+        time.sleep(0.6)
+        open("/tmp/trial-marker", "w").close()
+        subprocess.run(["open", f"ts3server://127.0.0.1?port={PORT}"], check=False)
+        log = None
+        deadline = time.time() + 6
+        while time.time() < deadline:
+            candidate = newest_log()
+            if candidate and os.path.getmtime(candidate) > os.path.getmtime("/tmp/trial-marker"):
+                log = candidate
+                break
+            time.sleep(0.1)
+        offset = 0
+    else:
+        log = newest_log()
+        offset = os.path.getsize(log) if log else 0
+        subprocess.run(["open", f"ts3server://127.0.0.1?port={PORT}"], check=False)
     deadline = time.time() + 18
     established = None
     while time.time() < deadline:
@@ -167,6 +188,8 @@ def stock_trial(variant):
         status = "timeout"
     server.kill()
     server.wait()
+    if FRESH:
+        subprocess.run(["pkill", "-f", "ts3client_mac"], check=False)
     time.sleep(0.4)
     return status, text
 
@@ -177,8 +200,9 @@ def stock_result(variant):
 
 
 def main():
-    ensure_client()
-    selected = sys.argv[1:] or pairwise()
+    if not FRESH:
+        ensure_client()
+    selected = [arg for arg in sys.argv[1:] if not arg.startswith("--")] or pairwise()
     print(f"{'variant':34} {'structure':16} {'grade':5} {'stock':10} detail")
     for variant in selected:
         structural, detail = prefilter(variant)
