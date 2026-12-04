@@ -30,6 +30,13 @@ use tokio::net::{TcpListener, TcpStream};
 use crate::commands::Dispatcher;
 use crate::world::{EventCategory, PeerId, World};
 
+/// The greeting both ServerQuery transports send before any command.
+///
+/// The SSH listener sends the same two lines as the raw TCP port, because a
+/// client that talks to either skips exactly this banner before reading
+/// answers.
+pub(crate) const GREETING: &[u8] = b"TS3\n\rWelcome to the TeamSpeak 3 ServerQuery interface.\n\r";
+
 /// The credentials a query client logs in with.
 #[derive(Debug, Clone)]
 pub struct QueryAccount {
@@ -144,6 +151,27 @@ impl QueryConfig {
     }
 }
 
+/// Whether `user`/`password` is one of the logins this server accepts.
+///
+/// Two sources, exactly as the official server has them: the operator's
+/// configured account, and the query logins clients minted with
+/// `clientsetserverquerylogin` (or `queryloginadd`) and which live in the world.
+/// The raw query's `login` and the SSH listener's password prompt both check
+/// this, so one credential opens both transports.
+pub(crate) fn login_matches(
+    dispatcher: &Dispatcher,
+    account: &QueryAccount,
+    user: &str,
+    password: &str,
+) -> bool {
+    let operator =
+        !account.password.is_empty() && user == account.name && password == account.password;
+    operator
+        || dispatcher
+            .world
+            .with_state(|state| state.query_login_matches(user, password))
+}
+
 #[derive(Debug)]
 struct FloodGate {
     start: std::time::Instant,
@@ -173,7 +201,7 @@ impl FloodGate {
 }
 
 /// The state one query connection accumulates.
-struct Session {
+pub(crate) struct Session {
     /// The virtual server the connection selected with `use`. There is one
     /// server here, so it is only checked for validity.
     server: Option<u64>,
@@ -195,6 +223,57 @@ struct Session {
 }
 
 impl Session {
+    /// Starts a session, returning the receiving end of its notification
+    /// channel. The caller owns both halves: answers are written by whoever
+    /// reads the lines, notifications by whoever pumps the world's packets.
+    pub(crate) fn new() -> (
+        Self,
+        tokio::sync::mpsc::UnboundedReceiver<tsproto_packets::packets::OutPacket>,
+    ) {
+        let (notifications, notification_rx) = tokio::sync::mpsc::unbounded_channel();
+        (
+            Self {
+                server: None,
+                logged_in: false,
+                notifications,
+                registration: None,
+                events: Vec::new(),
+                grants: crate::perm::admin_server_query_grants(),
+                flood: FloodGate::new(),
+            },
+            notification_rx,
+        )
+    }
+
+    /// Marks this session as already authenticated.
+    ///
+    /// The SSH transport authenticates before the shell opens, so its session
+    /// starts as the query account; the raw port starts unauthenticated and
+    /// needs `login`.
+    pub(crate) fn mark_logged_in(&mut self) {
+        self.logged_in = true;
+    }
+
+    /// Answers one submitted line. The second value is whether the connection
+    /// stays open.
+    ///
+    /// This is the whole per-line contract the two transports share: the flood
+    /// gate runs first (a session that exceeds its burst is refused and
+    /// closed, as on the raw port), then the same dispatcher the UDP clients
+    /// use.
+    pub(crate) fn handle_line(
+        &mut self,
+        line: &str,
+        dispatcher: &Dispatcher,
+        account: &QueryAccount,
+        config: &QueryConfig,
+    ) -> (String, bool) {
+        if !self.flood.allow(config) {
+            return ("error id=524 msg=client is flooding\n\r".to_string(), false);
+        }
+        dispatch(line, self, dispatcher, account)
+    }
+
     /// Adds `events` to what this connection receives.
     ///
     /// Registrations accumulate: `servernotifyregister event=server` followed by
@@ -232,11 +311,21 @@ impl Session {
     }
 
     /// Stops all notifications.
-    fn unsubscribe(&mut self) {
+    pub(crate) fn unsubscribe(&mut self) {
         if let Some((world, peer)) = self.registration.take() {
             world.unregister(peer);
         }
         self.events.clear();
+    }
+}
+
+/// A session's world registration must not outlive it, whether the connection
+/// ended on `quit`, an I/O error, or the SSH channel closing under the task.
+/// `unsubscribe` is idempotent, so the explicit calls before a normal return
+/// stay and this is the backstop for an early one.
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.unsubscribe();
     }
 }
 
@@ -250,7 +339,20 @@ pub async fn serve(
     // The official server limits how many query connections one address may
     // hold (`serverinstance_serverquery_max_connections_per_ip`, stock 5).
     // 0 disables the cap, which is what a JSON-only server uses.
-    let limiter = std::sync::Arc::new(ConnectionLimiter::new(config.max_connections_per_ip));
+    let limiter = Arc::new(ConnectionLimiter::new(config.max_connections_per_ip));
+    serve_with_limiter(listener, dispatcher, account, config, limiter).await
+}
+
+/// Serves on a caller-supplied limiter, which lets the raw, SSH and WebQuery
+/// listeners count one address's connections together rather than each
+/// allowing its own cap.
+async fn serve_with_limiter(
+    listener: TcpListener,
+    dispatcher: Arc<Dispatcher>,
+    account: Arc<QueryAccount>,
+    config: QueryConfig,
+    limiter: Arc<ConnectionLimiter>,
+) -> std::io::Result<()> {
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
@@ -298,8 +400,7 @@ async fn handle(
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
     let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
-    let (notification_tx, mut notification_rx) =
-        tokio::sync::mpsc::unbounded_channel::<tsproto_packets::packets::OutPacket>();
+    let (mut session, mut notification_rx) = Session::new();
 
     let writer = tokio::spawn(async move {
         while let Some(bytes) = out_rx.recv().await {
@@ -311,19 +412,7 @@ async fn handle(
 
     // The greeting the official server sends, and that clients wait for before
     // sending anything.
-    out_tx
-        .send(b"TS3\n\rWelcome to the TeamSpeak 3 ServerQuery interface.\n\r".to_vec())
-        .ok();
-
-    let mut session = Session {
-        server: None,
-        logged_in: false,
-        notifications: notification_tx,
-        registration: None,
-        events: Vec::new(),
-        grants: crate::perm::admin_server_query_grants(),
-        flood: FloodGate::new(),
-    };
+    out_tx.send(GREETING.to_vec()).ok();
 
     let mut buffer = String::new();
     let result = loop {
@@ -340,13 +429,8 @@ async fn handle(
                 if line.is_empty() {
                     continue;
                 }
-                if !session.flood.allow(config) {
-                    out_tx
-                        .send(b"error id=524 msg=client is flooding\n\r".to_vec())
-                        .ok();
-                    break Ok(());
-                }
-                let (reply, keep_open) = dispatch(line, &mut session, dispatcher, account);
+                let (reply, keep_open) =
+                    session.handle_line(line, dispatcher, account, config);
                 if out_tx.send(reply.into_bytes()).is_err() {
                     break Ok(());
                 }
@@ -408,13 +492,7 @@ fn dispatch(
             // The operator's account, or a login a client minted for itself
             // with `clientsetserverquerylogin`. The client logins live in the
             // world, so they survive a restart with the rest of the state.
-            let operator = !account.password.is_empty()
-                && user == account.name
-                && password == account.password;
-            let client_login = dispatcher
-                .world
-                .with_state(|state| state.query_login_matches(user, password));
-            if operator || client_login {
+            if login_matches(dispatcher, account, user, password) {
                 session.logged_in = true;
                 ("error id=0 msg=ok\n\r".to_string(), true)
             } else {
@@ -626,6 +704,17 @@ fn requires_login(name: &str) -> bool {
 /// `error` packet becomes the query's `error` line, and every other packet
 /// becomes a row.
 fn run_through_dispatcher(dispatcher: &Dispatcher, line: &str) -> String {
+    // `whoami` is built from a live client id, and a query connection has no
+    // row in the client table (id 0 is the server itself). Answer from the
+    // dispatcher's own identity instead of returning "invalid clientID", which
+    // is what the official query port reports for this verb.
+    if line.split_whitespace().next() == Some("whoami")
+        && !dispatcher
+            .world
+            .with_state(|state| state.clients.contains_key(&0))
+    {
+        return whoami_reply(dispatcher);
+    }
     // A query has no connected client; id 0 is the server itself, which is what
     // the official server uses for query-originated changes.
     let packets = dispatcher.handle(0, line.as_bytes());
@@ -652,19 +741,56 @@ fn run_through_dispatcher(dispatcher: &Dispatcher, line: &str) -> String {
     reply
 }
 
+/// The `whoami` row a query connection sees, built from the server it selected.
+///
+/// A query is not in `State::clients`, so the packet the voice dispatcher
+/// builds for this verb has no client to describe. Every field here is what the
+/// official answer carries; `client_id` 0 is the query connection's own
+/// reserved id.
+fn whoami_reply(dispatcher: &Dispatcher) -> String {
+    let channel = dispatcher.world.with_state(|state| state.default_channel());
+    let uid = escape(&dispatcher.config.identity.to_pub().get_uid());
+    format!(
+        "client_id=0 client_channel_id={channel} client_nickname=serveradmin \
+client_database_id=1 client_login_name=<internal> client_origin_server_id=0 \
+virtualserver_id={} virtualserver_unique_identifier={uid} virtualserver_port={} \
+virtualserver_status=online client_unique_identifier=serveradmin\n\rerror id=0 msg=ok\n\r",
+        dispatcher.server_id, dispatcher.config.port
+    )
+}
+
 /// A dispatcher wrapper that the query server shares.
 pub struct QueryServer {
     pub dispatcher: Arc<Dispatcher>,
     pub account: Arc<QueryAccount>,
     /// Query IP allow/deny rules from the official configuration.
     pub config: QueryConfig,
+    /// The per-address cap shared with the other query transports. `None`
+    /// makes this listener own one, which is what a single-transport embedder
+    /// wants.
+    pub limiter: Option<Arc<ConnectionLimiter>>,
 }
 
 impl QueryServer {
+    /// The limiter this listener will use.
+    fn limiter(&self) -> Arc<ConnectionLimiter> {
+        self.limiter
+            .clone()
+            .unwrap_or_else(|| Arc::new(ConnectionLimiter::new(self.config.max_connections_per_ip)))
+    }
+
     /// Binds `address` and serves until the listener fails.
     pub async fn run(self, address: SocketAddr) -> std::io::Result<()> {
         let listener = TcpListener::bind(address).await?;
-        serve(listener, self.dispatcher, self.account, self.config).await
+        let limiter = self.limiter();
+        serve_with_limiter(
+            listener,
+            self.dispatcher,
+            self.account,
+            self.config,
+            limiter,
+        )
+        .await
     }
 
     /// Binds `address` and returns the port actually bound, then serves.
@@ -674,11 +800,13 @@ impl QueryServer {
     pub async fn run_on(self, address: SocketAddr) -> std::io::Result<u16> {
         let listener = TcpListener::bind(address).await?;
         let port = listener.local_addr()?.port();
+        let limiter = self.limiter();
         let dispatcher = self.dispatcher;
         let account = self.account;
         let config = self.config;
         tokio::spawn(async move {
-            if let Err(e) = serve(listener, dispatcher, account, config).await {
+            if let Err(e) = serve_with_limiter(listener, dispatcher, account, config, limiter).await
+            {
                 log::error!("ServerQuery listener stopped: {e}");
             }
         });
@@ -902,7 +1030,9 @@ mod tests {
         // Strip `b_serverinstance_help_view` and confirm `help` is refused,
         // then put it back and confirm it passes. This is the gate, not the
         // client-0 bypass.
-        session.grants.remove(&crate::perm::known::b_serverinstance_help_view());
+        session
+            .grants
+            .remove(&crate::perm::known::b_serverinstance_help_view());
         let (reply, _) = dispatch("help", &mut session, &dispatcher, &account());
         assert!(reply.contains("error id=2568"), "{reply}");
         session.grants = crate::perm::admin_server_query_grants();
@@ -914,7 +1044,9 @@ mod tests {
     fn logview_needs_the_instance_log_view_grant() {
         let dispatcher = dispatcher();
         let mut session = session();
-        session.grants.remove(&crate::perm::known::b_serverinstance_log_view());
+        session
+            .grants
+            .remove(&crate::perm::known::b_serverinstance_log_view());
         let (reply, _) = dispatch("logview", &mut session, &dispatcher, &account());
         assert!(reply.contains("error id=2568"), "{reply}");
     }
@@ -969,6 +1101,17 @@ mod tests {
         let mut session = session();
         let (reply, _) = dispatch("clientlist", &mut session, &dispatcher, &account());
         assert!(reply.contains("client_nickname=probe"), "{reply}");
+        assert!(reply.contains("error id=0"), "{reply}");
+    }
+
+    /// A query connection has no row in the live client table, so `whoami`
+    /// must describe the selected server rather than fail with 512.
+    #[test]
+    fn whoami_answers_for_a_query_without_a_live_client() {
+        let dispatcher = dispatcher();
+        let reply = run_through_dispatcher(&dispatcher, "whoami");
+        assert!(reply.contains("virtualserver_id=1"), "{reply}");
+        assert!(reply.contains("client_nickname=serveradmin"), "{reply}");
         assert!(reply.contains("error id=0"), "{reply}");
     }
 

@@ -865,8 +865,24 @@ state with no key mints one manage key at first start and prints
 `apikeyadd` without `cldbid` uses that owner. `ft*`, `login`, `logout`, `quit`
 and `servernotify*` are refused (1538); `help` and `use` are out of scope.
 
-The SSH query (10022) is not implemented; an API key is usable over HTTP and
-the raw query, not over SSH.
+### SSH query
+
+`ssh_query.rs` is the official SSH query on port 10022 (`LITESPEAK_SSH_PORT`,
+`LITESPEAK_SSH_IP`; `0` picks an ephemeral port and prints `litespeak-ssh-port`,
+`off` disables it). It is SSH-2.0 with **password authentication only**: the
+password is checked against the same query account and client-created query
+logins as port 10011, and a successful login *is* the query session, so a shell
+starts authenticated (`use`, not `login`). A PTY gets the `serveradmin> ` prompt
+and echo; a non-PTY channel stays a clean line stream for scripts. Every line
+goes through the same session, flood gate, permission checks and allow/deny
+rules as the raw port.
+
+The RSA host key is `LITESPEAK_SSH_KEY` or `<state dir>/ssh_host_rsa_key`; an
+existing OpenSSH or official PKCS#1 PEM is read, otherwise a 2048-bit key is
+generated once (mode 0600) so `known_hosts` stays valid across restarts.
+
+`query_ssh_port`/`query_protocols` from an official ini are not read yet; the
+listener follows the environment and defaults above.
 
 ## Files
 
