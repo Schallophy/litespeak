@@ -380,31 +380,42 @@ pub async fn serve_with_files(
                         // A client that sends nothing (or a broken one) must
                         // not hang the join, so the wait has a bound.
                         match experiment.wait.as_deref() {
-                            None => {
-                                let first = tokio::time::timeout(
+                            None => loop {
+                                let Some(item) = tokio::time::timeout(
                                     std::time::Duration::from_secs(2),
                                     connection.next(),
                                 )
-                                .await;
-                                match first {
-                                    Ok(Some(item)) => match item? {
-                                        StreamItem::Command(_) => {
-                                            let mut ok = new_command("error");
-                                            ok.arg("id", 0);
-                                            ok.arg("msg", "ok");
-                                            let packet = ok.into_packet();
+                                .await
+                                .ok()
+                                .flatten()
+                                else {
+                                    break;
+                                };
+                                match item? {
+                                    StreamItem::Command(command) => {
+                                        let content =
+                                            command.data().packet().content().to_vec();
+                                        let (name, _) = CommandParser::new(&content);
+                                        log::debug!("join C2S {}", String::from_utf8_lossy(name));
+                                        for packet in dispatcher.handle(0, &content) {
                                             log_outgoing(&packet);
                                             connection.send_packet(packet)?;
                                         }
-                                        StreamItem::Error(error) => {
-                                            return Err(SessionError::Connection(error))
+                                        // The stock client asks for the channel
+                                        // tree right after `initserver`; its
+                                        // reply moves the client to
+                                        // "establishing", so it must be
+                                        // answered before the join views.
+                                        if name == b"channellist" {
+                                            break;
                                         }
-                                        _ => {}
-                                    },
-                                    Ok(None) => return Err(SessionError::Ended),
-                                    Err(_) => {}
+                                    }
+                                    StreamItem::Error(error) => {
+                                        return Err(SessionError::Connection(error))
+                                    }
+                                    _ => {}
                                 }
-                            }
+                            },
                             Some("none") => {}
                             mode => loop {
                                 let Some(item) = tokio::time::timeout(
@@ -503,6 +514,14 @@ pub async fn serve_with_files(
                         log_outgoing(&enter.clone());
                         connection.send_packet(enter.clone())?;
                         world.broadcast(Some(client_id), &enter);
+                        // `channellistfinished` only after the client has its
+                        // own book row: the stock handler asserts the row
+                        // exists, and the enter view above creates it. By then
+                        // `channellist` has already moved the client to
+                        // "establishing", so the enter view was accepted.
+                        let finished = new_command("channellistfinished").into_packet();
+                        log_outgoing(&finished);
+                        connection.send_packet(finished)?;
 
                         // Offline messages are delivered once, on the connect
                         // that follows the one they were sent for. A client
@@ -787,6 +806,7 @@ async fn run_command_loop(
             StreamItem::Command(command) => {
                 let content = command.data().packet().content().to_vec();
                 let (name, _) = CommandParser::new(&content);
+                log::debug!("C2S {}", String::from_utf8_lossy(name));
 
                 if name == b"clientdisconnect" || name == b"quit" {
                     return Ok(());
