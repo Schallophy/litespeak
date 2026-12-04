@@ -49,6 +49,82 @@ impl Default for QueryAccount {
     }
 }
 
+/// One address or CIDR block in the official query allow/deny lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NetRule {
+    Ip(std::net::IpAddr),
+    Cidr(std::net::IpAddr, u8),
+}
+
+impl NetRule {
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if let Ok(ip) = text.parse() {
+            return Some(Self::Ip(ip));
+        }
+        let (base, prefix) = text.split_once('/')?;
+        let ip: std::net::IpAddr = base.parse().ok()?;
+        let max = if ip.is_ipv4() { 32 } else { 128 };
+        let prefix: u8 = prefix.parse().ok()?;
+        if prefix > max {
+            return None;
+        }
+        Some(Self::Cidr(ip, prefix))
+    }
+
+    pub fn matches(&self, ip: std::net::IpAddr) -> bool {
+        match self {
+            Self::Ip(expected) => expected == &ip,
+            Self::Cidr(base, prefix) => match (base, ip) {
+                (std::net::IpAddr::V4(base), std::net::IpAddr::V4(ip)) => {
+                    let mask = if *prefix == 0 {
+                        0
+                    } else {
+                        u32::MAX << (32 - *prefix)
+                    };
+                    (u32::from(*base) & mask) == (u32::from(ip) & mask)
+                }
+                (std::net::IpAddr::V6(base), std::net::IpAddr::V6(ip)) => {
+                    let mask = if *prefix == 0 {
+                        0
+                    } else {
+                        u128::MAX << (128 - *prefix)
+                    };
+                    (u128::from(*base) & mask) == (u128::from(ip) & mask)
+                }
+                _ => false,
+            },
+        }
+    }
+}
+
+/// The official query access rules plus the connection's flood allowance.
+#[derive(Debug, Clone, Default)]
+pub struct QueryConfig {
+    pub allow: Vec<NetRule>,
+    pub deny: Vec<NetRule>,
+}
+
+impl QueryConfig {
+    pub fn allows(&self, ip: std::net::IpAddr) -> bool {
+        if self.deny.iter().any(|rule| rule.matches(ip)) {
+            return false;
+        }
+        self.allow.is_empty() || self.allow.iter().any(|rule| rule.matches(ip))
+    }
+
+    /// Read one official `query_ip_allowlist.txt`-style file.
+    pub fn read_rules(path: &std::path::Path) -> std::io::Result<Vec<NetRule>> {
+        let text = std::fs::read_to_string(path)?;
+        Ok(text
+            .lines()
+            .map(|line| line.split(['#', ';']).next().unwrap_or("").trim())
+            .filter(|line| !line.is_empty())
+            .filter_map(NetRule::parse)
+            .collect())
+    }
+}
+
 /// The state one query connection accumulates.
 struct Session {
     /// The virtual server the connection selected with `use`. There is one
@@ -121,6 +197,7 @@ pub async fn serve(
     listener: TcpListener,
     dispatcher: Arc<Dispatcher>,
     account: Arc<QueryAccount>,
+    config: QueryConfig,
 ) -> std::io::Result<()> {
     loop {
         let (stream, peer) = match listener.accept().await {
@@ -130,6 +207,11 @@ pub async fn serve(
                 continue;
             }
         };
+        if !config.allows(peer.ip()) {
+            log::warn!("query connection from {peer} refused by the IP allow/deny list");
+            drop(stream);
+            continue;
+        }
         let dispatcher = dispatcher.clone();
         let account = account.clone();
         tokio::spawn(async move {
@@ -503,13 +585,15 @@ fn run_through_dispatcher(dispatcher: &Dispatcher, line: &str) -> String {
 pub struct QueryServer {
     pub dispatcher: Arc<Dispatcher>,
     pub account: Arc<QueryAccount>,
+    /// Query IP allow/deny rules from the official configuration.
+    pub config: QueryConfig,
 }
 
 impl QueryServer {
     /// Binds `address` and serves until the listener fails.
     pub async fn run(self, address: SocketAddr) -> std::io::Result<()> {
         let listener = TcpListener::bind(address).await?;
-        serve(listener, self.dispatcher, self.account).await
+        serve(listener, self.dispatcher, self.account, self.config).await
     }
 
     /// Binds `address` and returns the port actually bound, then serves.
@@ -521,8 +605,9 @@ impl QueryServer {
         let port = listener.local_addr()?.port();
         let dispatcher = self.dispatcher;
         let account = self.account;
+        let config = self.config;
         tokio::spawn(async move {
-            if let Err(e) = serve(listener, dispatcher, account).await {
+            if let Err(e) = serve(listener, dispatcher, account, config).await {
                 log::error!("ServerQuery listener stopped: {e}");
             }
         });
@@ -760,5 +845,26 @@ mod tests {
     fn escaping_round_trips() {
         assert_eq!(escape("a b|c/d"), "a\\sb\\pc\\/d");
         assert_eq!(to_command_body(&escape("a b")), "a b");
+    }
+
+    #[test]
+    fn query_ip_rules_match_exact_and_cidr() {
+        use std::net::IpAddr;
+        let rule = NetRule::parse("127.0.0.0/8").expect("cidr");
+        assert!(rule.matches("127.0.0.1".parse().unwrap()));
+        assert!(!rule.matches("10.0.0.1".parse().unwrap()));
+        let rule = NetRule::parse("10.1.2.3").expect("ip");
+        assert!(rule.matches("10.1.2.3".parse().unwrap()));
+        assert!(!rule.matches("10.1.2.4".parse().unwrap()));
+        assert!(NetRule::parse("10.0.0.0/33").is_none());
+
+        let config = QueryConfig {
+            allow: vec![NetRule::parse("127.0.0.0/8").unwrap()],
+            deny: vec![NetRule::parse("127.0.0.2").unwrap()],
+        };
+        assert!(config.allows("127.0.0.1".parse::<IpAddr>().unwrap()));
+        assert!(!config.allows("127.0.0.2".parse::<IpAddr>().unwrap()));
+        assert!(!config.allows("10.0.0.1".parse::<IpAddr>().unwrap()));
+        assert!(QueryConfig::default().allows("10.0.0.1".parse::<IpAddr>().unwrap()));
     }
 }

@@ -287,9 +287,35 @@ async fn main() -> std::io::Result<()> {
     // One log for the whole process: a query connection watching server 2 reads
     // the lines its own handlers wrote, not a separate buffer.
     query_dispatcher.log.set_enabled(enabled);
+    let mut query_config = litespeak_server::query::QueryConfig::default();
+    for (variable, file, target) in [
+        ("LITESPEAK_QUERY_ALLOWLIST", "query_ip_allowlist.txt", true),
+        ("LITESPEAK_QUERY_DENYLIST", "query_ip_denylist.txt", false),
+    ] {
+        let path = std::env::var(variable)
+            .ok()
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                config_dir
+                    .as_ref()
+                    .map(|dir| dir.join(file))
+                    .filter(|path| path.exists())
+            });
+        if let Some(path) = path {
+            let rules = litespeak_server::query::QueryConfig::read_rules(&path)
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            log::info!("query {file}: {} rule(s)", rules.len());
+            if target {
+                query_config.allow = rules;
+            } else {
+                query_config.deny = rules;
+            }
+        }
+    }
     let query = QueryServer {
         dispatcher: query_dispatcher,
         account: Arc::new(query_account),
+        config: query_config,
     };
     let query_address: std::net::SocketAddr = format!("0.0.0.0:{query_port}")
         .parse()
