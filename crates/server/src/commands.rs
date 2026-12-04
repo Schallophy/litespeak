@@ -1899,7 +1899,7 @@ impl Dispatcher {
     /// A method rather than inline code because `serveredit sid=` announces the
     /// change to the *edited* server's clients, which is a different world than
     /// the caller's.
-    fn server_updated_packet(world: &World, port: u16) -> OutPacket {
+    pub(crate) fn server_updated_packet(world: &World, port: u16) -> OutPacket {
         let (clients, channels, welcome, max_clients, has_password, settings, uploaded, downloaded) =
             world.with_state(|state| {
                 (
@@ -8487,7 +8487,7 @@ fn write_client_info_part(cmd: &mut OutCommand, client: &Client, show_address: b
 /// for with `channellist` (which needs `b_virtualserver_channel_list`, and a
 /// stock Guest holds none of the list permissions). A real server delivers the
 /// tree the same way, so a guest with no list rights still draws every channel.
-fn channel_created_packet(
+pub(crate) fn channel_created_packet(
     channel: &Channel,
     invoker_id: u16,
     invoker: &(String, String),
