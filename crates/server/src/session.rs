@@ -299,6 +299,7 @@ pub async fn serve_with_files(
                             (client, enter)
                         });
                         let client_id = client.id;
+                        let experiment = JoinExperiment::from_env();
 
                         // Built here, not only for the command loop: the
                         // `notifyserverupdated` that a stock server sends right
@@ -331,16 +332,34 @@ pub async fn serve_with_files(
                                 server_id,
                                 content,
                             );
+                        if experiment.error.as_deref() == Some("clientinit") {
+                            let mut ok = new_command("error");
+                            ok.arg("id", 0);
+                            ok.arg("msg", "ok");
+                            let packet = ok.into_packet();
+                            log_outgoing(&packet);
+                            connection.send_packet(packet)?;
+                        }
                         log_outgoing(&init);
                         connection.send_packet(init)?;
+                        if experiment.error.as_deref() == Some("afterinit") {
+                            let mut ok = new_command("error");
+                            ok.arg("id", 0);
+                            ok.arg("msg", "ok");
+                            let packet = ok.into_packet();
+                            log_outgoing(&packet);
+                            connection.send_packet(packet)?;
+                        }
                         // `initserver` gives the client its id. Start checking
                         // headers now, before the loop below reads its first
                         // post-init command: a stock client stamps that command
                         // with the assigned id, while its acks for `initserver`
                         // itself may still carry 0 (the unassigned id is
                         // tolerated by the codec).
-                        if let Some(params) = connection.params.as_mut() {
-                            params.c_id = client_id;
+                        if !experiment.cid_after {
+                            if let Some(params) = connection.params.as_mut() {
+                                params.c_id = client_id;
+                            }
                         }
                         // The handshake is over, so the resender moves to its
                         // connected state. Leaving it in `Connecting` keeps the
@@ -360,28 +379,67 @@ pub async fn serve_with_files(
                         // first post-init command, answer it, then announce.
                         // A client that sends nothing (or a broken one) must
                         // not hang the join, so the wait has a bound.
-                        let first = tokio::time::timeout(
-                            std::time::Duration::from_secs(2),
-                            connection.next(),
-                        )
-                        .await;
-                        match first {
-                            Ok(Some(item)) => match item? {
-                                StreamItem::Command(_) => {
-                                    let mut ok = new_command("error");
-                                    ok.arg("id", 0);
-                                    ok.arg("msg", "ok");
-                                    let packet = ok.into_packet();
-                                    log_outgoing(&packet);
-                                    connection.send_packet(packet)?;
+                        match experiment.wait.as_deref() {
+                            None => {
+                                let first = tokio::time::timeout(
+                                    std::time::Duration::from_secs(2),
+                                    connection.next(),
+                                )
+                                .await;
+                                match first {
+                                    Ok(Some(item)) => match item? {
+                                        StreamItem::Command(_) => {
+                                            let mut ok = new_command("error");
+                                            ok.arg("id", 0);
+                                            ok.arg("msg", "ok");
+                                            let packet = ok.into_packet();
+                                            log_outgoing(&packet);
+                                            connection.send_packet(packet)?;
+                                        }
+                                        StreamItem::Error(error) => {
+                                            return Err(SessionError::Connection(error))
+                                        }
+                                        _ => {}
+                                    },
+                                    Ok(None) => return Err(SessionError::Ended),
+                                    Err(_) => {}
                                 }
-                                StreamItem::Error(error) => {
-                                    return Err(SessionError::Connection(error))
+                            }
+                            Some("none") => {}
+                            mode => loop {
+                                let Some(item) = tokio::time::timeout(
+                                    std::time::Duration::from_secs(2),
+                                    connection.next(),
+                                )
+                                .await
+                                .ok()
+                                .flatten()
+                                else {
+                                    break;
+                                };
+                                match item? {
+                                    StreamItem::Command(_) if mode != Some("ack") => {
+                                        let mut ok = new_command("error");
+                                        ok.arg("id", 0);
+                                        ok.arg("msg", "ok");
+                                        let packet = ok.into_packet();
+                                        log_outgoing(&packet);
+                                        connection.send_packet(packet)?;
+                                        break;
+                                    }
+                                    StreamItem::AckPacket(_) if mode == Some("ack") => break,
+                                    StreamItem::Error(error) => {
+                                        return Err(SessionError::Connection(error))
+                                    }
+                                    _ => {}
                                 }
-                                _ => {}
                             },
-                            Ok(None) => return Err(SessionError::Ended),
-                            Err(_) => {}
+                        }
+                        if experiment.delay_ms > 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(
+                                experiment.delay_ms,
+                            ))
+                            .await;
                         }
 
                         // A 3.13.9 sends the default channel to the client
@@ -393,12 +451,15 @@ pub async fn serve_with_files(
                         // `initserver` and the channel/enter-view packets;
                         // without it the client's server book has no host
                         // message and it drops the following notifications.
-                        let updated = crate::commands::Dispatcher::server_updated_packet(
-                            &world,
-                            config.port,
-                        );
-                        log_outgoing(&updated);
-                        connection.send_packet(updated)?;
+                        if !experiment.notify_enter_only {
+                            let updated =
+                                crate::commands::Dispatcher::server_updated_packet(
+                                    &world,
+                                    config.port,
+                                );
+                            log_outgoing(&updated);
+                            connection.send_packet(updated)?;
+                        }
 
                         let invoker = (admission.nickname.clone(), client.uid.clone());
                         let mode = world
@@ -407,15 +468,17 @@ pub async fn serve_with_files(
                             state.channels.get(&client.channel).cloned()
                         });
                         if let Some(landing) = landing {
-                            let packet =
-                                crate::commands::channel_created_packet(
-                                    &landing,
-                                    client_id,
-                                    &invoker,
-                                    mode,
-                                );
-                            log_outgoing(&packet);
-                            connection.send_packet(packet)?;
+                            if !experiment.notify_enter_only {
+                                let packet =
+                                    crate::commands::channel_created_packet(
+                                        &landing,
+                                        client_id,
+                                        &invoker,
+                                        mode,
+                                    );
+                                log_outgoing(&packet);
+                                connection.send_packet(packet)?;
+                            }
                         }
 
                         // A client that joined while another was mid-handshake
@@ -513,6 +576,64 @@ pub async fn serve_with_files(
 ///
 /// The official builder writes `cfid`, `ctid`, `reasonid` first, and the stock
 /// parser is positional; `client_is_sticky` is not a message field at all.
+/// Runtime switches for join-packet experiments.
+///
+/// `LITESPEAK_EXPERIMENT` is a comma-separated list of `name=value` tokens
+/// (`error=clientinit`, `error=afterinit`, `wait=none`, `wait=ack`,
+/// `delay=300`, `notify=enteronly`, `cid=after`, `groups=211`,
+/// `groups=empty`, `reason=0`, `welcome=1`, `defaults=official`). With no
+/// variable set the behaviour is the shipped one. It exists so one binary can
+/// try several packet orders without a rebuild; the trial matrix in `tools/`
+/// drives it.
+#[derive(Clone, Debug, Default)]
+struct JoinExperiment {
+    error: Option<String>,
+    wait: Option<String>,
+    delay_ms: u64,
+    notify_enter_only: bool,
+    cid_after: bool,
+    groups: Option<String>,
+    reason: u8,
+    welcome: bool,
+    defaults_official: bool,
+}
+
+impl JoinExperiment {
+    fn from_env() -> Self {
+        let raw = std::env::var("LITESPEAK_EXPERIMENT").unwrap_or_default();
+        let mut experiment = Self {
+            reason: 2,
+            ..Default::default()
+        };
+        for part in raw.split(',') {
+            let token = part.trim();
+            if token.is_empty() {
+                continue;
+            }
+            if let Some(value) = token.strip_prefix("error=") {
+                experiment.error = Some(value.to_string());
+            } else if let Some(value) = token.strip_prefix("wait=") {
+                experiment.wait = Some(value.to_string());
+            } else if let Some(value) = token.strip_prefix("delay=") {
+                experiment.delay_ms = value.parse().unwrap_or(0);
+            } else if let Some(value) = token.strip_prefix("groups=") {
+                experiment.groups = Some(value.to_string());
+            } else if token == "notify=enteronly" {
+                experiment.notify_enter_only = true;
+            } else if token == "cid=after" {
+                experiment.cid_after = true;
+            } else if token == "reason=0" {
+                experiment.reason = 0;
+            } else if token == "welcome=1" {
+                experiment.welcome = true;
+            } else if token == "defaults=official" {
+                experiment.defaults_official = true;
+            }
+        }
+        experiment
+    }
+}
+
 fn enter_packet(client: &crate::world::Client, myts_id: &str, signed_badges: &str) -> OutPacket {
     // `notifycliententerview` in the order a stock 3.13.9 sends it. The 3.6.2
     // client parses these positionally, and the declaration order used by
@@ -559,12 +680,26 @@ fn enter_packet(client: &crate::world::Client, myts_id: &str, signed_badges: &st
     let mut tokens: Vec<&str> = text.split(' ').filter(|t| !t.is_empty()).collect();
     let command = tokens.remove(0);
     let mut body = String::from(command);
+    let experiment = JoinExperiment::from_env();
     for name in ORDER {
+        if *name == "client_servergroups" {
+            match experiment.groups.as_deref() {
+                Some("empty") => {
+                    body.push_str(" client_servergroups=");
+                    continue;
+                }
+                Some(value) => {
+                    body.push_str(&format!(" client_servergroups={value}"));
+                    continue;
+                }
+                None => {}
+            }
+        }
         if *name == "reasonid" {
             // A live 3.13.9 sends `reasonid=2` for a client entering the server;
             // `client_enter_view` writes 0, which is a different action.
             body.push(' ');
-            body.push_str("reasonid=2");
+            body.push_str(&format!("reasonid={}", experiment.reason));
             continue;
         }
         if *name == "client_channel_group_inherited_channel_id" {
@@ -1153,6 +1288,22 @@ fn initserver(
             _ => {}
         }
     }
+    let experiment = JoinExperiment::from_env();
+    let welcome = if config.welcome_message.is_empty() && experiment.welcome {
+        "Welcome to TeamSpeak".to_string()
+    } else {
+        config.welcome_message.clone()
+    };
+    let default_server_group = if experiment.defaults_official {
+        211
+    } else {
+        config.settings.default_server_group
+    };
+    let default_channel_group = if experiment.defaults_official {
+        202
+    } else {
+        config.settings.default_channel_group
+    };
     let mut cmd = OutCommand::new(
         Direction::S2C,
         Flags::empty(),
@@ -1163,7 +1314,7 @@ fn initserver(
     // expects; it parses positionally (`parameter not found` is the error for a
     // missing name at a position), so do not reorder these.
     cmd.arg("virtualserver_name", &config.name);
-    cmd.arg("virtualserver_welcomemessage", &config.welcome_message);
+    cmd.arg("virtualserver_welcomemessage", &welcome);
     cmd.arg(
         "virtualserver_platform",
         if std::env::consts::OS == "macos" {
@@ -1184,11 +1335,11 @@ fn initserver(
     cmd.arg("virtualserver_hostmessage_mode", settings.hostmessage_mode);
     cmd.arg(
         "virtualserver_default_server_group",
-        settings.default_server_group,
+        default_server_group,
     );
     cmd.arg(
         "virtualserver_default_channel_group",
-        settings.default_channel_group,
+        default_channel_group,
     );
     cmd.arg("virtualserver_hostbanner_url", &settings.hostbanner_url);
     cmd.arg(
