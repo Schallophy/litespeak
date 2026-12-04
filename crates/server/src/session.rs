@@ -187,6 +187,30 @@ pub async fn serve_with_files(
                         // of inline here.
                         let mut request = crate::admission::Request::parse(content);
                         request.uid = key.get_uid();
+                        // The stock client sends its myTeamSpeak ID as
+                        // `myTeamspeakId` together with `userPubKey`/`authSign`
+                        // over this connection's challenge. Verify it locally;
+                        // an empty/unverified ID makes the client show
+                        // "could not validate your myTeamSpeak ID".
+                        if let (Some(id), Some(key), Some(signature)) = (
+                            request.my_teamspeak_id_raw.clone(),
+                            request.user_pub_key.clone(),
+                            request.auth_sign.clone(),
+                        ) {
+                            if let Some(params) = connection.params.as_ref() {
+                                if crate::mytsid::verify_auth_sign(
+                                    &params.shared_iv,
+                                    &key,
+                                    &signature,
+                                ) {
+                                    request.myteamspeak_id = Some(id);
+                                } else {
+                                    log::warn!(
+                                        "client sent a myTeamSpeak ID with an invalid signature"
+                                    );
+                                }
+                            }
+                        }
 
                         let uid = request.uid.clone();
                         let is_banned = |state: &crate::world::State| {
@@ -299,7 +323,7 @@ pub async fn serve_with_files(
                             (client, enter)
                         });
                         let client_id = client.id;
-                        let experiment = JoinExperiment::from_env();
+    let experiment = JoinExperiment::from_env();
                         let has_token = |token: &str| {
                             std::env::var("LITESPEAK_EXPERIMENT")
                                 .unwrap_or_default()
@@ -337,6 +361,7 @@ pub async fn serve_with_files(
                                 &config,
                                 server_id,
                                 content,
+                                request.myteamspeak_id.as_deref(),
                             );
                         if experiment.error.as_deref() == Some("clientinit") {
                             let mut ok = new_command("error");
@@ -1491,6 +1516,7 @@ fn initserver(
     config: &ServerConfig,
     server_id: u64,
     init_echo: &[u8],
+    verified_myts_id: Option<&str>,
 ) -> OutPacket {
     let created = time::OffsetDateTime::now_utc().unix_timestamp();
 
@@ -1539,6 +1565,11 @@ fn initserver(
     } else {
         config.settings.default_channel_group
     };
+    // The verified ID replaces whatever the echo loop found (a stock client
+    // sends `myTeamspeakId`, not `client_myteamspeak_id`).
+    if let Some(id) = verified_myts_id {
+        myteamspeak_id = id.to_string();
+    }
     let mut cmd = OutCommand::new(
         Direction::S2C,
         Flags::empty(),
