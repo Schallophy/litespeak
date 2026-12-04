@@ -49,6 +49,12 @@ pub struct ServerConfig {
     /// and a client that saw the stock values would show a stale banner until it
     /// asked for `serverinfo`.
     pub settings: crate::settings::ServerSettings,
+    /// The instance ServerQuery flood settings, as `instanceinfo` reports them.
+    /// A stock database stores these in `instance_properties`; the binary reads
+    /// them and passes them here so the reply is the live value, not a literal.
+    pub query_flood_commands: u32,
+    pub query_flood_time: u64,
+    pub query_flood_ban_time: u64,
 }
 
 impl Default for ServerConfig {
@@ -60,6 +66,9 @@ impl Default for ServerConfig {
             max_clients: 32,
             identity: EccKeyPrivP256::create(),
             settings: crate::settings::ServerSettings::default(),
+            query_flood_commands: 10,
+            query_flood_time: 3,
+            query_flood_ban_time: 600,
         }
     }
 }
@@ -6776,9 +6785,18 @@ impl Dispatcher {
         cmd.arg("serverinstance_max_download_total_bandwidth", u64::MAX);
         cmd.arg("serverinstance_max_upload_total_bandwidth", u64::MAX);
         cmd.arg("serverinstance_guest_serverquery_group", 1);
-        cmd.arg("serverinstance_serverquery_flood_commands", 10);
-        cmd.arg("serverinstance_serverquery_flood_time", 3);
-        cmd.arg("serverinstance_serverquery_ban_time", 600);
+        cmd.arg(
+            "serverinstance_serverquery_flood_commands",
+            self.config.query_flood_commands,
+        );
+        cmd.arg(
+            "serverinstance_serverquery_flood_time",
+            self.config.query_flood_time,
+        );
+        cmd.arg(
+            "serverinstance_serverquery_ban_time",
+            self.config.query_flood_ban_time,
+        );
         // The template ids a stock 3.13.9 reports: server admin/normal 3/5,
         // channel admin/guest 1/4. The regular groups are separate.
         cmd.arg("serverinstance_template_serveradmin_group", 3);
