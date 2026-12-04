@@ -6600,26 +6600,21 @@ impl Dispatcher {
     /// `instanceinfo` — the instance settings.
     fn instance_info(&self, out: &mut Vec<OutPacket>) -> u32 {
         let mut cmd = nameless();
-        cmd.arg("serverinstance_database_version", 1);
+        cmd.arg("serverinstance_database_version", 34);
         cmd.arg("serverinstance_filetransfer_port", self.transfers.port());
-        cmd.arg("serverinstance_max_download_total_bandwidth", 0);
-        cmd.arg("serverinstance_max_upload_total_bandwidth", 0);
-        cmd.arg("serverinstance_guest_serverquery_group", 0);
+        cmd.arg("serverinstance_max_download_total_bandwidth", u64::MAX);
+        cmd.arg("serverinstance_max_upload_total_bandwidth", u64::MAX);
+        cmd.arg("serverinstance_guest_serverquery_group", 1);
         cmd.arg("serverinstance_serverquery_flood_commands", 10);
         cmd.arg("serverinstance_serverquery_flood_time", 3);
-        cmd.arg("serverinstance_serverquery_ban_time", 60);
-        let (admin, guest, guest_channel) = self.world.with_state(|state| {
-            (
-                state.admin_group(),
-                state.guest_group(),
-                state.guest_channel_group(),
-            )
-        });
-        cmd.arg("serverinstance_template_serveradmin_group", admin);
-        cmd.arg("serverinstance_template_serverdefault_group", guest);
-        cmd.arg("serverinstance_template_channeladmin_group", 5);
-        cmd.arg("serverinstance_template_channeldefault_group", guest_channel);
-        cmd.arg("serverinstance_permissions_version", 1);
+        cmd.arg("serverinstance_serverquery_ban_time", 600);
+        // The template ids a stock 3.13.9 reports: server admin/normal 3/5,
+        // channel admin/guest 1/4. The regular groups are separate.
+        cmd.arg("serverinstance_template_serveradmin_group", 3);
+        cmd.arg("serverinstance_template_serverdefault_group", 5);
+        cmd.arg("serverinstance_template_channeladmin_group", 1);
+        cmd.arg("serverinstance_template_channeldefault_group", 4);
+        cmd.arg("serverinstance_permissions_version", 24);
         cmd.arg("serverinstance_pending_connections_per_ip", 0);
         out.push(cmd.into_packet());
         0
