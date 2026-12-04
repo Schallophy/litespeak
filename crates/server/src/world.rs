@@ -41,11 +41,11 @@ use tsproto_packets::packets::OutPacket;
 pub const DEFAULT_CHANNEL: u64 = 1;
 
 /// The server group a fresh client joins.
-pub const GUEST_SERVER_GROUP: u64 = 8;
+pub const GUEST_SERVER_GROUP: u64 = 213;
 /// The channel group a fresh client joins.
-pub const GUEST_CHANNEL_GROUP: u64 = 8;
+pub const GUEST_CHANNEL_GROUP: u64 = 202;
 /// The server group with every permission.
-pub const SERVER_ADMIN_GROUP: u64 = 9;
+pub const SERVER_ADMIN_GROUP: u64 = 211;
 
 /// Whether a channel holding `clients` clients is force-silenced.
 ///
@@ -313,43 +313,18 @@ pub struct Group {
 pub fn default_server_groups() -> Vec<Group> {
     vec![
         Group {
-            id: 6,
-            name: "Channel Admin".to_string(),
-            kind: 1,
-            icon_id: 0,
-            permissions: BTreeMap::new(),
-        },
-        Group {
-            id: 7,
-            name: "Operator".to_string(),
-            kind: 1,
-            icon_id: 0,
-            permissions: BTreeMap::new(),
-        },
-        Group {
-            id: 8,
-            name: "Guest".to_string(),
-            kind: 1,
-            icon_id: 0,
-            // The baseline a stock server grants every client: talk, whisper and
-            // enough power to enter the default channels. Without these a fresh
-            // client can do nothing, because an unset permission resolves to 0 —
-            // the right default for an *admin* power and the wrong one for the
-            // powers everyone has.
-            permissions: crate::perm::guest_grants(),
-        },
-        Group {
-            id: 9,
+            id: SERVER_ADMIN_GROUP,
             name: "Server Admin".to_string(),
             kind: 1,
             icon_id: 300,
             // Everything this server checks, so a promoted client can actually
             // administer it. The stock server grants far more; these are the
-            // ones a command here consults.
+            // ones a command here consults. A fresh group keeps the official
+            // server id, so scripts and clients see 211, not a private number.
             permissions: crate::perm::admin_grants(),
         },
         Group {
-            id: 10,
+            id: 212,
             name: "Normal".to_string(),
             kind: 1,
             icon_id: 0,
@@ -364,44 +339,80 @@ pub fn default_server_groups() -> Vec<Group> {
                 map
             },
         },
+        Group {
+            id: GUEST_SERVER_GROUP,
+            name: "Guest".to_string(),
+            kind: 1,
+            icon_id: 0,
+            // The baseline a stock server grants every client: talk, whisper and
+            // enough power to enter the default channels. Without these a fresh
+            // client can do nothing, because an unset permission resolves to 0 —
+            // the right default for an *admin* power and the wrong one for the
+            // powers everyone has.
+            permissions: crate::perm::guest_grants(),
+        },
     ]
 }
 
 pub fn default_channel_groups() -> Vec<Group> {
+    // The four stock templates (1–4) and the four regular groups (199–202),
+    // with the official ids and icons. Templates exist so `channelgroupcopy`
+    // has a source; the regular set is what clients join.
     vec![
         Group {
-            id: 5,
+            id: 1,
             name: "Channel Admin".to_string(),
-            kind: 2,
+            kind: 0,
             icon_id: 100,
             permissions: BTreeMap::new(),
         },
         Group {
-            id: 6,
+            id: 2,
             name: "Operator".to_string(),
-            kind: 2,
+            kind: 0,
             icon_id: 200,
             permissions: BTreeMap::new(),
         },
         Group {
-            id: 8,
+            id: 3,
+            name: "Voice".to_string(),
+            kind: 0,
+            icon_id: 600,
+            permissions: BTreeMap::new(),
+        },
+        Group {
+            id: 4,
             name: "Guest".to_string(),
             kind: 0,
             icon_id: 0,
             permissions: BTreeMap::new(),
         },
         Group {
-            id: 9,
+            id: 199,
             name: "Channel Admin".to_string(),
             kind: 1,
             icon_id: 100,
             permissions: BTreeMap::new(),
         },
         Group {
-            id: 10,
+            id: 200,
             name: "Operator".to_string(),
             kind: 1,
             icon_id: 200,
+            permissions: BTreeMap::new(),
+        },
+        Group {
+            id: 201,
+            name: "Voice".to_string(),
+            kind: 1,
+            icon_id: 600,
+            permissions: BTreeMap::new(),
+        },
+        Group {
+            id: GUEST_CHANNEL_GROUP,
+            name: "Guest".to_string(),
+            kind: 1,
+            icon_id: 0,
             permissions: BTreeMap::new(),
         },
     ]
@@ -588,6 +599,45 @@ pub struct State {
 }
 
 impl State {
+    /// The regular group named `Server Admin`, whatever id the database gave it.
+    ///
+    /// A fresh server uses 9; an imported official database uses 211. Code that
+    /// promotes an administrator has to follow the stored id, or a migration
+    /// would hand out a group that does not exist.
+    pub fn admin_group(&self) -> u64 {
+        self.server_groups
+            .iter()
+            .find(|group| group.kind == 1 && group.name == "Server Admin")
+            .map(|group| group.id)
+            .unwrap_or(SERVER_ADMIN_GROUP)
+    }
+
+    /// The regular group named `Guest`, whatever id the database gave it.
+    pub fn guest_group(&self) -> u64 {
+        self.server_groups
+            .iter()
+            .find(|group| group.kind == 1 && group.name == "Guest")
+            .map(|group| group.id)
+            .unwrap_or(GUEST_SERVER_GROUP)
+    }
+
+    /// The regular channel group named `Guest`, or the configured default.
+    pub fn guest_channel_group(&self) -> u64 {
+        self.channel_groups
+            .iter()
+            .find(|group| group.kind == 1 && group.name == "Guest")
+            .map(|group| group.id)
+            .unwrap_or(self.settings.default_channel_group)
+    }
+
+    /// The channel flagged as default, or the stock id 1 for a fresh server.
+    pub fn default_channel(&self) -> u64 {
+        self.channels
+            .values()
+            .find(|channel| channel.is_default)
+            .map(|channel| channel.id)
+            .unwrap_or_else(|| self.default_channel())
+    }
     /// Builds the live state from what was on disk.
     pub fn from_stored(stored: &Stored) -> Self {
         let channels: BTreeMap<u64, Channel> = stored
@@ -900,7 +950,7 @@ impl State {
         let Some(row) = self.database.get(uid) else {
             return false;
         };
-        self.permission(row.database_id, DEFAULT_CHANNEL, permid) >= 1
+        self.permission(row.database_id, self.default_channel(), permid) >= 1
     }
 
     /// Every permission with a non-zero value for a client in a channel, with the
@@ -919,7 +969,7 @@ impl State {
                 .values()
                 .find(|c| c.database_id == database_id)
                 .map(|c| c.channel)
-                .unwrap_or(DEFAULT_CHANNEL)
+                .unwrap_or_else(|| self.default_channel())
         } else {
             channel
         };
@@ -1041,22 +1091,23 @@ impl State {
         // not been written to the database yet has no row, but still needs the
         // group on its connection. Either one alone is enough to make the
         // promotion stick.
+        let admin = self.admin_group();
         let mut promoted = false;
         if let Some(row) = self
             .database
             .values_mut()
             .find(|c| c.database_id == database_id)
         {
-            if !row.server_groups.contains(&SERVER_ADMIN_GROUP) {
-                row.server_groups.push(SERVER_ADMIN_GROUP);
+            if !row.server_groups.contains(&admin) {
+                row.server_groups.push(admin);
             }
             promoted = true;
         }
         for client in self.clients.values_mut() {
             if client.database_id == database_id
-                && !client.server_groups.contains(&SERVER_ADMIN_GROUP)
+                && !client.server_groups.contains(&admin)
             {
-                client.server_groups.push(SERVER_ADMIN_GROUP);
+                client.server_groups.push(admin);
                 promoted = true;
             }
         }
@@ -1142,7 +1193,7 @@ impl State {
     pub fn has_admin(&self) -> bool {
         self.database
             .values()
-            .any(|row| row.server_groups.contains(&SERVER_ADMIN_GROUP))
+            .any(|row| row.server_groups.contains(&self.admin_group()))
     }
 
     /// The configured client limit, `0` meaning unlimited.

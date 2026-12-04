@@ -113,10 +113,11 @@ async fn main() -> std::io::Result<()> {
         .world
         .clone();
     let bootstrap = world.with_state(|state| {
-        if state.has_admin() || state.tokens.iter().any(|t| t.group == 9) {
+        let admin = state.admin_group();
+        if state.has_admin() || state.tokens.iter().any(|t| t.group == admin) {
             None
         } else {
-            Some(state.issue_token(9, "serveradmin bootstrap"))
+            Some(state.issue_token(admin, "serveradmin bootstrap"))
         }
     });
     if let Some(token) = &bootstrap {

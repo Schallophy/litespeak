@@ -278,3 +278,61 @@ pub fn name(id: u32) -> &'static str {
 pub fn is_known(id: u32) -> bool {
     (id as usize) < NAMES.len()
 }
+
+/// The official 3.13.9 numeric id for this server's internal permission id.
+///
+/// Internal ids are the CSV row order; a real client and stock tools expect the
+/// server's own numbering. Everything on the wire goes through this function.
+pub fn wire_id(permid: u32) -> u32 {
+    if let Some(id) = crate::official_ids::OFFICIAL_IDS
+        .iter()
+        .find(|(name, _)| *name == name_for_wire(permid))
+        .map(|(_, id)| *id)
+    {
+        return id;
+    }
+    permid
+}
+
+fn name_for_wire(permid: u32) -> String {
+    if permid >= crate::world::GRANT_POWER_BASE {
+        let base = name(permid - crate::world::GRANT_POWER_BASE);
+        if base == "unknown" {
+            String::new()
+        } else {
+            format!("i_needed_modify_power_{base}")
+        }
+    } else {
+        name(permid).to_string()
+    }
+}
+
+/// Translate an official numeric id from a command back to the internal one.
+///
+/// A numeric id this server does not know is treated as an internal id only as a
+/// last resort, so old clients that already sent CSV numbers keep working.
+pub fn internal_id(permid: u32) -> Option<u32> {
+    if let Some((name, _)) = crate::official_ids::OFFICIAL_IDS
+        .iter()
+        .find(|(_, id)| *id == permid)
+    {
+        if let Some(base) = name.strip_prefix("i_needed_modify_power_") {
+            return crate::world::grant_power_key(base);
+        }
+        return id(name);
+    }
+    if (permid as usize) < NAMES.len() {
+        return Some(permid);
+    }
+    None
+}
+
+/// One past the highest official id, for `notifypermissionlist`'s table size.
+pub fn official_end() -> u32 {
+    crate::official_ids::OFFICIAL_IDS
+        .iter()
+        .map(|(_, id)| *id)
+        .max()
+        .unwrap_or(0)
+        + 1
+}
