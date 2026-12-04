@@ -782,9 +782,12 @@ The official command set is covered: `apikeyadd/del/list` store keys (hash only,
 like the official database) and write them back to `api_keys`; `queryloginadd/
 del/list` manage the same login store. Query connections are filtered by the
 official `query_ip_allowlist.txt` / `query_ip_denylist.txt` (exact IPs and CIDR
-blocks), loaded from the ini directory with `--config`. The HTTP and SSH query
-listeners are not implemented, so an API key is not yet usable over those
-transports.
+blocks), loaded from the ini directory with `--config`. With `--config`, the
+query flood limit is read from the official `instance_properties` (10 commands
+per 3 seconds in a stock database) and an over-limit burst is answered with
+`error id=524` and closed. A JSON-only server keeps the limit off. The HTTP and
+SSH query listeners are not implemented, so an API key is not yet usable over
+those transports.
 
 ## Files
 
