@@ -32,6 +32,21 @@ use crate::wire::{command as new_command, nameless, WriteArg};
 use crate::world::{Channel, Client, EventCategory, Group, State, World};
 
 /// What the server calls itself.
+/// Unix seconds when this process started, for `instance_uptime`.
+///
+/// The binary marks it at startup; a test or embedder that never marks it gets
+/// "now" on the first read, which is still a truthful lower bound.
+static INSTANCE_STARTED: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+
+pub fn mark_instance_start() {
+    let _ = INSTANCE_STARTED.set(time::OffsetDateTime::now_utc().unix_timestamp());
+}
+
+pub fn instance_started_at() -> i64 {
+    *INSTANCE_STARTED.get_or_init(|| time::OffsetDateTime::now_utc().unix_timestamp())
+}
+
+/// What the server calls itself.
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub name: String,
@@ -55,6 +70,9 @@ pub struct ServerConfig {
     pub query_flood_commands: u32,
     pub query_flood_time: u64,
     pub query_flood_ban_time: u64,
+    /// Unix seconds when this virtual server last started. `virtualserver_uptime`
+    /// is the distance from here; a server stop/start resets it.
+    pub started_at: i64,
 }
 
 impl Default for ServerConfig {
@@ -69,6 +87,7 @@ impl Default for ServerConfig {
             query_flood_commands: 10,
             query_flood_time: 3,
             query_flood_ban_time: 600,
+            started_at: instance_started_at(),
         }
     }
 }
@@ -290,43 +309,36 @@ impl Dispatcher {
         // never touches the world. Client 0 is the server/query itself, which
         // bypasses the check — a query connection has already logged in.
         let result = if client_id != 0 {
-            match self.required_permission(&command) {
-                Some(permid) => {
-                    let allowed = self
-                        .world
-                        .with_state(|state| state.client_allows(client_id, permid));
-                    if allowed {
-                        // A command with many optional fields has one permission
-                        // per field. `required_permission` only asked for the
-                        // command's own; each field that was actually sent is
-                        // checked here, so renaming a server does not also let
-                        // the caller change its password.
-                        if let Some((permid, field)) =
-                            self.field_refusal(client_id, &command)
-                        {
-                            log::debug!(
-                                "client {client_id} lacks {} for {}={}",
-                                permissions::name(permid),
-                                String::from_utf8_lossy(command.name),
-                                field
-                            );
-                            out.push(missing_permission_packet(permid, &return_code));
-                            ERROR_INSUFFICIENT_PERMISSIONS
-                        } else {
-                            self.dispatch(client_id, &command, &mut out)
-                        }
-                    } else {
-                        log::debug!(
-                            "client {client_id} lacks {} for {}",
-                            permissions::name(permid),
-                            String::from_utf8_lossy(command.name)
-                        );
-                        out.push(missing_permission_packet(permid, &return_code));
-                        ERROR_INSUFFICIENT_PERMISSIONS
-                    }
+            // The command's own permission, when it has one.
+            if let Some(permid) = self.required_permission(&command) {
+                let allowed = self
+                    .world
+                    .with_state(|state| state.client_allows(client_id, permid));
+                if !allowed {
+                    log::debug!(
+                        "client {client_id} lacks {} for {}",
+                        permissions::name(permid),
+                        String::from_utf8_lossy(command.name)
+                    );
+                    out.push(missing_permission_packet(permid, &return_code));
+                    return out;
                 }
-                None => self.dispatch(client_id, &command, &mut out),
             }
+            // A command with many optional fields has one permission per field.
+            // This runs even when the command itself needs nothing: `clientmove`
+            // of yourself and a top-level `channelcreate` are allowed without a
+            // command permission, but the fields they carry still have theirs.
+            if let Some((permid, field)) = self.field_refusal(client_id, &command) {
+                log::debug!(
+                    "client {client_id} lacks {} for {}={}",
+                    permissions::name(permid),
+                    String::from_utf8_lossy(command.name),
+                    field
+                );
+                out.push(missing_permission_packet(permid, &return_code));
+                return out;
+            }
+            self.dispatch(client_id, &command, &mut out)
         } else {
             self.dispatch(client_id, &command, &mut out)
         };
@@ -553,6 +565,35 @@ impl Dispatcher {
     ///
     /// Used by the handlers that accept many optional fields, so a check is
     /// driven by what was actually sent rather than a single blanket permission.
+    /// Whether a `channelcreate` field asks for anything its permission gates.
+    ///
+    /// The create dialog submits its whole form: an empty password, the
+    /// unchosen lifetime flags, and the default limits. Requiring a right for
+    /// those made a plain "name only" create need nearly every `b_channel_*`
+    /// create permission, which a stock Guest and Normal do not have.
+    fn create_field_matters(command: &Command, name: &str) -> bool {
+        match name {
+            "channel_password" | "channel_topic" | "channel_description"
+            | "channel_name_phonetic" => {
+                command.get(name).map(|v| !v.is_empty()).unwrap_or(false)
+            }
+            "channel_flag_permanent"
+            | "channel_flag_semi_permanent"
+            | "channel_flag_default"
+            | "channel_flag_private" => command.flag(name).unwrap_or(false),
+            "channel_maxclients" | "channel_maxfamilyclients" => command
+                .number::<i64>(name)
+                .map(|v| v != -1)
+                .unwrap_or(false),
+            "channel_needed_talk_power" => command
+                .number::<i32>(name)
+                .map(|v| v > 0)
+                .unwrap_or(false),
+            "channel_order" => command.number::<u64>(name).is_some(),
+            _ => true,
+        }
+    }
+
     fn field_permissions(
         command: &Command,
         field: impl Fn(&[u8]) -> Option<u32>,
@@ -579,7 +620,12 @@ impl Dispatcher {
             b"clientedit" | b"clientdbedit" => Self::client_field_permission,
             _ => return None,
         };
-        let candidates = Self::field_permissions(command, field);
+        let candidates: Vec<(u32, String)> = Self::field_permissions(command, field)
+            .into_iter()
+            .filter(|(_, name)| {
+                command.name != b"channelcreate" || Self::create_field_matters(command, name)
+            })
+            .collect();
         let refused = self.world.with_state(|state| {
             candidates
                 .into_iter()
@@ -622,6 +668,11 @@ impl Dispatcher {
     fn codec_encryption_mode(&self) -> u32 {
         self.world
             .with_state(|state| state.settings.codec_encryption_mode)
+    }
+
+    /// Seconds this virtual server has been running, as `virtualserver_uptime`.
+    fn uptime(&self) -> i64 {
+        (time::OffsetDateTime::now_utc().unix_timestamp() - self.config.started_at).max(0)
     }
 
     fn permits(&self, client_id: u16, permid: u32) -> bool {
@@ -1015,10 +1066,18 @@ impl Dispatcher {
         use crate::perm::known;
         Some(match command.name {
             // ---- Channel creation and editing ----
-            // A channel is created with `b_channel_create_child`; the attributes
-            // it carries each have their own permission, checked in the handler
-            // because only it knows which fields were sent.
-            b"channelcreate" => known::b_channel_create_child(),
+            // A channel *under* another channel needs the child right; a
+            // top-level channel does not (a stock Guest can create a temporary
+            // channel without holding it). The lifetime permission is checked
+            // in the handler, because only it knows which flag was chosen; the
+            // attributes each have their own permission, checked by field.
+            b"channelcreate" => {
+                if command.number::<u64>("cpid").unwrap_or(0) != 0 {
+                    known::b_channel_create_child()
+                } else {
+                    return None;
+                }
+            }
             b"channeledit" => known::i_channel_modify_power(),
             b"channeldelete" => known::b_channel_delete_permanent(),
             b"channelmove" => known::i_channel_modify_power(),
@@ -1243,6 +1302,15 @@ impl Dispatcher {
             // packet". A real server answers with the named delta plus the
             // `error` packet the dispatcher appends.
             b"servervariables" | b"servergetvariables" => self.server_updated(out),
+            // The client uploads its myTeamSpeak badge/certificate here. The
+            // message surface this server implements does not use the payload,
+            // so it is acknowledged. Handled here as well as in the command
+            // loop because a join-time copy is replayed through the dispatcher.
+            b"updatemytsdata" => 0,
+            // The stock client asks for its connection statistics once a
+            // minute. A stock server answers `ok`; `command not found` here
+            // leaves the client's stats pane without data.
+            b"connectioninfoautoupdate" => 0,
             b"servergrouplist" => self.server_group_list(out),
             b"channelgrouplist" => self.channel_group_list(out),
             b"clientupdate" => self.client_update(client_id, command, out),
@@ -1907,7 +1975,7 @@ impl Dispatcher {
     /// this command is a reply the client cannot parse with the shape it
     /// expects, which is why the command looked broken.
     fn server_updated(&self, out: &mut Vec<OutPacket>) -> u32 {
-        out.push(Self::server_updated_packet(&self.world, self.config.port));
+        out.push(Self::server_updated_packet(&self.world, self.config.port, self.uptime()));
         0
     }
 
@@ -1916,7 +1984,7 @@ impl Dispatcher {
     /// A method rather than inline code because `serveredit sid=` announces the
     /// change to the *edited* server's clients, which is a different world than
     /// the caller's.
-    pub(crate) fn server_updated_packet(world: &World, port: u16) -> OutPacket {
+    pub(crate) fn server_updated_packet(world: &World, port: u16, uptime: i64) -> OutPacket {
         let (clients, channels, welcome, max_clients, has_password, settings, uploaded, downloaded) =
             world.with_state(|state| {
                 (
@@ -1936,7 +2004,7 @@ impl Dispatcher {
         cmd.arg("virtualserver_maxclients", max_clients);
         cmd.arg("virtualserver_clientsonline", clients);
         cmd.arg("virtualserver_channelsonline", channels);
-        cmd.arg("virtualserver_uptime", 0);
+        cmd.arg("virtualserver_uptime", uptime);
         cmd.arg("virtualserver_hostmessage", &settings.hostmessage);
         cmd.arg("virtualserver_hostmessage_mode", settings.hostmessage_mode);
         cmd.arg("virtualserver_flag_password", bool_int(has_password));
@@ -2075,7 +2143,7 @@ impl Dispatcher {
         cmd.arg("virtualserver_clientsonline", clients_online);
         cmd.arg("virtualserver_channelsonline", channels_online);
         cmd.arg("virtualserver_created", created);
-        cmd.arg("virtualserver_uptime", 0);
+        cmd.arg("virtualserver_uptime", self.uptime());
         cmd.arg(
             "virtualserver_codec_encryption_mode",
             settings.codec_encryption_mode,
@@ -2226,6 +2294,48 @@ impl Dispatcher {
         0
     }
 
+    /// The book data a stock server pushes right after `channellistfinished`.
+    ///
+    /// The stock client does not request the group tables or its own permission
+    /// values during the join; a live server sends them unprompted. Without
+    /// them the group names render as `%%CLIENT_SERVER_GROUP_NAME%%` and every
+    /// channel dialog is disabled, because the client's cached values are all
+    /// zero.
+    pub fn join_book(&self, client_id: u16) -> Vec<OutPacket> {
+        let mut out = Vec::new();
+        self.channel_group_list(&mut out);
+        self.server_group_list(&mut out);
+
+        // The client's effective permission values, in the official numbering.
+        let rows = self.world.with_state(|state| {
+            let mut rows = Vec::new();
+            for (name, wire) in crate::official_ids::OFFICIAL_IDS {
+                let Some(internal) = crate::permissions::id(name) else {
+                    continue;
+                };
+                let Some(value) = state.effective_permission(client_id, internal) else {
+                    return Vec::new();
+                };
+                if value != 0 {
+                    rows.push((*wire, value));
+                }
+            }
+            rows
+        });
+        if !rows.is_empty() {
+            let mut cmd = new_command("notifyclientneededpermissions");
+            for (i, (wire, value)) in rows.iter().enumerate() {
+                if i > 0 {
+                    cmd.start_new_part();
+                }
+                cmd.arg("permid", wire);
+                cmd.arg("permvalue", value);
+            }
+            out.push(cmd.into_packet());
+        }
+        out
+    }
+
     fn client_update(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let nickname = command
             .get("client_nickname")
@@ -2316,10 +2426,27 @@ impl Dispatcher {
         }
 
         let updated = self.world.with_state(|state| {
-            let client = state.clients.get_mut(&client_id)?;
+            // A rename to a name another live client holds would make the
+            // member list ambiguous, and the other client's own book update
+            // would fail on the duplicate.
+            if let Some(nickname) = nickname.as_ref() {
+                if !nickname.is_empty()
+                    && state
+                        .clients
+                        .values()
+                        .any(|c| c.id != client_id && c.nickname.eq_ignore_ascii_case(nickname))
+                {
+                    return Err(crate::admission::error::NICKNAME_IN_USE);
+                }
+            }
+            let Some(client) = state.clients.get_mut(&client_id) else {
+                return Ok(None);
+            };
+            let mut nickname_changed = false;
             if let Some(nickname) = nickname {
-                if !nickname.is_empty() {
+                if !nickname.is_empty() && client.nickname != nickname {
                     client.nickname = nickname;
+                    nickname_changed = true;
                 }
             }
             if let Some(description) = description {
@@ -2372,10 +2499,12 @@ impl Dispatcher {
             if let Some(v) = name_phonetic {
                 client.name_phonetic = v;
             }
-            Some(client.clone())
+            Ok(Some((client.clone(), nickname_changed)))
         });
-        let Some(client) = updated else {
-            return ERROR_CLIENT_INVALID_ID;
+        let (client, nickname_changed) = match updated {
+            Ok(Some(updated)) => updated,
+            Ok(None) => return ERROR_CLIENT_INVALID_ID,
+            Err(code) => return code,
         };
 
         let mut cmd = new_command("notifyclientupdated");
@@ -2383,7 +2512,14 @@ impl Dispatcher {
         cmd.arg("invokerid", client.id);
         cmd.arg("invokername", &client.nickname);
         cmd.arg("invokeruid", &client.uid);
-        cmd.arg("client_nickname", &client.nickname);
+        // The stock client checks a nickname in `notifyclientupdated` against
+        // the names already in its book *before* removing the target's old
+        // entry. Restating an unchanged nickname therefore looks like a
+        // duplicate and makes the client drop the connection, so only a real
+        // rename carries the field.
+        if nickname_changed {
+            cmd.arg("client_nickname", &client.nickname);
+        }
         cmd.arg("client_input_muted", bool_int(client.input_muted));
         cmd.arg("client_output_muted", bool_int(client.output_muted));
         cmd.arg("client_away", bool_int(client.is_away));
@@ -2476,7 +2612,7 @@ impl Dispatcher {
             // only enter a channel it is actually allowed to enter.
             let join_power = if channel.is_permanent {
                 crate::perm::known::b_channel_join_permanent()
-            } else if channel.delete_delay > 0 {
+            } else if channel.is_semi {
                 crate::perm::known::b_channel_join_semi_permanent()
             } else {
                 crate::perm::known::b_channel_join_temporary()
@@ -2635,7 +2771,24 @@ impl Dispatcher {
         }
         let topic = command.text("channel_topic");
         let description = command.text("channel_description");
-        let is_permanent = command.flag("channel_flag_permanent").unwrap_or(true);
+        // The wire has two lifetime flags and no explicit "temporary" one:
+        // permanent if `channel_flag_permanent` is set, semi-permanent if
+        // `channel_flag_semi_permanent` is, otherwise temporary. A create with
+        // only a name is therefore temporary, not permanent.
+        let is_permanent = command.flag("channel_flag_permanent").unwrap_or(false);
+        let is_semi = command.flag("channel_flag_semi_permanent").unwrap_or(false)
+            && !is_permanent;
+        let type_permid = if is_permanent {
+            crate::perm::known::b_channel_create_permanent()
+        } else if is_semi {
+            crate::perm::known::b_channel_create_semi_permanent()
+        } else {
+            crate::perm::known::b_channel_create_temporary()
+        };
+        if !self.permits(client_id, type_permid) {
+            out.push(missing_permission_packet(type_permid, ""));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
         let password = command.text("channel_password");
         let max_clients = command.number::<i64>("channel_maxclients").unwrap_or(-1);
         let max_family_clients = command
@@ -2660,7 +2813,10 @@ impl Dispatcher {
         // Ignoring them meant the channel was made with the stock codec and no
         // phonetic name, and the client's own `channelcreate` echoed back the
         // values it had asked for — which then vanished on the next listing.
-        let codec = command.number::<u32>("channel_codec").unwrap_or(5);
+        // The stock default for a new channel is Opus Voice (4); the default
+        // channel happens to use Opus Music (5), which made a name-only create
+        // demand the Opus-Music right that Guest and Normal do not hold.
+        let codec = command.number::<u32>("channel_codec").unwrap_or(4);
         let requested_quality = command.number::<u32>("channel_codec_quality");
         let codec_quality = requested_quality.unwrap_or(10);
         // Creating a channel with a codec needs the right for *that* codec, not
@@ -2714,21 +2870,6 @@ impl Dispatcher {
             ));
             return ERROR_INSUFFICIENT_PERMISSIONS;
         }
-        // A password on create has its own right, separate from the channel's
-        // password field later: `b_channel_create_modify_with_force_password`
-        // decides whether the creator may set one at all.
-        if !password.is_empty()
-            && !self.permits(
-                client_id,
-                crate::perm::known::b_channel_create_modify_with_force_password(),
-            )
-        {
-            out.push(missing_permission_packet(
-                crate::perm::known::b_channel_create_modify_with_force_password(),
-                "",
-            ));
-            return ERROR_INSUFFICIENT_PERMISSIONS;
-        }
         // `channel_delete_delay` on a temporary channel needs
         // `i_channel_create_modify_with_temp_delete_delay` to set a value above
         // the server default.
@@ -2769,7 +2910,7 @@ impl Dispatcher {
             if parent != 0 && !state.channels.contains_key(&parent) {
                 return None;
             }
-            let delete_delay = requested_delay.unwrap_or(if is_permanent {
+            let delete_delay = requested_delay.unwrap_or(if is_permanent || is_semi {
                 0
             } else {
                 state.settings.channel_temp_delete_delay_default
@@ -2804,6 +2945,7 @@ impl Dispatcher {
                 is_private,
                 is_unencrypted,
                 is_permanent,
+                is_semi,
                 has_password: !password.is_empty(),
                 password,
                 created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
@@ -2897,6 +3039,10 @@ impl Dispatcher {
             .get("channel_password")
             .map(|v| String::from_utf8_lossy(v).into_owned());
         let flag_password = command.flag("channel_flag_password");
+        // The Edit Channel dialog submits the chosen lifetime as the two
+        // flags; permanent=1, semi-permanent=1, or both 0 for temporary.
+        let set_permanent = command.flag("channel_flag_permanent");
+        let set_semi = command.flag("channel_flag_semi_permanent");
         let max_clients = command.number::<i64>("channel_maxclients");
         let max_family_clients = command.number::<i64>("channel_maxfamilyclients");
         let needed_talk_power = command.number::<i32>("channel_needed_talk_power");
@@ -2992,9 +3138,28 @@ impl Dispatcher {
 
         let edited = self.world.with_state(|state| {
             let channel = state.channels.get_mut(&channel_id)?;
+            match (set_permanent, set_semi) {
+                (Some(true), _) => {
+                    channel.is_permanent = true;
+                    channel.is_semi = false;
+                    channel.delete_delay = 0;
+                }
+                (_, Some(true)) => {
+                    channel.is_permanent = false;
+                    channel.is_semi = true;
+                    channel.delete_delay = 0;
+                }
+                (Some(false), Some(false)) => {
+                    channel.is_permanent = false;
+                    channel.is_semi = false;
+                }
+                _ => {}
+            }
+            let mut name_changed = false;
             if let Some(name) = name {
-                if !name.is_empty() {
+                if !name.is_empty() && channel.name != name {
                     channel.name = name;
+                    name_changed = true;
                 }
             }
             if let Some(topic) = topic {
@@ -3046,16 +3211,29 @@ impl Dispatcher {
             // is needed: a client keeps no copy of the password, so the
             // `notifychanneledited` alone does not tell it the lock changed.
             let password_changed = password_sent || flag_sent;
-            Some((channel.clone(), password_changed))
+            Some((channel.clone(), password_changed, name_changed))
         });
-        let Some((channel, password_changed)) = edited else {
+        let Some((channel, password_changed, name_changed)) = edited else {
             return ERROR_CHANNEL_INVALID_ID;
         };
 
+        let (invoker_name, invoker_uid) = self.invoker(client_id);
         let mut cmd = new_command("notifychanneledited");
         cmd.arg("cid", channel.id);
-        cmd.arg("reasonid", 1);
-        cmd.arg("channel_name", &channel.name);
+        // `Reason::Channeledit` (10): a real edit carries the client that made
+        // it. `Reason::Channelupdate` (9) is reserved for the invokerless
+        // `channelgetdescription` reply.
+        cmd.arg("reasonid", 10);
+        cmd.arg("invokerid", client_id);
+        cmd.arg("invokername", &invoker_name);
+        cmd.arg("invokeruid", &invoker_uid);
+        // A channel name restated unchanged is a duplicate to the client's
+        // channel book (it checks the name map before removing the old entry),
+        // which turns even a no-op `channeledit` into an error that drops the
+        // connection. Only a real rename carries the name.
+        if name_changed {
+            cmd.arg("channel_name", &channel.name);
+        }
         cmd.arg("channel_topic", &channel.topic);
         cmd.arg("channel_description", &channel.description);
         cmd.arg("channel_order", channel.order);
@@ -3077,7 +3255,7 @@ impl Dispatcher {
         cmd.arg("channel_flag_permanent", bool_int(channel.is_permanent));
         cmd.arg(
             "channel_flag_semi_permanent",
-            bool_int(!channel.is_permanent),
+            bool_int(channel.is_semi),
         );
         cmd.arg(
             "channel_flag_maxclients_unlimited",
@@ -5417,9 +5595,11 @@ impl Dispatcher {
                 if let Some(description) = description {
                     client.description = description;
                 }
+                let mut nickname_changed = false;
                 if let Some(nickname) = nickname {
-                    if !nickname.is_empty() {
+                    if !nickname.is_empty() && client.nickname != nickname {
                         client.nickname = nickname;
+                        nickname_changed = true;
                     }
                 }
                 if let Some(icon) = icon_id {
@@ -5428,11 +5608,11 @@ impl Dispatcher {
                 if let Some(phonetic) = name_phonetic {
                     client.name_phonetic = phonetic;
                 }
-                return Some(client.clone());
+                return Some((client.clone(), nickname_changed));
             }
             None
         });
-        let Some(client) = updated else {
+        let Some((client, nickname_changed)) = updated else {
             // The row existed but nobody is online; nothing to announce.
             let found = self.world.with_state(|state| {
                 state
@@ -5453,7 +5633,11 @@ impl Dispatcher {
         cmd.arg("invokerid", client_id);
         cmd.arg("invokername", &invoker_name);
         cmd.arg("invokeruid", &invoker_uid);
-        cmd.arg("client_nickname", &client.nickname);
+        // Same duplicate trap as `clientupdate`: only a real rename carries
+        // the nickname.
+        if nickname_changed {
+            cmd.arg("client_nickname", &client.nickname);
+        }
         cmd.arg("client_description", &client.description);
         cmd.arg("client_icon_id", client.icon_id);
         cmd.arg("client_nickname_phonetic", &client.name_phonetic);
@@ -5592,6 +5776,10 @@ impl Dispatcher {
         };
         let mut cmd = new_command("notifychanneledited");
         cmd.arg("cid", channel);
+        // `Reason::Channelupdate` (9) in the client's enum. It asserts exactly
+        // this value on the reply to `channelgetdescription`; without it the
+        // channel context menu aborts the whole client.
+        cmd.arg("reasonid", 9);
         cmd.arg("channel_description", &description);
         out.push(cmd.into_packet());
         0
@@ -6769,7 +6957,10 @@ impl Dispatcher {
             )
         });
         let mut cmd = nameless();
-        cmd.arg("instance_uptime", 0);
+        cmd.arg(
+            "instance_uptime",
+            (time::OffsetDateTime::now_utc().unix_timestamp() - instance_started_at()).max(0),
+        );
         cmd.arg(
             "host_timestamp_utc",
             time::OffsetDateTime::now_utc().unix_timestamp(),
@@ -6836,25 +7027,30 @@ impl Dispatcher {
         0
     }
 
-    /// `permissionlist` — every permission the server knows.
+    /// `permissionlist` — the permission table the stock client builds from.
+    ///
+    /// The client-facing shape is not the ServerQuery table: a stock 3.13.9
+    /// sends one `group_id_end` part per category, then the 248 regular
+    /// permissions as `permname`/`permdesc` parts with no `permid`. The client
+    /// numbers the rows from the category header and the row order, so the
+    /// rows must be the official ids 1..248 in order; a `permid`-less row with
+    /// a `group_id_end` on it (one per row, as this used to send) shifts the
+    /// numbering and a permission value lands on the wrong name.
     fn permission_list(&self, out: &mut Vec<OutPacket>) -> u32 {
-        // `group_id_end` is required and is the last permission id: the client
-        // uses it to size the table it builds from the list.
         let mut cmd = new_command("notifypermissionlist");
-        // Serve the official 496-entry table, not the client CSV order. The
-        // client allocates its permission array from `group_id_end`, so that
-        // value has to cover the official ids (which go past 33000 for the
-        // Grant-Powers), or indexing a returned id would be out of bounds.
-        for (i, (name, _permid)) in crate::official_ids::OFFICIAL_IDS.iter().enumerate() {
-            if i > 0 {
+        let mut part = false;
+        for end in crate::permissions::CATEGORY_ENDS {
+            if part {
                 cmd.start_new_part();
             }
-            // The stock client's `notifypermissionlist` handler reads
-            // `group_id_end`, `permname` and `permdesc` for every row; a row
-            // without the description argument is rejected with
-            // `parameter not found` (0x0603). A live server repeats
-            // `group_id_end` on each row and omits `permid`.
-            cmd.arg("group_id_end", permissions::official_end());
+            part = true;
+            cmd.arg("group_id_end", end);
+        }
+        for (name, permid) in crate::official_ids::OFFICIAL_IDS {
+            if !(1..=crate::permissions::PERMISSION_TABLE_END).contains(permid) {
+                continue;
+            }
+            cmd.start_new_part();
             cmd.arg("permname", name);
             cmd.arg("permdesc", "");
         }
@@ -8377,7 +8573,7 @@ pub(crate) fn write_channel_list_part(
     cmd.arg("channel_flag_permanent", bool_int(channel.is_permanent));
     cmd.arg(
         "channel_flag_semi_permanent",
-        bool_int(!channel.is_permanent),
+        bool_int(channel.is_semi),
     );
     cmd.arg("channel_flag_default", bool_int(channel.is_default));
     cmd.arg("channel_flag_password", bool_int(channel.has_password));
@@ -8427,7 +8623,7 @@ fn write_channel_info_part(cmd: &mut OutCommand, channel: &Channel, encryption_m
     cmd.arg("channel_flag_permanent", bool_int(channel.is_permanent));
     cmd.arg(
         "channel_flag_semi_permanent",
-        bool_int(!channel.is_permanent),
+        bool_int(channel.is_semi),
     );
     cmd.arg("channel_flag_default", bool_int(channel.is_default));
     cmd.arg("channel_flag_private", bool_int(channel.is_private));
@@ -8591,7 +8787,7 @@ pub(crate) fn channel_created_packet(
     cmd.arg("channel_flag_permanent", bool_int(channel.is_permanent));
     cmd.arg(
         "channel_flag_semi_permanent",
-        bool_int(!channel.is_permanent),
+        bool_int(channel.is_semi),
     );
     cmd.arg("channel_flag_default", bool_int(channel.is_default));
     cmd.arg("channel_flag_private", bool_int(channel.is_private));
@@ -10099,7 +10295,8 @@ mod tests {
     }
 
     /// A temporary channel with no explicit delay inherits the server default;
-    /// a permanent one does not.
+    /// a permanent or semi-permanent one does not. With neither lifetime flag
+    /// a create is temporary, which is what a "name only" create sends.
     #[test]
     fn a_temporary_channel_inherits_the_delete_delay_default() {
         let world = World::new();
@@ -10108,11 +10305,12 @@ mod tests {
         });
         let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
 
+        dispatcher.handle(0, b"channelcreate channel_name=Temp");
+        dispatcher.handle(0, b"channelcreate channel_name=Kept channel_flag_permanent=1");
         dispatcher.handle(
             0,
-            b"channelcreate channel_name=Temp channel_flag_permanent=0",
+            b"channelcreate channel_name=Semi channel_flag_semi_permanent=1",
         );
-        dispatcher.handle(0, b"channelcreate channel_name=Kept");
 
         let delays = world.with_state(|state| {
             state
@@ -10131,6 +10329,11 @@ mod tests {
             .find(|(name, _)| name == "Kept")
             .expect("the permanent channel");
         assert_eq!(kept.1, 0, "a permanent channel inherited a delay");
+        let semi = delays
+            .iter()
+            .find(|(name, _)| name == "Semi")
+            .expect("the semi-permanent channel");
+        assert_eq!(semi.1, 0, "a semi-permanent channel inherited a delay");
     }
 
     /// The forced-silence flag follows the channel's population and the server

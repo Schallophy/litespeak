@@ -249,6 +249,12 @@ pub async fn serve_with_files(
                                 admission
                             }
                             Err(refused) => {
+                                log::warn!(
+                                    "refusing `{}` (uid `{}`) from {peer}: error {:#06x}",
+                                    request.nickname,
+                                    request.uid,
+                                    refused.0
+                                );
                                 // A refusal is answered with the error packet the
                                 // client turns into a message; no `initserver`,
                                 // because the client must not believe it joined.
@@ -485,6 +491,10 @@ pub async fn serve_with_files(
                                                     connection.send_packet(packet)?;
                                                 }
                                             } else {
+                                                log::debug!(
+                                                    "C2S (wait) {}",
+                                                    String::from_utf8_lossy(name)
+                                                );
                                                 deferred.push(content);
                                             }
                                         }
@@ -516,6 +526,9 @@ pub async fn serve_with_files(
                                 crate::commands::Dispatcher::server_updated_packet(
                                     &world,
                                     config.port,
+                                    (time::OffsetDateTime::now_utc().unix_timestamp()
+                                        - config.started_at)
+                                        .max(0),
                                 );
                             log_outgoing(&updated);
                             connection.send_packet(updated)?;
@@ -681,8 +694,23 @@ pub async fn serve_with_files(
                             log_outgoing(&finished);
                             connection.send_packet(finished)?;
                         }
+                        // The group tables and the client's own permission
+                        // values. A live server pushes them unprompted right
+                        // after the channel tree; the stock client never asks,
+                        // and without them the group labels stay unresolved and
+                        // the channel dialogs stay disabled.
+                        if !has_token("book=0") {
+                            for packet in dispatcher.join_book(client_id) {
+                                log_outgoing(&packet);
+                                connection.send_packet(packet)?;
+                            }
+                        }
                         for content in if has_token("defer=0") { Vec::new() } else { deferred } {
                             let (name, _) = CommandParser::new(&content);
+                            log::debug!(
+                                "C2S (deferred) {}",
+                                String::from_utf8_lossy(name)
+                            );
                             // The tree was already pushed during the join; a
                             // replayed `channellist` would apply it twice and
                             // the client rejects the duplicate ids/names.
@@ -971,6 +999,14 @@ async fn run_command_loop(
     // with an extra packet).
     let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(20));
     keepalive.tick().await;
+    // Transport idle timeout. A client that stops sending anything — not even
+    // the Pong it owes for a server Ping — is gone, but UDP sending does not
+    // fail, so without this the session and its nickname stay registered
+    // forever and the client cannot reconnect under the same name. Every
+    // received packet, including a Pong, resets the deadline.
+    const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+    let idle = tokio::time::sleep(IDLE_TIMEOUT);
+    tokio::pin!(idle);
     loop {
         let item = tokio::select! {
             _ = keepalive.tick() => {
@@ -981,6 +1017,13 @@ async fn run_command_loop(
                 );
                 connection.send_packet(ping)?;
                 continue;
+            }
+            _ = &mut idle => {
+                log::info!(
+                    "client {client_id}: no packet for {} s, ending the session",
+                    IDLE_TIMEOUT.as_secs()
+                );
+                return Ok(());
             }
             item = connection.next() => item,
             // A packet another session produced for this one. Sending it here is
@@ -1015,6 +1058,10 @@ async fn run_command_loop(
         let Some(item) = item else {
             return Ok(());
         };
+        // Any packet proves the peer is still there.
+        idle
+            .as_mut()
+            .reset(tokio::time::Instant::now() + IDLE_TIMEOUT);
 
         match item? {
             StreamItem::Command(command) => {
@@ -1074,6 +1121,17 @@ async fn run_command_loop(
                 }
             }
             StreamItem::Error(error) => {
+                // A fresh `Init0` on an established peer means the client is
+                // re-handshaking from the same UDP port — it does that after it
+                // decided the old session is dead. The old session has to end
+                // here: the socket routes the next datagram of this peer to a
+                // new session only once this one has finished, and dropping the
+                // init would leave the client retrying into a session that will
+                // never answer.
+                if matches!(error, tsproto::Error::UnexpectedInitPacket) {
+                    log::info!("client {client_id}: reconnect requested, ending the session");
+                    return Ok(());
+                }
                 // A MAC failure is worth reporting; a stray packet from an old
                 // generation is not. The resender already knows about losses, so
                 // only a hard error ends the session.
@@ -1506,7 +1564,13 @@ fn refusal_message(code: u32) -> &'static str {
 fn log_outgoing(packet: &tsproto_packets::packets::OutPacket) {
     let content = String::from_utf8_lossy(packet.content());
     let name = content.split(' ').next().unwrap_or("");
-    log::debug!("S2C {name}");
+    // The error body carries the code the client turns into a message or a
+    // disconnect; logging only the name hides the one detail worth seeing.
+    if name == "error" || name == "notifyclientneededpermissions" {
+        log::debug!("S2C {content}");
+    } else {
+        log::debug!("S2C {name}");
+    }
 }
 
 fn initserver(

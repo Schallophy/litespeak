@@ -271,6 +271,24 @@ pub const NAMES: &[&str] = &[
     "b_virtualserver_apikey_manage",
 ];
 
+/// The category boundaries of the client-facing permission list.
+///
+/// Measured from a stock 3.13.9: `notifypermissionlist` starts with one
+/// `group_id_end` part per category and then carries the 248 regular
+/// permissions as `permname`/`permdesc` parts *without* `permid` or
+/// `group_id_end`. The client sizes and numbers its permission table from this
+/// header plus the row order, so the rows must be the official ids 1..248 in
+/// order. Adding a `group_id_end` to every row shifts that numbering: a value
+/// for one permission is then displayed as another (the force-push-to-talk
+/// notice was the visible symptom).
+pub const CATEGORY_ENDS: [u32; 26] = [
+    0, 6, 12, 20, 23, 23, 35, 51, 81, 86, 87, 106, 127, 133, 144, 152, 161,
+    163, 171, 173, 190, 197, 215, 227, 232, 248,
+];
+
+/// The last id in the client-facing table.
+pub const PERMISSION_TABLE_END: u32 = 248;
+
 /// The `permid` for a name, if the name is known.
 pub fn id(name: &str) -> Option<u32> {
     NAMES.iter().position(|n| *n == name).map(|i| i as u32)
