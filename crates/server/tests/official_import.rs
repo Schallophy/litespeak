@@ -479,16 +479,41 @@ fn export_round_trips_through_the_official_schema() {
     let mut first_channels: Vec<_> = first
         .channels
         .iter()
-        .map(|c| (c.id, c.parent, c.name.clone(), c.password.clone(), c.is_default, c.filepath.clone()))
+        .map(|c| {
+            (
+                c.id,
+                c.parent,
+                c.name.clone(),
+                c.password.clone(),
+                c.is_default,
+                c.filepath.clone(),
+                c.is_unencrypted,
+            )
+        })
         .collect();
     first_channels.sort();
     let mut second_channels: Vec<_> = second
         .channels
         .iter()
-        .map(|c| (c.id, c.parent, c.name.clone(), c.password.clone(), c.is_default, c.filepath.clone()))
+        .map(|c| {
+            (
+                c.id,
+                c.parent,
+                c.name.clone(),
+                c.password.clone(),
+                c.is_default,
+                c.filepath.clone(),
+                c.is_unencrypted,
+            )
+        })
         .collect();
     second_channels.sort();
     assert_eq!(first_channels, second_channels);
+
+    // `channel_codec_is_unencrypted=0` in the fixture is a channel that asked
+    // for encrypted voice; it has to survive an export.
+    let lobby = second.channels.iter().find(|c| c.id == 198).expect("channel 198");
+    assert!(!lobby.is_unencrypted, "the encrypted channel lost its flag");
 
     let first_client = first.clients.iter().find(|c| c.database_id == 42).unwrap();
     let second_client = second.clients.iter().find(|c| c.database_id == 42).unwrap();
