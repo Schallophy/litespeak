@@ -107,6 +107,9 @@ pub struct QueryConfig {
     /// defaults to 10 commands in 3 seconds; a fresh JSON server leaves it off.
     pub flood_commands: u32,
     pub flood_time: std::time::Duration,
+    /// Concurrent query connections allowed from one address; 0 disables the
+    /// cap. A stock database sets this to 5 in `instance_properties`.
+    pub max_connections_per_ip: u32,
 }
 
 impl Default for QueryConfig {
@@ -116,6 +119,7 @@ impl Default for QueryConfig {
             deny: Vec::new(),
             flood_commands: 0,
             flood_time: std::time::Duration::from_secs(3),
+            max_connections_per_ip: 0,
         }
     }
 }
@@ -243,6 +247,10 @@ pub async fn serve(
     account: Arc<QueryAccount>,
     config: QueryConfig,
 ) -> std::io::Result<()> {
+    // The official server limits how many query connections one address may
+    // hold (`serverinstance_serverquery_max_connections_per_ip`, stock 5).
+    // 0 disables the cap, which is what a JSON-only server uses.
+    let limiter = std::sync::Arc::new(ConnectionLimiter::new(config.max_connections_per_ip));
     loop {
         let (stream, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
@@ -256,10 +264,20 @@ pub async fn serve(
             drop(stream);
             continue;
         }
+        let Some(slot) = limiter.acquire(peer.ip()) else {
+            log::warn!(
+                "query connection from {peer} refused: {} connections from that address already open",
+                config.max_connections_per_ip
+            );
+            drop(stream);
+            continue;
+        };
         let dispatcher = dispatcher.clone();
         let account = account.clone();
         let config = config.clone();
         tokio::spawn(async move {
+            // Held for the connection's lifetime; dropping it releases the slot.
+            let _slot = slot;
             if let Err(e) = handle(stream, &dispatcher, &account, &config).await {
                 log::debug!("query connection from {peer} ended: {e}");
             }
@@ -722,6 +740,85 @@ pub fn to_command_body(line: &str) -> String {
     out
 }
 
+/// Caps how many ServerQuery connections one address may hold open.
+///
+/// The official server reads the limit from
+/// `serverinstance_serverquery_max_connections_per_ip` (stock value 5); 0 means
+/// unlimited. The guard releases its slot on drop, so a closed connection or a
+/// failed handshake does not leak a place.
+pub struct ConnectionLimiter {
+    max: u32,
+    active: std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, u32>>,
+}
+
+impl ConnectionLimiter {
+    pub fn new(max: u32) -> Self {
+        Self {
+            max,
+            active: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    /// The configured limit; 0 means unlimited.
+    pub fn max(&self) -> u32 {
+        self.max
+    }
+
+    /// Takes a slot for `ip`, or `None` when the address is already at its cap.
+    ///
+    /// The guard owns its share of the limiter so it can be moved into the task
+    /// that serves the connection and release the slot when that task ends.
+    pub fn acquire(self: &std::sync::Arc<Self>, ip: std::net::IpAddr) -> Option<ConnectionSlot> {
+        if self.max == 0 {
+            return Some(ConnectionSlot {
+                limiter: std::sync::Arc::clone(self),
+                ip,
+                counted: false,
+            });
+        }
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let count = active.entry(ip).or_insert(0);
+        if *count >= self.max {
+            return None;
+        }
+        *count += 1;
+        Some(ConnectionSlot {
+            limiter: std::sync::Arc::clone(self),
+            ip,
+            counted: true,
+        })
+    }
+}
+
+/// One counted connection. Dropping it frees the address's slot.
+pub struct ConnectionSlot {
+    limiter: std::sync::Arc<ConnectionLimiter>,
+    ip: std::net::IpAddr,
+    counted: bool,
+}
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        if !self.counted {
+            return;
+        }
+        let mut active = self
+            .limiter
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(count) = active.get_mut(&self.ip) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                active.remove(&self.ip);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -935,5 +1032,35 @@ mod tests {
         assert!(!config.allows("127.0.0.2".parse::<IpAddr>().unwrap()));
         assert!(!config.allows("10.0.0.1".parse::<IpAddr>().unwrap()));
         assert!(QueryConfig::default().allows("10.0.0.1".parse::<IpAddr>().unwrap()));
+    }
+
+    /// The per-address connection cap is shared by every accepted connection,
+    /// and a dropped connection returns its slot.
+    #[test]
+    fn the_connection_limit_is_per_address_and_released() {
+        use std::net::{IpAddr, Ipv4Addr};
+        let here = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
+        let elsewhere = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+
+        let limiter = std::sync::Arc::new(ConnectionLimiter::new(1));
+        let first = limiter.acquire(here).expect("the first connection fits");
+        assert!(
+            limiter.acquire(here).is_none(),
+            "a second connection from the same address was allowed"
+        );
+        assert!(
+            limiter.acquire(elsewhere).is_some(),
+            "the cap applied across addresses"
+        );
+        drop(first);
+        assert!(
+            limiter.acquire(here).is_some(),
+            "the slot was not released on close"
+        );
+
+        // 0 is the stock "unlimited" value.
+        let unlimited = std::sync::Arc::new(ConnectionLimiter::new(0));
+        assert!(unlimited.acquire(here).is_some());
+        assert!(unlimited.acquire(here).is_some());
     }
 }

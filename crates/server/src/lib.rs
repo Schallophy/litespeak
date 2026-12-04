@@ -57,6 +57,7 @@ pub mod snapshot;
 pub mod socket;
 pub mod store;
 pub mod transfer;
+pub mod webquery;
 pub mod wire;
 pub mod world;
 
