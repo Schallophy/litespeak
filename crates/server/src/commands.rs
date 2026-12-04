@@ -7805,7 +7805,7 @@ impl Dispatcher {
     fn snapshot_create(&self, out: &mut Vec<OutPacket>) -> u32 {
         let snapshot = self
             .world
-            .with_state(|state| state.snapshot_text(&self.config));
+            .with_state(|state| crate::snapshot::encode(state, &self.config));
         let mut cmd = nameless();
         cmd.arg("version", 3);
         cmd.arg("data", &snapshot);
@@ -7829,9 +7829,13 @@ impl Dispatcher {
         if data.is_empty() {
             return ERROR_PARAMETER_MISSING;
         }
-        let mapping = self
-            .world
-            .with_state(|state| state.deploy_snapshot(&data, &self.config));
+        let mapping = self.world.with_state(|state| {
+            if let Some(text) = crate::snapshot::decode_payload(&data) {
+                crate::snapshot::deploy(state, &text, &self.config)
+            } else {
+                state.deploy_snapshot(&data, &self.config)
+            }
+        });
         self.log.record(
             crate::log::Category::Server,
             "server snapshot deployed".to_string(),
