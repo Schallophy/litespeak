@@ -1228,7 +1228,10 @@ impl Dispatcher {
             // `notifyserverupdated` notification carries, not the full
             // `serverinfo` reply. A client that parses the answer with the
             // notification's shape drops a `serverinfo` reply as a bad packet.
-            b"servervariables" | b"servergetvariables" => self.server_updated(out),
+            // The stock client asks for the server book this way during the
+            // handshake and needs the full `serverinfo` fields (UID, host
+            // message mode), not the `notifyserverupdated` delta.
+            b"servervariables" | b"servergetvariables" => self.server_info(out),
             b"servergrouplist" => self.server_group_list(out),
             b"channelgrouplist" => self.channel_group_list(out),
             b"clientupdate" => self.client_update(client_id, command, out),
@@ -6819,15 +6822,18 @@ impl Dispatcher {
         // client allocates its permission array from `group_id_end`, so that
         // value has to cover the official ids (which go past 33000 for the
         // Grant-Powers), or indexing a returned id would be out of bounds.
-        for (i, (name, permid)) in crate::official_ids::OFFICIAL_IDS.iter().enumerate() {
+        for (i, (name, _permid)) in crate::official_ids::OFFICIAL_IDS.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
             }
-            if i == 0 {
-                cmd.arg("group_id_end", permissions::official_end());
-            }
-            cmd.arg("permid", *permid);
+            // The stock client's `notifypermissionlist` handler reads
+            // `group_id_end`, `permname` and `permdesc` for every row; a row
+            // without the description argument is rejected with
+            // `parameter not found` (0x0603). A live server repeats
+            // `group_id_end` on each row and omits `permid`.
+            cmd.arg("group_id_end", permissions::official_end());
             cmd.arg("permname", name);
+            cmd.arg("permdesc", "");
         }
         out.push(cmd.into_packet());
         0
@@ -8289,33 +8295,35 @@ pub(crate) fn write_channel_list_part(
     clients: u32,
     encryption_mode: u32,
 ) {
+    // Field set and order copied from a live 3.13.9 `channellist` row. The
+    // stock client validates the row while parsing; extra or reordered fields
+    // made it abort with `invalid channelID`.
     cmd.arg("cid", channel.id);
-    // `channellist` spells the parent `cpid`; `channelinfo` spells it `pid`.
-    // Sending the wrong one leaves a required field empty and drops the reply.
     cmd.arg("cpid", channel.parent);
-    cmd.arg("channel_order", channel.order);
     cmd.arg("channel_name", &channel.name);
     cmd.arg("channel_topic", &channel.topic);
     cmd.arg("channel_codec", channel.codec);
     cmd.arg("channel_codec_quality", channel.codec_quality);
     cmd.arg("channel_maxclients", channel.max_clients);
     cmd.arg("channel_maxfamilyclients", channel.max_family_clients);
+    cmd.arg("channel_order", channel.order);
     cmd.arg("channel_flag_permanent", bool_int(channel.is_permanent));
     cmd.arg(
         "channel_flag_semi_permanent",
         bool_int(!channel.is_permanent),
     );
     cmd.arg("channel_flag_default", bool_int(channel.is_default));
-    cmd.arg("channel_flag_private", bool_int(channel.is_private));
     cmd.arg("channel_flag_password", bool_int(channel.has_password));
     cmd.arg("channel_codec_latency_factor", 1);
-    // `virtualserver_codec_encryption_mode`: 0 per channel (this server does not
-    // encrypt, so the channel is unencrypted), 1 forced off, 2 forced on.
     cmd.arg(
         "channel_codec_is_unencrypted",
         bool_int(crate::world::channel_is_unencrypted(channel, encryption_mode)),
     );
     cmd.arg("channel_delete_delay", channel.delete_delay);
+    cmd.arg(
+        "channel_unique_identifier",
+        crate::snapshot::channel_uuid(channel.id),
+    );
     cmd.arg(
         "channel_flag_maxclients_unlimited",
         bool_int(channel.max_clients < 0),
@@ -8329,10 +8337,9 @@ pub(crate) fn write_channel_list_part(
     cmd.arg("channel_forced_silence", bool_int(channel.forced_silence));
     cmd.arg("channel_name_phonetic", &channel.name_phonetic);
     cmd.arg("channel_icon_id", 0);
-    cmd.arg("total_clients", clients);
-    cmd.arg("total_clients_family", clients);
-    cmd.arg("channel_needed_subscribe_power", 0);
-    cmd.arg("seconds_empty", -1);
+    cmd.arg("channel_banner_gfx_url", "");
+    cmd.arg("channel_banner_mode", 0);
+    let _ = clients;
 }
 
 /// One row of `channelinfo`.
