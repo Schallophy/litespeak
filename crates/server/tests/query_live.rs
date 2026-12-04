@@ -40,7 +40,13 @@ async fn spawn_query(password: Option<&str>) -> (SocketAddr, Arc<Dispatcher>) {
     };
     let served = dispatcher.clone();
     tokio::spawn(async move {
-        let _ = litespeak_server::query::serve(listener, served, Arc::new(account)).await;
+        let _ = litespeak_server::query::serve(
+            listener,
+            served,
+            Arc::new(account),
+            litespeak_server::query::QueryConfig::default(),
+        )
+        .await;
     });
     (address, dispatcher)
 }

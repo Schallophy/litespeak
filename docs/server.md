@@ -35,6 +35,8 @@ without rewriting a command line.
 | `LITESPEAK_QUERY_PORT` | `10011` | The ServerQuery port. `0` asks the OS. Overrides the ini. |
 | `LITESPEAK_QUERY_USER` | `serveradmin` | The ServerQuery login name. |
 | `LITESPEAK_QUERY_PASSWORD` | *(unset)* | The ServerQuery password. **Unset disables login.** |
+| `LITESPEAK_QUERY_ALLOWLIST` | *(none)* | Query IP allowlist file. With `--config`, the ini directory's `query_ip_allowlist.txt` is used. |
+| `LITESPEAK_QUERY_DENYLIST` | *(none)* | Query IP denylist file; the ini directory's `query_ip_denylist.txt` is used with `--config`. |
 | `RUST_LOG` | `info` | Log filter; `litespeak_server=debug` for the command trace. |
 
 With port `0` the server prints the port it bound on stdout (`litespeak-port`,
@@ -778,8 +780,11 @@ unauthenticated administrative port.
 
 The official command set is covered: `apikeyadd/del/list` store keys (hash only,
 like the official database) and write them back to `api_keys`; `queryloginadd/
-del/list` manage the same login store. The HTTP and SSH query listeners are not
-implemented, so an API key is not yet usable over those transports.
+del/list` manage the same login store. Query connections are filtered by the
+official `query_ip_allowlist.txt` / `query_ip_denylist.txt` (exact IPs and CIDR
+blocks), loaded from the ini directory with `--config`. The HTTP and SSH query
+listeners are not implemented, so an API key is not yet usable over those
+transports.
 
 ## Files
 
