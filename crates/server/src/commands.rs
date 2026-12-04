@@ -8283,7 +8283,7 @@ fn write_client_list_part(cmd: &mut OutCommand, client: &Client) {
 }
 
 /// One row of `channellist`.
-fn write_channel_list_part(
+pub(crate) fn write_channel_list_part(
     cmd: &mut OutCommand,
     channel: &Channel,
     clients: u32,
