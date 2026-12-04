@@ -227,6 +227,18 @@ async fn a_client_with_a_taken_nickname_reconnects_under_another() {
         for _ in second.drain_events() {}
         if second.is_connected() {
             let snapshot = second.snapshot();
+            // The transport is connected at `initserver`; the client's own row
+            // arrives with its enter view. Wait for that before judging the
+            // retry, or a fast connection looks like a missing user.
+            if snapshot.own_client_id.is_none()
+                || !snapshot
+                    .users
+                    .iter()
+                    .any(|u| Some(u.id) == snapshot.own_client_id)
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
             let nickname = snapshot
                 .users
                 .iter()

@@ -357,8 +357,17 @@ async fn a_real_client_talk_power_request_is_accepted() {
     let _ = env_logger::builder().is_test(true).try_init();
     let (addr, world) = spawn_server_with_world().await;
 
-    let (handle, _) =
-        connect_until(addr, "talker", |snapshot| snapshot.own_client_id.is_some()).await;
+    // `own_client_id` arrives with `initserver`, before the client's own
+    // enter view; commands sent in that window are not processed yet, so wait
+    // for the row itself.
+    let (handle, _) = connect_until(addr, "talker", |snapshot| {
+        snapshot.own_client_id.is_some()
+            && snapshot
+                .users
+                .iter()
+                .any(|user| Some(user.id) == snapshot.own_client_id)
+    })
+    .await;
 
     // The shell-facing JSON form, which is the path a shell takes; it parses
     // into the client's `TalkPowerRequest` and goes out as `clientupdate`.
