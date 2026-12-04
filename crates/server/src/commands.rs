@@ -1237,10 +1237,12 @@ impl Dispatcher {
             // `notifyserverupdated` notification carries, not the full
             // `serverinfo` reply. A client that parses the answer with the
             // notification's shape drops a `serverinfo` reply as a bad packet.
-            // The stock client asks for the server book this way during the
-            // handshake and needs the full `serverinfo` fields (UID, host
-            // message mode), not the `notifyserverupdated` delta.
-            b"servervariables" | b"servergetvariables" => self.server_info(out),
+            // The stock client sends this without registering a correlated
+            // response and only has a handler for `notifyserverupdated`; a
+            // nameless `serverinfo` answer is logged as "Received unknown
+            // packet". A real server answers with the named delta plus the
+            // `error` packet the dispatcher appends.
+            b"servervariables" | b"servergetvariables" => self.server_updated(out),
             b"servergrouplist" => self.server_group_list(out),
             b"channelgrouplist" => self.channel_group_list(out),
             b"clientupdate" => self.client_update(client_id, command, out),
@@ -1343,7 +1345,10 @@ impl Dispatcher {
             b"permidgetbyname" => self.perm_id_by_name(command, out),
             b"permfind" => self.perm_find(out),
             b"serverrequestconnectioninfo" => self.server_connection_info(out),
-            b"clientgetvariables" => self.client_info(client_id, command, out),
+            // `clientgetvariables` is answered with the named
+            // `notifyclientupdated`, not a nameless `clientinfo` (the stock
+            // client logs the latter as `Received unknown packet`).
+            b"clientgetvariables" => self.client_get_variables(command, out),
             b"serverprocessstop" => {
                 // A real server stops its process. This one raises a flag the
                 // binary watches, because the dispatcher cannot end the process
@@ -7013,6 +7018,50 @@ impl Dispatcher {
         let packet = cmd.into_packet();
         out.push(packet.clone());
         self.world.broadcast(Some(id), &packet);
+        0
+    }
+
+    /// `clientgetvariables` — the database-side variables of one client.
+    fn client_get_variables(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(clid) = command.number::<u16>("clid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let (client, row) = self.world.with_state(|state| {
+            let client = state.clients.get(&clid).cloned();
+            let row = client.as_ref().and_then(|client| {
+                state
+                    .database
+                    .values()
+                    .find(|row| row.database_id == client.database_id)
+                    .cloned()
+            });
+            (client, row)
+        });
+        let Some(client) = client else {
+            return ERROR_CLIENT_INVALID_ID;
+        };
+        let mut cmd = new_command("notifyclientupdated");
+        cmd.arg("clid", client.id);
+        cmd.arg("client_version", &client.version);
+        cmd.arg("client_platform", &client.platform);
+        cmd.arg("client_login_name", "");
+        cmd.arg(
+            "client_created",
+            row.as_ref().map(|row| row.first_connected).unwrap_or(0),
+        );
+        cmd.arg(
+            "client_lastconnected",
+            row.as_ref().map(|row| row.last_connected).unwrap_or(0),
+        );
+        cmd.arg(
+            "client_totalconnections",
+            row.as_ref().map(|row| row.total_connections).unwrap_or(0),
+        );
+        cmd.arg("client_month_bytes_uploaded", 0);
+        cmd.arg("client_month_bytes_downloaded", 0);
+        cmd.arg("client_total_bytes_uploaded", 0);
+        cmd.arg("client_total_bytes_downloaded", 0);
+        out.push(cmd.into_packet());
         0
     }
 
