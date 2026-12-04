@@ -46,6 +46,14 @@ pub struct OfficialConfig {
     pub query_port: Option<u16>,
     /// `filetransfer_port`.
     pub ft_port: Option<u16>,
+    /// `query_http_port` / `query_http_ip`.
+    pub query_http_port: Option<u16>,
+    pub query_http_ip: Option<String>,
+    /// `query_ssh_port` / `query_ssh_ip`.
+    pub query_ssh_port: Option<u16>,
+    pub query_ssh_ip: Option<String>,
+    /// `query_protocols=raw,ssh,http`; `None` keeps all three enabled.
+    pub query_protocols: Option<Vec<String>>,
     /// `dbsqlite3_path`, resolved against the ini's directory.
     pub db_path: Option<PathBuf>,
     /// The official `files` directory next to the ini.
@@ -80,6 +88,19 @@ pub fn read_ini(path: &Path) -> std::io::Result<OfficialConfig> {
             "default_voice_port" | "voice_port" => config.voice_port = port(),
             "query_port" => config.query_port = port(),
             "filetransfer_port" => config.ft_port = port(),
+            "query_http_port" => config.query_http_port = port(),
+            "query_http_ip" => config.query_http_ip = Some(value.to_string()),
+            "query_ssh_port" => config.query_ssh_port = port(),
+            "query_ssh_ip" => config.query_ssh_ip = Some(value.to_string()),
+            "query_protocols" => {
+                config.query_protocols = Some(
+                    value
+                        .split(',')
+                        .map(|protocol| protocol.trim().to_ascii_lowercase())
+                        .filter(|protocol| !protocol.is_empty())
+                        .collect(),
+                )
+            }
             "dbsqlite3_path" if !value.is_empty() => {
                 config.db_path = Some(resolve(base, value));
             }
