@@ -596,6 +596,9 @@ pub struct State {
     pub temp_passwords: Vec<TempPassword>,
     /// ServerQuery logins clients created for themselves.
     pub query_logins: Vec<crate::store::StoredQueryLogin>,
+    /// API keys created with `apikeyadd`.
+    pub api_keys: Vec<crate::store::StoredApiKey>,
+    pub next_api_key_id: u64,
 }
 
 impl State {
@@ -703,6 +706,8 @@ impl State {
                 .map(TempPassword::from)
                 .collect(),
             query_logins: stored.query_logins.clone(),
+            api_keys: stored.api_keys.clone(),
+            next_api_key_id: stored.next_api_key_id.max(1),
         }
     }
 
@@ -1234,14 +1239,21 @@ impl State {
             .collect();
         stored.next_message_id = self.next_message_id;
         stored.query_logins = self.query_logins.clone();
+        stored.api_keys = self.api_keys.clone();
+        stored.next_api_key_id = self.next_api_key_id;
         stored
     }
 
     /// Whether a ServerQuery login matches, by name and password.
     pub fn query_login_matches(&self, name: &str, password: &str) -> bool {
-        self.query_logins
-            .iter()
-            .any(|login| login.name == name && login.password == password)
+        self.query_logins.iter().any(|login| {
+            login.name == name
+                && if login.hashed {
+                    login.password == crate::store::password_hash(password)
+                } else {
+                    login.password == password
+                }
+        })
     }
 
     /// The server serialised in the snapshot line format.

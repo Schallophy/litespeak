@@ -432,6 +432,11 @@ pub mod known {
     pub fn i_max_icon_filesize() -> u32 { id("i_max_icon_filesize") }
     pub fn b_permission_modify_power_ignore() -> u32 { id("b_permission_modify_power_ignore") }
     pub fn i_permission_modify_power() -> u32 { id("i_permission_modify_power") }
+    pub fn b_serverquery_login_create() -> u32 { id("b_serverquery_login_create") }
+    pub fn b_serverquery_login_delete() -> u32 { id("b_serverquery_login_delete") }
+    pub fn b_serverquery_login_list() -> u32 { id("b_serverquery_login_list") }
+    pub fn b_virtualserver_apikey_add() -> u32 { id("b_virtualserver_apikey_add") }
+    pub fn b_virtualserver_apikey_manage() -> u32 { id("b_virtualserver_apikey_manage") }
     pub fn b_serverquery_login() -> u32 { id("b_serverquery_login") }
     pub fn b_virtualserver_join_ignore_password() -> u32 { id("b_virtualserver_join_ignore_password") }
     pub fn b_virtualserver_modify_min_client_version() -> u32 { id("b_virtualserver_modify_min_client_version") }
@@ -534,6 +539,13 @@ pub fn admin_grants() -> Grants {
         ("b_channel_create_private", Grant::allow(1)),
         ("b_channel_create_modify_with_force_password", Grant::allow(1)),
         // The query-only verbs; see the doc comment.
+        ("b_serverquery_login_create", Grant::allow(1)),
+        ("b_serverquery_login_delete", Grant::allow(1)),
+        ("b_serverquery_login_list", Grant::allow(1)),
+        ("b_virtualserver_apikey_add", Grant::allow(1)),
+        ("b_virtualserver_apikey_manage", Grant::allow(1)),
+        ("b_channel_create_with_banner", Grant::allow(1)),
+        ("b_channel_modify_banner", Grant::allow(1)),
         ("b_virtualserver_create", Grant::allow(1)),
         ("b_virtualserver_delete", Grant::allow(1)),
         ("b_virtualserver_start_any", Grant::allow(1)),

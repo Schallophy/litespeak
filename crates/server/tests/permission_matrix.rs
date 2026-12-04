@@ -2785,6 +2785,14 @@ fn every_gated_command_has_a_matrix_case() {
         "servernotifyregister",
         "servernotifyunregister",
         "clientsetserverquerylogin",
+        "apikeyadd",
+        "apikeydel",
+        "apikeylist",
+        "queryloginadd",
+        "querylogindel",
+        "queryloginlist",
+        "clientaddservergroup",
+        "clientdelservergroup",
         "setclientchannelgroup",
         "customset",
         "customdelete",
@@ -2916,4 +2924,33 @@ fn numeric_permid_is_the_official_number() {
         list.contains(&format!("permid={wire} permname=b_virtualserver_modify_name")),
         "the permission table did not use the official id: {list}"
     );
+}
+
+/// The newer ServerQuery surface names its own permission too: API keys,
+/// query-login management and the `clientadd/delservergroup` aliases.
+#[test]
+fn api_and_query_login_commands_gate_on_their_permission() {
+    let (world, d, id) = admin_world();
+    let cases: [(&str, u32); 8] = [
+        ("apikeyadd scope=read", known::b_virtualserver_apikey_add()),
+        ("apikeydel id=1", known::b_virtualserver_apikey_add()),
+        ("apikeylist", known::b_virtualserver_apikey_add()),
+        ("queryloginadd client_login_name=x cldbid=1", known::b_serverquery_login_create()),
+        ("querylogindel cldbid=1", known::b_serverquery_login_delete()),
+        ("queryloginlist", known::b_serverquery_login_list()),
+        ("clientaddservergroup cldbid=1 sgid=2", known::i_group_member_add_power()),
+        ("clientdelservergroup cldbid=1 sgid=2", known::i_group_member_remove_power()),
+    ];
+    for (command, permid) in cases {
+        let refused = without_permission(&world, permid, || d.handle(id, command.as_bytes()));
+        assert_eq!(error_id(&refused), Some(2568), "`{command}` was not gated");
+        assert!(
+            body(&refused).contains(&format!(
+                "failed_permid={}",
+                litespeak_server::permissions::wire_id(permid)
+            )),
+            "`{command}` named the wrong permission: {}",
+            body(&refused)
+        );
+    }
 }
