@@ -260,6 +260,10 @@ pub struct Stored {
     /// Empty means no server password.
     #[serde(default)]
     pub password: String,
+    /// The instance-level file-transfer port, so a switch back to the official
+    /// server advertises the port this one actually bound.
+    #[serde(default = "default_ft_port")]
+    pub filetransfer_port: u16,
     #[serde(default)]
     pub channels: Vec<StoredChannel>,
     #[serde(default)]
@@ -316,6 +320,9 @@ pub struct StoredServer {
 
 fn default_max_clients() -> u16 {
     32
+}
+fn default_ft_port() -> u16 {
+    30033
 }
 fn one() -> i64 {
     1
@@ -442,6 +449,7 @@ impl Stored {
             welcome_message: String::new(),
             max_clients: 32,
             password: String::new(),
+            filetransfer_port: default_ft_port(),
             channels: vec![StoredChannel::from(&channel)],
             clients: Vec::new(),
             server_groups: crate::world::default_server_groups()
