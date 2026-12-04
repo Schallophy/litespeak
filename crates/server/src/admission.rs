@@ -76,6 +76,11 @@ pub struct Request {
     pub key_offset: u64,
     /// The myTeamSpeak id, when the client is signed in.
     pub myteamspeak_id: Option<String>,
+    /// The raw camelCase myTeamSpeak fields a stock client sends: the ID, the
+    /// Ed25519 public key and the signature over this connection's challenge.
+    pub my_teamspeak_id_raw: Option<String>,
+    pub user_pub_key: Option<String>,
+    pub auth_sign: Option<String>,
     pub signed_badges: Option<String>,
 }
 
@@ -123,6 +128,11 @@ impl Request {
                 b"client_myteamspeak_id" => {
                     request.myteamspeak_id = text().filter(|id| !id.is_empty())
                 }
+                b"myTeamspeakId" => {
+                    request.my_teamspeak_id_raw = text().filter(|id| !id.is_empty())
+                }
+                b"userPubKey" => request.user_pub_key = text().filter(|key| !key.is_empty()),
+                b"authSign" => request.auth_sign = text().filter(|sig| !sig.is_empty()),
                 b"client_signed_badges" => request.signed_badges = text().filter(|b| !b.is_empty()),
                 _ => {}
             }
