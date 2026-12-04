@@ -124,6 +124,14 @@ async fn main() -> std::io::Result<()> {
         println!("litespeak-admin-token {token}");
         log::info!("no Server Admin exists; printed a one-use bootstrap key");
     }
+    // The WebQuery API key. A fresh state has no keys, and an API key cannot be
+    // created without a query login the operator may not have set up yet. Mint
+    // the first one here, for the server admin, and print the plaintext once —
+    // only its hash is stored.
+    if let Some(key) = litespeak_server::webquery::mint_bootstrap_key(&world) {
+        println!("litespeak-api-key {key}");
+        log::info!("no WebQuery API key existed; printed a one-use bootstrap key");
+    }
     let voice_port = std::env::var("LITESPEAK_VOICE_PORT")
         .ok()
         .and_then(|port| port.parse::<u16>().ok())
@@ -323,12 +331,32 @@ async fn main() -> std::io::Result<()> {
             log::info!(
                 "ServerQuery flood limit: {commands} command(s) per {seconds}s (official instance setting)"
             );
+            // The same stock instance setting also caps how many query
+            // connections one address may hold open. A missing value means
+            // unlimited, which is what a JSON-only server has always done.
+            match litespeak_server::official::instance_query_connection_limit(database) {
+                Ok(limit) => {
+                    query_config.max_connections_per_ip = limit;
+                    log::info!(
+                        "query connection limit: {limit} per address (official instance setting)"
+                    );
+                }
+                Err(error) => {
+                    log::warn!("could not read the query connection limit: {error}");
+                }
+            }
         }
     }
+    // The WebQuery listener shares the query access rules and the per-address
+    // cap. The guard borrows the limiter, so the listener takes it in the
+    // per-connection task; see `webquery::serve`.
+    let query_limiter = Arc::new(litespeak_server::query::ConnectionLimiter::new(
+        query_config.max_connections_per_ip,
+    ));
     let query = QueryServer {
-        dispatcher: query_dispatcher,
+        dispatcher: query_dispatcher.clone(),
         account: Arc::new(query_account),
-        config: query_config,
+        config: query_config.clone(),
     };
     let query_address: std::net::SocketAddr = format!("0.0.0.0:{query_port}")
         .parse()
@@ -336,6 +364,39 @@ async fn main() -> std::io::Result<()> {
     match query.run_on(query_address).await {
         Ok(port) => println!("litespeak-query-port {port}"),
         Err(e) => log::error!("ServerQuery listener stopped: {e}"),
+    }
+
+    // WebQuery on its own HTTP port. The default is the official one; a port of
+    // 0 asks the OS for one so tests do not race each other for 10080, and
+    // `off`/`disabled` keeps the listener closed on a state that does not want
+    // the HTTP surface.
+    let http_port = match std::env::var("LITESPEAK_HTTP_PORT").ok().as_deref() {
+        Some("off" | "disabled") => None,
+        Some(value) => match value.parse::<u16>() {
+            Ok(port) => Some(port),
+            Err(_) => {
+                log::error!("LITESPEAK_HTTP_PORT `{value}` is not a port; WebQuery is disabled");
+                None
+            }
+        },
+        None => Some(10080),
+    };
+    if let Some(http_port) = http_port {
+        let http_ip = std::env::var("LITESPEAK_HTTP_IP").unwrap_or_else(|_| "0.0.0.0".to_string());
+        match format!("{http_ip}:{http_port}").parse::<std::net::SocketAddr>() {
+            Ok(address) => {
+                let web = litespeak_server::webquery::WebQueryServer::with_limiter(
+                    query_dispatcher,
+                    query_config,
+                    query_limiter,
+                );
+                match web.run_on(address).await {
+                    Ok(port) => println!("litespeak-http-port {port}"),
+                    Err(e) => log::error!("WebQuery listener did not start: {e}"),
+                }
+            }
+            Err(e) => log::error!("LITESPEAK_HTTP_IP `{http_ip}` is not an address: {e}"),
+        }
     }
 
     // `serverprocessstop` raises this flag; the process saves and exits. A

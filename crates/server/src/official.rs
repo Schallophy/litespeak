@@ -28,7 +28,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use crate::perm::{self, Grant};
 use crate::store::{
@@ -152,6 +152,24 @@ pub fn instance_query_flood(path: &Path) -> Result<(u32, u64), ImportError> {
         }
     }
     Ok((commands, seconds))
+}
+
+/// The official concurrent ServerQuery connections limit per address.
+///
+/// Stored in `instance_properties` as
+/// `serverinstance_serverquery_max_connections_per_ip` (a stock database says
+/// 5). A missing value disables the cap, the same as a JSON-only server.
+pub fn instance_query_connection_limit(path: &Path) -> Result<u32, ImportError> {
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let value: Option<String> = connection
+        .query_row(
+            "select value from instance_properties where ident = \
+             'serverinstance_serverquery_max_connections_per_ip'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(value.and_then(|text| text.parse().ok()).unwrap_or(0))
 }
 
 /// Import an official `ts3server.sqlitedb` into this server's stored form.
