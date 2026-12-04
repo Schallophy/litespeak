@@ -55,6 +55,7 @@ pub mod session;
 pub mod settings;
 pub mod snapshot;
 pub mod socket;
+pub mod ssh_query;
 pub mod store;
 pub mod transfer;
 pub mod webquery;

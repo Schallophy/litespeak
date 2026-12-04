@@ -3,7 +3,9 @@ name = "litespeak-server"
 description = "A TeamSpeak 3 server: the other end of the protocol litespeak speaks"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# `russh` 0.65 is edition 2024 and declares 1.89; the workspace's 1.85 no
+# longer covers this crate.
+rust-version = "1.89"
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
@@ -37,6 +39,11 @@ sha1.workspace = true
 sha2.workspace = true
 time = "0.3"
 env_logger = "0.11"
+# The SSH ServerQuery listener. `ring` is the crypto backend already in the
+# graph through `ureq`; the default `aws-lc-rs` would add a second C/asm crypto
+# stack for the same job. `rsa` is what an `ssh_host_rsa_key` needs: the
+# official port authenticates with RSA and a password, nothing else.
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
 
 [dev-dependencies]
 # The real client. The point of these tests is that the *actual* litespeak

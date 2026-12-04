@@ -270,11 +270,11 @@ async fn main() -> std::io::Result<()> {
         .and_then(|p| p.parse().ok())
         .or_else(|| official.as_ref().and_then(|config| config.query_port))
         .unwrap_or(10011);
-    let query_account = QueryAccount {
+    let query_account = Arc::new(QueryAccount {
         name: std::env::var("LITESPEAK_QUERY_USER")
             .unwrap_or_else(|_| QueryAccount::default().name),
         password: std::env::var("LITESPEAK_QUERY_PASSWORD").unwrap_or_default(),
-    };
+    });
     if query_account.password.is_empty() {
         log::info!("ServerQuery on port {query_port}; login disabled (set LITESPEAK_QUERY_PASSWORD to enable)");
     } else {
@@ -347,16 +347,17 @@ async fn main() -> std::io::Result<()> {
             }
         }
     }
-    // The WebQuery listener shares the query access rules and the per-address
-    // cap. The guard borrows the limiter, so the listener takes it in the
-    // per-connection task; see `webquery::serve`.
+    // The raw, SSH and WebQuery listeners share one per-address cap, so one
+    // address gets five query connections in total rather than five per
+    // transport. The guard lives in the listener's per-connection task.
     let query_limiter = Arc::new(litespeak_server::query::ConnectionLimiter::new(
         query_config.max_connections_per_ip,
     ));
     let query = QueryServer {
         dispatcher: query_dispatcher.clone(),
-        account: Arc::new(query_account),
+        account: query_account.clone(),
         config: query_config.clone(),
+        limiter: Some(query_limiter.clone()),
     };
     let query_address: std::net::SocketAddr = format!("0.0.0.0:{query_port}")
         .parse()
@@ -364,6 +365,63 @@ async fn main() -> std::io::Result<()> {
     match query.run_on(query_address).await {
         Ok(port) => println!("litespeak-query-port {port}"),
         Err(e) => log::error!("ServerQuery listener stopped: {e}"),
+    }
+
+    // ServerQuery over SSH on the official port. This is the same command
+    // surface as the raw port; SSH only adds the encrypted transport and the
+    // password check before a shell exists. `off` keeps the port closed, and
+    // `0` asks the OS for one so a test does not race the real 10022.
+    let ssh_port = match std::env::var("LITESPEAK_SSH_PORT").ok().as_deref() {
+        Some("off" | "disabled") => None,
+        Some(value) => match value.parse::<u16>() {
+            Ok(port) => Some(port),
+            Err(_) => {
+                log::error!(
+                    "LITESPEAK_SSH_PORT `{value}` is not a port; SSH ServerQuery is disabled"
+                );
+                None
+            }
+        },
+        None => Some(10022),
+    };
+    if let Some(ssh_port) = ssh_port {
+        let ssh_ip = std::env::var("LITESPEAK_SSH_IP").unwrap_or_else(|_| "0.0.0.0".to_string());
+        let key_path =
+            litespeak_server::ssh_query::host_key_path(std::path::Path::new(&state_path));
+        let had_key = key_path.exists();
+        match litespeak_server::ssh_query::load_or_generate_host_key(&key_path) {
+            Ok(host_key) => {
+                if had_key {
+                    log::info!("SSH host key from {}", key_path.display());
+                } else {
+                    log::info!(
+                        "generated SSH host key {}; it is reused on the next start",
+                        key_path.display()
+                    );
+                }
+                let server = litespeak_server::ssh_query::SshQueryServer {
+                    dispatcher: query_dispatcher.clone(),
+                    account: query_account.clone(),
+                    config: query_config.clone(),
+                    limiter: query_limiter.clone(),
+                    host_key,
+                };
+                match format!("{ssh_ip}:{ssh_port}").parse::<std::net::SocketAddr>() {
+                    Ok(address) => match server.run_on(address).await {
+                        Ok(port) => {
+                            log::info!("SSH ServerQuery on port {port}");
+                            println!("litespeak-ssh-port {port}");
+                        }
+                        Err(e) => log::error!("SSH ServerQuery listener stopped: {e}"),
+                    },
+                    Err(e) => log::error!("LITESPEAK_SSH_IP `{ssh_ip}` is not an address: {e}"),
+                }
+            }
+            Err(e) => log::error!(
+                "SSH ServerQuery not started: host key {}: {e}",
+                key_path.display()
+            ),
+        }
     }
 
     // WebQuery on its own HTTP port. The default is the official one; a port of
