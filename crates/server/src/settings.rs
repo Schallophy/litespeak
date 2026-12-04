@@ -208,8 +208,8 @@ mod tests {
     #[test]
     fn the_defaults_match_a_stock_server() {
         let settings = ServerSettings::default();
-        assert_eq!(settings.default_server_group, 8);
-        assert_eq!(settings.default_channel_group, 8);
+        assert_eq!(settings.default_server_group, 213);
+        assert_eq!(settings.default_channel_group, 202);
         assert_eq!(settings.antiflood_points_to_command_block, 150);
         assert_eq!(settings.complain_autoban_count, 5);
         assert!((settings.priority_speaker_dimm_modificator + 18.0).abs() < f32::EPSILON);
@@ -222,7 +222,7 @@ mod tests {
         let settings: ServerSettings =
             serde_json::from_str(r#"{"hostmessage":"rules"}"#).expect("loads");
         assert_eq!(settings.hostmessage, "rules");
-        assert_eq!(settings.default_server_group, 8);
+        assert_eq!(settings.default_server_group, 213);
         assert_eq!(settings.antiflood_points_tick_reduce, 5);
     }
 }

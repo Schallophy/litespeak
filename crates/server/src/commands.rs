@@ -706,7 +706,7 @@ impl Dispatcher {
                     .unwrap_or(0),
                 state.permission(
                     database_id,
-                    crate::world::DEFAULT_CHANNEL,
+                    state.default_channel(),
                     crate::perm::known::i_client_needed_permission_modify_power(),
                 ),
             )
@@ -888,7 +888,7 @@ impl Dispatcher {
         let (caller, threshold) = self.world.with_state(|state| {
             (
                 state.effective_permission(client_id, power).unwrap_or(0),
-                state.permission(0, crate::world::DEFAULT_CHANNEL, needed),
+                state.permission(0, state.default_channel(), needed),
             )
         });
         // File transfer needs the power to be *granted*, not merely to reach the
@@ -1946,7 +1946,7 @@ impl Dispatcher {
         ) = self.world.with_state(|state| {
             let created = state
                 .channels
-                .get(&crate::world::DEFAULT_CHANNEL)
+                .get(&state.default_channel())
                 .map(|c| c.created_at)
                 .unwrap_or(0);
             (
@@ -3012,7 +3012,8 @@ impl Dispatcher {
         let Some(channel_id) = command.number::<u64>("cid") else {
             return ERROR_CHANNEL_INVALID_ID;
         };
-        if channel_id == crate::world::DEFAULT_CHANNEL {
+        let default_channel = self.world.with_state(|state| state.default_channel());
+        if channel_id == default_channel {
             return ERROR_CHANNEL_INVALID_ID;
         }
         // The lifetime decides which delete permission applies: deleting a
@@ -3080,11 +3081,12 @@ impl Dispatcher {
         }
 
         let deleted = self.world.with_state(|state| {
+            let default_channel = state.default_channel();
             let channel = state.channels.remove(&channel_id)?;
             // Anyone in the channel falls back to the default one.
             for client in state.clients.values_mut() {
                 if client.channel == channel_id {
-                    client.channel = crate::world::DEFAULT_CHANNEL;
+                    client.channel = default_channel;
                 }
             }
             Some(channel)
@@ -3644,7 +3646,7 @@ impl Dispatcher {
         };
 
         let mut cmd = nameless();
-        cmd.arg("permid", permid);
+        cmd.arg("permid", permissions::wire_id(permid));
         cmd.arg("permsid", permissions::name(permid));
         cmd.arg("permvalue", value);
         out.push(cmd.into_packet());
@@ -3654,12 +3656,13 @@ impl Dispatcher {
     /// `permidbyname` — the numeric id of a named permission.
     fn perm_id_by_name(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let name = command.text("permsid");
-        let Some(permid) = permissions::id(&name) else {
+        let Some(permid) = permissions::id(&name).or_else(|| crate::world::grant_power_key(&name))
+        else {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
         let mut cmd = nameless();
         cmd.arg("permsid", &name);
-        cmd.arg("permid", permid);
+        cmd.arg("permid", permissions::wire_id(permid));
         out.push(cmd.into_packet());
         0
     }
@@ -3804,7 +3807,7 @@ impl Dispatcher {
             cmd.arg("t", entry.perm_type);
             cmd.arg("id1", entry.id1);
             cmd.arg("id2", entry.id2);
-            cmd.arg("p", entry.permid);
+            cmd.arg("p", permissions::wire_id(entry.permid));
             cmd.arg("v", entry.value);
             cmd.arg("n", bool_int(entry.negated));
             cmd.arg("s", bool_int(entry.skip));
@@ -4205,9 +4208,13 @@ impl Dispatcher {
     /// The `permid` a permission command names, by id or by name.
     fn resolve_permid(&self, command: &Command) -> Option<u32> {
         if let Some(id) = command.number::<u32>("permid") {
-            return Some(id);
+            // External tools send the official numbering; map it back to the
+            // internal table. Unknown numbers are tried as internal ids so an
+            // older client that sent the CSV order still works.
+            return permissions::internal_id(id);
         }
-        permissions::id(&command.text("permsid"))
+        let name = command.text("permsid");
+        permissions::id(&name).or_else(|| crate::world::grant_power_key(&name))
     }
 
     /// The grant a permission command describes.
@@ -6028,7 +6035,10 @@ impl Dispatcher {
         let Some(id) = command.number::<u64>("sgid") else {
             return ERROR_PARAMETER_MISSING;
         };
-        if id == crate::world::GUEST_SERVER_GROUP || id == crate::world::SERVER_ADMIN_GROUP {
+        let (guest, admin) = self
+            .world
+            .with_state(|state| (state.guest_group(), state.admin_group()));
+        if id == guest || id == admin {
             return ERROR_GROUP_IS_DEFAULT;
         }
         // Without `force`, a group someone is still in is refused: deleting it
@@ -6304,7 +6314,8 @@ impl Dispatcher {
         let Some(id) = command.number::<u64>("cgid") else {
             return ERROR_PARAMETER_MISSING;
         };
-        if id == crate::world::GUEST_CHANNEL_GROUP {
+        let guest = self.world.with_state(|state| state.guest_channel_group());
+        if id == guest {
             return ERROR_GROUP_IS_DEFAULT;
         }
         let force = command.flag("force").unwrap_or(false);
@@ -6319,6 +6330,7 @@ impl Dispatcher {
             return ERROR_GROUP_NOT_EMPTY;
         }
         let found = self.world.with_state(|state| {
+            let guest = state.guest_channel_group();
             let before = state.channel_groups.len();
             state.channel_groups.retain(|g| g.id != id);
             if state.channel_groups.len() == before {
@@ -6326,14 +6338,14 @@ impl Dispatcher {
             }
             for row in state.database.values_mut() {
                 if row.channel_group == id {
-                    row.channel_group = crate::world::GUEST_CHANNEL_GROUP;
+                    row.channel_group = guest;
                 }
             }
             // Live connections carry their own copy; leaving them on a deleted
             // group id resolves to no permissions at all.
             for client in state.clients.values_mut() {
                 if client.channel_group == id {
-                    client.channel_group = crate::world::GUEST_CHANNEL_GROUP;
+                    client.channel_group = guest;
                 }
             }
             state.refresh_talk_power();
@@ -6576,19 +6588,17 @@ impl Dispatcher {
         cmd.arg("serverinstance_serverquery_flood_commands", 10);
         cmd.arg("serverinstance_serverquery_flood_time", 3);
         cmd.arg("serverinstance_serverquery_ban_time", 60);
-        cmd.arg(
-            "serverinstance_template_serveradmin_group",
-            crate::world::SERVER_ADMIN_GROUP,
-        );
-        cmd.arg(
-            "serverinstance_template_serverdefault_group",
-            crate::world::GUEST_SERVER_GROUP,
-        );
+        let (admin, guest, guest_channel) = self.world.with_state(|state| {
+            (
+                state.admin_group(),
+                state.guest_group(),
+                state.guest_channel_group(),
+            )
+        });
+        cmd.arg("serverinstance_template_serveradmin_group", admin);
+        cmd.arg("serverinstance_template_serverdefault_group", guest);
         cmd.arg("serverinstance_template_channeladmin_group", 5);
-        cmd.arg(
-            "serverinstance_template_channeldefault_group",
-            crate::world::GUEST_CHANNEL_GROUP,
-        );
+        cmd.arg("serverinstance_template_channeldefault_group", guest_channel);
         cmd.arg("serverinstance_permissions_version", 1);
         cmd.arg("serverinstance_pending_connections_per_ip", 0);
         out.push(cmd.into_packet());
@@ -6622,17 +6632,18 @@ impl Dispatcher {
         // `group_id_end` is required and is the last permission id: the client
         // uses it to size the table it builds from the list.
         let mut cmd = new_command("notifypermissionlist");
-        for (i, name) in permissions::NAMES.iter().enumerate() {
+        // Serve the official 496-entry table, not the client CSV order. The
+        // client allocates its permission array from `group_id_end`, so that
+        // value has to cover the official ids (which go past 33000 for the
+        // Grant-Powers), or indexing a returned id would be out of bounds.
+        for (i, (name, permid)) in crate::official_ids::OFFICIAL_IDS.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
             }
-            // Like `banlist`'s `count`: `group_id_end` belongs to the first row.
-            // A part of its own has no `permid`, and the parser rejects the
-            // whole list.
             if i == 0 {
-                cmd.arg("group_id_end", permissions::NAMES.len());
+                cmd.arg("group_id_end", permissions::official_end());
             }
-            cmd.arg("permid", i);
+            cmd.arg("permid", *permid);
             cmd.arg("permname", name);
         }
         out.push(cmd.into_packet());
@@ -6673,7 +6684,7 @@ impl Dispatcher {
             cmd.arg("t", kind);
             cmd.arg("id1", id1);
             cmd.arg("id2", id2);
-            cmd.arg("p", permid);
+            cmd.arg("p", permissions::wire_id(*permid));
         }
         out.push(cmd.into_packet());
         0
@@ -6869,7 +6880,7 @@ impl Dispatcher {
                     .unwrap_or(0),
                 state.permission(
                     target,
-                    crate::world::DEFAULT_CHANNEL,
+                    state.default_channel(),
                     crate::perm::known::i_client_needed_complain_power(),
                 ),
             )
@@ -7693,7 +7704,7 @@ fn missing_permission_packet(permid: u32, return_code: &str) -> OutPacket {
     let mut cmd = new_command("error");
     cmd.arg("id", ERROR_INSUFFICIENT_PERMISSIONS);
     cmd.arg("msg", "insufficient client permissions");
-    cmd.arg("failed_permid", permid);
+    cmd.arg("failed_permid", permissions::wire_id(permid));
     if !return_code.is_empty() {
         cmd.arg("return_code", return_code);
     }
@@ -8194,7 +8205,7 @@ fn stored_permissions(rows: &[(u32, i32, bool, bool)]) -> crate::perm::Grants {
 
 /// One permission row: `permid` (or `permsid` when asked) plus its value.
 fn write_perm_part(cmd: &mut OutCommand, permid: u32, grant: crate::perm::Grant) {
-    cmd.arg("permid", permid);
+    cmd.arg("permid", permissions::wire_id(permid));
     cmd.arg("permvalue", grant.value);
     cmd.arg("permnegated", bool_int(grant.negated));
     cmd.arg("permskip", bool_int(grant.skip));
@@ -9785,14 +9796,14 @@ mod tests {
             caller
         });
 
-        dispatcher.handle(caller, b"servergroupaddclient sgid=9 cldbid=1");
+        dispatcher.handle(caller, b"servergroupaddclient sgid=211 cldbid=1");
 
         // The notification is delivered through the world, not the reply.
         let packet = rx.try_recv().expect("the client was told");
         let body = String::from_utf8_lossy(packet.content()).into_owned();
         assert!(body.starts_with("notifyclientupdated"), "{body}");
         assert!(
-            body.contains("client_servergroups=8,9"),
+            body.contains("client_servergroups=213,211"),
             "the notification did not carry the new group: {body}"
         );
     }
@@ -10073,7 +10084,7 @@ mod tests {
         let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
 
         // Copy the Guest group (8) as a query group (type 2).
-        dispatcher.handle(0, b"servergroupcopy ssgid=8 tsgid=0 name=Copied type=2");
+        dispatcher.handle(0, b"servergroupcopy ssgid=213 tsgid=0 name=Copied type=2");
         let copied = world.with_state(|state| {
             state
                 .server_groups
@@ -10088,7 +10099,7 @@ mod tests {
         let before = world.with_state(|state| state.server_groups.len());
         dispatcher.handle(
             0,
-            format!("servergroupcopy ssgid=8 tsgid={} name=Renamed", copied.id).as_bytes(),
+            format!("servergroupcopy ssgid=213 tsgid={} name=Renamed", copied.id).as_bytes(),
         );
         let after = world.with_state(|state| state.server_groups.len());
         assert_eq!(after, before, "an overwrite created a second group");

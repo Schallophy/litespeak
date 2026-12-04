@@ -283,10 +283,18 @@ double their audio).
 ## Permissions
 
 The table in `permissions.rs` is generated from `Permissions.csv` by
-`tools/gen-permissions.py`, and `permid` is the 0-based data-row index — the same
-number a client sends. Resolution follows the documented order: a client's own
+`tools/gen-permissions.py`; its internal ids are the 0-based data-row index.
+Resolution follows the documented order: a client's own
 grants beat its server groups, which beat its channel group, which beats the
 channel's own. Each entry can be negated (subtract) or set to stop resolution.
+
+On the wire, numeric ids are the official 3.13.9 numbering
+(`official_ids.rs`, generated from a live `permissionlist`, 496 entries including
+Grant-Powers). A command may name a permission by `permsid` (a name, the safest
+form) or by the official `permid`; permlists, `permissionlist`, `permfind`,
+`permoverview` and `failed_permid` all report the official ids a real client
+expects. The generated CSV table is still the internal storage key, so old JSON
+state keeps working.
 
 `Dispatcher::handle` checks a command's permission *before* its handler runs, so
 a refused command never touches the world. The answer is
@@ -704,18 +712,19 @@ The ini supplies `default_voice_port`, `query_port`, `filetransfer_port` and
 `dbsqlite3_path`; an unsupported `dbplugin` (MariaDB/PostgreSQL) is refused
 instead of silently starting with no data. The file root becomes the ini's
 `files` directory. Its `virtualserver_<id>/channel_<cid>` layout is the one this
-server uses; when a channel id is remapped (the official default channel is not
-necessarily id 1), the original `channel_filepath` is kept in the database and
-a symlink makes the files visible under the new id. Icons and avatars are shared
-the same way.
+server uses. Official channel ids and `channel_filepath` are kept as they are,
+so files, channel ids and scripts do not move. A symlink is only made if a
+channel path ever has to differ from the id-based one. Icons and avatars are
+shared the same way.
 
 What is carried both ways:
 
 - the channel tree, ids, parentage, order, passwords, codec, limits, talk power,
   default/temporary flags and channel permissions;
-- server and channel groups with their permissions and grant powers, rewritten
-  onto this server's stock group ids (Guest 8, Server Admin 9, Normal 10,
-  Channel Admin 6/9, Operator 7/10) and the settings that point at them;
+- server and channel groups with their permissions and grant powers, **keeping
+  the official ids** (Server Admin 211, Normal 212, Guest 213, channel groups
+  199–202). A fresh JSON server now uses the same ids, so a stock client and
+  tool see the numbers it expects on both fresh and migrated servers;
 - client identities (database id, UID, nickname, description, icon, phonetic
   name), server-group memberships, channel group and client permissions;
 - privilege keys, bans, offline messages, complaints and temporary passwords;

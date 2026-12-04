@@ -237,7 +237,7 @@ pub fn admit(
     // not a clone, so it is excluded from the count.
     let max_clones = state.permission(
         0,
-        crate::world::DEFAULT_CHANNEL,
+        state.default_channel(),
         crate::perm::known::i_client_max_clones_uid(),
     );
     if max_clones > 0 {
@@ -337,8 +337,8 @@ pub fn admit(
             .values()
             .find(|c| c.name == *name)
             .map(|c| c.id)
-            .unwrap_or(crate::world::DEFAULT_CHANNEL),
-        None => crate::world::DEFAULT_CHANNEL,
+            .unwrap_or_else(|| state.default_channel()),
+        None => state.default_channel(),
     };
 
     // A password-protected channel is the one refusal a stale bookmark must not
