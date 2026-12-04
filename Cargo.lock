@@ -1907,6 +1907,7 @@ name = "litespeak-server"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "curve25519-dalek-ng",
  "env_logger",
  "futures",
  "litespeak-core",

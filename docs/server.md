@@ -1013,9 +1013,14 @@ answers the client's `servergetvariables` with the full `serverinfo` fields, kee
 `notifychannelcreated` for genuinely new channels only (a second add of a
 channel id is `invalid channelID`), and terminates with
 `channellistfinished` after the client's own enter view. A real 3.6.2 client
-reaches `Connection established` and stays connected. The client's
-"could not validate your myTeamSpeak ID" message is expected for the unlicensed
-fallback chain: there is no accounting service behind it. The server sends an S2C `Ping` every 20 seconds; without it the stock client
+reaches `Connection established` and stays connected. The client's myTeamSpeak ID is verified locally: `clientinit` carries
+`myTeamspeakId`, `userPubKey` and `authSign`, the server rebuilds the challenge
+from the connection's `shared_iv`, checks the standard Ed25519 signature and
+sends the ID back in `initserver`/`notifycliententerview`. That is why a
+signed-in client shows no "could not validate your myTeamSpeak ID" warning
+against this server, matching a stock unlicensed 3.13.9. Revocation-list
+checking is the only external part and is not done, which makes the server more
+permissive rather than protocol-breaking. The server sends an S2C `Ping` every 20 seconds; without it the stock client
 drops a healthy session after about 30 seconds. `servervariables` answers the
 named `notifyserverupdated`, `clientgetvariables` answers
 `notifyclientupdated`, and `channellistfinished` is bare, so the client log has
