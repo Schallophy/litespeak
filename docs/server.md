@@ -997,7 +997,14 @@ server exposed four real protocol gaps, all now fixed:
   not the one-block Intermediate shape tsproto accepts.
 
 With the built-in chain, 3.6.2 decrypts the handshake, encrypts `clientinit`
-and reports `Connect status: Connected`; the wrong-MAC error is gone. Two
+and reports `Connect status: Connected`; the wrong-MAC error is gone.
+
+The remaining join-packet work uses two dev tools so a trial costs seconds, not
+a rebuild: `LITESPEAK_EXPERIMENT` on the server selects a packet-order variant
+(see `session.rs`), `crates/core/tests/join_probe.rs` is a headless structural
+prefilter that fails a variant our own client cannot parse, and
+`tools/trial_matrix.py` runs both stages while reusing one TeamSpeak client
+process. Two
 follow-ups remain in the command exchange: the client stamps client-id `0` on
 its C2S packets even after `initserver`, so acknowledgements for the fragmented
 `notifycliententerview` were rejected as a wrong client id (the vendored codec
