@@ -74,6 +74,10 @@ pub struct Channel {
     pub order: u64,
     pub codec: u32,
     pub codec_quality: u32,
+    /// `channel_codec_is_unencrypted`: whether voice in this channel is sent
+    /// without encryption when `virtualserver_codec_encryption_mode` is 0
+    /// (per channel). Modes 1 and 2 override it.
+    pub is_unencrypted: bool,
     pub max_clients: i64,
     pub max_family_clients: i64,
     pub needed_talk_power: i32,
@@ -115,6 +119,7 @@ impl Channel {
             // Opus Music, the default a stock server uses.
             codec: 5,
             codec_quality: 10,
+            is_unencrypted: true,
             max_clients: -1,
             max_family_clients: -1,
             needed_talk_power: 0,
@@ -1504,6 +1509,9 @@ impl State {
                 codec_quality: get(row, "channel_codec_quality")
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(10),
+                is_unencrypted: get(row, "channel_codec_is_unencrypted")
+                    .map(|v| v != "0")
+                    .unwrap_or(true),
                 max_clients: -1,
                 max_family_clients: -1,
                 needed_talk_power: 0,

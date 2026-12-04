@@ -43,6 +43,9 @@ pub struct StoredChannel {
     pub codec: u32,
     #[serde(default = "default_codec_quality")]
     pub codec_quality: u32,
+    /// Whether the channel asks for unencrypted voice in per-channel mode.
+    #[serde(default = "yes")]
+    pub is_unencrypted: bool,
     #[serde(default = "unlimited")]
     pub max_clients: i64,
     #[serde(default = "unlimited")]
@@ -107,6 +110,7 @@ impl From<&Channel> for StoredChannel {
             order: channel.order,
             codec: channel.codec,
             codec_quality: channel.codec_quality,
+            is_unencrypted: channel.is_unencrypted,
             max_clients: channel.max_clients,
             max_family_clients: channel.max_family_clients,
             needed_talk_power: channel.needed_talk_power,
@@ -139,6 +143,7 @@ impl From<StoredChannel> for Channel {
             order: stored.order,
             codec: stored.codec,
             codec_quality: stored.codec_quality,
+            is_unencrypted: stored.is_unencrypted,
             max_clients: stored.max_clients,
             max_family_clients: stored.max_family_clients,
             needed_talk_power: stored.needed_talk_power,
@@ -689,6 +694,7 @@ mod tests {
             order: 1,
             codec: 5,
             codec_quality: 10,
+            is_unencrypted: true,
             max_clients: -1,
             max_family_clients: -1,
             needed_talk_power: 0,

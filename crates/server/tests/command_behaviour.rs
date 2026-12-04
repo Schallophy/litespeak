@@ -1332,3 +1332,91 @@ fn a_removed_permission_is_not_on_the_wire() {
     );
     assert_ne!(error_code(&refused), Some(0), "{refused}");
 }
+
+/// `virtualserver_codec_encryption_mode` is policy: 0 lets the channel decide,
+/// 1 forces voice unencrypted, 2 forces it encrypted. Replies and the edit
+/// announcement have to read the live value, not the config snapshot the
+/// session was created with.
+#[test]
+fn codec_encryption_mode_drives_the_channel_reply() {
+    let (world, d, id, _) = seeded();
+
+    assert_ok_with(
+        &run(&d, id, "channelinfo cid=1"),
+        "channel_codec_is_unencrypted=1",
+    );
+    // Per-channel: ask for encrypted voice on this channel.
+    assert_ok_with(
+        &run(&d, id, "channeledit cid=1 channel_codec_is_unencrypted=0"),
+        "error id=0",
+    );
+    assert_ok_with(
+        &run(&d, id, "channelinfo cid=1"),
+        "channel_codec_is_unencrypted=0",
+    );
+
+    // Mode 2 forces encryption on for every channel, whatever it stored.
+    assert_ok_with(
+        &run(&d, id, "serveredit virtualserver_codec_encryption_mode=2"),
+        "error id=0",
+    );
+    assert_eq!(
+        world.with_state(|state| state.settings.codec_encryption_mode),
+        2
+    );
+    assert_ok_with(
+        &run(&d, id, "channelinfo cid=1"),
+        "channel_codec_is_unencrypted=0",
+    );
+
+    // Mode 1 forces it off again.
+    assert_ok_with(
+        &run(&d, id, "serveredit virtualserver_codec_encryption_mode=1"),
+        "error id=0",
+    );
+    assert_ok_with(
+        &run(&d, id, "channelinfo cid=1"),
+        "channel_codec_is_unencrypted=1",
+    );
+
+    // Back to per-channel: the stored flag was kept through both modes.
+    assert_ok_with(
+        &run(&d, id, "serveredit virtualserver_codec_encryption_mode=0"),
+        "error id=0",
+    );
+    assert_ok_with(
+        &run(&d, id, "channelinfo cid=1"),
+        "channel_codec_is_unencrypted=0",
+    );
+    assert!(
+        !world.with_state(|state| state.channels[&1].is_unencrypted),
+        "the channel's encrypted flag was not stored"
+    );
+
+    // 0, 1 and 2 are the only values; anything else is `invalid parameter` and
+    // the old value stays.
+    let refused = run(&d, id, "serveredit virtualserver_codec_encryption_mode=3");
+    assert_eq!(error_code(&refused), Some(1538), "{refused}");
+    assert_eq!(
+        world.with_state(|state| state.settings.codec_encryption_mode),
+        0
+    );
+}
+
+/// Creating a channel with voice encryption off needs a flag, and the tree
+/// announcement carries it.
+#[test]
+fn channelcreate_carries_the_encryption_flag() {
+    let (_world, d, id, _) = seeded();
+    let created = run(
+        &d,
+        id,
+        "channelcreate channel_name=Enc channel_codec_is_unencrypted=0",
+    );
+    assert_ok_with(&created, "notifychannelcreated");
+    // In mode 0 the announcement reports the channel's own flag.
+    assert!(
+        created.contains("channel_codec_is_unencrypted=0"),
+        "the create announcement lost the flag: {created}"
+    );
+}

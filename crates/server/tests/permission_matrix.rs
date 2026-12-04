@@ -296,6 +296,21 @@ fn channeledit_codec_needs_the_codec_permission() {
     );
 }
 
+/// Turning voice encryption *on* for a channel is its own right. The gate used
+/// to check this only when the server mode was 2, where the flag is forced
+/// anyway, so it never fired; it is the per-channel setting that needs it.
+#[test]
+fn channeledit_encryption_needs_the_make_encrypted_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "channeledit cid=1 channel_codec_is_unencrypted=0",
+        known::b_channel_modify_make_codec_encrypted(),
+    );
+}
+
 // ---- reads that expose other people -----------------------------------------
 
 #[test]
