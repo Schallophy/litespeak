@@ -72,6 +72,9 @@ fn create_database(path: &Path) {
                 temporary_password_start_timestamp integer, temporary_password_end_timestamp integer,
                 temporary_password_channel_id integer, temporary_password_channel_password text,
                 temporary_password_description text);
+            create table api_keys (api_key_id integer primary key, server_id integer,
+                api_key_hash text, api_key_owner_dbid integer, api_key_scope text,
+                api_key_created_at integer, api_key_expires_at integer);
             create table server_properties (server_id integer, id integer, ident text, value text);
             "#,
         )
@@ -285,6 +288,14 @@ fn create_database(path: &Path) {
         .unwrap();
     connection
         .execute(
+            "insert into api_keys (api_key_id, server_id, api_key_hash, api_key_owner_dbid, \
+             api_key_scope, api_key_created_at, api_key_expires_at) \
+             values (5, 1, 'existing-hash', 42, 'read', 100, 200)",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
             "insert into temporary_passwords (server_id, temporary_password_hash, temporary_password_plaintext, \
              temporary_password_creator_id, temporary_password_start_timestamp, temporary_password_end_timestamp, \
              temporary_password_channel_id, temporary_password_description) \
@@ -377,6 +388,14 @@ fn imports_channels_groups_clients_and_blocks() {
     assert_eq!(stored.temp_passwords.len(), 1);
     assert_eq!(stored.temp_passwords[0].password, "guest-pass");
     assert_eq!(stored.temp_passwords[0].channel, 198);
+    assert!(stored
+        .query_logins
+        .iter()
+        .any(|login| login.database_id == 42 && login.name == "alice-login" && login.hashed));
+    assert_eq!(stored.api_keys.len(), 1);
+    assert_eq!(stored.api_keys[0].owner, 42);
+    assert_eq!(stored.api_keys[0].scope, "read");
+    assert_eq!(stored.api_keys[0].hash, "existing-hash");
 
     // A second official server becomes a `virtual_servers` entry, not part of
     // the first server's tree.
@@ -464,6 +483,9 @@ fn export_round_trips_through_the_official_schema() {
     assert_eq!(first.messages.len(), second.messages.len());
     assert_eq!(first.temp_passwords.len(), second.temp_passwords.len());
     assert_eq!(second.temp_passwords[0].password, "guest-pass");
+    assert_eq!(first.query_logins, second.query_logins);
+    assert_eq!(first.api_keys.len(), second.api_keys.len());
+    assert_eq!(second.api_keys[0].hash, "existing-hash");
 
     // The official server's keypair and UID are written for the next start.
     let connection = rusqlite::Connection::open(&db).unwrap();

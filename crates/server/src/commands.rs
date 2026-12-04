@@ -976,6 +976,14 @@ impl Dispatcher {
             b"clientdbdelete" => known::b_client_delete_dbproperties(),
             b"setclientchannelgroup" => known::i_client_permission_modify_power(),
             b"clientsetserverquerylogin" => known::b_client_create_modify_serverquery_login(),
+            b"apikeyadd" => known::b_virtualserver_apikey_add(),
+            b"apikeydel" | b"apikeylist" => known::b_virtualserver_apikey_add(),
+            b"queryloginadd" => known::b_serverquery_login_create(),
+            b"querylogindel" => known::b_serverquery_login_delete(),
+            b"queryloginlist" => known::b_serverquery_login_list(),
+            b"clientaddservergroup" => known::i_group_member_add_power(),
+            b"clientdelservergroup" => known::i_group_member_remove_power(),
+
 
             // ---- Bans ----
             // `banclient` is a power comparison in the handler; `banadd` is a
@@ -1231,8 +1239,20 @@ impl Dispatcher {
             b"servergroupdel" => self.server_group_del(command, out),
             b"servergrouprename" => self.server_group_rename(command, out),
             b"servergroupcopy" => self.server_group_copy(command, out),
-            b"servergroupaddclient" => self.server_group_add_client(client_id, command, out),
-            b"servergroupdelclient" => self.server_group_del_client(client_id, command, out),
+            b"servergroupaddclient" | b"clientaddservergroup" => {
+                self.server_group_add_client(client_id, command, out)
+            }
+            b"apikeyadd" => self.api_key_add(client_id, command, out),
+            b"apikeydel" => self.api_key_del(client_id, command, out),
+            b"apikeylist" => self.api_key_list(client_id, command, out),
+            b"queryloginadd" => self.query_login_add(client_id, command, out),
+            b"querylogindel" => self.query_login_del(command, out),
+            b"queryloginlist" => self.query_login_list(command, out),
+
+            b"servergroupdelclient" | b"clientdelservergroup" => {
+                self.server_group_del_client(client_id, command, out)
+            }
+
             b"servergroupclientlist" => self.server_group_client_list(command, out),
             b"servergroupsbyclientid" => self.server_groups_by_client(command, out),
             b"channelgroupadd" => self.channel_group_add(command, out),
@@ -7474,13 +7494,240 @@ impl Dispatcher {
             state.query_logins.retain(|login| login.name != login_name);
             state.query_logins.push(crate::store::StoredQueryLogin {
                 name: login_name,
-                password: password.clone(),
+                password: crate::store::password_hash(&password),
                 database_id,
+                hashed: true,
             });
         });
 
         let mut cmd = new_command("notifyclientserverqueryloginpassword");
         cmd.arg("client_login_password", &password);
+        out.push(cmd.into_packet());
+        0
+    }
+
+    /// `apikeyadd` — create an API key for a client.
+    fn api_key_add(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let scope = command.text("scope");
+        if !matches!(scope.as_str(), "manage" | "write" | "read") {
+            return ERROR_PARAMETER_MISSING;
+        }
+        let lifetime = command.number::<i64>("lifetime").unwrap_or(14);
+        let owner = match command.number::<i64>("cldbid") {
+            Some(id) => id,
+            None => self
+                .world
+                .with_state(|state| state.clients.get(&client_id).map(|c| c.database_id))
+                .unwrap_or(0),
+        };
+        if owner != 0 {
+            let own = self
+                .world
+                .with_state(|state| state.clients.get(&client_id).map(|c| c.database_id))
+                .unwrap_or(-1);
+            if owner != own
+                && !self.permits(client_id, crate::perm::known::b_virtualserver_apikey_manage())
+            {
+                out.push(missing_permission_packet(
+                    crate::perm::known::b_virtualserver_apikey_manage(),
+                    "",
+                ));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+        }
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let expires_at = if lifetime > 0 {
+            now + lifetime * 86_400
+        } else {
+            0
+        };
+        let key = random_token();
+        let hash = hash_api_key(&key);
+        let (id, time_left) = self.world.with_state(|state| {
+            let id = state.next_api_key_id;
+            state.next_api_key_id += 1;
+            state.api_keys.push(crate::store::StoredApiKey {
+                id,
+                owner,
+                scope: scope.clone(),
+                hash,
+                created_at: now,
+                expires_at,
+            });
+            (
+                id,
+                if expires_at > 0 { expires_at - now } else { -1 },
+            )
+        });
+        let mut cmd = nameless();
+        cmd.arg("apikey", &key);
+        cmd.arg("id", id);
+        cmd.arg("sid", self.server_id);
+        cmd.arg("cldbid", owner);
+        cmd.arg("scope", &scope);
+        cmd.arg("time_left", time_left);
+        cmd.arg("created_at", now);
+        cmd.arg("expires_at", expires_at);
+        out.push(cmd.into_packet());
+        0
+    }
+
+    /// `apikeydel` — remove a key. Own keys need no manage power.
+    fn api_key_del(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let Some(id) = command.number::<u64>("id") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        let own = self
+            .world
+            .with_state(|state| state.clients.get(&client_id).map(|c| c.database_id))
+            .unwrap_or(-1);
+        let owner = self
+            .world
+            .with_state(|state| state.api_keys.iter().find(|k| k.id == id).map(|k| k.owner));
+        let Some(owner) = owner else {
+            return ERROR_DATABASE_EMPTY_RESULT;
+        };
+        if owner != own && !self.permits(client_id, crate::perm::known::b_virtualserver_apikey_manage()) {
+            out.push(missing_permission_packet(
+                crate::perm::known::b_virtualserver_apikey_manage(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
+        }
+        self.world.with_state(|state| state.api_keys.retain(|k| k.id != id));
+        0
+    }
+
+    /// `apikeylist` — keys of the caller, or of a named/any client with manage.
+    fn api_key_list(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let requested = command.get("cldbid").map(|v| String::from_utf8_lossy(v).into_owned());
+        let own = self
+            .world
+            .with_state(|state| state.clients.get(&client_id).map(|c| c.database_id))
+            .unwrap_or(-1);
+        let manage = self.permits(client_id, crate::perm::known::b_virtualserver_apikey_manage());
+        let filter = match requested.as_deref() {
+            Some("*") if manage => None,
+            Some(value) => match value.parse::<i64>() {
+                Ok(id) if id == own || manage => Some(Some(id)),
+                Ok(_) => {
+                    out.push(missing_permission_packet(
+                        crate::perm::known::b_virtualserver_apikey_manage(),
+                        "",
+                    ));
+                    return ERROR_INSUFFICIENT_PERMISSIONS;
+                }
+                Err(_) => return ERROR_PARAMETER_MISSING,
+            },
+            None => Some(Some(own)),
+        };
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let keys = self.world.with_state(|state| state.api_keys.clone());
+        let mut selected: Vec<_> = keys
+            .into_iter()
+            .filter(|key| filter.is_none() || filter == Some(Some(key.owner)))
+            .collect();
+        selected.sort_by_key(|key| key.id);
+        let start = command.number::<usize>("start").unwrap_or(0);
+        let duration = command.number::<usize>("duration").unwrap_or(usize::MAX);
+        let count = selected.len();
+        let mut cmd = nameless();
+        for (i, key) in selected.into_iter().skip(start).take(duration).enumerate() {
+            if i > 0 {
+                cmd.start_new_part();
+            } else if command.flag("count").unwrap_or(false) {
+                cmd.arg("count", count);
+            }
+            cmd.arg("id", key.id);
+            cmd.arg("sid", self.server_id);
+            cmd.arg("cldbid", key.owner);
+            cmd.arg("scope", &key.scope);
+            cmd.arg(
+                "time_left",
+                if key.expires_at > 0 {
+                    (key.expires_at - now).max(0)
+                } else {
+                    -1
+                },
+            );
+            cmd.arg("created_at", key.created_at);
+            cmd.arg("expires_at", key.expires_at);
+        }
+        out.push(cmd.into_packet());
+        0
+    }
+
+    /// `queryloginadd` — create or replace a ServerQuery login.
+    fn query_login_add(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let name = command.text("client_login_name");
+        if name.is_empty() {
+            return ERROR_PARAMETER_MISSING;
+        }
+        let database_id = match command.number::<i64>("cldbid") {
+            Some(id) => id,
+            None => self
+                .world
+                .with_state(|state| state.clients.get(&client_id).map(|c| c.database_id))
+                .unwrap_or(0),
+        };
+        let supplied = command.text("client_login_password");
+        let password = if supplied.is_empty() {
+            random_token()
+        } else {
+            supplied
+        };
+        self.world.with_state(|state| {
+            state.query_logins.retain(|login| login.name != name);
+            state.query_logins.push(crate::store::StoredQueryLogin {
+                name: name.clone(),
+                password: crate::store::password_hash(&password),
+                database_id,
+                hashed: true,
+            });
+        });
+        let mut cmd = nameless();
+        cmd.arg("cldbid", database_id);
+        cmd.arg("sid", self.server_id);
+        cmd.arg("client_login_name", &name);
+        cmd.arg("client_login_password", &password);
+        out.push(cmd.into_packet());
+        0
+    }
+
+    /// `querylogindel` — remove every login for one client.
+    fn query_login_del(&self, command: &Command, _out: &mut Vec<OutPacket>) -> u32 {
+        let Some(database_id) = command.number::<i64>("cldbid") else {
+            return ERROR_PARAMETER_MISSING;
+        };
+        self.world
+            .with_state(|state| state.query_logins.retain(|login| login.database_id != database_id));
+        0
+    }
+
+    /// `queryloginlist` — list logins, optionally filtered by name.
+    fn query_login_list(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let pattern = command.text("pattern");
+        let start = command.number::<usize>("start").unwrap_or(0);
+        let duration = command.number::<usize>("duration").unwrap_or(usize::MAX);
+        let logins = self.world.with_state(|state| state.query_logins.clone());
+        let count = logins.len();
+        let mut cmd = nameless();
+        for (i, login) in logins
+            .into_iter()
+            .filter(|login| pattern.is_empty() || wildcard(&pattern, &login.name))
+            .skip(start)
+            .take(duration)
+            .enumerate()
+        {
+            if i > 0 {
+                cmd.start_new_part();
+            } else if command.flag("count").unwrap_or(false) {
+                cmd.arg("count", count);
+            }
+            cmd.arg("cldbid", login.database_id);
+            cmd.arg("sid", self.server_id);
+            cmd.arg("client_login_name", &login.name);
+        }
         out.push(cmd.into_packet());
         0
     }
@@ -8228,6 +8475,42 @@ fn push_perm_list(
         cmd.arg(id_field, owner);
     }
     out.push(cmd.into_packet());
+}
+
+fn hash_api_key(key: &str) -> String {
+    use base64::prelude::BASE64_STANDARD;
+    use base64::Engine;
+    use sha1::{Digest, Sha1};
+    BASE64_STANDARD.encode(Sha1::digest(key.as_bytes()))
+}
+
+/// SQL-style `%` wildcard, used by `queryloginlist`.
+fn wildcard(pattern: &str, value: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('%').collect();
+    if parts.len() == 1 {
+        return value == pattern;
+    }
+    let mut rest = value;
+    if !parts[0].is_empty() {
+        let Some(stripped) = rest.strip_prefix(parts[0]) else {
+            return false;
+        };
+        rest = stripped;
+    }
+    for part in &parts[1..parts.len() - 1] {
+        if part.is_empty() {
+            continue;
+        }
+        let Some(index) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[index + part.len()..];
+    }
+    if let Some(last) = parts.last() {
+        rest.ends_with(last)
+    } else {
+        true
+    }
 }
 
 /// A random privilege key: 20 bytes, base64, no padding — the shape the client
