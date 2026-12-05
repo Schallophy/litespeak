@@ -743,6 +743,11 @@ pub struct State {
     /// the same clock to apply `channel_delete_delay`. Runtime only: a restart
     /// deletes every non-permanent channel anyway.
     pub empty_since: BTreeMap<u64, i64>,
+    /// Whether this process has already given its Admin Server Query overlay
+    /// to an administrator. Runtime only: a restart gives the first Server
+    /// Admin to join the overlay again, which is what an imported official
+    /// database needs after an upgrade.
+    pub operator_claimed: bool,
 }
 
 impl State {
@@ -863,6 +868,7 @@ impl State {
             client_traffic: stored.client_traffic.clone(),
             next_api_key_id: stored.next_api_key_id.max(1),
             empty_since: BTreeMap::new(),
+            operator_claimed: false,
         }
     }
 
@@ -1317,17 +1323,6 @@ impl State {
             if !row.server_groups.contains(&admin) {
                 row.server_groups.push(admin);
             }
-            // A stock server reserves the instance and start/stop verbs for
-            // Admin Server Query. This server has no privilege-key flow that
-            // would hand the operator a separate query login, so the first
-            // client gets those verbs on its own row. The Server Admin *group*
-            // keeps the stock table; this is a per-client overlay, the same
-            // grants a query login would carry.
-            for (permid, value, negated, skip) in Self::operator_permissions() {
-                if !row.permissions.iter().any(|(id, _, _, _)| *id == permid) {
-                    row.permissions.push((permid, value, negated, skip));
-                }
-            }
             promoted = true;
         }
         for client in self.clients.values_mut() {
@@ -1338,9 +1333,47 @@ impl State {
                 promoted = true;
             }
         }
+        // A stock server reserves the instance and start/stop verbs for
+        // Admin Server Query. This server has no privilege-key flow that
+        // would hand the operator a separate query login, so the operator
+        // gets those verbs on its own row. The Server Admin *group* keeps
+        // the stock table; this is a per-client overlay.
+        self.grant_operator_overlay(database_id);
         if promoted {
             self.refresh_talk_power();
         }
+    }
+
+    /// Adds the Admin Server Query verbs to one client's own row.
+    ///
+    /// Returns whether a grant was added. The claim flag is set even when the
+    /// row already had everything, because the run has still chosen its
+    /// operator.
+    pub fn grant_operator_overlay(&mut self, database_id: i64) -> bool {
+        self.operator_claimed = true;
+        let Some(row) = self
+            .database
+            .values_mut()
+            .find(|c| c.database_id == database_id)
+        else {
+            return false;
+        };
+        let mut added = false;
+        for (permid, value, negated, skip) in Self::operator_permissions() {
+            if !row.permissions.iter().any(|(id, _, _, _)| *id == permid) {
+                row.permissions.push((permid, value, negated, skip));
+                added = true;
+            }
+        }
+        if added {
+            self.refresh_talk_power();
+        }
+        added
+    }
+
+    /// Whether this process has already chosen its operator.
+    pub fn operator_claimed(&self) -> bool {
+        self.operator_claimed
     }
 
     /// Whether a ban currently matches `uid` or `ip`.

@@ -1,3 +1,12 @@
+## server-v0.1.0-alpha.2 — 2026-12-06
+
+Migration fix. Server Admin accounts in an imported official database were
+refused instance-level verbs such as `permissionlist` (official permission
+0x5), because the fresh-server promotion path only ran when no admin existed.
+The first Server Admin to join each run now receives the same per-client
+Admin Server Query overlay; a guest cannot claim it. Alpha.1 remains
+available.
+
 # Changelog
 
 ## server-v0.1.0-alpha.1 — 2026-12-06
@@ -43,7 +52,8 @@ published with `SHA256SUMS`.
 
 - `client_base64HashClientUID` is sent empty.
 - `notifyserveredited` also carries the edited values as a superset.
-- The first voice client gets a per-row operator permission overlay; the
+- The first client on an empty server, or the first Server Admin to join an
+  imported database in a run, gets a per-row operator permission overlay; the
   Server Admin group table itself stays stock.
 - The join packet order is the single full `channellist` described above.
 
