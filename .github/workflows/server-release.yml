@@ -6,7 +6,9 @@ name: Server release
 # builds without publishing.
 on:
   push:
-    tags: ["v*"]
+    # Server-only releases use their own tag prefix so a server tag does not
+    # also trigger the Android app release workflow (which uses `v*`).
+    tags: ["server-v*"]
   workflow_dispatch:
 
 # The app release workflow uses the same group, so the two never create or
