@@ -2045,17 +2045,32 @@ impl Dispatcher {
             if i > 0 {
                 cmd.start_new_part();
             }
-            let row = self.world.with_state(|state| {
-                state
-                    .database
-                    .values()
-                    .find(|row| row.database_id == client.database_id)
-                    .cloned()
+            let (row, traffic) = self.world.with_state(|state| {
+                (
+                    state
+                        .database
+                        .values()
+                        .find(|row| row.database_id == client.database_id)
+                        .cloned(),
+                    state.client_traffic.get(&client.database_id).cloned(),
+                )
             });
             if viewer == 0 {
-                write_client_info_query_part(&mut cmd, client, show_addresses, row.as_ref());
+                write_client_info_query_part(
+                    &mut cmd,
+                    client,
+                    show_addresses,
+                    row.as_ref(),
+                    traffic.as_ref(),
+                );
             } else {
-                write_client_info_part(&mut cmd, client, show_addresses, row.as_ref());
+                write_client_info_part(
+                    &mut cmd,
+                    client,
+                    show_addresses,
+                    row.as_ref(),
+                    traffic.as_ref(),
+                );
             }
         }
         out.push(cmd.into_packet());
@@ -3786,8 +3801,11 @@ impl Dispatcher {
         if row.uid == "serveradmin" {
             return ERROR_CLIENT_INVALID_ID;
         }
+        let traffic = self
+            .world
+            .with_state(|state| state.client_traffic.get(&row.database_id).cloned());
         let mut cmd = nameless();
-        write_client_db_info_part(&mut cmd, &row, true);
+        write_client_db_info_part(&mut cmd, &row, true, traffic.as_ref());
         out.push(cmd.into_packet());
         0
     }
@@ -6088,11 +6106,17 @@ impl Dispatcher {
         } else {
             new_command("notifyclientdbfind")
         };
+        let traffic = self.world.with_state(|state| state.client_traffic.clone());
         for (i, row) in rows.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
             }
-            write_client_db_info_part(&mut cmd, row, client_id == 0);
+            write_client_db_info_part(
+                &mut cmd,
+                row,
+                client_id == 0,
+                traffic.get(&row.database_id),
+            );
         }
         out.push(cmd.into_packet());
         0
@@ -9432,7 +9456,9 @@ fn write_client_db_info_part(
     cmd: &mut OutCommand,
     row: &crate::store::StoredClient,
     query: bool,
+    traffic: Option<&crate::store::StoredTraffic>,
 ) {
+    let traffic = traffic.cloned().unwrap_or_default();
     if query {
         cmd.arg("client_unique_identifier", &row.uid);
         cmd.arg("client_nickname", &row.nickname);
@@ -9442,10 +9468,10 @@ fn write_client_db_info_part(
         cmd.arg("client_totalconnections", row.total_connections);
         cmd.arg("client_flag_avatar", "");
         cmd.arg("client_description", &row.description);
-        cmd.arg("client_month_bytes_uploaded", 0);
-        cmd.arg("client_month_bytes_downloaded", 0);
-        cmd.arg("client_total_bytes_uploaded", 0);
-        cmd.arg("client_total_bytes_downloaded", 0);
+        cmd.arg("client_month_bytes_uploaded", traffic.month_upload);
+        cmd.arg("client_month_bytes_downloaded", traffic.month_download);
+        cmd.arg("client_total_bytes_uploaded", traffic.total_upload);
+        cmd.arg("client_total_bytes_downloaded", traffic.total_download);
         cmd.arg("client_base64HashClientUID", "");
         cmd.arg("client_lastip", "");
     } else {
@@ -9458,10 +9484,10 @@ fn write_client_db_info_part(
         cmd.arg("client_created", row.first_connected);
         cmd.arg("client_lastconnected", row.last_connected);
         cmd.arg("client_totalconnections", row.total_connections);
-        cmd.arg("client_month_bytes_uploaded", 0);
-        cmd.arg("client_month_bytes_downloaded", 0);
-        cmd.arg("client_total_bytes_uploaded", 0);
-        cmd.arg("client_total_bytes_downloaded", 0);
+        cmd.arg("client_month_bytes_uploaded", traffic.month_upload);
+        cmd.arg("client_month_bytes_downloaded", traffic.month_download);
+        cmd.arg("client_total_bytes_uploaded", traffic.total_upload);
+        cmd.arg("client_total_bytes_downloaded", traffic.total_download);
         cmd.arg("client_base64HashClientUID", "");
     }
 }
@@ -9747,6 +9773,7 @@ fn write_client_info_query_part(
     client: &Client,
     show_address: bool,
     row: Option<&crate::store::StoredClient>,
+    traffic: Option<&crate::store::StoredTraffic>,
 ) {
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     cmd.arg("cid", client.channel);
@@ -9795,10 +9822,11 @@ fn write_client_info_query_part(
     cmd.arg("client_is_talker", bool_int(client.is_talker));
     // Monthly/total accounting lives in the database on a stock server and
     // stays 0 for a client that has not disconnected yet.
-    cmd.arg("client_month_bytes_uploaded", 0);
-    cmd.arg("client_month_bytes_downloaded", 0);
-    cmd.arg("client_total_bytes_uploaded", 0);
-    cmd.arg("client_total_bytes_downloaded", 0);
+    let traffic = traffic.cloned().unwrap_or_default();
+    cmd.arg("client_month_bytes_uploaded", traffic.month_upload);
+    cmd.arg("client_month_bytes_downloaded", traffic.month_download);
+    cmd.arg("client_total_bytes_uploaded", traffic.total_upload);
+    cmd.arg("client_total_bytes_downloaded", traffic.total_download);
     cmd.arg(
         "client_is_priority_speaker",
         bool_int(client.is_priority_speaker),
@@ -9911,6 +9939,7 @@ fn write_client_info_part(
     client: &Client,
     show_address: bool,
     row: Option<&crate::store::StoredClient>,
+    traffic: Option<&crate::store::StoredTraffic>,
 ) {
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     cmd.arg(
@@ -10015,10 +10044,11 @@ fn write_client_info_part(
     cmd.arg("client_totalconnections", total);
     // Monthly/total accounting lives in the database on a stock server and
     // stays 0 for a client that has not disconnected yet.
-    cmd.arg("client_month_bytes_uploaded", 0);
-    cmd.arg("client_month_bytes_downloaded", 0);
-    cmd.arg("client_total_bytes_uploaded", 0);
-    cmd.arg("client_total_bytes_downloaded", 0);
+    let traffic = traffic.cloned().unwrap_or_default();
+    cmd.arg("client_month_bytes_uploaded", traffic.month_upload);
+    cmd.arg("client_month_bytes_downloaded", traffic.month_download);
+    cmd.arg("client_total_bytes_uploaded", traffic.total_upload);
+    cmd.arg("client_total_bytes_downloaded", traffic.total_download);
     cmd.arg("client_base64HashClientUID", "");
     cmd.arg("client_flag_avatar", "");
     cmd.arg("client_description", &client.description);

@@ -325,6 +325,7 @@ fn read_server(
 
     stored.clients = read_clients(connection, sid, &server_map, &channel_map)?;
     stored.custom_fields = read_custom_fields(connection, sid)?;
+    stored.client_traffic = read_client_traffic(connection, sid)?;
     stored.query_logins = read_query_logins(connection, sid)?;
     stored.next_database_id = stored
         .clients
@@ -1332,6 +1333,33 @@ struct MessageExtras {
     from_uid: String,
 }
 
+fn read_client_traffic(
+    connection: &Connection,
+    sid: i64,
+) -> Result<std::collections::BTreeMap<i64, crate::store::StoredTraffic>, rusqlite::Error> {
+    let mut statement = connection.prepare(
+        "select client_id, client_month_upload, client_month_download, \
+         client_total_upload, client_total_download from clients where server_id = ?1",
+    )?;
+    let rows = statement.query_map([sid], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            crate::store::StoredTraffic {
+                month_upload: row.get::<_, i64>(1)?.max(0),
+                month_download: row.get::<_, i64>(2)?.max(0),
+                total_upload: row.get::<_, i64>(3)?.max(0),
+                total_download: row.get::<_, i64>(4)?.max(0),
+            },
+        ))
+    })?;
+    let mut traffic = std::collections::BTreeMap::new();
+    for row in rows {
+        let (client, value) = row?;
+        traffic.insert(client, value);
+    }
+    Ok(traffic)
+}
+
 fn read_custom_fields(
     connection: &Connection,
     sid: i64,
@@ -2297,6 +2325,11 @@ fn write_clients(
         .unwrap_or(1);
     for client in &server.clients {
         let keep = extras.get(&client.database_id).cloned().unwrap_or_default();
+        let traffic = server
+            .client_traffic
+            .get(&client.database_id)
+            .cloned()
+            .unwrap_or_default();
         let login = query_logins
             .iter()
             .find(|login| login.database_id == client.database_id);
@@ -2323,10 +2356,10 @@ fn write_clients(
                 login_password,
                 client.last_connected,
                 client.total_connections as i64,
-                keep.month_upload,
-                keep.month_download,
-                keep.total_upload,
-                keep.total_download,
+                traffic.month_upload,
+                traffic.month_download,
+                traffic.total_upload,
+                traffic.total_download,
                 keep.lastip,
                 keep.org_client_id,
             ],
