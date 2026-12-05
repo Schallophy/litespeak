@@ -342,21 +342,21 @@ pub fn default_server_groups() -> Vec<Group> {
             name: "Guest Server Query".to_string(),
             kind: 2,
             icon_id: 0,
-            permissions: crate::perm::guest_grants(),
+            permissions: crate::perm::guest_query_grants(),
         },
         Group {
             id: 2,
             name: "Admin Server Query".to_string(),
             kind: 2,
             icon_id: 500,
-            permissions: crate::perm::admin_grants(),
+            permissions: crate::perm::admin_query_grants(),
         },
         Group {
             id: 3,
             name: "Server Admin".to_string(),
             kind: 0,
             icon_id: 300,
-            permissions: crate::perm::admin_grants(),
+            permissions: crate::perm::admin_template_grants(),
         },
         Group {
             id: 4,
@@ -377,10 +377,9 @@ pub fn default_server_groups() -> Vec<Group> {
             name: "Server Admin".to_string(),
             kind: 1,
             icon_id: 300,
-            // Everything this server checks, so a promoted client can actually
-            // administer it. The stock server grants far more; these are the
-            // ones a command here consults. A fresh group keeps the official
-            // server id, so scripts and clients see 211, not a private number.
+            // The live group's own table, row for row: the server id is the
+            // one scripts and clients expect, and the grants are the stock 211
+            // set (not the template's, which is saved to the database).
             permissions: crate::perm::admin_grants(),
         },
         Group {
@@ -1242,6 +1241,46 @@ impl State {
         }
     }
 
+    /// The instance and start/stop verbs a stock 3.13.9 keeps in Admin Server
+    /// Query, as stored permission rows.
+    fn operator_permissions() -> Vec<(u32, i32, bool, bool)> {
+        [
+            "b_channel_create_modify_with_codec_celtmono48",
+            "b_channel_create_modify_with_codec_speex16",
+            "b_channel_create_modify_with_codec_speex32",
+            "b_channel_create_modify_with_codec_speex8",
+            "b_channel_create_private",
+            "b_channel_group_inheritance_end",
+            "b_client_is_sticky",
+            "b_group_is_permanent",
+            "b_serverinstance_modify_settings",
+            "b_serverinstance_permission_find",
+            "b_serverinstance_permission_list",
+            "b_serverinstance_stop",
+            "b_serverquery_login_create",
+            "b_serverquery_login_delete",
+            "b_serverquery_login_list",
+            "b_virtualserver_create",
+            "b_virtualserver_delete",
+            "b_virtualserver_permission_reset",
+            "b_virtualserver_select",
+            "b_virtualserver_start_any",
+            "b_virtualserver_stop_any",
+            "i_client_max_clones_uid",
+        ]
+        .iter()
+        .map(|name| {
+            (
+                crate::permissions::id(name)
+                    .unwrap_or_else(|| panic!("unknown permission {name}")),
+                1,
+                false,
+                false,
+            )
+        })
+        .collect()
+    }
+
     /// Makes `database_id` a Server Admin.
     ///
     /// A fresh server has no one who may administer it, so the first client to
@@ -1262,6 +1301,17 @@ impl State {
         {
             if !row.server_groups.contains(&admin) {
                 row.server_groups.push(admin);
+            }
+            // A stock server reserves the instance and start/stop verbs for
+            // Admin Server Query. This server has no privilege-key flow that
+            // would hand the operator a separate query login, so the first
+            // client gets those verbs on its own row. The Server Admin *group*
+            // keeps the stock table; this is a per-client overlay, the same
+            // grants a query login would carry.
+            for (permid, value, negated, skip) in Self::operator_permissions() {
+                if !row.permissions.iter().any(|(id, _, _, _)| *id == permid) {
+                    row.permissions.push((permid, value, negated, skip));
+                }
             }
             promoted = true;
         }
@@ -1660,7 +1710,17 @@ pub const GRANT_POWER_BASE: u32 = 100_000;
 pub fn grant_power_key(permission: &str) -> Option<u32> {
     let base = permission.strip_prefix("i_needed_modify_power_");
     let name = base.unwrap_or(permission);
-    let permid = crate::permissions::id(name)?;
+    // The official table names a Grant-Power after the permission without its
+    // type prefix: `i_needed_modify_power_channel_create_child` for
+    // `b_channel_create_child`, `..._client_kick_from_server_power` for
+    // `i_client_kick_from_server_power`. Try the full name first, then the
+    // prefixed forms.
+    let prefixed = |name: &str| {
+        ["b_", "i_", "s_", "c_", "i_ft_"]
+            .iter()
+            .find_map(|prefix| crate::permissions::id(&format!("{prefix}{name}")))
+    };
+    let permid = crate::permissions::id(name).or_else(|| prefixed(name))?;
     // A client-only name the stock table dropped has no official id, so it has
     // no Grant-Power either; accepting one would ship a colliding number.
     if !crate::permissions::is_wire_known(permid) {
@@ -1669,6 +1729,25 @@ pub fn grant_power_key(permission: &str) -> Option<u32> {
     // A Grant-Power of a Grant-Power is not itself a grantable permission; it is
     // the same Grant-Power, which is what rule 5 compares against.
     Some(GRANT_POWER_BASE + permid)
+}
+
+/// The official short name for a Grant-Power stored under `permid`.
+///
+/// The inverse of [`grant_power_key`]: the stock table drops the permission's
+/// type prefix, so `b_virtualserver_info_view` becomes
+/// `i_needed_modify_power_virtualserver_info_view`, not
+/// `..._b_virtualserver_info_view`. Snapshots, exports and permission replies
+/// use this form.
+pub fn grant_power_name(permid: u32) -> Option<String> {
+    let base = permid.checked_sub(GRANT_POWER_BASE)?;
+    let name = crate::permissions::name(base);
+    if name == "unknown" {
+        return None;
+    }
+    let short = name
+        .strip_prefix("b_")
+        .or_else(|| name.strip_prefix("i_"))?;
+    Some(format!("i_needed_modify_power_{short}"))
 }
 
 /// Reverses the escaping `snapshot_text` applies.

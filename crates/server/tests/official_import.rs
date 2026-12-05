@@ -232,7 +232,7 @@ fn create_database(path: &Path) {
         (212i64, "b_client_is_sticky"),
         (213, "b_virtualserver_client_list"),
         (211, "b_virtualserver_modify_name"),
-        (211, "i_needed_modify_power_b_virtualserver_kick_client"),
+        (211, "i_needed_modify_power_virtualserver_info_view"),
     ] {
         connection
             .execute(
@@ -365,6 +365,16 @@ fn imports_channels_groups_clients_and_blocks() {
     assert!(admin.permissions.iter().any(|(id, _, _, _)| {
         *id == litespeak_server::perm::known::b_virtualserver_modify_password()
     }));
+    // The official short Grant-Power name resolves to the synthetic id, so an
+    // imported admin keeps the right to hand permissions out.
+    let info_power = litespeak_server::world::grant_power_key(
+        "i_needed_modify_power_virtualserver_info_view",
+    )
+    .expect("info view Grant-Power");
+    assert!(
+        admin.permissions.iter().any(|(id, _, _, _)| *id == info_power),
+        "the Grant-Power row was dropped on import"
+    );
     let guest = stored
         .server_groups
         .iter()
