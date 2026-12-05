@@ -1589,7 +1589,10 @@ fn integrations_and_template_id_need_their_permissions() {
     );
     let info = body(&d.handle(id, b"serverinfo"));
     assert!(info.contains("virtualserver_integrations=abc"), "{info}");
-    assert!(info.contains("virtualserver_template_id=7"), "{info}");
+    assert!(
+        !info.contains("virtualserver_template_id="),
+        "a stock 3.13.9 does not report template_id: {info}"
+    );
 
     // Each field names its own permission when stripped.
     let refused = without_permission(&world, known::b_virtualserver_modify_integrations(), || {
