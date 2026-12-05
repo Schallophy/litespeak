@@ -830,6 +830,18 @@ anything that changes state needs one. With no `LITESPEAK_QUERY_PASSWORD`, login
 is *disabled* rather than open, so a default install does not expose an
 unauthenticated administrative port.
 
+Once logged in, a raw or SSH query is registered as a `client_type=1` client
+(Admin Server Query, nickname `serveradmin`) in the world it selected. A stock
+server does the same: the query shows up in `clientlist`, counts in
+`virtualserver_clientsonline` and `virtualserver_queryclientsonline`, and sits in
+the default channel, so `channellist`'s `total_clients` includes it. It is not
+announced with `notifycliententerview`, so voice clients do not draw it in the
+member list; they see it only through `clientlist` when their
+`i_client_serverquery_view_power` reaches its
+`i_client_needed_serverquery_view_power`. The temporary client row is removed
+when the connection ends (or `logout`s), and moving with `use sid=` moves the
+row to that server's world.
+
 Reply shapes follow the connection type. A voice client gets the named
 notifications (`channellist`, `notifyservergrouplist`, ...) with the field set
 its declaration requires. A ServerQuery gets the stock query shape: nameless

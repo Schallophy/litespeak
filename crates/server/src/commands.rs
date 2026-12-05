@@ -2052,19 +2052,33 @@ impl Dispatcher {
     /// change to the *edited* server's clients, which is a different world than
     /// the caller's.
     pub(crate) fn server_updated_packet(world: &World, port: u16, uptime: i64) -> OutPacket {
-        let (clients, channels, welcome, max_clients, has_password, settings, uploaded, downloaded) =
-            world.with_state(|state| {
-                (
-                    state.clients.len() as u32,
-                    state.channels.len() as u64,
-                    state.welcome_message.clone(),
-                    state.max_clients,
-                    !state.password.is_empty(),
-                    state.settings.clone(),
-                    state.bytes_uploaded,
-                    state.bytes_downloaded,
-                )
-            });
+        let (
+            clients,
+            query_clients,
+            channels,
+            welcome,
+            max_clients,
+            has_password,
+            settings,
+            uploaded,
+            downloaded,
+        ) = world.with_state(|state| {
+            (
+                state.clients.len() as u32,
+                state
+                    .clients
+                    .values()
+                    .filter(|client| client.client_type == 1)
+                    .count() as u32,
+                state.channels.len() as u64,
+                state.welcome_message.clone(),
+                state.max_clients,
+                !state.password.is_empty(),
+                state.settings.clone(),
+                state.bytes_uploaded,
+                state.bytes_downloaded,
+            )
+        });
 
         let mut cmd = new_command("notifyserverupdated");
         cmd.arg("virtualserver_welcomemessage", &welcome);
@@ -2117,7 +2131,7 @@ impl Dispatcher {
         );
         cmd.arg("virtualserver_client_connections", 0);
         cmd.arg("virtualserver_query_client_connections", 0);
-        cmd.arg("virtualserver_queryclientsonline", 0);
+        cmd.arg("virtualserver_queryclientsonline", query_clients);
         cmd.arg(
             "virtualserver_download_quota",
             unlimited(settings.download_quota),
@@ -2169,6 +2183,7 @@ impl Dispatcher {
     fn server_info(&self, out: &mut Vec<OutPacket>) -> u32 {
         let (
             clients_online,
+            query_clients_online,
             channels_online,
             created,
             name,
@@ -2186,6 +2201,11 @@ impl Dispatcher {
                 .unwrap_or(0);
             (
                 state.clients.len() as u32,
+                state
+                    .clients
+                    .values()
+                    .filter(|client| client.client_type == 1)
+                    .count() as u32,
                 state.channels.len() as u32,
                 created,
                 state.name.clone(),
@@ -2308,7 +2328,7 @@ impl Dispatcher {
             "virtualserver_hostbutton_gfx_url",
             &settings.hostbutton_gfx_url,
         );
-        cmd.arg("virtualserver_queryclientsonline", 0);
+        cmd.arg("virtualserver_queryclientsonline", query_clients_online);
         cmd.arg(
             "virtualserver_download_quota",
             unlimited(settings.download_quota),
