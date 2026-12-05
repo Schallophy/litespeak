@@ -7627,14 +7627,7 @@ impl Dispatcher {
         let mut cmd = nameless();
         cmd.arg("version", "3.13.9");
         cmd.arg("build", 1794240694);
-        cmd.arg(
-            "platform",
-            if std::env::consts::OS == "macos" {
-                "OS X"
-            } else {
-                std::env::consts::OS
-            },
-        );
+        cmd.arg("platform", platform_name());
         out.push(cmd.into_packet());
         0
     }
