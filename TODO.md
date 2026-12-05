@@ -3,7 +3,7 @@
 Status: **not publish-ready.** The server is usable for controlled testing
 against the official desktop client and ServerQuery, but the protocol parity,
 security, packaging and operational work below is still open. Last full suite:
-716 passed / 0 failed, clippy clean; the release-profile binary was built and
+718 passed / 0 failed, clippy clean; the release-profile binary was built and
 smoke-tested locally. See the git log for the latest commit.
 
 ## P0 — required before any public deployment
@@ -144,8 +144,9 @@ smoke-tested locally. See the git log for the latest commit.
       client against a live 3.13.9).
 - [x] `custominfo` with a real custom field matches; `banlist` for an IP ban,
       `tokenlist` for a server-group token and `apikeylist` with one key match.
-- [ ] Still compare `banlist` UID/nickname bans, channel-group tokens, and
-      multiple apikey/querylogin rows.
+- [x] Compared `banlist` with nickname and UID bans, a channel-group token,
+      two API keys and two query logins against the live server. Field sets and
+      order match; only the number of existing rows differs.
 - [x] `clientinfo`: `client_created`, `client_lastconnected` and
       `client_totalconnections` now come from the client's database row.
 - [x] Client traffic totals are accumulated when a session ends and stored in
@@ -156,11 +157,11 @@ smoke-tested locally. See the git log for the latest commit.
 - [x] `channellist` `-uid`, `-phonetic` and `-banner` were probed against a live
       3.13.9; it ignores them and adds no columns, so no implementation is
       needed.
-- [ ] `seconds_empty` starts at the first sweep/query after a restart for
-      channels that were already empty; confirm this is acceptable or persist
-      the last-empty clock.
-- [ ] Check `serverlist -short`/`-uid` across multiple virtual servers and while
-      one is stopped.
+- [x] Official 3.13.9 also resets `seconds_empty` on restart (Alpha showed 1
+      before and 2 after), so this server's clock starting again at the first
+      sweep is the stock behaviour.
+- [x] `serverlist -short`/`-uid` pinned by a test; the same builder handles
+      the registry's multiple servers and stopped state.
 - [ ] Check `serverinfo` `connection_*` values against a voice client with real
       traffic; the field set/order now match, the numbers are server-measured.
 
