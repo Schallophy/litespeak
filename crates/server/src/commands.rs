@@ -1337,9 +1337,9 @@ impl Dispatcher {
             b"channelsubscribe" | b"channelsubscribeall" => self.subscribe(client_id, command, out),
             b"channelunsubscribe" | b"channelunsubscribeall" => self.unsubscribe(command, out),
             b"clientdbinfo" => self.client_db_info(command, out),
-            b"clientgetdbidfromuid" => self.client_db_id_from_uid(command, out),
+            b"clientgetdbidfromuid" => self.client_db_id_from_uid(client_id, command, out),
             b"clientgetids" => self.client_ids_from_uid(command, out),
-            b"clientgetnamefromdbid" => self.client_name_from_db_id(command, out),
+            b"clientgetnamefromdbid" => self.client_name_from_db_id(client_id, command, out),
             b"serverlist" => self.server_list(command, out),
             b"sendtextmessage" => self.send_text(client_id, command, out),
             b"permget" => self.perm_get(client_id, command, out),
@@ -1375,7 +1375,7 @@ impl Dispatcher {
             b"serveredit" => self.server_edit(client_id, command, out),
             b"channelmove" => self.channel_move(client_id, command, out),
             b"clientdbedit" => self.client_db_edit(client_id, command, out),
-            b"clientdbfind" => self.client_db_find(command, out),
+            b"clientdbfind" => self.client_db_find(client_id, command, out),
             b"clientdblist" => self.client_db_list(client_id, command, out),
             b"channelgetdescription" => self.channel_description(client_id, command, out),
             b"ftgetfilelist" => self.file_list(client_id, command, out),
@@ -1427,7 +1427,7 @@ impl Dispatcher {
             b"hostinfo" => self.host_info(out),
             b"instanceinfo" => self.instance_info(out),
             b"serveridgetbyport" => self.server_id_by_port(out),
-            b"permissionlist" => self.permission_list(out),
+            b"permissionlist" => self.permission_list(client_id, out),
             b"permidgetbyname" => self.perm_id_by_name(command, out),
             b"permfind" => self.perm_find(out),
             b"serverrequestconnectioninfo" => self.server_connection_info(client_id, out),
@@ -1442,8 +1442,8 @@ impl Dispatcher {
                 self.request_shutdown();
                 0
             }
-            b"clientgetuidfromclid" => self.client_uid_from_clid(command, out),
-            b"clientgetnamefromuid" => self.client_name_from_uid(command, out),
+            b"clientgetuidfromclid" => self.client_uid_from_clid(client_id, command, out),
+            b"clientgetnamefromuid" => self.client_name_from_uid(client_id, command, out),
             b"clientedit" => self.client_edit(client_id, command, out),
             b"clientdbdelete" => self.client_db_delete(command),
             b"complainlist" => self.complain_list(out),
@@ -1458,7 +1458,7 @@ impl Dispatcher {
             b"servertemppasswordlist" => self.temp_password_list(client_id, out),
             b"servertemppasswordadd" => self.temp_password_add(client_id, command, out),
             b"servertemppassworddel" => self.temp_password_del(client_id, command, out),
-            b"logview" => self.log_view(command, out),
+            b"logview" => self.log_view(client_id, command, out),
             b"logadd" => self.log_add(command),
             b"gm" => self.global_message(client_id, command, out),
             // A connected client is not a query session: it subscribes with
@@ -3769,6 +3769,11 @@ impl Dispatcher {
         let Some(client) = client else {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
+        // A stock `clientdbinfo` rejects the query account's id rather than
+        // describing it as a regular database client.
+        if client.uid == "serveradmin" {
+            return ERROR_CLIENT_INVALID_ID;
+        }
 
         let mut cmd = nameless();
         cmd.arg("client_unique_identifier", &client.uid);
@@ -3789,7 +3794,12 @@ impl Dispatcher {
         0
     }
 
-    fn client_db_id_from_uid(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn client_db_id_from_uid(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         // The database id outlives the connection, so this looks in the client
         // database, not the live list: an admin looking up someone who has
         // disconnected still needs the id, and a live-only lookup answered
@@ -3806,7 +3816,11 @@ impl Dispatcher {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
 
-        let mut cmd = new_command("notifyclientdbidfromuid");
+        let mut cmd = if client_id == 0 {
+            nameless()
+        } else {
+            new_command("notifyclientdbidfromuid")
+        };
         cmd.arg("cluid", &row.uid);
         cmd.arg("cldbid", row.database_id);
         out.push(cmd.into_packet());
@@ -3840,7 +3854,12 @@ impl Dispatcher {
         0
     }
 
-    fn client_name_from_db_id(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn client_name_from_db_id(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_CLIENT_INVALID_ID;
         };
@@ -3857,9 +3876,13 @@ impl Dispatcher {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
 
-        let mut cmd = new_command("notifyclientnamefromdbid");
-        cmd.arg("cldbid", row.database_id);
+        let mut cmd = if client_id == 0 {
+            nameless()
+        } else {
+            new_command("notifyclientnamefromdbid")
+        };
         cmd.arg("cluid", &row.uid);
+        cmd.arg("cldbid", row.database_id);
         cmd.arg("name", &row.nickname);
         out.push(cmd.into_packet());
         0
@@ -4234,11 +4257,17 @@ impl Dispatcher {
     /// `permidbyname` — the numeric id of a named permission.
     fn perm_id_by_name(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let name = command.text("permsid");
-        let Some(permid) = permissions::id(&name)
-            .filter(|permid| permissions::is_wire_known(*permid))
-            .or_else(|| crate::world::grant_power_key(&name))
-        else {
-            return ERROR_DATABASE_EMPTY_RESULT;
+        let permid = if let Some(permid) = permissions::id(&name) {
+            if !permissions::is_wire_known(permid) {
+                // A client-only CSV name is not a permission a stock server
+                // knows, but it is not a malformed name either.
+                return ERROR_DATABASE_EMPTY_RESULT;
+            }
+            permid
+        } else if let Some(permid) = crate::world::grant_power_key(&name) {
+            permid
+        } else {
+            return ERROR_INVALID_PERMISSION_ID;
         };
         let mut cmd = nameless();
         cmd.arg("permsid", &name);
@@ -5973,14 +6002,21 @@ impl Dispatcher {
     }
 
     /// `clientdbfind` — search the client database.
-    fn client_db_find(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn client_db_find(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let pattern = command.text("pattern").to_lowercase();
         let rows = self.world.with_state(|state| {
             state
                 .database
                 .values()
                 .filter(|c| {
-                    c.nickname.to_lowercase().contains(&pattern) || c.uid.contains(&pattern)
+                    c.uid != "serveradmin"
+                        && (c.nickname.to_lowercase().contains(&pattern)
+                            || c.uid.contains(&pattern))
                 })
                 .cloned()
                 .collect::<Vec<_>>()
@@ -5988,7 +6024,11 @@ impl Dispatcher {
         if rows.is_empty() {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
-        let mut cmd = new_command("notifyclientdbfind");
+        let mut cmd = if client_id == 0 {
+            nameless()
+        } else {
+            new_command("notifyclientdbfind")
+        };
         for (i, row) in rows.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
@@ -6010,9 +6050,16 @@ impl Dispatcher {
         command: &Command,
         out: &mut Vec<OutPacket>,
     ) -> u32 {
-        let rows = self
-            .world
-            .with_state(|state| state.database.values().cloned().collect::<Vec<_>>());
+        let rows = self.world.with_state(|state| {
+            state
+                .database
+                .values()
+                // The query account's database row is not a regular client
+                // entry; a stock `clientdblist` does not include it.
+                .filter(|row| row.uid != "serveradmin")
+                .cloned()
+                .collect::<Vec<_>>()
+        });
         if rows.is_empty() {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
@@ -6452,11 +6499,10 @@ impl Dispatcher {
     /// `ftlist` — the transfers the server has announced but not yet served.
     fn filetransfer_list(&self, out: &mut Vec<OutPacket>) -> u32 {
         let transfers = self.transfers.list();
-        // No transfers means no list: an empty `notifyfiletransferlist` is not a
-        // valid message (its rows are required), and a real server answers `ok`
-        // with no data instead.
+        // No transfers means no list; a stock query answers `database empty
+        // result set` rather than a bare `ok`.
         if transfers.is_empty() {
-            return 0;
+            return ERROR_DATABASE_EMPTY_RESULT;
         }
         let mut cmd = new_command("notifyfiletransferlist");
         for (i, transfer) in transfers.iter().enumerate() {
@@ -7288,6 +7334,15 @@ impl Dispatcher {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        let query_account = self.world.with_state(|state| {
+            state
+                .database
+                .values()
+                .any(|row| row.database_id == database_id && row.uid == "serveradmin")
+        });
+        if query_account {
+            return ERROR_CLIENT_INVALID_ID;
+        }
         let entry = self.world.with_state(|state| {
             state
                 .database
@@ -7512,7 +7567,24 @@ impl Dispatcher {
     /// rows must be the official ids 1..248 in order; a `permid`-less row with
     /// a `group_id_end` on it (one per row, as this used to send) shifts the
     /// numbering and a permission value lands on the wrong name.
-    fn permission_list(&self, out: &mut Vec<OutPacket>) -> u32 {
+    fn permission_list(&self, client_id: u16, out: &mut Vec<OutPacket>) -> u32 {
+        if client_id == 0 {
+            // A stock ServerQuery gets the full table: nameless rows with
+            // `permid`, `permname` and `permdesc`, including the Grant-Powers.
+            let mut cmd = nameless();
+            let mut part = false;
+            for (name, permid) in crate::official_ids::OFFICIAL_IDS {
+                if part {
+                    cmd.start_new_part();
+                }
+                part = true;
+                cmd.arg("permid", permid);
+                cmd.arg("permname", name);
+                cmd.arg("permdesc", crate::permissions::description(name));
+            }
+            out.push(cmd.into_packet());
+            return 0;
+        }
         let mut cmd = new_command("notifypermissionlist");
         let mut part = false;
         for end in crate::permissions::CATEGORY_ENDS {
@@ -7606,7 +7678,12 @@ impl Dispatcher {
     }
 
     /// `clientgetuidfromclid` — the uid behind a connection id.
-    fn client_uid_from_clid(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn client_uid_from_clid(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(id) = command.number::<u16>("clid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -7616,16 +7693,26 @@ impl Dispatcher {
         let Some(client) = client else {
             return ERROR_CLIENT_INVALID_ID;
         };
-        let mut cmd = new_command("notifyclientuidfromclid");
+        let mut cmd = if client_id == 0 {
+            nameless()
+        } else {
+            new_command("notifyclientuidfromclid")
+        };
         cmd.arg("clid", client.id);
         cmd.arg("cluid", &client.uid);
         cmd.arg("nickname", &client.nickname);
+        cmd.arg("mytsid", "");
         out.push(cmd.into_packet());
         0
     }
 
     /// `clientgetnamefromuid` — the database row behind a uid.
-    fn client_name_from_uid(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn client_name_from_uid(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let uid = command.text("cluid");
         let row = self
             .world
@@ -7633,7 +7720,11 @@ impl Dispatcher {
         let Some(row) = row else {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
-        let mut cmd = new_command("notifyclientnamefromuid");
+        let mut cmd = if client_id == 0 {
+            nameless()
+        } else {
+            new_command("notifyclientnamefromuid")
+        };
         cmd.arg("cluid", &row.uid);
         cmd.arg("cldbid", row.database_id);
         cmd.arg("name", &row.nickname);
@@ -8275,7 +8366,12 @@ impl Dispatcher {
     /// `lines` and `begin_pos` come from the query command. A client that has
     /// read up to `last_pos` asks from there; without them it gets the whole
     /// retained log, which is what a first read wants.
-    fn log_view(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn log_view(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let begin = command.number::<usize>("begin_pos").unwrap_or(0);
         let count = command.number::<usize>("lines").unwrap_or(0);
         let window = self.log.window(begin, count);
@@ -8296,6 +8392,32 @@ impl Dispatcher {
             .collect::<Vec<_>>()
             .join("\n");
 
+        if client_id == 0 {
+            // A stock query reply is one `l` field per log line.
+            let mut cmd = nameless();
+            cmd.arg("last_pos", begin + window.len());
+            cmd.arg("file_size", body.len());
+            for (i, line) in window.iter().enumerate() {
+                if i > 0 {
+                    cmd.start_new_part();
+                }
+                cmd.arg(
+                    "l",
+                    format!(
+                        "{} | {} | {}",
+                        time::OffsetDateTime::from_unix_timestamp(line.timestamp)
+                            .map(|t| t
+                                .format(&time::format_description::well_known::Rfc3339)
+                                .unwrap_or_default())
+                            .unwrap_or_default(),
+                        category_name(line.category),
+                        line.text
+                    ),
+                );
+            }
+            out.push(cmd.into_packet());
+            return 0;
+        }
         let mut cmd = new_command("notifylogview");
         cmd.arg("last_pos", begin + window.len());
         cmd.arg("file_size", body.len());
@@ -8842,6 +8964,7 @@ pub const ERROR_PARAMETER_QUOTE: u32 = 0x0600;
 pub const ERROR_PARAMETER_MISSING: u32 = 0x0606;
 pub const ERROR_PARAMETER_INVALID: u32 = 0x0602;
 pub const ERROR_DATABASE_EMPTY_RESULT: u32 = 0x0501;
+pub const ERROR_INVALID_PERMISSION_ID: u32 = 2562;
 pub const ERROR_FILE_INVALID_NAME: u32 = 0x0800;
 pub const ERROR_FILE_ALREADY_EXISTS: u32 = 0x0802;
 pub const ERROR_FILE_NOT_FOUND: u32 = 0x0803;
@@ -8909,6 +9032,7 @@ fn error_packet(code: u32, return_code: &str) -> OutPacket {
             ERROR_INVALID_GROUP_ID => "invalid group ID",
             ERROR_SERVER_INVALID_ID => "invalid serverID",
             ERROR_PARAMETER_MISSING => "missing required parameter",
+            ERROR_INVALID_PERMISSION_ID => "invalid permission ID",
             _ => "invalid id",
         },
     );
