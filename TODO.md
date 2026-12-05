@@ -94,12 +94,13 @@ security, packaging and operational work below is still open. Last full suite:
       multiple ban kinds (IP/UID/nickname), `tokenlist`/`privilegekeylist` with
       channel-group and server-group tokens, `apikeylist`/`queryloginlist` with
       several rows, and `complaintlist` if it is in scope.
-- [ ] `clientinfo`: `client_totalconnections` is fixed at 1;
-      `client_created`/`client_lastconnected` use the current connection;
-      `client_base64HashClientUID` is empty; monthly/total byte counters are
-      not accumulated after disconnect.
-- [ ] `channellist` flags `-uid`, `-phonetic`, `-banner` and any others a stock
-      3.13.9 supports are not implemented/verified.
+- [x] `clientinfo`: `client_created`, `client_lastconnected` and
+      `client_totalconnections` now come from the client's database row.
+- [ ] `clientinfo`: `client_base64HashClientUID` is still empty; monthly/total
+      byte counters are not accumulated after disconnect.
+- [x] `channellist` `-uid`, `-phonetic` and `-banner` were probed against a live
+      3.13.9; it ignores them and adds no columns, so no implementation is
+      needed.
 - [ ] `seconds_empty` starts at the first sweep/query after a restart for
       channels that were already empty; confirm this is acceptable or persist
       the last-empty clock.
