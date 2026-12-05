@@ -3,7 +3,7 @@
 Status: **not publish-ready.** The server is usable for controlled testing
 against the official desktop client and ServerQuery, but the protocol parity,
 security, packaging and operational work below is still open. Last full suite:
-724 passed / 0 failed, clippy clean; the release-profile binary was built,
+727 passed / 0 failed, clippy clean; the release-profile binary was built,
 smoke-tested locally, and the official 3.6.2 client connected and reconnected
 on macOS. The GitHub CI test matrix (Linux, macOS, Windows) passes. Built-in
 JSONL soak metrics and the multi-platform server release matrix are in place. See the git log for the latest commit.
@@ -96,17 +96,18 @@ JSONL soak metrics and the multi-platform server release matrix are in place. Se
 
 - [x] Added `.github/workflows/server-release.yml` for Linux x86_64/arm64,
       macOS x86_64/arm64 and Windows x86_64; it builds and smoke-starts native
-      targets, then attaches binaries and `SHA256SUMS` to a `server-v*` tag.
+      targets, then attaches the binaries to a `server-v*` tag.
       It has not yet been run on a real tag.
 - [x] Added `docs/install-server.md` (build, run, backup/restore, migration,
       systemd, security) and `CHANGELOG.md`.
 - [x] Release matrix covers Linux x86_64/arm64, macOS x86_64/arm64 and
-      Windows x86_64; unsigned binaries with `SHA256SUMS`. Documented in
+      Windows x86_64; unsigned binaries only. Documented in
       `docs/install-server.md`.
 - [ ] Add macOS universal binaries, Windows arm64 and signing/notarization
       when the required runners/credentials are available.
 - [x] Version policy recorded: package `0.1.0` pre-1.0, protocol version
-      reports stock 3.13.9, state `format=1`, back up before upgrades. Workspace
+      reports stock 3.13.9 by default and `LITESPEAK_SERVER_VERSION` can brand
+      it, state `format=1`, back up before upgrades. Workspace
       `publish = false` until the API/state format are stable.
 - [x] Added built-in optional JSONL metrics (`LITESPEAK_METRICS`): process
       RSS/fd/threads on Linux, state/db/WAL sizes, save failures, per-server
@@ -224,8 +225,9 @@ These cannot be completed from this checkout alone:
       unsigned binaries. This needs Apple Developer credentials.
 - [x] Ran `server-release.yml` by `workflow_dispatch` on `main`, then on the
       `server-v0.1.0-alpha.1`/`server-v0.1.0-alpha.2` tags: all five native
-      targets built, smoke-started, packaged and published with `SHA256SUMS`
-      as GitHub pre-releases.
+      targets built, smoke-started, packaged and published as GitHub
+      pre-releases. A later release drops the LICENSE/NOTICE/SHA256SUMS
+      attachments.
 - [ ] A multi-day soak and a real disk-full/crash-during-export test on the
       target filesystem. The short soak and the read-only/fail-stop probe
       cover the code paths but not elapsed time or every filesystem.

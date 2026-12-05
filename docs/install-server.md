@@ -55,6 +55,7 @@ Useful environment variables:
 | `LITESPEAK_METRICS` | Optional JSONL metrics path; unset means no sampling. |
 | `LITESPEAK_METRICS_INTERVAL` | Seconds between metric samples (default 60, minimum 5). |
 | `LITESPEAK_METRICS_MAX_BYTES` | Rotate the metrics file at this size (default 10 MiB; `0` disables). Keeps one `.1` backup. |
+| `LITESPEAK_SERVER_VERSION` | Version text sent to clients, e.g. `0.1.0-alpha.3 [Build: 1796500000]`. Default: the stock `3.13.9 [Build: 1794240694]`. Keep the `x.y.z [Build: N]` shape. |
 
 Ports can also come from the stock `ts3server.ini`; environment variables win.
 
@@ -99,14 +100,16 @@ Server releases use the `server-v*` tag prefix (for example
 
 Server releases build Linux x86_64/arm64, macOS x86_64/arm64 and Windows
 x86_64. macOS universal binaries and Windows arm64 are not built yet. The binaries are not
-code-signed or notarized; verify `SHA256SUMS` from the GitHub release before use.
-On macOS, Gatekeeper may require explicitly allowing the downloaded binary.
+code-signed or notarized. On macOS, Gatekeeper may require explicitly allowing the
+downloaded binary.
 
 ## Versioning
 
-The package version is `0.1.0` and the server is still pre-1.0. The protocol
-`version` verb reports the stock 3.13.9 identity so clients compare it as they
-would with an official server; the package version is separate. The state file
+The package version is `0.1.0` and the server is still pre-1.0. By default the
+protocol `version` verb and `virtualserver_version` report the stock 3.13.9
+identity so clients compare it as they would with an official server; the
+package version is separate. Set `LITESPEAK_SERVER_VERSION` to send a project
+version instead. The state file
 carries `format=1`; a newer build may raise it, so back up before upgrading. A
 future format change must be explicit rather than silently replacing state.
 

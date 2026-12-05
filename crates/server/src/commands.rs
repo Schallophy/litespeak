@@ -2285,7 +2285,7 @@ impl Dispatcher {
         cmd.arg("virtualserver_name", &name);
         cmd.arg("virtualserver_welcomemessage", &welcome);
         cmd.arg("virtualserver_platform", platform_name());
-        cmd.arg("virtualserver_version", crate::SERVER_VERSION);
+        cmd.arg("virtualserver_version", crate::server_version());
         cmd.arg("virtualserver_maxclients", max_clients);
         cmd.arg("virtualserver_password", &password);
         cmd.arg("virtualserver_clientsonline", clients_online);
@@ -7622,11 +7622,11 @@ impl Dispatcher {
 
     /// `version` — the server version, a nameless reply.
     fn version(&self, out: &mut Vec<OutPacket>) -> u32 {
-        // A client and the `initserver` message see the stock 3.13.9 identity;
-        // the query `version` verb has to agree with it.
+        // The query `version` verb reports the same identity the client sees,
+        // split into the name and build fields this verb declares.
         let mut cmd = nameless();
-        cmd.arg("version", "3.13.9");
-        cmd.arg("build", 1794240694);
+        cmd.arg("version", crate::server_version_name());
+        cmd.arg("build", crate::server_build());
         cmd.arg("platform", platform_name());
         out.push(cmd.into_packet());
         0
