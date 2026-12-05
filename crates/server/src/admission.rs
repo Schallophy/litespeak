@@ -162,6 +162,8 @@ pub struct Admission {
     pub replaced: Option<u16>,
     /// This join claimed the empty server and made the client Server Admin.
     pub became_admin: bool,
+    /// This join also received the Admin Server Query operator overlay.
+    pub became_operator: bool,
 }
 
 /// The refusal, with the code the client turns into a message.
@@ -382,6 +384,28 @@ pub fn admit(
         state.promote_to_admin(database_id);
         true
     };
+    // A migrated official database already has Server Admin rows, so the
+    // fresh-server promotion above does not run. Without this, the first
+    // desktop administrator can list channels but is refused every
+    // Admin Server Query verb (`permissionlist` is the first one the client
+    // hits). Give the first Server Admin to join this run the same per-client
+    // overlay; a guest does not claim it, so a guest who happens to connect
+    // first cannot take over.
+    let became_operator = if state.operator_claimed() {
+        became_admin
+    } else {
+        let is_admin = state
+            .database
+            .get(&request.uid)
+            .map(|row| row.server_groups.contains(&state.admin_group()))
+            .unwrap_or(false);
+        if is_admin {
+            state.grant_operator_overlay(database_id);
+            true
+        } else {
+            false
+        }
+    };
 
     let (server_groups, channel_group) = state
         .database
@@ -401,6 +425,7 @@ pub fn admit(
         redeemed_token: redeemed,
         replaced,
         became_admin,
+        became_operator,
     })
 }
 
@@ -563,6 +588,80 @@ mod tests {
         let admitted = admit(&mut state, &second, |_| false).expect("second joins");
         assert!(!admitted.became_admin);
         assert!(!admitted.server_groups.contains(&admin_group));
+    }
+
+    /// A migrated official database already has Server Admin rows, so the
+    /// fresh-server promotion does not run. The first administrator to join
+    /// this run still needs the Admin Server Query overlay, or the desktop
+    /// client is refused `permissionlist` and other instance verbs.
+    #[test]
+    fn the_first_admin_after_import_gets_the_operator_overlay() {
+        let mut state = state_with_admin();
+        let admin_group = state.admin_group();
+        state.settings.default_server_group = admin_group;
+
+        let mut req = request("operator");
+        req.uid = "operator".into();
+        let admitted = admit(&mut state, &req, |_| false).expect("the admin joins");
+        assert!(!admitted.became_admin, "the database already had an admin");
+        assert!(admitted.became_operator);
+
+        let permid = crate::permissions::id("b_serverinstance_permission_list")
+            .expect("the permission exists");
+        let row = state.database.get("operator").expect("the row was created");
+        assert!(
+            row.permissions.iter().any(|(id, _, _, _)| *id == permid),
+            "the operator overlay was not written to the client row"
+        );
+    }
+
+    /// Only one administrator per process is chosen. Otherwise every Server
+    /// Admin who reconnects would accumulate instance-level verbs.
+    #[test]
+    fn a_second_admin_does_not_get_the_operator_overlay() {
+        let mut state = state_with_admin();
+        let admin_group = state.admin_group();
+        state.settings.default_server_group = admin_group;
+
+        let mut first = request("first-admin");
+        first.uid = "first-admin".into();
+        admit(&mut state, &first, |_| false).expect("the first admin joins");
+
+        let mut second = request("second-admin");
+        second.uid = "second-admin".into();
+        let admitted = admit(&mut state, &second, |_| false).expect("the second admin joins");
+        assert!(!admitted.became_operator);
+        let permid = crate::permissions::id("b_serverinstance_permission_list")
+            .expect("the permission exists");
+        let row = state
+            .database
+            .get("second-admin")
+            .expect("the row was created");
+        assert!(
+            !row.permissions.iter().any(|(id, _, _, _)| *id == permid),
+            "the second admin received the overlay"
+        );
+    }
+
+    /// A guest who connects before an administrator must not claim the
+    /// operator slot.
+    #[test]
+    fn a_guest_does_not_claim_the_operator_overlay() {
+        let mut state = state_with_admin();
+        assert!(!state.operator_claimed());
+
+        let mut guest = request("guest");
+        guest.uid = "guest".into();
+        let admitted = admit(&mut state, &guest, |_| false).expect("the guest joins");
+        assert!(!admitted.became_operator);
+        assert!(!state.operator_claimed(), "a guest claimed the operator slot");
+
+        let admin_group = state.admin_group();
+        state.settings.default_server_group = admin_group;
+        let mut admin = request("admin");
+        admin.uid = "admin".into();
+        let admitted = admit(&mut state, &admin, |_| false).expect("the admin joins");
+        assert!(admitted.became_operator, "the admin did not get the overlay");
     }
 
     #[test]

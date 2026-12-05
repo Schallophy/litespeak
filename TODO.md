@@ -132,10 +132,11 @@ JSONL soak metrics and the multi-platform server release matrix are in place. Se
       `notifyserverupdated`); its declared value fields are an accepted
       superset over the stock invoker/reason packet so our own client updates
       without a refetch. Documented as a deliberate superset.
-- [x] First-client operator overlay is accepted product behaviour: a fresh
-      server has no separate query logins for the voice operator, so the first
-      client gets the Admin Server Query verbs on its own row. The group table
-      itself stays the stock 211 table.
+- [x] Operator overlay is accepted product behaviour: a fresh server has no
+      separate query logins for the voice operator, so the first client gets
+      the Admin Server Query verbs on its own row. On an imported official
+      database the first Server Admin to join the run gets it; a guest cannot.
+      The group table itself stays the stock 211 table.
 
 ### Query/client data
 

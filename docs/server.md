@@ -597,12 +597,12 @@ out of Server Admin.
 
 A stock server hands those query verbs to a ServerQuery login, and this server
 does the same: the query front end runs with `admin_query_grants()`. The one
-remaining divergence is the *first voice client* on a fresh server. It is
-promoted to Server Admin because this server has no privilege-key flow that
-would give the operator a query login; `promote_to_admin` adds the query verbs
-to that client's own row (`operator_permissions`) rather than to group 211. The
-group table itself stays the stock 211 set, so a client later added to Server
-Admin gets exactly the stock permissions.
+remaining divergence is the operator overlay. On an empty server the first
+client is promoted to Server Admin; on an imported database the first Server
+Admin to join this run is selected instead. In both cases the selected row gets
+the query verbs in `operator_permissions`, not group 211. The group table itself
+stays the stock 211 set, so a client later added to Server Admin gets exactly
+the stock permissions. A guest never claims the overlay.
 
 ### Machine id and instance group types
 
@@ -747,9 +747,10 @@ request. A granted talker and a priority speaker are both exempt from
 `min_clients_in_channel_before_forced_silence`: the setting exists to quiet a
 crowded channel, and both flags exist to be heard in one.
 
-The first client to ever join is promoted to Server Admin, and its row gets the
-query-only instance verbs a stock server would keep in Admin Server Query.
-A server nobody can
+The first client to ever join an empty server is promoted to Server Admin, and
+its row gets the query-only instance verbs a stock server would keep in Admin
+Server Query. On a migrated official database, the first Server Admin to join
+this run gets the same overlay; a guest cannot claim it. A server nobody can
 administer is unusable, and the operator answers the security question with a
 password.
 
@@ -1011,11 +1012,12 @@ obvious way to hand yourself a group you were not given.
 
 ## Getting in
 
-The first client ever to join is promoted to Server Admin (with the operator
-overlay described above). After that, the
-database remembers who that was, so a restored server — or one whose admin
-identity is gone — has no way in. On start, if no Server Admin exists, the binary
-prints a one-use bootstrap key:
+The first client ever to join an empty server is promoted to Server Admin (with
+the operator overlay described above). On an imported database, the first Server
+Admin to join this run receives the overlay. After that, the database remembers
+who that was, so a restored server — or one whose admin identity is gone — has
+no way in. On start, if no Server Admin exists, the binary prints a one-use
+bootstrap key:
 
 ```text
 litespeak-admin-token <key>
@@ -1194,8 +1196,10 @@ in [TODO.md](../TODO.md) tracks the work.
 - `serveredit` puts the edited name/welcome/encryption fields in
   `notifyserveredited` (as optional fields) so our client updates without a
   refetch; a stock server sends only the invoker and reason.
-- The first voice client on a fresh server receives the Admin Server Query
-  verbs as a row overlay; the Server Admin group itself is the stock table.
+- The first client on an empty server, or the first Server Admin to join an
+  imported database in a given run, receives the Admin Server Query verbs as a
+  row overlay; the Server Admin group itself is the stock table and a guest
+  cannot claim the overlay.
 - Voice, file-transfer edge cases, myTeamSpeak avatars/badges/integrations and
   licence accounting have live smoke coverage but not an exhaustive official
   conformance matrix.
