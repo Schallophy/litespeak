@@ -67,8 +67,11 @@ smoke-tested locally. See the git log for the latest commit.
 - [x] Declared the two supported backends and documented them: JSON state
       without `--config`, official SQLite as the live state with `--config`.
       Backup/restore/rollback is covered in `docs/install-server.md`.
-- [ ] Verify the official-SQLite save path under a kill/crash and with a
-      read-only database copy. The JSON atomic-save path is covered.
+- [ ] Official-SQLite save under a read-only database: the server keeps
+      serving, logs `failed to write ... readonly database` and leaves the
+      database unchanged, but the client command still answers ok. Decide
+      whether to fail-stop/return an error, then test a kill during export.
+      The JSON atomic-save path is covered.
 - [x] Saves use a unique temporary sibling, fsync the file before the rename
       and fsync the parent directory on Unix; failures remove the temporary.
 - [ ] Verify file permissions and crash recovery after a kill during a save on
@@ -90,13 +93,16 @@ smoke-tested locally. See the git log for the latest commit.
       release. It has not yet been run on a real tag.
 - [x] Added `docs/install-server.md` (build, run, backup/restore, migration,
       systemd, security) and `CHANGELOG.md`.
-- [ ] Decide whether to build macOS x86_64/universal and Linux arm64 as well,
-      and sign/notarize the macOS binary.
+- [x] First release targets decided: Linux x86_64, macOS arm64, Windows
+      x86_64; unsigned binaries with `SHA256SUMS`. Documented in
+      `docs/install-server.md`.
+- [ ] Add macOS x86_64/universal, Linux arm64 and signing/notarization when
+      the required runners and Apple credentials are available.
 - [x] Version policy recorded: package `0.1.0` pre-1.0, protocol version
       reports stock 3.13.9, state `format=1`, back up before upgrades. Workspace
       `publish = false` until the API/state format are stable.
-- [x] Added `tools/server-soak.py` and ran a 30-cycle query reconnect soak:
-      RSS 4.9 MiB -> 5.5 MiB, 16 file descriptors before and after, no exits.
+- [x] Added `tools/server-soak.py`; a 200-cycle query reconnect soak used
+      RSS 4.7 MiB -> 5.4 MiB and stayed at 16 file descriptors with no exits.
 - [ ] Run a multi-day soak with reconnects, temporary channels and file
       transfers; the short script is not a substitute.
 - [x] CI already runs the workspace tests on Linux/macOS/Windows; added a
