@@ -237,6 +237,11 @@ pub async fn serve_with_files(
                                         "`{}` is the first client and becomes Server Admin",
                                         admission.nickname
                                     );
+                                } else if admission.became_operator {
+                                    log::info!(
+                                        "`{}` is the operator and gets the Admin Server Query overlay",
+                                        admission.nickname
+                                    );
                                 }
                                 admission
                             }
