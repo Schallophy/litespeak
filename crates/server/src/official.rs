@@ -323,7 +323,13 @@ fn read_server(
     stored.next_channel_id = channels.iter().map(|c| c.id).max().unwrap_or(0) + 1;
     stored.channels = channels;
 
-    stored.clients = read_clients(connection, sid, &server_map, &channel_map)?;
+    stored.clients = read_clients(
+        connection,
+        sid,
+        &server_map,
+        &channel_map,
+        stored.settings.default_channel_group,
+    )?;
     stored.custom_fields = read_custom_fields(connection, sid)?;
     stored.client_traffic = read_client_traffic(connection, sid)?;
     stored.query_logins = read_query_logins(connection, sid)?;
@@ -922,6 +928,7 @@ fn read_clients(
     sid: i64,
     server_map: &HashMap<i64, u64>,
     channel_map: &HashMap<i64, u64>,
+    default_channel_group: u64,
 ) -> Result<Vec<StoredClient>, rusqlite::Error> {
     let mut statement = connection.prepare(
         "select client_id, client_unique_id, client_nickname, client_lastconnected, \
@@ -983,6 +990,15 @@ fn read_clients(
             }
         }
         let permissions = read_client_permissions(connection, database_id, sid)?;
+        // The default channel's group is implicit in an official database: no
+        // `group_channel_to_client` row exists, but the client still belongs to
+        // the server's default channel group. Storing 0 made the desktop
+        // client draw its channel-group placeholders.
+        let channel_group = if channel_group == 0 {
+            default_channel_group
+        } else {
+            channel_group
+        };
         clients.push(StoredClient {
             database_id,
             uid,
@@ -1953,29 +1969,25 @@ fn channel_orders(
     channel_map: &HashMap<u64, u64>,
 ) -> HashMap<u64, u64> {
     // The official server treats `channel_order` as the id of the previous
-    // sibling. A channel created by this server may carry a hint that no longer
-    // names a real id, so rebuild a valid chain per parent instead of copying
-    // the stored order: first child 0, then each next child points at the one
-    // before it.
-    let mut groups: HashMap<u64, Vec<&StoredChannel>> = HashMap::new();
-    for channel in &server.channels {
-        groups.entry(channel.parent).or_default().push(channel);
-    }
+    // sibling, not a sort index. Walk the same linked list the client sees and
+    // write the exported ids, so a migrated database keeps its order. A stale
+    // hint is normalized by `ordered_sibling_ids`, which appends the channels
+    // the chain did not reach.
+    let channels: std::collections::BTreeMap<u64, crate::world::Channel> = server
+        .channels
+        .iter()
+        .cloned()
+        .map(|channel| (channel.id, crate::world::Channel::from(channel)))
+        .collect();
+    let parents: std::collections::BTreeSet<u64> =
+        server.channels.iter().map(|channel| channel.parent).collect();
     let mut orders = HashMap::new();
-    for siblings in groups.values_mut() {
-        siblings.sort_by_key(|channel| {
-            let order = if channel.order == 0 || !channel_map.contains_key(&channel.order) {
-                u64::MIN
-            } else {
-                channel.order
-            };
-            (order, channel.id)
-        });
+    for parent in parents {
         let mut previous = 0;
-        for channel in siblings {
-            let id = channel_map[&channel.id];
-            orders.insert(channel.id, previous);
-            previous = id;
+        for id in crate::world::State::ordered_sibling_ids(&channels, parent) {
+            let exported = channel_map[&id];
+            orders.insert(id, previous);
+            previous = exported;
         }
     }
     orders
@@ -2514,6 +2526,45 @@ pub fn reconcile_files(stored: &Stored, base: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Exporting must keep the linked-list order, not renumber the channels
+    /// by id. A migrated database that was sorted by id once already had its
+    /// Docker order overwritten.
+    #[test]
+    fn exported_channel_orders_keep_the_previous_sibling_chain() {
+        fn stored(id: u64, order: u64) -> crate::store::StoredChannel {
+            let mut channel = crate::world::Channel::default_channel();
+            channel.id = id;
+            channel.parent = 0;
+            channel.order = order;
+            channel.is_default = false;
+            crate::store::StoredChannel::from(&channel)
+        }
+        let mut server = Stored::fresh(0);
+        server.channels = [
+            stored(1, 53),
+            stored(29, 1),
+            stored(30, 29),
+            stored(53, 65),
+            stored(55, 60),
+            stored(57, 30),
+            stored(58, 59),
+            stored(59, 61),
+            stored(60, 57),
+            stored(61, 55),
+            stored(65, 0),
+            stored(67, 58),
+        ]
+        .into_iter()
+        .collect();
+        let map: HashMap<u64, u64> = server.channels.iter().map(|c| (c.id, c.id)).collect();
+        let orders = channel_orders(&server, &map);
+        assert_eq!(orders[&65], 0);
+        assert_eq!(orders[&53], 65);
+        assert_eq!(orders[&1], 53);
+        assert_eq!(orders[&29], 1);
+        assert_eq!(orders[&67], 58);
+    }
 
     #[test]
     fn ini_reads_ports_and_path() {
