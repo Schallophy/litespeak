@@ -126,7 +126,14 @@ impl Channel {
     pub fn default_channel() -> Self {
         Self {
             id: DEFAULT_CHANNEL,
-            permissions: BTreeMap::new(),
+            // A stock 3.13.9's default channel carries
+            // `i_channel_needed_permission_modify_power=50`.
+            permissions: [(
+                crate::perm::known::i_channel_needed_permission_modify_power(),
+                crate::perm::Grant::allow(50),
+            )]
+            .into_iter()
+            .collect(),
             parent: 0,
             name: "Default Channel".to_string(),
             topic: String::new(),
