@@ -220,6 +220,10 @@ pub(crate) struct Session {
     /// lacking a grant is refused like a client.
     grants: crate::perm::Grants,
     flood: FloodGate,
+    /// The live `client_type=1` row this logged-in query is listed under, and
+    /// the world that owns it. Dropped with the session.
+    client: Option<(Arc<World>, u16, i64)>,
+    login_name: String,
 }
 
 impl Session {
@@ -240,6 +244,8 @@ impl Session {
                 events: Vec::new(),
                 grants: crate::perm::admin_server_query_grants(),
                 flood: FloodGate::new(),
+                client: None,
+                login_name: String::new(),
             },
             notification_rx,
         )
@@ -252,6 +258,33 @@ impl Session {
     /// needs `login`.
     pub(crate) fn mark_logged_in(&mut self) {
         self.logged_in = true;
+    }
+
+    /// Registers this logged-in query as a `client_type=1` client.
+    pub(crate) fn attach_client(&mut self, dispatcher: &Dispatcher, nickname: &str) {
+        if self.client.is_some() {
+            return;
+        }
+        let world = selected_world(dispatcher, self.server);
+        let (id, database_id) = world.add_query_client(nickname);
+        self.login_name = nickname.to_string();
+        self.client = Some((world, id, database_id));
+    }
+
+    /// Removes the query client row, if one was registered.
+    pub(crate) fn detach_client(&mut self) {
+        if let Some((world, id, _)) = self.client.take() {
+            world.remove_query_client(id);
+        }
+    }
+
+    /// Moves the query client to the world a `use sid=` selects.
+    pub(crate) fn move_client(&mut self, dispatcher: &Dispatcher) {
+        if self.client.is_some() {
+            self.detach_client();
+            let name = self.login_name.clone();
+            self.attach_client(dispatcher, &name);
+        }
     }
 
     /// Answers one submitted line. The second value is whether the connection
@@ -326,6 +359,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.unsubscribe();
+        self.detach_client();
     }
 }
 
@@ -494,6 +528,7 @@ fn dispatch(
             // world, so they survive a restart with the rest of the state.
             if login_matches(dispatcher, account, user, password) {
                 session.logged_in = true;
+                session.attach_client(dispatcher, user);
                 ("error id=0 msg=ok\n\r".to_string(), true)
             } else {
                 (
@@ -504,6 +539,7 @@ fn dispatch(
         }
         "logout" => {
             session.logged_in = false;
+            session.detach_client();
             ("error id=0 msg=ok\n\r".to_string(), true)
         }
         "use" => {
@@ -521,6 +557,7 @@ fn dispatch(
             };
             if known {
                 session.server = requested.or(Some(dispatcher.server_id));
+                session.move_client(dispatcher);
                 ("error id=0 msg=ok\n\r".to_string(), true)
             } else {
                 ("error id=768 msg=invalid\\sserverID\n\r".to_string(), true)
@@ -976,6 +1013,8 @@ mod tests {
             events: Vec::new(),
             grants: crate::perm::admin_server_query_grants(),
             flood: FloodGate::new(),
+            client: None,
+            login_name: String::new(),
         }
     }
 
