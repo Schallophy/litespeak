@@ -8584,18 +8584,7 @@ impl Dispatcher {
         let window = self.log.window(begin, count);
         let body = window
             .iter()
-            .map(|line| {
-                format!(
-                    "{} | {} | {}",
-                    time::OffsetDateTime::from_unix_timestamp(line.timestamp)
-                        .map(|t| t
-                            .format(&time::format_description::well_known::Rfc3339)
-                            .unwrap_or_default())
-                        .unwrap_or_default(),
-                    category_name(line.category),
-                    line.text
-                )
-            })
+            .map(|line| format_log_line(line, self.server_id))
             .collect::<Vec<_>>()
             .join("\n");
 
@@ -8608,19 +8597,7 @@ impl Dispatcher {
                 if i > 0 {
                     cmd.start_new_part();
                 }
-                cmd.arg(
-                    "l",
-                    format!(
-                        "{} | {} | {}",
-                        time::OffsetDateTime::from_unix_timestamp(line.timestamp)
-                            .map(|t| t
-                                .format(&time::format_description::well_known::Rfc3339)
-                                .unwrap_or_default())
-                            .unwrap_or_default(),
-                        category_name(line.category),
-                        line.text
-                    ),
-                );
+                cmd.arg("l", format_log_line(line, self.server_id));
             }
             out.push(cmd.into_packet());
             return 0;
@@ -9133,17 +9110,30 @@ impl Dispatcher {
     }
 }
 
-/// The label `logview` writes for a category.
-fn category_name(category: crate::log::Category) -> &'static str {
-    use crate::log::Category;
-    match category {
-        Category::Server => "SERVER",
-        Category::Client => "CLIENT",
-        Category::Query => "QUERY",
-        Category::Channel => "CHANNEL",
-        Category::Permissions => "PERMISSIONS",
-        Category::FileTransfer => "FILETRANSFER",
-    }
+/// One line in the format `logview` exposes: the same shape a stock server's
+/// log file uses, with pipes escaped as `\p` by the command writer.
+fn format_log_line(line: &crate::log::Line, server_id: u64) -> String {
+    let datetime = time::OffsetDateTime::from_unix_timestamp(line.timestamp)
+        .map(|time| {
+            format!(
+                "{} {}.{:06}",
+                time.format(&time::macros::format_description!("[year]-[month]-[day]"))
+                    .unwrap_or_default(),
+                time.format(&time::macros::format_description!("[hour]:[minute]:[second]"))
+                    .unwrap_or_default(),
+                time.microsecond()
+            )
+        })
+        .unwrap_or_default();
+    let category = match line.category {
+        crate::log::Category::Server => "VirtualServerBase",
+        crate::log::Category::Client => "VirtualServerClient",
+        crate::log::Category::Query => "VirtualServerQuery",
+        crate::log::Category::Channel => "VirtualServerChannel",
+        crate::log::Category::Permissions => "VirtualServerPermission",
+        crate::log::Category::FileTransfer => "VirtualServerFileTransfer",
+    };
+    format!("{datetime}|INFO    |{category}|{server_id}  |{}", line.text)
 }
 
 /// The file errors `files.rs` returns, mirrored here so that module does not
@@ -11229,7 +11219,7 @@ mod tests {
             "the channel change was not logged: {unescaped}"
         );
         assert!(
-            unescaped.contains("CHANNEL"),
+            unescaped.contains("VirtualServerChannel"),
             "the line does not name its category: {unescaped}"
         );
         assert!(
