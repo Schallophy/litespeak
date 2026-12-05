@@ -134,6 +134,12 @@ fn wait_connected(handle: &litespeak_core::Handle) {
     panic!("the client never connected");
 }
 
+/// A local path as a JSON string body. Windows temp paths contain backslashes,
+/// which the command parser reads as an escape, so they have to be doubled.
+fn json_path(path: &std::path::Path) -> String {
+    path.to_string_lossy().replace('\\', "\\\\")
+}
+
 /// A file uploaded through the client is on disk and listed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_upload_reaches_the_disk() {
@@ -152,7 +158,7 @@ async fn an_upload_reaches_the_disk() {
             "upload",
             &format!(
                 r#"{{"channelId":1,"path":"/notes.txt","local":"{}"}}"#,
-                local.display()
+                json_path(&local)
             ),
         )
         .expect("a valid command"),
@@ -240,7 +246,7 @@ async fn a_unicode_filename_round_trips() {
             &format!(
                 r#"{{"channelId":1,"path":"/{}","local":"{}"}}"#,
                 remote,
-                source.display()
+                json_path(&source)
             ),
         )
         .expect("a valid command"),
@@ -292,7 +298,7 @@ async fn a_unicode_filename_round_trips() {
             &format!(
                 r#"{{"channelId":1,"path":"/{}","local":"{}"}}"#,
                 remote,
-                destination.display()
+                json_path(&destination)
             ),
         )
         .expect("a valid command"),
@@ -362,7 +368,7 @@ async fn a_transfer_updates_the_byte_counters() {
             "upload",
             &format!(
                 r#"{{"channelId":1,"path":"/count.txt","local":"{}"}}"#,
-                local.display()
+                json_path(&local)
             ),
         )
         .expect("a valid command"),
@@ -488,7 +494,7 @@ async fn a_port_move_takes_effect_for_the_next_transfer() {
             "upload",
             &format!(
                 r#"{{"channelId":1,"path":"/moved.txt","local":"{}"}}"#,
-                local.display()
+                json_path(&local)
             ),
         )
         .expect("a valid command"),
@@ -583,7 +589,7 @@ fn download(handle: &litespeak_core::Handle, path: &str, local: std::path::PathB
             "download",
             &format!(
                 r#"{{"channelId":1,"path":"{path}","local":"{}"}}"#,
-                local.display()
+                json_path(&local)
             ),
         )
         .expect("a valid command"),
