@@ -32,9 +32,11 @@ LITESPEAK_QUERY_PASSWORD='choose-a-password' \
 ./target/release/litespeak-server --config ts3server.ini 0.0.0.0:9987
 ```
 
-The first start with `--config` imports the official SQLite database and writes
-`litespeak-server.json` next to the ini. Keep the original database untouched
-until the import has been verified.
+With `--config` and an existing `ts3server.sqlitedb`, the official SQLite
+database is the live state: the server reads it on start and writes every change
+back to it in one transaction. Without an existing database it creates a JSON
+state next to the ini instead. Keep the original database untouched until the
+migration has been verified.
 
 Useful environment variables:
 
@@ -51,13 +53,18 @@ Useful environment variables:
 
 Ports can also come from the stock `ts3server.ini`; environment variables win.
 
+Logs go to standard error; under the systemd unit below they land in journald.
+For a non-systemd deployment redirect stderr to a file and rotate it with logrotate
+or the supervisor's own rotation. The server does not keep a fixed-size log file.
+
+
 ## Back up and restore
 
 Stop the server, then copy:
 
-- the JSON state (`litespeak-server.json` or `LITESPEAK_SERVER_STATE`),
-- the `files/` tree (channel files, icons, avatars),
-- the original `ts3server.sqlitedb` if you still export to it.
+- the live state: `ts3server.sqlitedb` when started with `--config`, otherwise
+  `litespeak-server.json` (or `LITESPEAK_SERVER_STATE`),
+- the `files/` tree (channel files, icons, avatars).
 
 Restoring only the JSON file without the file tree leaves file transfer entries
 pointing at missing files. Restoring only the file tree without JSON loses
