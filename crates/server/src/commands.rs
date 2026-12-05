@@ -1336,7 +1336,7 @@ impl Dispatcher {
             b"channeldelete" => self.channel_delete(client_id, command, out),
             b"channelsubscribe" | b"channelsubscribeall" => self.subscribe(client_id, command, out),
             b"channelunsubscribe" | b"channelunsubscribeall" => self.unsubscribe(command, out),
-            b"clientdbinfo" => self.client_db_info(command, out),
+            b"clientdbinfo" => self.client_db_info(client_id, command, out),
             b"clientgetdbidfromuid" => self.client_db_id_from_uid(client_id, command, out),
             b"clientgetids" => self.client_ids_from_uid(command, out),
             b"clientgetnamefromdbid" => self.client_name_from_db_id(client_id, command, out),
@@ -3762,41 +3762,32 @@ impl Dispatcher {
         0
     }
 
-    fn client_db_info(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn client_db_info(
+        &self,
+        _client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_CLIENT_INVALID_ID;
         };
-        let client = self.world.with_state(|state| {
+        let row = self.world.with_state(|state| {
             state
-                .clients
+                .database
                 .values()
-                .find(|c| c.database_id == database_id)
+                .find(|row| row.database_id == database_id)
                 .cloned()
         });
-        let Some(client) = client else {
+        let Some(row) = row else {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
         // A stock `clientdbinfo` rejects the query account's id rather than
         // describing it as a regular database client.
-        if client.uid == "serveradmin" {
+        if row.uid == "serveradmin" {
             return ERROR_CLIENT_INVALID_ID;
         }
-
         let mut cmd = nameless();
-        cmd.arg("client_unique_identifier", &client.uid);
-        cmd.arg("client_nickname", &client.nickname);
-        cmd.arg("client_database_id", client.database_id);
-        cmd.arg("client_created", client.connected_at);
-        cmd.arg("client_lastconnected", client.connected_at);
-        cmd.arg("client_totalconnections", 1);
-        cmd.arg("client_description", &client.description);
-        cmd.arg("client_lastip", "");
-        cmd.arg("client_flag_avatar", "");
-        cmd.arg("client_month_bytes_uploaded", 0);
-        cmd.arg("client_month_bytes_downloaded", 0);
-        cmd.arg("client_total_bytes_uploaded", 0);
-        cmd.arg("client_total_bytes_downloaded", 0);
-        cmd.arg("client_base64HashClientUID", "");
+        write_client_db_info_part(&mut cmd, &row, true);
         out.push(cmd.into_packet());
         0
     }
@@ -6101,11 +6092,7 @@ impl Dispatcher {
             if i > 0 {
                 cmd.start_new_part();
             }
-            cmd.arg("cldbid", row.database_id);
-            cmd.arg("client_nickname", &row.nickname);
-            cmd.arg("client_unique_identifier", &row.uid);
-            cmd.arg("client_lastconnected", row.last_connected);
-            cmd.arg("client_totalconnections", row.total_connections);
+            write_client_db_info_part(&mut cmd, row, client_id == 0);
         }
         out.push(cmd.into_packet());
         0
@@ -9434,6 +9421,48 @@ fn write_client_list_query_part(cmd: &mut OutCommand, client: &Client, options: 
     }
     if options.ip {
         cmd.arg("connection_client_ip", &client.ip);
+    }
+}
+
+/// One row of `clientdbinfo` / `clientdbfind`.
+///
+/// A query reply uses the stock order (`client_lastip` last); a client
+/// notification follows the declaration's order (last IP first).
+fn write_client_db_info_part(
+    cmd: &mut OutCommand,
+    row: &crate::store::StoredClient,
+    query: bool,
+) {
+    if query {
+        cmd.arg("client_unique_identifier", &row.uid);
+        cmd.arg("client_nickname", &row.nickname);
+        cmd.arg("client_database_id", row.database_id);
+        cmd.arg("client_created", row.first_connected);
+        cmd.arg("client_lastconnected", row.last_connected);
+        cmd.arg("client_totalconnections", row.total_connections);
+        cmd.arg("client_flag_avatar", "");
+        cmd.arg("client_description", &row.description);
+        cmd.arg("client_month_bytes_uploaded", 0);
+        cmd.arg("client_month_bytes_downloaded", 0);
+        cmd.arg("client_total_bytes_uploaded", 0);
+        cmd.arg("client_total_bytes_downloaded", 0);
+        cmd.arg("client_base64HashClientUID", "");
+        cmd.arg("client_lastip", "");
+    } else {
+        cmd.arg("client_lastip", "");
+        cmd.arg("client_unique_identifier", &row.uid);
+        cmd.arg("client_database_id", row.database_id);
+        cmd.arg("client_nickname", &row.nickname);
+        cmd.arg("client_flag_avatar", "");
+        cmd.arg("client_description", &row.description);
+        cmd.arg("client_created", row.first_connected);
+        cmd.arg("client_lastconnected", row.last_connected);
+        cmd.arg("client_totalconnections", row.total_connections);
+        cmd.arg("client_month_bytes_uploaded", 0);
+        cmd.arg("client_month_bytes_downloaded", 0);
+        cmd.arg("client_total_bytes_uploaded", 0);
+        cmd.arg("client_total_bytes_downloaded", 0);
+        cmd.arg("client_base64HashClientUID", "");
     }
 }
 
