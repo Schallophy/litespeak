@@ -830,6 +830,14 @@ anything that changes state needs one. With no `LITESPEAK_QUERY_PASSWORD`, login
 is *disabled* rather than open, so a default install does not expose an
 unauthenticated administrative port.
 
+Reply shapes follow the connection type. A voice client gets the named
+notifications (`channellist`, `notifyservergrouplist`, ...) with the field set
+its declaration requires. A ServerQuery gets the stock query shape: nameless
+rows, `channellist`/`clientlist` limited to the columns the `-topic`/`-uid`/...
+switches ask for, `clientinfo` and `channelinfo` in the query order, and
+`servergroupadd`/`channelgroupadd` answering `sgid=`/`cgid=` instead of the
+group list. The field sets and switch maps were compared with a live 3.13.9.
+
 The official command set is covered: `apikeyadd/del/list` store keys (hash only,
 like the official database) and write them back to `api_keys`. The hash is
 `base64(SHA-256(key))` and the scope is the official integer bitmask (1 read,
