@@ -63,7 +63,7 @@ myTeamSpeak-ID warning.
 
 | OS | Client | Result | Notes |
 |---|---|---|---|
-| macOS 26 (arm64) | 3.6.2 [Build: 1695203293] | **Connection established** | release binary, `ts3server://` URL, 2026-12-05 |
+| macOS 26 (arm64) | 3.6.2 [Build: 1695203293] | **Connection established + reconnect** | release binary, `ts3server://` URL; same dbid 1 on reconnect, 2026-12-05 |
 | Windows | 3.6.2 | not run | needs a Windows machine |
 | Linux | 3.6.2 | not run | needs a Linux desktop |
 
