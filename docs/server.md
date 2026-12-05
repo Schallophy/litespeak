@@ -850,6 +850,13 @@ switches ask for, `clientinfo` and `channelinfo` in the query order, and
 `servergroupadd`/`channelgroupadd` answering `sgid=`/`cgid=` instead of the
 group list. The field sets and switch maps were compared with a live 3.13.9.
 
+The counters are measured, not client-claimed: the UDP resender's per-class
+packet/byte/bandwidth totals are copied into the client before every command
+and once a second, so `clientinfo`'s `connection_*` columns and the 24
+`connection_*` columns a stock `serverinfo` appends carry the live numbers.
+Channel empty time is tracked too: `channellist -secondsempty` and `channelinfo`
+report the real age, and the temporary-channel sweep uses the same clock.
+
 The official command set is covered: `apikeyadd/del/list` store keys (hash only,
 like the official database) and write them back to `api_keys`. The hash is
 `base64(SHA-256(key))` and the scope is the official integer bitmask (1 read,
