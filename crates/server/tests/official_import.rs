@@ -460,13 +460,14 @@ fn ini_supplies_ports_and_database_path() {
     let ini = dir.join("ts3server.ini");
     std::fs::write(
         &ini,
-        "default_voice_port=9989\nquery_port=10013\nfiletransfer_port=30035\n\
-         dbsqlite3_path=ts3server.sqlitedb\n",
+        "default_voice_port=9989\nquery_port=10013\nquery_ip=127.0.0.1\n\
+         filetransfer_port=30035\ndbsqlite3_path=ts3server.sqlitedb\n",
     )
     .unwrap();
     let config = official::read_ini(&ini).expect("read ini");
     assert_eq!(config.voice_port, Some(9989));
     assert_eq!(config.query_port, Some(10013));
+    assert_eq!(config.query_ip.as_deref(), Some("127.0.0.1"));
     assert_eq!(config.ft_port, Some(30035));
     assert_eq!(config.db_path.unwrap(), dir.join("ts3server.sqlitedb"));
     assert_eq!(config.files_dir.unwrap(), dir.join("files"));

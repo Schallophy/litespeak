@@ -194,7 +194,11 @@ async fn main() -> std::io::Result<()> {
     if database.is_some() {
         litespeak_server::official::reconcile_files(&stored, &files_dir);
     }
-    let transfer_listener = tokio::net::TcpListener::bind(("0.0.0.0", transfer_port)).await?;
+    let transfer_ip = std::env::var("LITESPEAK_FT_IP")
+        .ok()
+        .or_else(|| official.as_ref().and_then(|config| config.ft_ip.clone()))
+        .unwrap_or_else(|| "0.0.0.0".to_string());
+    let transfer_listener = tokio::net::TcpListener::bind((transfer_ip.as_str(), transfer_port)).await?;
     // With `LITESPEAK_FT_PORT=0` the OS picks; the advertised port has to be the
     // one actually bound, or every `ftinit*` reply points at nothing.
     let transfer_port = transfer_listener.local_addr()?.port();
@@ -415,7 +419,11 @@ async fn main() -> std::io::Result<()> {
         config: query_config.clone(),
         limiter: Some(query_limiter.clone()),
     };
-    let query_address: std::net::SocketAddr = format!("0.0.0.0:{query_port}")
+    let query_ip = std::env::var("LITESPEAK_QUERY_IP")
+        .ok()
+        .or_else(|| official.as_ref().and_then(|config| config.query_ip.clone()))
+        .unwrap_or_else(|| "0.0.0.0".to_string());
+    let query_address: std::net::SocketAddr = format!("{query_ip}:{query_port}")
         .parse()
         .expect("query address");
     match query.run_on(query_address).await {

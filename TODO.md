@@ -27,9 +27,10 @@ smoke-tested locally. See the git log for the latest commit.
 - [x] Query login stays disabled unless a password is configured; a unit test
       covers it. `SECURITY.md` and the install guide warn against exposing
       10011/10022/10080 without an allowlist.
-- [ ] Audit all listeners and ports (voice, file transfer, raw/SSH/HTTP query)
-      for bind address, firewall guidance and default exposure. The install
-      guide documents the ports; the bind-address audit is still open.
+- [x] All listeners are configurable: voice via the positional address; raw
+      query via `LITESPEAK_QUERY_IP`/`query_ip`; file transfer via
+      `LITESPEAK_FT_IP`/`filetransfer_ip`; SSH/HTTP already had theirs. The
+      install guide documents ports and firewalling.
 - [ ] Decide and document how SSH host keys and WebQuery bootstrap keys are
       persisted, rotated and revoked. The implementation persists/generates
       them; rotation/revocation is not documented yet.
