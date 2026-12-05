@@ -490,262 +490,32 @@ pub fn guest_grants() -> Grants {
     from_rows(crate::stock_groups::guest())
 }
 
-/// The permissions a stock 3.13.9 gives its Server Admin group.
+/// The permissions a stock 3.13.9 gives its live Server Admin group (211).
 ///
-/// Transcribed from a real 3.13.9 server's database, filtered to the permission
-/// names this server's table knows. The stock server is newer than the vendored
-/// `Permissions.csv` and names a few permissions that table does not define
-/// (`b_channel_create_with_banner`, the `i_needed_modify_power_*` family); those
-/// have no `permid` here, so they cannot be stored. Everything that does have one
-/// is granted at the stock value.
-///
-/// The multi-server verbs (`servercreate`, `serverdelete`, `serverstart`,
-/// `serverstop`, `serverprocessstop`, `permreset` and the instance settings) are
-/// the exception: a stock server gives those to *Admin Server Query*, not to
-/// Server Admin. This server has no separate query group, so they are added here
-/// — a client promoted to admin is the closest thing it has to an operator.
-/// Everything else keeps the stock split.
+/// Transcribed row for row from a real server's database, including the
+/// `i_needed_modify_power_*` Grant-Powers. Those do not reach the client
+/// permission table, but they decide which permissions this group may hand
+/// out; without them an admin could not edit a group's permissions.
 pub fn admin_grants() -> Grants {
-    let rows: &[(&str, Grant)] = &[
-        ("b_client_is_sticky", Grant::allow(1)),
-        ("b_client_use_channel_commander", Grant::allow(1)),
-        ("b_client_ignore_sticky", Grant::allow(1)),
-        ("b_client_avatar_delete_other", Grant::allow(1)),
-        ("b_channel_create_modify_with_codec_celtmono48", Grant::allow(1)),
-        ("b_channel_create_modify_with_codec_speex32", Grant::allow(1)),
-        ("b_channel_create_modify_with_codec_speex16", Grant::allow(1)),
-        ("b_channel_create_modify_with_codec_speex8", Grant::allow(1)),
-        ("b_channel_group_inheritance_end", Grant::allow(1)),
-        ("b_channel_create_private", Grant::allow(1)),
-        // The query-only verbs; see the doc comment.
-        ("b_serverquery_login_create", Grant::allow(1)),
-        ("b_serverquery_login_delete", Grant::allow(1)),
-        ("b_serverquery_login_list", Grant::allow(1)),
-        ("b_virtualserver_apikey_add", Grant::allow(1)),
-        ("b_virtualserver_apikey_manage", Grant::allow(1)),
-        ("b_channel_create_with_banner", Grant::allow(1)),
-        ("b_channel_modify_banner", Grant::allow(1)),
-        ("b_virtualserver_create", Grant::allow(1)),
-        ("b_virtualserver_delete", Grant::allow(1)),
-        ("b_virtualserver_start_any", Grant::allow(1)),
-        ("b_virtualserver_stop_any", Grant::allow(1)),
-        ("b_virtualserver_select", Grant::allow(1)),
-        ("b_serverinstance_modify_settings", Grant::allow(1)),
-        ("b_serverinstance_permission_find", Grant::allow(1)),
-        ("b_serverinstance_permission_list", Grant::allow(1)),
-        ("b_virtualserver_permission_reset", Grant::allow(1)),
-        ("b_serverinstance_stop", Grant::allow(1)),
-        ("b_channel_create_child", Grant::allow(1)),
-        ("b_channel_create_modify_with_codec_opusmusic", Grant::allow(1)),
-        ("b_channel_create_modify_with_codec_opusvoice", Grant::allow(1)),
-        ("b_channel_create_permanent", Grant::allow(1)),
-        ("b_channel_create_semi_permanent", Grant::allow(1)),
-        ("b_channel_create_temporary", Grant::allow(1)),
-        ("b_channel_create_with_default", Grant::allow(1)),
-        ("b_channel_create_with_description", Grant::allow(1)),
-        ("b_channel_create_with_maxclients", Grant::allow(1)),
-        ("b_channel_create_with_maxfamilyclients", Grant::allow(1)),
-        ("b_channel_create_with_needed_talk_power", Grant::allow(1)),
-        ("b_channel_create_with_password", Grant::allow(1)),
-        ("b_channel_create_with_sortorder", Grant::allow(1)),
-        ("b_channel_create_with_topic", Grant::allow(1)),
-        ("b_channel_delete_flag_force", Grant::allow(1)),
-        ("b_channel_delete_permanent", Grant::allow(1)),
-        ("b_channel_delete_semi_permanent", Grant::allow(1)),
-        ("b_channel_delete_temporary", Grant::allow(1)),
-        ("b_channel_info_view", Grant::allow(1)),
-        ("b_channel_join_ignore_maxclients", Grant::allow(1)),
-        ("b_channel_join_ignore_password", Grant::allow(1)),
-        ("b_channel_join_permanent", Grant::allow(1)),
-        ("b_channel_join_semi_permanent", Grant::allow(1)),
-        ("b_channel_join_temporary", Grant::allow(1)),
-        ("b_channel_modify_codec", Grant::allow(1)),
-        ("b_channel_modify_codec_latency_factor", Grant::allow(1)),
-        ("b_channel_modify_codec_quality", Grant::allow(1)),
-        ("b_channel_modify_description", Grant::allow(1)),
-        ("b_channel_modify_make_codec_encrypted", Grant::allow(1)),
-        ("b_channel_modify_make_default", Grant::allow(1)),
-        ("b_channel_modify_make_permanent", Grant::allow(1)),
-        ("b_channel_modify_make_semi_permanent", Grant::allow(1)),
-        ("b_channel_modify_make_temporary", Grant::allow(1)),
-        ("b_channel_modify_maxclients", Grant::allow(1)),
-        ("b_channel_modify_maxfamilyclients", Grant::allow(1)),
-        ("b_channel_modify_name", Grant::allow(1)),
-        ("b_channel_modify_needed_talk_power", Grant::allow(1)),
-        ("b_channel_modify_parent", Grant::allow(1)),
-        ("b_channel_modify_password", Grant::allow(1)),
-        ("b_channel_modify_sortorder", Grant::allow(1)),
-        ("b_channel_modify_temp_delete_delay", Grant::allow(1)),
-        ("b_channel_modify_topic", Grant::allow(1)),
-        ("b_client_avatar_delete_other", Grant::allow(1)),
-        ("b_client_ban_create", Grant::allow(1)),
-        ("b_client_ban_delete", Grant::allow(1)),
-        ("b_client_ban_delete_own", Grant::allow(1)),
-        ("b_client_ban_list", Grant::allow(1)),
-        ("b_client_channel_textmessage_send", Grant::allow(1)),
-        ("b_client_complain_delete", Grant::allow(1)),
-        ("b_client_complain_delete_own", Grant::allow(1)),
-        ("b_client_complain_list", Grant::allow(1)),
-        ("b_client_create_modify_serverquery_login", Grant::allow(1)),
-        ("b_client_custom_info_view", Grant::allow(1)),
-        ("b_client_delete_dbproperties", Grant::allow(1)),
-        ("b_client_ignore_antiflood", Grant::allow(1)),
-        ("b_client_ignore_bans", Grant::allow(1)),
-        ("b_client_ignore_sticky", Grant::allow(1)),
-        ("b_client_info_view", Grant::allow(1)),
-        ("b_client_modify_dbproperties", Grant::allow(1)),
-        ("b_client_modify_description", Grant::allow(1)),
-        ("b_client_modify_own_description", Grant::allow(1)),
-        ("b_client_offline_textmessage_send", Grant::allow(1)),
-        ("b_client_permissionoverview_own", Grant::allow(1)),
-        ("b_client_permissionoverview_view", Grant::allow(1)),
-        ("b_client_remoteaddress_view", Grant::allow(1)),
-        ("b_client_request_talker", Grant::allow(1)),
-        ("b_client_server_textmessage_send", Grant::allow(1)),
-        ("b_client_set_flag_talker", Grant::allow(1)),
-        ("b_client_skip_channelgroup_permissions", Grant::allow(1)),
-        ("b_client_use_channel_commander", Grant::allow(1)),
-        ("b_client_use_reserved_slot", Grant::allow(1)),
-        ("b_ft_ignore_password", Grant::allow(1)),
-        ("b_ft_transfer_list", Grant::allow(1)),
-        ("b_group_is_permanent", Grant::allow(1)),
-        ("b_icon_manage", Grant::allow(1)),
-        ("b_virtualserver_channel_list", Grant::allow(1)),
-        ("b_virtualserver_channel_permission_list", Grant::allow(1)),
-        ("b_virtualserver_channel_search", Grant::allow(1)),
-        ("b_virtualserver_channelclient_permission_list", Grant::allow(1)),
-        ("b_virtualserver_channelgroup_client_list", Grant::allow(1)),
-        ("b_virtualserver_channelgroup_create", Grant::allow(1)),
-        ("b_virtualserver_channelgroup_delete", Grant::allow(1)),
-        ("b_virtualserver_channelgroup_list", Grant::allow(1)),
-        ("b_virtualserver_channelgroup_permission_list", Grant::allow(1)),
-        ("b_virtualserver_client_dbinfo", Grant::allow(1)),
-        ("b_virtualserver_client_dblist", Grant::allow(1)),
-        ("b_virtualserver_client_dbsearch", Grant::allow(1)),
-        ("b_virtualserver_client_list", Grant::allow(1)),
-        ("b_virtualserver_client_permission_list", Grant::allow(1)),
-        ("b_virtualserver_client_search", Grant::allow(1)),
-        ("b_virtualserver_connectioninfo_view", Grant::allow(1)),
-        ("b_virtualserver_custom_search", Grant::allow(1)),
-        ("b_virtualserver_info_view", Grant::allow(1)),
-        ("b_virtualserver_join_ignore_password", Grant::allow(1)),
-        ("b_virtualserver_log_add", Grant::allow(1)),
-        ("b_virtualserver_log_view", Grant::allow(1)),
-        ("b_virtualserver_modify_antiflood", Grant::allow(1)),
-        ("b_virtualserver_modify_autostart", Grant::allow(1)),
-        ("b_virtualserver_modify_channel_forced_silence", Grant::allow(1)),
-        ("b_virtualserver_modify_channel_temp_delete_delay_default", Grant::allow(1)),
-        ("b_virtualserver_modify_codec_encryption_mode", Grant::allow(1)),
-        ("b_virtualserver_modify_complain", Grant::allow(1)),
-        ("b_virtualserver_modify_default_channeladmingroup", Grant::allow(1)),
-        ("b_virtualserver_modify_default_channelgroup", Grant::allow(1)),
-        ("b_virtualserver_modify_default_servergroup", Grant::allow(1)),
-        ("b_virtualserver_modify_ft_quotas", Grant::allow(1)),
-        ("b_virtualserver_modify_ft_settings", Grant::allow(1)),
-        ("b_virtualserver_modify_hostbanner", Grant::allow(1)),
-        ("b_virtualserver_modify_hostbutton", Grant::allow(1)),
-        ("b_virtualserver_modify_hostmessage", Grant::allow(1)),
-        ("b_virtualserver_modify_icon_id", Grant::allow(1)),
-        ("b_virtualserver_modify_integrations", Grant::allow(1)),
-        ("b_virtualserver_modify_log_settings", Grant::allow(1)),
-        ("b_virtualserver_modify_maxclients", Grant::allow(1)),
-        ("b_virtualserver_modify_min_client_version", Grant::allow(1)),
-        ("b_virtualserver_modify_name", Grant::allow(1)),
-        ("b_virtualserver_modify_needed_identity_security_level", Grant::allow(1)),
-        ("b_virtualserver_modify_nickname", Grant::allow(1)),
-        ("b_virtualserver_modify_password", Grant::allow(1)),
-        ("b_virtualserver_modify_port", Grant::allow(1)),
-        ("b_virtualserver_modify_priority_speaker_dimm_modificator", Grant::allow(1)),
-        ("b_virtualserver_modify_reserved_slots", Grant::allow(1)),
-        ("b_virtualserver_modify_temporary_passwords", Grant::allow(1)),
-        ("b_virtualserver_modify_weblist", Grant::allow(1)),
-        ("b_virtualserver_modify_welcomemessage", Grant::allow(1)),
-        ("b_virtualserver_notify_register", Grant::allow(1)),
-        ("b_virtualserver_notify_unregister", Grant::allow(1)),
-        ("b_virtualserver_permission_find", Grant::allow(1)),
-        ("b_virtualserver_servergroup_client_list", Grant::allow(1)),
-        ("b_virtualserver_servergroup_create", Grant::allow(1)),
-        ("b_virtualserver_servergroup_delete", Grant::allow(1)),
-        ("b_virtualserver_servergroup_list", Grant::allow(1)),
-        ("b_virtualserver_servergroup_permission_list", Grant::allow(1)),
-        ("b_virtualserver_snapshot_create", Grant::allow(1)),
-        ("b_virtualserver_snapshot_deploy", Grant::allow(1)),
-        ("b_virtualserver_start", Grant::allow(1)),
-        ("b_virtualserver_stop", Grant::allow(1)),
-        ("b_virtualserver_token_add", Grant::allow(1)),
-        ("b_virtualserver_token_delete", Grant::allow(1)),
-        ("b_virtualserver_token_list", Grant::allow(1)),
-        ("b_virtualserver_token_use", Grant::allow(1)),
-        ("i_channel_create_modify_with_codec_latency_factor_min", Grant::allow(1)),
-        ("i_channel_create_modify_with_codec_maxquality", Grant::allow(10)),
-        ("i_channel_create_modify_with_temp_delete_delay", Grant::allow(86400)),
-        ("i_channel_delete_power", Grant::allow(75)),
-        ("i_channel_description_view_power", Grant::allow(75)),
-        ("i_channel_join_power", Grant::allow(75)),
-        ("i_channel_max_depth", Grant::allow(10)),
-        ("i_channel_modify_power", Grant::allow(75)),
-        ("i_channel_permission_modify_power", Grant::allow(75)),
-        ("i_channel_subscribe_power", Grant::allow(75)),
-        ("i_client_ban_max_bantime", Grant::allow(-1)),
-        ("i_client_ban_power", Grant::allow(75)),
-        ("i_client_complain_power", Grant::allow(75)),
-        ("i_client_kick_from_channel_power", Grant::allow(75)),
-        ("i_client_kick_from_server_power", Grant::allow(75)),
-        ("i_client_max_avatar_filesize", Grant::allow(200000)),
-        ("i_client_max_channel_subscriptions", Grant::allow(-1)),
-        ("i_client_max_clones_uid", Grant::allow(10)),
-        ("i_client_move_power", Grant::allow(75)),
-        ("i_client_needed_ban_power", Grant::allow(75)),
-        ("i_client_needed_complain_power", Grant::allow(75)),
-        ("i_client_needed_kick_from_channel_power", Grant::allow(75)),
-        ("i_client_needed_kick_from_server_power", Grant::allow(75)),
-        ("i_client_needed_move_power", Grant::allow(75)),
-        ("i_client_needed_permission_modify_power", Grant::allow(75)),
-        ("i_client_needed_serverquery_view_power", Grant::allow(75)),
-        ("i_client_permission_modify_power", Grant::allow(75)),
-        ("i_client_poke_power", Grant::allow(75)),
-        ("i_client_private_textmessage_power", Grant::allow(75)),
-        ("i_client_serverquery_view_power", Grant::allow(75)),
-        ("i_client_talk_power", Grant::allow(75)),
-        ("i_ft_directory_create_power", Grant::allow(75)),
-        ("i_ft_file_browse_power", Grant::allow(75)),
-        ("i_ft_file_delete_power", Grant::allow(75)),
-        ("i_ft_file_download_power", Grant::allow(75)),
-        ("i_ft_file_rename_power", Grant::allow(75)),
-        ("i_ft_file_upload_power", Grant::allow(75)),
-        ("i_ft_quota_mb_download_per_client", Grant::allow(-1)),
-        ("i_ft_quota_mb_upload_per_client", Grant::allow(-1)),
-        ("i_group_auto_update_max_value", Grant::allow(45)),
-        ("i_group_auto_update_type", Grant::allow(45)),
-        ("i_group_member_add_power", Grant::allow(75)),
-        ("i_group_member_remove_power", Grant::allow(75)),
-        ("i_group_modify_power", Grant::allow(75)),
-        ("i_group_needed_member_add_power", Grant::allow(75)),
-        ("i_group_needed_member_remove_power", Grant::allow(75)),
-        ("i_group_needed_modify_power", Grant::allow(75)),
-        ("i_icon_id", Grant::allow(300)),
-        ("i_max_icon_filesize", Grant::allow(8192)),
-        ("i_permission_modify_power", Grant::allow(75)),
-    ];
-    let mut grants: Grants = rows
-        .iter()
-        .map(|(name, grant)| {
-            let permid = crate::permissions::id(name)
-                .unwrap_or_else(|| panic!("unknown permission {name}"));
-            (permid, *grant)
-        })
-        .collect();
-    // A Grant-Power for every permission: the right to hand it out. A stock
-    // Server Admin holds all of them, and without them it could not edit any
-    // group's permissions at all. The family has no `permid`, so it lives above
-    // the table under `GRANT_POWER_BASE + permid`.
-    for (permid, _) in crate::permissions::NAMES.iter().enumerate().skip(1) {
-        grants.insert(
-            crate::world::GRANT_POWER_BASE + permid as u32,
-            Grant::allow(75),
-        );
-    }
-    grants
+    from_rows(crate::stock_groups::server_admin())
+}
+
+/// The stock Server Admin *template* group (3), the instance template the live
+/// group 211 is copied from.
+pub fn admin_template_grants() -> Grants {
+    from_rows(crate::stock_groups::server_admin_template())
+}
+
+/// The stock Admin Server Query group (2): the server-admin set plus the
+/// instance and start/stop verbs an ordinary voice client never calls.
+pub fn admin_query_grants() -> Grants {
+    from_rows(crate::stock_groups::admin_server_query())
+}
+
+/// The stock Guest Server Query group (1): query login and help only, with the
+/// channel actions explicitly denied.
+pub fn guest_query_grants() -> Grants {
+    from_rows(crate::stock_groups::guest_server_query())
 }
 
 /// The grants a ServerQuery connection runs with.
@@ -759,7 +529,11 @@ pub fn admin_grants() -> Grants {
 /// a query that somehow lacked a grant would be refused exactly as a client
 /// would.
 pub fn admin_server_query_grants() -> Grants {
-    let mut grants = admin_grants();
+    let mut grants = admin_query_grants();
+    // A real 3.13.9 gates the query verbs on these; its Admin Server Query
+    // table carries almost all of them, but `version` is not in the stock table
+    // at this version. Add only the ones this server's query front end checks,
+    // so a query is never refused a verb the stock interface answers.
     for permid in [
         known::b_serverquery_login(),
         known::b_serverinstance_help_view(),
@@ -770,9 +544,7 @@ pub fn admin_server_query_grants() -> Grants {
         known::b_virtualserver_start(),
         known::b_virtualserver_stop(),
     ] {
-        grants
-            .entry(permid)
-            .or_insert_with(|| Grant::allow(1));
+        grants.entry(permid).or_insert_with(|| Grant::allow(1));
     }
     grants
 }
@@ -908,6 +680,39 @@ mod tests {
             assert!(
                 crate::permissions::is_known(id),
                 "permid {id} is not a permission"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod grant_power_tests {
+    use super::*;
+
+    /// The stock Server Admin table carries the `i_needed_modify_power_*`
+    /// Grant-Powers, and the official short name resolves to the same key as
+    /// the permission name itself.
+    #[test]
+    fn the_stock_admin_table_carries_grant_powers() {
+        let grants = admin_grants();
+        for (short, full, value) in [
+            ("i_group_auto_update_type", "i_group_auto_update_type", 75),
+            ("virtualserver_info_view", "b_virtualserver_info_view", 75),
+            ("client_kick_from_server_power", "i_client_kick_from_server_power", 75),
+        ] {
+            let key = crate::world::grant_power_key(&format!(
+                "i_needed_modify_power_{short}"
+            ))
+            .unwrap_or_else(|| panic!("{short} has no Grant-Power key"));
+            assert_eq!(
+                crate::world::grant_power_key(full),
+                Some(key),
+                "{short} and {full} resolve differently"
+            );
+            assert_eq!(
+                grants.get(&key).map(|grant| grant.value),
+                Some(value),
+                "{short} has no stock Grant-Power"
             );
         }
     }

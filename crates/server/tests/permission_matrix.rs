@@ -17,6 +17,50 @@ use litespeak_server::perm::{known, Grant};
 use litespeak_server::world::World;
 use tsproto_packets::packets::OutPacket;
 
+/// The multi-server and instance verbs a stock 3.13.9 keeps in Admin Server
+/// Query. The fixture has no query connection, so its admin row gets them; the
+/// real Server Admin group keeps the stock table.
+fn grant_operator_permissions(state: &mut litespeak_server::world::State, database_id: i64) {
+    let names = [
+        "b_channel_create_modify_with_codec_celtmono48",
+        "b_channel_create_modify_with_codec_speex16",
+        "b_channel_create_modify_with_codec_speex32",
+        "b_channel_create_modify_with_codec_speex8",
+        "b_channel_create_private",
+        "b_channel_group_inheritance_end",
+        "b_client_is_sticky",
+        "b_group_is_permanent",
+        "b_serverinstance_modify_settings",
+        "b_serverinstance_permission_find",
+        "b_serverinstance_permission_list",
+        "b_serverinstance_stop",
+        "b_serverquery_login_create",
+        "b_serverquery_login_delete",
+        "b_serverquery_login_list",
+        "b_virtualserver_create",
+        "b_virtualserver_delete",
+        "b_virtualserver_permission_reset",
+        "b_virtualserver_select",
+        "b_virtualserver_start_any",
+        "b_virtualserver_stop_any",
+        "i_client_max_clones_uid",
+    ];
+    let Some(row) = state
+        .database
+        .values_mut()
+        .find(|row| row.database_id == database_id)
+    else {
+        return;
+    };
+    for name in names {
+        let permid = litespeak_server::permissions::id(name)
+            .unwrap_or_else(|| panic!("unknown permission {name}"));
+        if !row.permissions.iter().any(|(id, _, _, _)| *id == permid) {
+            row.permissions.push((permid, 1, false, false));
+        }
+    }
+}
+
 fn admin_world() -> (Arc<World>, Dispatcher, u16) {
     let world = World::new();
     let id = world.with_state(|state| {
@@ -28,6 +72,7 @@ fn admin_world() -> (Arc<World>, Dispatcher, u16) {
         );
         seed_row(state, database_id, "admin-uid", "admin");
         state.promote_to_admin(database_id);
+        grant_operator_permissions(state, database_id);
         id
     });
     let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
@@ -82,6 +127,7 @@ fn two_clients() -> (Arc<World>, Dispatcher, u16, u16) {
         );
         seed_row(state, admin_db, "admin-uid", "admin");
         state.promote_to_admin(admin_db);
+        grant_operator_permissions(state, admin_db);
         (guest, admin)
     });
     let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
