@@ -732,6 +732,8 @@ pub struct State {
     pub query_logins: Vec<crate::store::StoredQueryLogin>,
     /// API keys created with `apikeyadd`.
     pub api_keys: Vec<crate::store::StoredApiKey>,
+    /// Arbitrary client custom fields: `cldbid -> ident -> value`.
+    pub custom_fields: BTreeMap<i64, BTreeMap<String, String>>,
     pub next_api_key_id: u64,
     /// When a channel was first seen without clients, as Unix seconds.
     ///
@@ -855,6 +857,7 @@ impl State {
                 .collect(),
             query_logins: stored.query_logins.clone(),
             api_keys: stored.api_keys.clone(),
+            custom_fields: stored.custom_fields.clone(),
             next_api_key_id: stored.next_api_key_id.max(1),
             empty_since: BTreeMap::new(),
         }
@@ -1464,6 +1467,7 @@ impl State {
         stored.next_message_id = self.next_message_id;
         stored.query_logins = self.query_logins.clone();
         stored.api_keys = self.api_keys.clone();
+        stored.custom_fields = self.custom_fields.clone();
         stored.next_api_key_id = self.next_api_key_id;
         stored
     }

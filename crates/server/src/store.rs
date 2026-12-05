@@ -337,6 +337,9 @@ pub struct Stored {
     pub query_logins: Vec<StoredQueryLogin>,
     #[serde(default)]
     pub api_keys: Vec<StoredApiKey>,
+    /// Arbitrary client custom fields: `cldbid -> ident -> value`.
+    #[serde(default)]
+    pub custom_fields: std::collections::BTreeMap<i64, std::collections::BTreeMap<String, String>>,
     #[serde(default = "one_u64")]
     pub next_api_key_id: u64,
     #[serde(default)]
@@ -518,6 +521,7 @@ impl Stored {
             next_message_id: 1,
             query_logins: Vec::new(),
             api_keys: Vec::new(),
+            custom_fields: std::collections::BTreeMap::new(),
             next_api_key_id: 1,
             next_client_id: 1,
             next_database_id: 1,
