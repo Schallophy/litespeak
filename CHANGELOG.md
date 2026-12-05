@@ -1,3 +1,17 @@
+## server-v0.1.0-alpha.5 — 2026-12-06
+
+- Preserve the official linked-list channel order. `channel_order` points at
+  the previous sibling, not a sort index; import/export used to rebuild the
+  chain from id order, which silently reordered a Docker server's channels.
+  `channellist` now sends the tree in that order, and new channels are placed
+  after the last sibling.
+- Report the effective default channel group when a migrated client row has
+  group 0. The Windows desktop client showed
+  `%%CLIENT_CHANNEL_GROUP_ICON%%`/`%%CLIENT_CHANNEL_GROUP_NAME%%` because that
+  field was 0; macOS happened to fall back.
+- GitHub release notes now come from the matching `CHANGELOG.md` section. A
+  missing section fails the release job instead of publishing empty notes.
+
 ## server-v0.1.0-alpha.4 — 2026-12-06
 
 - Fix a latent identity round-trip bug in the vendored crypto parser: a DER

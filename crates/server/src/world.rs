@@ -773,6 +773,19 @@ impl State {
             .unwrap_or(GUEST_SERVER_GROUP)
     }
 
+    /// The channel group a client is actually in when its stored group is 0.
+    ///
+    /// An official database leaves the default channel's group implicit; the
+    /// client still shows the server's default channel group. Reporting 0 made
+    /// the Windows client draw its `%%CLIENT_CHANNEL_GROUP_*%%` placeholders.
+    pub fn effective_channel_group(&self, group: u64) -> u64 {
+        if group == 0 {
+            self.settings.default_channel_group
+        } else {
+            group
+        }
+    }
+
     /// The regular channel group named `Guest`, or the configured default.
     pub fn guest_channel_group(&self) -> u64 {
         self.channel_groups
@@ -780,6 +793,94 @@ impl State {
             .find(|group| group.kind == 1 && group.name == "Guest")
             .map(|group| group.id)
             .unwrap_or(self.settings.default_channel_group)
+    }
+
+    /// The children of `parent` in the official linked-list order.
+    ///
+    /// `channel_order` is the id of the previous sibling, not a sort index:
+    /// 0 starts the list and every other child points at the one before it.
+    /// A chain created by this server may contain a stale id, so unvisited
+    /// channels are appended in id order instead of disappearing.
+    pub fn ordered_sibling_ids(
+        channels: &BTreeMap<u64, Channel>,
+        parent: u64,
+    ) -> Vec<u64> {
+        let siblings: std::collections::BTreeSet<u64> = channels
+            .values()
+            .filter(|channel| channel.parent == parent)
+            .map(|channel| channel.id)
+            .collect();
+        if siblings.is_empty() {
+            return Vec::new();
+        }
+        let mut successor = BTreeMap::new();
+        for channel in channels.values().filter(|channel| channel.parent == parent) {
+            if channel.order != 0 && siblings.contains(&channel.order) {
+                successor.insert(channel.order, channel.id);
+            }
+        }
+        let start = channels
+            .values()
+            .filter(|channel| channel.parent == parent)
+            .find(|channel| channel.order == 0)
+            .map(|channel| channel.id)
+            .or_else(|| {
+                channels
+                    .values()
+                    .filter(|channel| channel.parent == parent)
+                    .find(|channel| {
+                        channel.order != 0 && !siblings.contains(&channel.order)
+                    })
+                    .map(|channel| channel.id)
+            })
+            .or_else(|| siblings.iter().next().copied());
+        let mut out = Vec::with_capacity(siblings.len());
+        let mut visited = std::collections::BTreeSet::new();
+        let mut current = start;
+        while let Some(id) = current {
+            if !visited.insert(id) {
+                break;
+            }
+            out.push(id);
+            current = successor.get(&id).copied();
+        }
+        for id in siblings {
+            if visited.insert(id) {
+                out.push(id);
+            }
+        }
+        out
+    }
+
+    /// Every channel in tree order: a parent, then its children in linked-list
+    /// order, recursively. This is the order a stock `channellist` presents.
+    pub fn ordered_channel_ids(channels: &BTreeMap<u64, Channel>) -> Vec<u64> {
+        fn walk(
+            parent: u64,
+            channels: &BTreeMap<u64, Channel>,
+            out: &mut Vec<u64>,
+            visited: &mut std::collections::BTreeSet<u64>,
+        ) {
+            for id in State::ordered_sibling_ids(channels, parent) {
+                if !visited.insert(id) {
+                    continue;
+                }
+                out.push(id);
+                walk(id, channels, out, visited);
+            }
+        }
+
+        let mut out = Vec::with_capacity(channels.len());
+        let mut visited = std::collections::BTreeSet::new();
+        walk(0, channels, &mut out, &mut visited);
+        // A channel whose parent is missing still has to be listed.
+        for id in channels.keys().copied() {
+            if visited.insert(id) {
+                out.push(id);
+                walk(id, channels, &mut out, &mut visited);
+            }
+        }
+        out
     }
 
     /// The channel flagged as default, or the stock id 1 for a fresh server.
@@ -2280,6 +2381,43 @@ fn client_left_view(client: &Client) -> OutPacket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `channel_order` is the id of the previous sibling, not a sort key.
+    /// The client renders the linked list, so a migrated database has to keep
+    /// that chain even when the ids are not in numeric order.
+    #[test]
+    fn channels_follow_the_official_previous_sibling_chain() {
+        fn channel(id: u64, parent: u64, order: u64) -> Channel {
+            let mut channel = Channel::default_channel();
+            channel.id = id;
+            channel.name = format!("channel {id}");
+            channel.parent = parent;
+            channel.order = order;
+            channel.is_default = false;
+            channel
+        }
+        let channels: BTreeMap<u64, Channel> = [
+            channel(1, 0, 53),
+            channel(29, 0, 1),
+            channel(30, 0, 29),
+            channel(53, 0, 65),
+            channel(55, 0, 60),
+            channel(57, 0, 30),
+            channel(58, 0, 59),
+            channel(59, 0, 61),
+            channel(60, 0, 57),
+            channel(61, 0, 55),
+            channel(65, 0, 0),
+            channel(67, 0, 58),
+        ]
+        .into_iter()
+        .map(|channel| (channel.id, channel))
+        .collect();
+        assert_eq!(
+            State::ordered_channel_ids(&channels),
+            vec![65, 53, 1, 29, 30, 57, 60, 55, 61, 59, 58, 67]
+        );
+    }
 
     #[test]
     fn a_new_world_has_one_default_channel() {
