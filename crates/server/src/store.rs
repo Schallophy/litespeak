@@ -588,6 +588,16 @@ pub struct Store {
     official: Option<PathBuf>,
 }
 
+/// Fails when `path` cannot be opened for writing.
+///
+/// Used for the official database at startup: serving changes in memory after
+/// every save has failed would tell clients an edit succeeded that disappears
+/// on restart. Refusing to start is the safer failure.
+pub fn check_writable(path: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new().write(true).open(path)?;
+    Ok(())
+}
+
 impl Store {
     /// A store at `path`. The file is not read here; [`Self::load`] does that.
     pub fn new(path: impl Into<PathBuf>) -> Self {
@@ -811,7 +821,24 @@ mod tests {
         assert!(err.to_string().contains("newer server"), "{err}");
     }
 
-    /// A save replaces the previous file atomically and leaves no temporary.
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_database_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir();
+        let path = dir.join("readonly.sqlitedb");
+        std::fs::write(&path, b"x").expect("write");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).expect("chmod");
+        let error = check_writable(&path).expect_err("a read-only file must be refused");
+        assert!(
+            error.kind() == std::io::ErrorKind::PermissionDenied,
+            "{error}"
+        );
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A save replaces the previous file atomically and leaves no temporary.    /// A save replaces the previous file atomically and leaves no temporary.
     #[test]
     fn saving_leaves_no_temporary_file() {
         let dir = temp_dir();
