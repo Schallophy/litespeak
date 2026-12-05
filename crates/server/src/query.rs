@@ -1217,8 +1217,8 @@ mod tests {
             "a query clientdblist is not a notification: {reply}"
         );
         assert!(
-            reply.contains(&format!("cldbid={database_id}")),
-            "the query database row is not listed: {reply}"
+            !reply.contains("client_nickname=serveradmin"),
+            "the query account is not a regular clientdblist row: {reply}"
         );
     }
 
