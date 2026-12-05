@@ -30,33 +30,40 @@ security, packaging and operational work below is still open. Last full suite:
       for bind address, firewall guidance and default exposure.
 - [ ] Decide and document how SSH host keys and WebQuery bootstrap keys are
       persisted, rotated and revoked.
-- [ ] Audit file-transfer path handling, quotas, upload permissions and
-      symlink/escape cases; add tests for traversal and oversized files.
+- [x] Channel file paths reject `..` segments, absolute paths and symlinks in
+      the path or any ancestor; listings skip symlinks. A Unix test covers an
+      external symlink. Quota/permission/oversized-file tests still open.
 - [ ] Define server-side rate limits/anti-flood for voice, query and file
       transfer, and verify them under load.
 - [ ] Run a dependency license/security audit and keep `NOTICE` current.
-- [ ] Add a security policy and a responsible-disclosure route.
+- [x] Added `SECURITY.md` with deployment guidance and a private advisory
+      reporting route.
 
 ### Data lifecycle
 
 - [ ] Decide the supported production backend. Runtime state is this server's
       JSON snapshot; the official SQLite database is read for migration and
       written on export. Document backup, restore and rollback explicitly.
-- [ ] Verify atomic snapshot writes, file permissions and crash recovery after
-      a kill during a save.
+- [x] Saves use a unique temporary sibling, fsync the file before the rename
+      and fsync the parent directory on Unix; failures remove the temporary.
+- [ ] Verify file permissions and crash recovery after a kill during a save on
+      the release target; the official-SQLite export path still needs the same
+      review.
 - [ ] Test migration from a real official database with a large channel/client
       history, then export and reopen that database with a stock server.
 - [ ] Define retention/rotation for logs and backups; verify disk-full behavior.
 
 ### Packaging and release
 
-- [ ] The release workflow currently ships the Android app, not the server.
-      Decide the server distribution targets (source, Linux/macOS/Windows
-      binaries, container, package) and add a release job for them.
-- [ ] Add install/upgrade/rollback docs and an example `ts3server.ini`.
-- [ ] Add a changelog and a server versioning policy. Workspace
-      `publish = false`; do not publish crates until the server API and state
-      format are stable.
+- [x] Added `.github/workflows/server-release.yml` for Linux x86_64, macOS
+      arm64 and Windows x86_64 server binaries; it attaches them to the tag
+      release. It has not yet been run on a real tag.
+- [x] Added `docs/install-server.md` (build, run, backup/restore, migration,
+      systemd, security) and `CHANGELOG.md`.
+- [ ] Decide whether to build macOS x86_64/universal and Linux arm64 as well,
+      and sign/notarize the macOS binary.
+- [ ] Set a server version policy before any binary is called stable; workspace
+      `publish = false` until the API and state format are stable.
 - [ ] Run a long soak (multiple days) with reconnects, temporary channels,
       query sessions and file transfers; watch RSS, file descriptors, timers and
       log growth.
