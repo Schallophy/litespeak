@@ -160,6 +160,8 @@ pub struct Admission {
     /// drop its session. A reconnect changes the UDP source port, so the old
     /// peer is still registered under the same name.
     pub replaced: Option<u16>,
+    /// This join claimed the empty server and made the client Server Admin.
+    pub became_admin: bool,
 }
 
 /// The refusal, with the code the client turns into a message.
@@ -370,6 +372,17 @@ pub fn admit(
         }
     }
 
+    // The first client to join an empty server becomes Server Admin. This has
+    // to happen in the same transaction that created the database row, not in a
+    // second step after admission: another connection could otherwise admit in
+    // between, see no admin, and claim the server too.
+    let became_admin = if state.has_admin() {
+        false
+    } else {
+        state.promote_to_admin(database_id);
+        true
+    };
+
     let (server_groups, channel_group) = state
         .database
         .get(&request.uid)
@@ -387,6 +400,7 @@ pub fn admit(
         nickname: request.nickname.clone(),
         redeemed_token: redeemed,
         replaced,
+        became_admin,
     })
 }
 
@@ -450,6 +464,36 @@ mod tests {
         State::from_stored(&Stored::fresh(9987))
     }
 
+    /// An empty server that already has an administrator.
+    ///
+    /// Tests about passwords, bans or default groups want a guest join; on a
+    /// truly empty server the first join itself claims Server Admin, which
+    /// changes what the later joins in those tests are allowed to do.
+    fn state_with_admin() -> State {
+        let mut state = state();
+        let admin_group = state.admin_group();
+        let channel_group = state.settings.default_channel_group;
+        state.database.insert(
+            "existing-admin".into(),
+            crate::store::StoredClient {
+                database_id: 1,
+                uid: "existing-admin".into(),
+                nickname: "existing-admin".into(),
+                description: String::new(),
+                icon_id: 0,
+                name_phonetic: String::new(),
+                server_groups: vec![admin_group],
+                channel_group,
+                first_connected: 0,
+                last_connected: 0,
+                total_connections: 0,
+                permissions: Vec::new(),
+            },
+        );
+        state.next_database_id = 2;
+        state
+    }
+
     fn request(nickname: &str) -> Request {
         Request {
             uid: "uid".into(),
@@ -499,6 +543,26 @@ mod tests {
         assert_eq!(admitted.nickname, "probe");
         assert_eq!(admitted.channel, crate::world::DEFAULT_CHANNEL);
         assert_eq!(admitted.database_id, 1);
+    }
+
+    /// Only the first join on an empty server claims Server Admin. If two
+    /// joins could both see no admin and promote themselves, every early
+    /// client would be an administrator.
+    #[test]
+    fn only_the_first_admission_claims_the_server() {
+        let mut state = state();
+        let mut first = request("first");
+        first.uid = "first".into();
+        let admitted = admit(&mut state, &first, |_| false).expect("first joins");
+        let admin_group = state.admin_group();
+        assert!(admitted.became_admin);
+        assert!(admitted.server_groups.contains(&admin_group));
+
+        let mut second = request("second");
+        second.uid = "second".into();
+        let admitted = admit(&mut state, &second, |_| false).expect("second joins");
+        assert!(!admitted.became_admin);
+        assert!(!admitted.server_groups.contains(&admin_group));
     }
 
     #[test]
@@ -592,7 +656,7 @@ mod tests {
     /// stock Guest group.
     #[test]
     fn a_new_client_joins_the_configured_default_group() {
-        let mut state = state();
+        let mut state = state_with_admin();
         state.settings.default_server_group = 9;
         state.settings.default_channel_group = 7;
 
@@ -724,7 +788,7 @@ mod tests {
 
     #[test]
     fn a_temporary_password_opens_a_locked_server() {
-        let mut state = state();
+        let mut state = state_with_admin();
         state.password = "real".into();
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         state.temp_passwords.push(crate::world::TempPassword {
@@ -792,7 +856,7 @@ mod tests {
 
     #[test]
     fn an_expired_ban_does_not_refuse() {
-        let mut state = state();
+        let mut state = state_with_admin();
         let mut req = request("probe");
         req.uid = "uid".into();
 
