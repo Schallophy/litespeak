@@ -264,10 +264,12 @@ category.
 
 ## Broadcasts
 
-`serveredit` answers with `notifyserveredited` for the name and welcome message
-and a `notifyserverupdated` for the settings half, both broadcast to the edited
-server's clients. `servervariables` / `servergetvariables` answer
-`notifyserverupdated` too — not `serverinfo`, whose field set is different, so a
+`serveredit` answers with one `notifyserveredited` broadcast to the edited
+server's clients, carrying the invoker and `reasonid=10` exactly as a stock
+server does. This server also fills the declared name/welcome/encryption
+fields in that packet, so a client that does not refetch `serverinfo` still
+shows the new values. `servervariables` / `servergetvariables` answer
+`notifyserverupdated` — not `serverinfo`, whose field set is different, so a
 client parsing the reply with the notification's shape would drop it.
 
 Broadcasts cannot go through a `Connection` the world does not own. Each session
@@ -838,9 +840,13 @@ the default channel, so `channellist`'s `total_clients` includes it. It is not
 announced with `notifycliententerview`, so voice clients do not draw it in the
 member list; they see it only through `clientlist` when their
 `i_client_serverquery_view_power` reaches its
-`i_client_needed_serverquery_view_power`. The temporary client row is removed
-when the connection ends (or `logout`s), and moving with `use sid=` moves the
-row to that server's world.
+`i_client_needed_serverquery_view_power`. The query account keeps one
+persistent `serveradmin` database row across logins, so its
+`client_database_id` stays stable; the live client is removed when the
+connection ends (or `logout`s), and moving with `use sid=` moves it to that
+server's world. `whoami` reports the live query client's id, channel,
+nickname, database id and `client_login_name=serveradmin` in the stock field
+order.
 
 Reply shapes follow the connection type. A voice client gets the named
 notifications (`channellist`, `notifyservergrouplist`, ...) with the field set
@@ -1047,8 +1053,10 @@ reports `Connect status: Connected`; the wrong-MAC error is gone. The join then
 follows the client's state machine: its connection status only moves from
 "connected" to "establishing" on a `channellist` command and to "established" on
 `channellistfinished`, and every book notification is refused with
-`not connected` below that status. The server pushes one tree during the join,
-answers the client's `servergetvariables` with the full `serverinfo` fields, keeps
+`not connected` below that status. The join sends the landing channel as a
+one-row `channellist` before the enter view, then the full tree after it,
+matching a stock 3.13.9; it answers the client's `servergetvariables` with the
+full `serverinfo` fields, keeps
 `notifychannelcreated` for genuinely new channels only (a second add of a
 channel id is `invalid channelID`), and terminates with
 `channellistfinished` after the client's own enter view. A real 3.6.2 client
