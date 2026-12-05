@@ -3,7 +3,7 @@
 Status: **not publish-ready.** The server is usable for controlled testing
 against the official desktop client and ServerQuery, but the protocol parity,
 security, packaging and operational work below is still open. Last full suite:
-727 passed / 0 failed, clippy clean; the release-profile binary was built,
+728 passed / 0 failed, clippy clean; the release-profile binary was built,
 smoke-tested locally, and the official 3.6.2 client connected and reconnected
 on macOS. The GitHub CI test matrix (Linux, macOS, Windows) passes. Built-in
 JSONL soak metrics and the multi-platform server release matrix are in place. See the git log for the latest commit.
