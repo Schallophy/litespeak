@@ -49,6 +49,7 @@ Linux   ── liblitespeak.so    ──┘
 | `docs/myteamspeak.md` | myTeamSpeak account side: key chain, sync items and what may be written. |
 | `docs/server.md` | The Rust server: handshake order, the licence chain, the world, reply shapes, permissions, persistence, ServerQuery, files, and what is deliberately out of scope. |
 | `docs/testing.md` | How this is tested, and the traps that made passing tests verify nothing. |
+| [`TODO.md`](TODO.md) | What is still missing before the server is safe to publish. |
 | `tools/` | Build and smoke-test scripts, and `live-server-clean.py` for the live-test server. |
 
 ## Design in one paragraph
