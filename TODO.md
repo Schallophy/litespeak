@@ -3,7 +3,8 @@
 Status: **not publish-ready.** The server is usable for controlled testing
 against the official desktop client and ServerQuery, but the protocol parity,
 security, packaging and operational work below is still open. Last full suite:
-715 passed / 0 failed, clippy clean (commit `a004a2e`).
+716 passed / 0 failed, clippy clean (commit `1153cd5`; see the git log
+for the latest).
 
 ## P0 — required before any public deployment
 
@@ -35,15 +36,21 @@ security, packaging and operational work below is still open. Last full suite:
       external symlink. Quota/permission/oversized-file tests still open.
 - [ ] Define server-side rate limits/anti-flood for voice, query and file
       transfer, and verify them under load.
-- [ ] Run a dependency license/security audit and keep `NOTICE` current.
+- [x] Dependency license audit: `cargo tree -p litespeak-server` resolves to
+      permissive licenses only (MIT/Apache-2.0/BSD/ISC; one dual
+      Apache-2.0-or-GPL-2.0 crate chosen as Apache). No missing license
+      metadata.
+- [ ] Run a vulnerability scan (`cargo audit`/OSV) and keep `NOTICE` current.
 - [x] Added `SECURITY.md` with deployment guidance and a private advisory
       reporting route.
 
 ### Data lifecycle
 
-- [ ] Decide the supported production backend. Runtime state is this server's
-      JSON snapshot; the official SQLite database is read for migration and
-      written on export. Document backup, restore and rollback explicitly.
+- [x] Declared the two supported backends and documented them: JSON state
+      without `--config`, official SQLite as the live state with `--config`.
+      Backup/restore/rollback is covered in `docs/install-server.md`.
+- [ ] Verify the official-SQLite save path under a kill/crash and with a
+      read-only database copy. The JSON atomic-save path is covered.
 - [x] Saves use a unique temporary sibling, fsync the file before the rename
       and fsync the parent directory on Unix; failures remove the temporary.
 - [ ] Verify file permissions and crash recovery after a kill during a save on
@@ -51,7 +58,10 @@ security, packaging and operational work below is still open. Last full suite:
       review.
 - [ ] Test migration from a real official database with a large channel/client
       history, then export and reopen that database with a stock server.
-- [ ] Define retention/rotation for logs and backups; verify disk-full behavior.
+- [x] Documented log rotation (stderr/journald or the supervisor's rotation)
+      and the backup set in `docs/install-server.md`.
+- [ ] Verify disk-full behavior and backup retention policy on the release
+      target.
 
 ### Packaging and release
 
@@ -67,8 +77,9 @@ security, packaging and operational work below is still open. Last full suite:
 - [ ] Run a long soak (multiple days) with reconnects, temporary channels,
       query sessions and file transfers; watch RSS, file descriptors, timers and
       log growth.
-- [ ] Add CI coverage for the server's live tests on all supported OSes and a
-      smoke job that starts the release binary and speaks to it.
+- [x] CI already runs the workspace tests on Linux/macOS/Windows; added a
+      `server-smoke` job that builds the binary, starts it and speaks
+      ServerQuery.
 
 ## P1 — known protocol/behaviour differences
 
@@ -89,8 +100,8 @@ security, packaging and operational work below is still open. Last full suite:
 
 - [x] `customset` / `custominfo` / `customsearch` / `customdelete` model
       arbitrary `ident`/`value` fields and persist them in the JSON state.
-- [ ] Import/export the official `custom_fields` table and map imported
-      database ids to the local rows.
+- [x] Import and export the official `custom_fields` table, keyed by the
+      stored client database id; the official import test round-trips it.
 - [x] `permfind` requires `permid`/`permsid`, uses the stock type map and is
       nameless for a query; an empty request is 1539.
 - [ ] `logview`: fields match (`last_pos`, `file_size`, one `l` per line) but

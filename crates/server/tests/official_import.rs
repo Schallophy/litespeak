@@ -40,6 +40,8 @@ fn create_database(path: &Path) {
                 client_total_upload integer, client_total_download integer,
                 client_lastip text, org_client_id integer);
             create table client_properties (server_id integer, id integer, ident text, value text);
+            create table custom_fields (server_id integer, client_id integer, ident text, value text,
+                primary key (server_id, client_id, ident));
             create table groups_server (group_id integer, server_id integer, name text, type integer, org_group_id integer);
             create table groups_channel (group_id integer, server_id integer, name text, type integer, org_group_id integer);
             create table group_server_to_client (group_id integer, server_id integer, id1 integer, id2 integer);
@@ -176,6 +178,12 @@ fn create_database(path: &Path) {
              client_month_upload, client_month_download, client_total_upload, client_total_download, \
              client_lastip) values (42, 1, 'uid-42', 'Alice', 'alice-login', 'login-hash', 100, 4, \
              11, 22, 33, 44, '9.9.9.9')",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "insert into custom_fields (server_id, client_id, ident, value)              values (1, 42, 'audit', 'custom-value')",
             [],
         )
         .unwrap();
@@ -326,6 +334,15 @@ fn imports_channels_groups_clients_and_blocks() {
     assert_eq!(stored.welcome_message, "Welcome back");
     assert_eq!(stored.max_clients, 64);
     assert_eq!(stored.filetransfer_port, 30033);
+    assert_eq!(
+        stored
+            .custom_fields
+            .get(&42)
+            .and_then(|fields| fields.get("audit"))
+            .map(String::as_str),
+        Some("custom-value"),
+        "the official custom field was dropped on import"
+    );
     assert_eq!(stored.settings.voice_port, 9987);
     assert_eq!(stored.settings.hostmessage, "maintenance");
     assert_eq!(stored.settings.reserved_slots, 3);
