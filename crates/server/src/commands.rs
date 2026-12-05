@@ -2555,7 +2555,18 @@ impl Dispatcher {
         let Some(target) = command.number::<u64>("cid") else {
             return ERROR_CHANNEL_INVALID_ID;
         };
-        let target_client = command.number::<u16>("clid").unwrap_or(client_id);
+        // `clid` is optional; the stock client also sends `clid=0` when it
+        // means itself (0 is the unassigned id), so both resolve to the caller.
+        // Treating 0 as another client looked it up, found none, and refused
+        // the self-move with `i_client_move_power`.
+        let target_client = command
+            .number::<u16>("clid")
+            .filter(|id| *id != 0)
+            .unwrap_or(client_id);
+        log::debug!(
+            "client {client_id}: clientmove clid={:?} cid={target}",
+            command.get("clid")
+        );
         let password = command.text("cpw");
         // Moving someone else is limited by their needed move power; moving
         // yourself is not gated at all.

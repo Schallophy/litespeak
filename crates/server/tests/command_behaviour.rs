@@ -1143,6 +1143,12 @@ fn a_normal_client_can_create_temporary_and_semi_but_not_permanent() {
         moved.contains("notifyclientmoved"),
         "the client could not move itself: {moved}"
     );
+    // The stock client also uses `clid=0` for itself.
+    let moved_zero = run(&d, normal, "clientmove clid=0 cid=1");
+    assert!(
+        moved_zero.contains("notifyclientmoved"),
+        "clid=0 was not treated as the caller: {moved_zero}"
+    );
     let blocked = run(
         &d,
         normal,
