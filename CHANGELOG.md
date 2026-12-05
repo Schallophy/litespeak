@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased — server 0.1.0
+## server-v0.1.0-alpha.1 — 2026-12-06
 
-Not publish-ready. See [TODO.md](TODO.md) for the remaining P0/P1 work.
+Server-only alpha. Usable for controlled testing, not a stable release; see
+[TODO.md](TODO.md) for the remaining P0/P1 work. Binaries are unsigned and
+published with `SHA256SUMS`.
 
 ### Added
 
@@ -18,21 +20,32 @@ Not publish-ready. See [TODO.md](TODO.md) for the remaining P0/P1 work.
 - Persistent `serveradmin` query identity, measured connection counters, channel
   empty-time tracking, arbitrary client custom fields and atomic JSON saves.
 - Symlink/traversal guards for the channel file tree.
-- Server release workflow for Linux/macOS/Windows binaries.
+- Optional JSONL soak metrics (`LITESPEAK_METRICS`) with bounded rotation:
+  process RSS/fd/threads on Linux, state/database/WAL sizes, save failures and
+  per-server clients/channels/uptime/file-transfer bytes.
+- Server release workflow for Linux x86_64/arm64, macOS x86_64/arm64 and
+  Windows x86_64. Each target is smoke-started and queried before packaging;
+  binaries and `SHA256SUMS` attach to a `server-v*` tag.
 
 ### Changed
 
 - `serveredit` sends only `notifyserveredited` (no second
   `notifyserverupdated`); its declared value fields are still filled for clients
   that do not refetch.
-- The join sends the landing channel before the enter view and the full tree
-  after it, matching a stock 3.13.9.
+- The join sends one full `channellist` before the enter view. The stock
+  landing-list-plus-full-tree order made the official 3.6.2 client reject the
+  second list with `invalid channelID`, so this divergence is deliberate.
 - Permission-group tables transcribed from a live 3.13.9, including
   Grant-Powers; the first voice client gets a per-row operator overlay because
   this server has no separate privilege-key/query login flow.
 
-### Not modelled yet
+### Accepted differences
 
-- Official `custom_fields` migration, arbitrary permission-overview rows, the
-  exact `logview` text format, and the P0 deployment/soak work tracked in
-  [TODO.md](TODO.md).
+- `client_base64HashClientUID` is sent empty.
+- `notifyserveredited` also carries the edited values as a superset.
+- The first voice client gets a per-row operator permission overlay; the
+  Server Admin group table itself stays stock.
+- The join packet order is the single full `channellist` described above.
+
+The remaining deployment, official-client-on-Windows/Linux, multi-day soak and
+signing work is tracked in [TODO.md](TODO.md).
