@@ -332,12 +332,7 @@ pub fn wire_id(permid: u32) -> u32 {
 
 fn name_for_wire(permid: u32) -> String {
     if permid >= crate::world::GRANT_POWER_BASE {
-        let base = name(permid - crate::world::GRANT_POWER_BASE);
-        if base == "unknown" {
-            String::new()
-        } else {
-            format!("i_needed_modify_power_{base}")
-        }
+        crate::world::grant_power_name(permid).unwrap_or_default()
     } else {
         name(permid).to_string()
     }

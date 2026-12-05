@@ -9490,7 +9490,22 @@ mod tests {
                     first_connected: 0,
                     last_connected: 0,
                     total_connections: 1,
-                    permissions: Vec::new(),
+                    permissions: vec![
+                        (crate::perm::known::b_virtualserver_create(), 1, false, false),
+                        (crate::perm::known::b_virtualserver_delete(), 1, false, false),
+                        (
+                            crate::perm::known::b_virtualserver_start_any(),
+                            1,
+                            false,
+                            false,
+                        ),
+                        (
+                            crate::perm::known::b_virtualserver_stop_any(),
+                            1,
+                            false,
+                            false,
+                        ),
+                    ],
                 },
             );
             state.promote_to_admin(database_id);
@@ -9744,7 +9759,10 @@ mod tests {
             id
         });
         let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
-        let reply = dispatcher.handle(id, b"servergroupaddperm sgid=4242 permid=1 permvalue=1");
+        let reply = dispatcher.handle(
+            id,
+            b"servergroupaddperm sgid=4242 permsid=b_virtualserver_channel_list permvalue=1",
+        );
         let body = String::from_utf8_lossy(reply[0].content()).into_owned();
         assert!(
             body.contains("invalid\\sgroup\\sID"),
@@ -9829,6 +9847,17 @@ mod tests {
                 .insert(
                     crate::perm::known::i_group_auto_update_max_value(),
                     crate::perm::Grant::allow(10),
+                );
+            state
+                .server_groups
+                .iter_mut()
+                .find(|g| g.id == 211)
+                .expect("Server Admin")
+                .permissions
+                .insert(
+                    crate::world::grant_power_key("i_group_auto_update_max_value")
+                        .expect("grant power"),
+                    crate::perm::Grant::allow(75),
                 );
             id
         });
@@ -11181,7 +11210,12 @@ mod tests {
                     first_connected: 0,
                     last_connected: 0,
                     total_connections: 1,
-                    permissions: Vec::new(),
+                    permissions: vec![(
+                        crate::perm::known::b_virtualserver_create(),
+                        1,
+                        false,
+                        false,
+                    )],
                 },
             );
             state.promote_to_admin(database_id);

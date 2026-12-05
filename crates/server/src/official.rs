@@ -2367,12 +2367,7 @@ fn set_client_property(
 
 fn permission_name(permid: u32) -> Option<String> {
     if permid >= crate::world::GRANT_POWER_BASE {
-        let base = crate::permissions::name(permid - crate::world::GRANT_POWER_BASE);
-        if base == "unknown" {
-            None
-        } else {
-            Some(format!("i_needed_modify_power_{base}"))
-        }
+        crate::world::grant_power_name(permid)
     } else {
         let name = crate::permissions::name(permid);
         if name == "unknown" {
