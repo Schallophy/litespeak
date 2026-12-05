@@ -69,6 +69,13 @@ For a non-systemd deployment redirect stderr to a file and rotate it with logrot
 or the supervisor's own rotation. The server does not keep a fixed-size log file.
 
 
+## Release targets
+
+The first server release builds Linux x86_64, macOS arm64 and Windows x86_64.
+macOS x86_64/universal and Linux arm64 are not built yet. The binaries are not
+code-signed or notarized; verify `SHA256SUMS` from the GitHub release before use.
+On macOS, Gatekeeper may require explicitly allowing the downloaded binary.
+
 ## Versioning
 
 The package version is `0.1.0` and the server is still pre-1.0. The protocol
