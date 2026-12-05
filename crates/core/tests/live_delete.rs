@@ -32,7 +32,10 @@ fn connect(nickname: &str) -> Handle {
         channel_password: None,
         myts: None,
         version_profile: Default::default(),
-        privilege_key: String::new(),
+        // A server that has been up before has no "first client is admin"
+        // slot left, so the test has to present the bootstrap key the operator
+        // was given. Without one it can only test the refusals.
+        privilege_key: std::env::var("LITESPEAK_TEST_TOKEN").unwrap_or_default(),
         start_muted: true,
     })
     .expect("connect");
@@ -132,7 +135,13 @@ fn make_channel(handle: &Handle, name: &str) -> i64 {
 /// has done anything. Only a connection that never deleted anything sees what
 /// the server actually kept.
 fn still_on_server(name: &str) -> bool {
-    let observer = connect(&format!("{name}-observer"));
+    // Each observer gets its own nickname. The previous one is dropped without
+    // a disconnect, so the server keeps its session until it times out; reusing
+    // the name would be refused as a duplicate, which says nothing about
+    // whether the group survived.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let observer = connect(&format!("{name}-observer-{n}"));
     let snapshot = observer.snapshot();
     snapshot
         .server_groups
