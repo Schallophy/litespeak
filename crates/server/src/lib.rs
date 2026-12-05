@@ -44,6 +44,7 @@ pub mod commands;
 pub mod files;
 pub mod handshake;
 pub mod stock_groups;
+pub mod metrics;
 pub mod mytsid;
 pub mod licence;
 pub mod official;
