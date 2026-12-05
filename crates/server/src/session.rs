@@ -232,15 +232,7 @@ pub async fn serve_with_files(
                                         world.broadcast(None, &left);
                                     }
                                 }
-                                let promoted = world.with_state(|state| {
-                                    if state.has_admin() {
-                                        false
-                                    } else {
-                                        state.promote_to_admin(admission.database_id);
-                                        true
-                                    }
-                                });
-                                if promoted {
+                                if admission.became_admin {
                                     log::info!(
                                         "`{}` is the first client and becomes Server Admin",
                                         admission.nickname
