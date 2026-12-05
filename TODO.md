@@ -3,7 +3,7 @@
 Status: **not publish-ready.** The server is usable for controlled testing
 against the official desktop client and ServerQuery, but the protocol parity,
 security, packaging and operational work below is still open. Last full suite:
-721 passed / 0 failed, clippy clean; the release-profile binary was built,
+724 passed / 0 failed, clippy clean; the release-profile binary was built,
 smoke-tested locally, and the official 3.6.2 client connected and reconnected
 on macOS. The GitHub CI test matrix (Linux, macOS, Windows) passes. Built-in
 JSONL soak metrics and the multi-platform server release matrix are in place. See the git log for the latest commit.
@@ -223,8 +223,9 @@ These cannot be completed from this checkout alone:
 - [ ] Signing/notarizing the macOS release, or an explicit decision to ship
       unsigned binaries. This needs Apple Developer credentials.
 - [x] Ran `server-release.yml` by `workflow_dispatch` on `main`, then on the
-      `server-v0.1.0-alpha.1` tag: all five native targets built, smoke-started,
-      packaged and published with `SHA256SUMS` as a GitHub pre-release.
+      `server-v0.1.0-alpha.1`/`server-v0.1.0-alpha.2` tags: all five native
+      targets built, smoke-started, packaged and published with `SHA256SUMS`
+      as GitHub pre-releases.
 - [ ] A multi-day soak and a real disk-full/crash-during-export test on the
       target filesystem. The short soak and the read-only/fail-stop probe
       cover the code paths but not elapsed time or every filesystem.
