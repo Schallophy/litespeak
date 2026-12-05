@@ -94,7 +94,7 @@ or the supervisor's own rotation. The server does not keep a fixed-size log file
 ## Release targets
 
 Server releases use the `server-v*` tag prefix (for example
-`server-v0.1.0-alpha.1`), which is separate from the Android app's `v*` tags.
+`server-v0.1.0-alpha.2`), which is separate from the Android app's `v*` tags.
 
 
 Server releases build Linux x86_64/arm64, macOS x86_64/arm64 and Windows
