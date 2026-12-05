@@ -343,6 +343,9 @@ fn imports_channels_groups_clients_and_blocks() {
         Some("custom-value"),
         "the official custom field was dropped on import"
     );
+    let traffic = stored.client_traffic.get(&42).expect("client traffic");
+    assert_eq!((traffic.month_upload, traffic.month_download), (11, 22));
+    assert_eq!((traffic.total_upload, traffic.total_download), (33, 44));
     assert_eq!(stored.settings.voice_port, 9987);
     assert_eq!(stored.settings.hostmessage, "maintenance");
     assert_eq!(stored.settings.reserved_slots, 3);

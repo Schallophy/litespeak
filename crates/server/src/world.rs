@@ -734,6 +734,8 @@ pub struct State {
     pub api_keys: Vec<crate::store::StoredApiKey>,
     /// Arbitrary client custom fields: `cldbid -> ident -> value`.
     pub custom_fields: BTreeMap<i64, BTreeMap<String, String>>,
+    /// Per-client traffic totals, keyed by client database id.
+    pub client_traffic: BTreeMap<i64, crate::store::StoredTraffic>,
     pub next_api_key_id: u64,
     /// When a channel was first seen without clients, as Unix seconds.
     ///
@@ -858,6 +860,7 @@ impl State {
             query_logins: stored.query_logins.clone(),
             api_keys: stored.api_keys.clone(),
             custom_fields: stored.custom_fields.clone(),
+            client_traffic: stored.client_traffic.clone(),
             next_api_key_id: stored.next_api_key_id.max(1),
             empty_since: BTreeMap::new(),
         }
@@ -1468,6 +1471,7 @@ impl State {
         stored.query_logins = self.query_logins.clone();
         stored.api_keys = self.api_keys.clone();
         stored.custom_fields = self.custom_fields.clone();
+        stored.client_traffic = self.client_traffic.clone();
         stored.next_api_key_id = self.next_api_key_id;
         stored
     }
@@ -2035,7 +2039,9 @@ impl World {
     /// like a stock server's query account.
     pub fn remove_query_client(&self, client_id: u16) {
         self.with_state(|state| {
-            state.clients.remove(&client_id);
+            if let Some(client) = state.clients.remove(&client_id) {
+                accumulate_traffic(state, &client);
+            }
         });
         self.with_peers(|peers| peers.retain(|p| p.id != PeerId::Client(client_id)));
     }
@@ -2045,7 +2051,11 @@ impl World {
     /// Removing the client from the list is what every other session sees as
     /// `notifyclientleftview`, so this also produces that packet.
     pub fn remove(&self, client_id: u16) -> Option<OutPacket> {
-        let client = self.with_state(|state| state.clients.remove(&client_id))?;
+        let client = self.with_state(|state| {
+            let client = state.clients.remove(&client_id)?;
+            accumulate_traffic(state, &client);
+            Some(client)
+        })?;
         self.with_peers(|peers| peers.retain(|p| p.id != PeerId::Client(client_id)));
         Some(client_left_view(&client))
     }
@@ -2203,7 +2213,25 @@ impl World {
     }
 }
 
-/// `notifyclientleftview` for a client whose session ended.
+/// Adds this session's measured traffic to the client's database totals.
+fn accumulate_traffic(state: &mut State, client: &Client) {
+    let uploaded = client.connection.bytes_received_speech
+        + client.connection.bytes_received_keepalive
+        + client.connection.bytes_received_control;
+    let downloaded = client.connection.bytes_sent_speech
+        + client.connection.bytes_sent_keepalive
+        + client.connection.bytes_sent_control;
+    if uploaded == 0 && downloaded == 0 {
+        return;
+    }
+    let traffic = state.client_traffic.entry(client.database_id).or_default();
+    traffic.month_upload = traffic.month_upload.saturating_add(uploaded as i64);
+    traffic.month_download = traffic.month_download.saturating_add(downloaded as i64);
+    traffic.total_upload = traffic.total_upload.saturating_add(uploaded as i64);
+    traffic.total_download = traffic.total_download.saturating_add(downloaded as i64);
+}
+
+/// `notifyclientleftview` for a client whose session ended./// `notifyclientleftview` for a client whose session ended.
 ///
 /// The shape is the one a stock 3.13.9 sends for a clean disconnect:
 /// `cfid` is the channel the client was in, `ctid` is 0, and there is no
