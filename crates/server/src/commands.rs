@@ -1340,14 +1340,14 @@ impl Dispatcher {
             b"clientgetdbidfromuid" => self.client_db_id_from_uid(command, out),
             b"clientgetids" => self.client_ids_from_uid(command, out),
             b"clientgetnamefromdbid" => self.client_name_from_db_id(command, out),
-            b"serverlist" => self.server_list(out),
+            b"serverlist" => self.server_list(command, out),
             b"sendtextmessage" => self.send_text(client_id, command, out),
             b"permget" => self.perm_get(client_id, command, out),
             b"permidbyname" => self.perm_id_by_name(command, out),
-            b"servergrouppermlist" => self.server_group_perm_list(command, out),
-            b"channelgrouppermlist" => self.channel_group_perm_list(command, out),
-            b"channelpermlist" => self.channel_perm_list(command, out),
-            b"clientpermlist" => self.client_perm_list(command, out),
+            b"servergrouppermlist" => self.server_group_perm_list(client_id, command, out),
+            b"channelgrouppermlist" => self.channel_group_perm_list(client_id, command, out),
+            b"channelpermlist" => self.channel_perm_list(client_id, command, out),
+            b"clientpermlist" => self.client_perm_list(client_id, command, out),
             b"channelclientpermlist" => self.channel_client_perm_list(command, out),
             b"permoverview" => self.perm_overview(client_id, command, out),
             b"servergroupaddperm" => self.server_group_add_perm(client_id, command, out),
@@ -1366,7 +1366,7 @@ impl Dispatcher {
             b"bandelall" => self.ban_del_all(),
             b"banclient" => self.ban_client(client_id, command, out),
             b"privilegekeyadd" | b"tokenadd" => self.token_add(command, out),
-            b"privilegekeylist" | b"tokenlist" => self.token_list(out),
+            b"privilegekeylist" | b"tokenlist" => self.token_list(client_id, out),
             b"privilegekeydelete" | b"tokendelete" => self.token_delete(command),
             b"privilegekeyuse" | b"tokenuse" => self.token_use(client_id, command, out),
             b"clientkick" => self.client_kick(client_id, command, out),
@@ -1430,7 +1430,7 @@ impl Dispatcher {
             b"permissionlist" => self.permission_list(out),
             b"permidgetbyname" => self.perm_id_by_name(command, out),
             b"permfind" => self.perm_find(out),
-            b"serverrequestconnectioninfo" => self.server_connection_info(out),
+            b"serverrequestconnectioninfo" => self.server_connection_info(client_id, out),
             // `clientgetvariables` is answered with the named
             // `notifyclientupdated`, not a nameless `clientinfo` (the stock
             // client logs the latter as `Received unknown packet`).
@@ -3922,7 +3922,9 @@ impl Dispatcher {
     /// A `ServerListResponse` is a nameless reply whose required fields are only
     /// `id`, `port` and `status`. The client asks for it with `-short` on
     /// connect, so the optional counters are left out rather than faked.
-    fn server_list(&self, out: &mut Vec<OutPacket>) -> u32 {
+    fn server_list(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+        let short = command.flag("short").is_some() || command.flag("-short").is_some();
+        let with_uid = command.flag("uid").is_some() || command.flag("-uid").is_some();
         let servers = match &self.registry {
             Some(registry) => registry.list(),
             None => Vec::new(),
@@ -3933,6 +3935,42 @@ impl Dispatcher {
             cmd.arg("virtualserver_id", self.server_id);
             cmd.arg("virtualserver_port", self.config.port);
             cmd.arg("virtualserver_status", "online");
+            if !short {
+                let (clients, queries, max_clients, name, settings, uptime) =
+                    self.world.with_state(|state| {
+                        (
+                            state
+                                .clients
+                                .values()
+                                .filter(|client| client.client_type == 0)
+                                .count(),
+                            state
+                                .clients
+                                .values()
+                                .filter(|client| client.client_type != 0)
+                                .count(),
+                            state.max_clients,
+                            state.name.clone(),
+                            state.settings.clone(),
+                            (time::OffsetDateTime::now_utc().unix_timestamp()
+                                - self.config.started_at)
+                                .max(0),
+                        )
+                    });
+                cmd.arg("virtualserver_clientsonline", clients);
+                cmd.arg("virtualserver_queryclientsonline", queries);
+                cmd.arg("virtualserver_maxclients", max_clients);
+                cmd.arg("virtualserver_uptime", uptime);
+                cmd.arg("virtualserver_name", &name);
+                cmd.arg("virtualserver_autostart", bool_int(settings.autostart));
+                cmd.arg("virtualserver_machine_id", &settings.machine_id);
+                if with_uid {
+                    cmd.arg(
+                        "virtualserver_unique_identifier",
+                        self.config.identity.to_pub().get_uid(),
+                    );
+                }
+            }
             out.push(cmd.into_packet());
             return 0;
         }
@@ -3951,22 +3989,41 @@ impl Dispatcher {
                     "offline"
                 },
             );
-            // Optional in the declaration, but a shell's server picker reads
-            // the name and the counts; sending them costs one line each. The
-            // name and limit come from the *live* world, not the stored
-            // template: `serveredit` changes the live state, and the template is
-            // only refreshed on save. Reading the template showed the old name
-            // until a restart.
-            let (clients, max_clients, name) = server
+            if short {
+                continue;
+            }
+            let (clients, queries, max_clients, name, settings) = server
                 .world
-                .with_state(|state| (state.clients.len(), state.max_clients, state.name.clone()));
+                .with_state(|state| {
+                    (
+                        state
+                            .clients
+                            .values()
+                            .filter(|client| client.client_type == 0)
+                            .count(),
+                        state
+                            .clients
+                            .values()
+                            .filter(|client| client.client_type != 0)
+                            .count(),
+                        state.max_clients,
+                        state.name.clone(),
+                        state.settings.clone(),
+                    )
+                });
             cmd.arg("virtualserver_clientsonline", clients);
+            cmd.arg("virtualserver_queryclientsonline", queries);
             cmd.arg("virtualserver_maxclients", max_clients);
+            cmd.arg("virtualserver_uptime", server.uptime());
             cmd.arg("virtualserver_name", &name);
-            cmd.arg(
-                "virtualserver_unique_identifier",
-                server.stored.identity_key().to_pub().get_uid(),
-            );
+            cmd.arg("virtualserver_autostart", bool_int(settings.autostart));
+            cmd.arg("virtualserver_machine_id", &settings.machine_id);
+            if with_uid {
+                cmd.arg(
+                    "virtualserver_unique_identifier",
+                    server.stored.identity_key().to_pub().get_uid(),
+                );
+            }
         }
         out.push(cmd.into_packet());
         0
@@ -4190,7 +4247,12 @@ impl Dispatcher {
         0
     }
 
-    fn server_group_perm_list(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn server_group_perm_list(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(group) = command.number::<u64>("sgid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -4210,12 +4272,18 @@ impl Dispatcher {
             group,
             &grants,
             wants_permsid(command),
+            client_id == 0,
             out,
         );
         0
     }
 
-    fn channel_group_perm_list(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn channel_group_perm_list(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(group) = command.number::<u64>("cgid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -4235,12 +4303,18 @@ impl Dispatcher {
             group,
             &grants,
             wants_permsid(command),
+            client_id == 0,
             out,
         );
         0
     }
 
-    fn channel_perm_list(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn channel_perm_list(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -4256,12 +4330,18 @@ impl Dispatcher {
             channel,
             &grants,
             wants_permsid(command),
+            client_id == 0,
             out,
         );
         0
     }
 
-    fn client_perm_list(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn client_perm_list(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -4281,6 +4361,7 @@ impl Dispatcher {
             database_id as u64,
             &grants,
             wants_permsid(command),
+            client_id == 0,
             out,
         );
         0
@@ -5138,12 +5219,16 @@ impl Dispatcher {
         0
     }
 
-    fn token_list(&self, out: &mut Vec<OutPacket>) -> u32 {
+    fn token_list(&self, client_id: u16, out: &mut Vec<OutPacket>) -> u32 {
         let tokens = self.world.with_state(|state| state.tokens.clone());
         if tokens.is_empty() {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
-        let mut cmd = new_command("notifytokenlist");
+        let mut cmd = if client_id == 0 {
+            nameless()
+        } else {
+            new_command("notifytokenlist")
+        };
         for (i, token) in tokens.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
@@ -5960,8 +6045,8 @@ impl Dispatcher {
                 cmd.start_new_part();
             }
             cmd.arg("cldbid", row.database_id);
-            cmd.arg("client_nickname", &row.nickname);
             cmd.arg("client_unique_identifier", &row.uid);
+            cmd.arg("client_nickname", &row.nickname);
             cmd.arg("client_created", row.first_connected);
             cmd.arg("client_lastconnected", row.last_connected);
             cmd.arg("client_totalconnections", row.total_connections);
@@ -5970,6 +6055,14 @@ impl Dispatcher {
             // client's IP is not durable state), so this is empty rather than
             // absent — an absent required field drops the whole reply.
             cmd.arg("client_lastip", "");
+            cmd.arg(
+                "client_login_name",
+                if row.uid == "serveradmin" {
+                    "serveradmin"
+                } else {
+                    ""
+                },
+            );
         }
         out.push(cmd.into_packet());
         0
@@ -7157,7 +7250,11 @@ impl Dispatcher {
                 .database
                 .values()
                 .filter(|row| {
-                    group.is_none_or(|g| row.channel_group == g)
+                    // The query account's channel group is not a voice
+                    // membership; a stock `channelgroupclientlist` does not
+                    // list it.
+                    row.uid != "serveradmin"
+                        && group.is_none_or(|g| row.channel_group == g)
                         && database_id.is_none_or(|id| row.database_id == id)
                 })
                 .map(|row| (row.database_id, row.channel_group))
@@ -7279,10 +7376,19 @@ impl Dispatcher {
 
     /// `version` — the server version, a nameless reply.
     fn version(&self, out: &mut Vec<OutPacket>) -> u32 {
+        // A client and the `initserver` message see the stock 3.13.9 identity;
+        // the query `version` verb has to agree with it.
         let mut cmd = nameless();
-        cmd.arg("version", env!("CARGO_PKG_VERSION"));
-        cmd.arg("build", 1);
-        cmd.arg("platform", std::env::consts::OS);
+        cmd.arg("version", "3.13.9");
+        cmd.arg("build", 1794240694);
+        cmd.arg(
+            "platform",
+            if std::env::consts::OS == "macos" {
+                "OS X"
+            } else {
+                std::env::consts::OS
+            },
+        );
         out.push(cmd.into_packet());
         0
     }
@@ -7292,7 +7398,13 @@ impl Dispatcher {
         let (servers, clients, channels) = self.world.with_state(|state| {
             (
                 1u32,
-                state.clients.len() as u32,
+                // The host totals count voice clients only; query clients have
+                // their own `virtualserver_queryclientsonline` counter.
+                state
+                    .clients
+                    .values()
+                    .filter(|client| client.client_type == 0)
+                    .count() as u32,
                 state.channels.len() as u32,
             )
         });
@@ -7309,6 +7421,24 @@ impl Dispatcher {
         cmd.arg("virtualservers_total_maxclients", self.config.max_clients);
         cmd.arg("virtualservers_total_clients_online", clients);
         cmd.arg("virtualservers_total_channels_online", channels);
+        // `hostinfo` carries the 12 aggregate connection columns, not the
+        // per-class breakdown `serverinfo` uses.
+        for field in [
+            "connection_filetransfer_bandwidth_sent",
+            "connection_filetransfer_bandwidth_received",
+            "connection_filetransfer_bytes_sent_total",
+            "connection_filetransfer_bytes_received_total",
+            "connection_packets_sent_total",
+            "connection_bytes_sent_total",
+            "connection_packets_received_total",
+            "connection_bytes_received_total",
+            "connection_bandwidth_sent_last_second_total",
+            "connection_bandwidth_sent_last_minute_total",
+            "connection_bandwidth_received_last_second_total",
+            "connection_bandwidth_received_last_minute_total",
+        ] {
+            cmd.arg(field, 0);
+        }
         out.push(cmd.into_packet());
         0
     }
@@ -7445,11 +7575,14 @@ impl Dispatcher {
     }
 
     /// `serverrequestconnectioninfo` — the instance's counters.
-    fn server_connection_info(&self, out: &mut Vec<OutPacket>) -> u32 {
-        // This reply is declared with a `notify` name, so it is sent named. A
-        // nameless body is only for `response=true` messages without one; the
-        // client's parser has no way to match a nameless `ServerConnectionInfo`.
-        let mut cmd = new_command("notifyserverconnectioninfo");
+    fn server_connection_info(&self, client_id: u16, out: &mut Vec<OutPacket>) -> u32 {
+        // A stock ServerQuery answers this nameless; the client's declaration
+        // expects the named notification.
+        let mut cmd = if client_id == 0 {
+            nameless()
+        } else {
+            new_command("notifyserverconnectioninfo")
+        };
         cmd.arg("connection_filetransfer_bandwidth_sent", 0);
         cmd.arg("connection_filetransfer_bandwidth_received", 0);
         cmd.arg("connection_filetransfer_bytes_sent_total", 0);
@@ -7459,8 +7592,8 @@ impl Dispatcher {
         cmd.arg("connection_packets_received_total", 0);
         cmd.arg("connection_bytes_received_total", 0);
         cmd.arg("connection_bandwidth_sent_last_second_total", 0);
-        cmd.arg("connection_bandwidth_received_last_second_total", 0);
         cmd.arg("connection_bandwidth_sent_last_minute_total", 0);
+        cmd.arg("connection_bandwidth_received_last_second_total", 0);
         cmd.arg("connection_bandwidth_received_last_minute_total", 0);
         cmd.arg("connection_connected_time", 0);
         // `connection_packetloss_total` is a float and `connection_ping` is a
@@ -8410,6 +8543,9 @@ impl Dispatcher {
         let start = command.number::<usize>("start").unwrap_or(0);
         let duration = command.number::<usize>("duration").unwrap_or(usize::MAX);
         let count = selected.len();
+        if selected.is_empty() {
+            return ERROR_DATABASE_EMPTY_RESULT;
+        }
         let mut cmd = nameless();
         for (i, key) in selected.into_iter().skip(start).take(duration).enumerate() {
             if i > 0 {
@@ -8489,15 +8625,18 @@ impl Dispatcher {
         let start = command.number::<usize>("start").unwrap_or(0);
         let duration = command.number::<usize>("duration").unwrap_or(usize::MAX);
         let logins = self.world.with_state(|state| state.query_logins.clone());
-        let count = logins.len();
-        let mut cmd = nameless();
-        for (i, login) in logins
+        let selected: Vec<_> = logins
             .into_iter()
             .filter(|login| pattern.is_empty() || wildcard(&pattern, &login.name))
             .skip(start)
             .take(duration)
-            .enumerate()
-        {
+            .collect();
+        if selected.is_empty() {
+            return ERROR_DATABASE_EMPTY_RESULT;
+        }
+        let count = selected.len();
+        let mut cmd = nameless();
+        for (i, login) in selected.into_iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
             } else if command.flag("count").unwrap_or(false) {
@@ -9682,9 +9821,16 @@ fn push_perm_list(
     owner: u64,
     grants: &crate::perm::Grants,
     with_names: bool,
+    query: bool,
     out: &mut Vec<OutPacket>,
 ) {
-    let mut cmd = new_command(name);
+    // A ServerQuery reply is nameless and puts the owner id first; a client
+    // notification keeps its name and the shape its declaration expects.
+    let mut cmd = if query {
+        nameless()
+    } else {
+        new_command(name)
+    };
     let mut first = true;
     for (&permid, &grant) in grants.iter() {
         // A client-only name the stock table dropped has no wire id of its own;
@@ -9696,8 +9842,13 @@ fn push_perm_list(
             cmd.start_new_part();
         }
         first = false;
-        write_perm_part(&mut cmd, permid, grant, with_names);
-        cmd.arg(id_field, owner);
+        if query {
+            cmd.arg(id_field, owner);
+            write_perm_part(&mut cmd, permid, grant, with_names);
+        } else {
+            write_perm_part(&mut cmd, permid, grant, with_names);
+            cmd.arg(id_field, owner);
+        }
     }
     out.push(cmd.into_packet());
 }
