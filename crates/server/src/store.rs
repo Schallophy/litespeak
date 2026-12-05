@@ -655,10 +655,41 @@ impl Store {
         let text = serde_json::to_string_pretty(stored)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
 
-        let temporary = self.path.with_extension("json.tmp");
-        std::fs::write(&temporary, text.as_bytes())?;
-        std::fs::rename(&temporary, &self.path)?;
-        Ok(())
+        // A unique sibling name so two saves (a timer and shutdown, say)
+        // cannot overwrite each other's temporary file. The bytes are synced
+        // before the rename, and on Unix the directory is synced after it, so
+        // the rename itself survives a power loss.
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let temporary = self
+            .path
+            .with_extension(format!("tmp.{}.{}", std::process::id(), unique));
+        let result = (|| -> std::io::Result<()> {
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)?;
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&temporary, &self.path)?;
+            #[cfg(unix)]
+            {
+                if let Some(parent) = self.path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::File::open(parent)?.sync_all()?;
+                    }
+                }
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        result
     }
 }
 

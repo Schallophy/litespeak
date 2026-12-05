@@ -84,12 +84,13 @@ security, packaging and operational work below is still open. Last full suite:
       arbitrary `ident`/`value` fields and persist them in the JSON state.
 - [ ] Import/export the official `custom_fields` table and map imported
       database ids to the local rows.
-- [ ] `permfind` without arguments: a stock server answers `parameter not
-      found`; verify and match the required argument/semantics.
+- [x] `permfind` requires `permid`/`permsid`, uses the stock type map and is
+      nameless for a query; an empty request is 1539.
 - [ ] `logview`: fields match (`last_pos`, `file_size`, one `l` per line) but
       the line text/time format differs from a stock server.
-- [ ] `ftgetfilelist`/`ftgetfileinfo` success shape has not been compared; the
-      current probes only exercised the parameter-error path.
+- [x] `ftgetfilelist`/`ftgetfileinfo` require `cpw`, answer an empty
+      directory with `ok`, and use the stock query row shape (verified with
+      a real file).
 - [ ] Compare `clientdbinfo`, `custominfo` with real data, `banlist` with
       multiple ban kinds (IP/UID/nickname), `tokenlist`/`privilegekeylist` with
       channel-group and server-group tokens, `apikeylist`/`queryloginlist` with
