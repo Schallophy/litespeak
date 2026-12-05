@@ -342,7 +342,7 @@ fn read_server(
     stored.complaints = read_complaints(connection, sid)?;
     stored.temp_passwords =
         read_temp_passwords(connection, sid, &channel_remap)?;
-    stored.api_keys = read_api_keys(connection, sid)?;
+    stored.api_keys = read_api_keys(connection, sid, include_instance_groups)?;
     stored.next_api_key_id = stored.api_keys.iter().map(|k| k.id).max().unwrap_or(0) + 1;
     stored.next_message_id = stored.messages.iter().map(|m| m.id).max().unwrap_or(0) + 1;
     Ok(stored)
@@ -664,12 +664,17 @@ fn permission_id(name: &str) -> Option<u32> {
 fn read_api_keys(
     connection: &Connection,
     sid: i64,
+    include_instance: bool,
 ) -> Result<Vec<crate::store::StoredApiKey>, rusqlite::Error> {
-    let mut statement = connection.prepare(
+    let sql = if include_instance {
         "select api_key_id, api_key_owner_dbid, api_key_scope, api_key_hash, \
          api_key_created_at, api_key_expires_at from api_keys \
-         where server_id = ?1 or server_id = 0",
-    )?;
+         where server_id = ?1 or server_id = 0"
+    } else {
+        "select api_key_id, api_key_owner_dbid, api_key_scope, api_key_hash, \
+         api_key_created_at, api_key_expires_at from api_keys where server_id = ?1"
+    };
+    let mut statement = connection.prepare(sql)?;
     let rows = statement.query_map([sid], |row| {
         // A stock database stores the scope as an integer bitmask; older files
         // (and our own previous export) used the query spelling.
@@ -1532,10 +1537,16 @@ fn write_server(
         "messages",
         "complains",
         "temporary_passwords",
-        "api_keys",
         "custom_fields",
     ] {
         tx.execute(&format!("delete from {table} where server_id = ?1"), [sid])?;
+    }
+    // API-key ids are globally unique. The first server owns the instance
+    // keys (`server_id = 0`) too; remove them before re-inserting the state's
+    // keys, or an imported instance key collides with its own reinsertion.
+    tx.execute("delete from api_keys where server_id = ?1", [sid])?;
+    if instance {
+        tx.execute("delete from api_keys where server_id = 0", [])?;
     }
     tx.execute("delete from groups_server where server_id = ?1", [sid])?;
     tx.execute("delete from groups_channel where server_id = ?1", [sid])?;
