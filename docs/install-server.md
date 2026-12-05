@@ -45,9 +45,11 @@ Useful environment variables:
 | `LITESPEAK_SERVER_STATE` | JSON state path. Default: config directory or `litespeak-server.json`. |
 | `LITESPEAK_QUERY_PASSWORD` | Enables raw/SSH query login. Unset means login disabled. |
 | `LITESPEAK_QUERY_PORT` | Raw ServerQuery port (default 10011; `0` picks one). |
+| `LITESPEAK_QUERY_IP` | Raw ServerQuery bind address (default `0.0.0.0`; ini `query_ip`). |
 | `LITESPEAK_HTTP_PORT` | WebQuery port (default 10080; `off` disables). |
 | `LITESPEAK_SSH_PORT` | SSH query port (default 10022; `off` disables). |
 | `LITESPEAK_FT_PORT` | File-transfer port (default 30033; `0` picks one). |
+| `LITESPEAK_FT_IP` | File-transfer bind address (default `0.0.0.0`; ini `filetransfer_ip`). |
 | `LITESPEAK_FILES_DIR` | File tree; defaults to the ini's directory or `files/`. |
 | `LITESPEAK_LICENSE_FILE` | Optional `licensekey.dat`; an unlicensed server caps slots at 32. |
 
