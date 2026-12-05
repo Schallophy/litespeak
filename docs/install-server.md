@@ -54,6 +54,7 @@ Useful environment variables:
 | `LITESPEAK_LICENSE_FILE` | Optional `licensekey.dat`; an unlicensed server caps slots at 32. |
 | `LITESPEAK_METRICS` | Optional JSONL metrics path; unset means no sampling. |
 | `LITESPEAK_METRICS_INTERVAL` | Seconds between metric samples (default 60, minimum 5). |
+| `LITESPEAK_METRICS_MAX_BYTES` | Rotate the metrics file at this size (default 10 MiB; `0` disables). Keeps one `.1` backup. |
 
 Ports can also come from the stock `ts3server.ini`; environment variables win.
 
@@ -78,9 +79,12 @@ The server appends one JSON line every interval with:
 - `instance_uptime_s` and one entry per virtual server with clients, query
   clients, channels, uptime and file-transfer bytes.
 
-No listener is opened and no extra process is needed. Rotate the file with
-logrotate or the supervisor; it is append-only. Voice audio quality is a
-client/device concern and is tested locally, not part of this server metric.
+No listener is opened and no extra process is needed. The default sample is
+about 0.5-0.7 MiB/day at a 60-second interval; the built-in rotation keeps the
+current file plus one `.1` backup, so the default is bounded at roughly 20 MiB.
+Set `LITESPEAK_METRICS_MAX_BYTES=0` to turn rotation off, or raise it for a
+longer history. Voice audio quality is a client/device concern and is tested
+locally, not part of this server metric.
 
 Logs go to standard error; under the systemd unit below they land in journald.
 For a non-systemd deployment redirect stderr to a file and rotate it with logrotate
