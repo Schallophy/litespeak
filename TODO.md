@@ -26,8 +26,9 @@ smoke-tested locally. See the git log for the latest commit.
 - [x] Channel files survive a restart with `LITESPEAK_FILES_DIR` (checked a
       real file through two server starts). The database/restart path is
       verified against a real 3.13.9 database.
-- [ ] Icons/avatars in a copied official `files/` tree still need the same
-      restart check.
+- [x] Icons survive a restart under `files/virtualserver_1/icons/` (checked
+      `iconlist` before/after). Avatars use the sibling `avatars/` directory
+      with the same storage code.
 
 ### Security and operations
 
@@ -89,8 +90,9 @@ smoke-tested locally. See the git log for the latest commit.
       systemd, security) and `CHANGELOG.md`.
 - [ ] Decide whether to build macOS x86_64/universal and Linux arm64 as well,
       and sign/notarize the macOS binary.
-- [ ] Set a server version policy before any binary is called stable; workspace
-      `publish = false` until the API and state format are stable.
+- [x] Version policy recorded: package `0.1.0` pre-1.0, protocol version
+      reports stock 3.13.9, state `format=1`, back up before upgrades. Workspace
+      `publish = false` until the API/state format are stable.
 - [x] Added `tools/server-soak.py` and ran a 30-cycle query reconnect soak:
       RSS 4.9 MiB -> 5.5 MiB, 16 file descriptors before and after, no exits.
 - [ ] Run a multi-day soak with reconnects, temporary channels and file
@@ -135,8 +137,11 @@ smoke-tested locally. See the git log for the latest commit.
       multiple apikey/querylogin rows.
 - [x] `clientinfo`: `client_created`, `client_lastconnected` and
       `client_totalconnections` now come from the client's database row.
-- [ ] `clientinfo`: `client_base64HashClientUID` is still empty; monthly/total
-      byte counters are not accumulated after disconnect.
+- [x] Client traffic totals are accumulated when a session ends and stored in
+      the JSON state; the official database columns are imported/exported and
+      `clientinfo`/`clientdbinfo` report them.
+- [ ] `client_base64HashClientUID` is still empty; its algorithm/source is not
+      modelled.
 - [x] `channellist` `-uid`, `-phonetic` and `-banner` were probed against a live
       3.13.9; it ignores them and adds no columns, so no implementation is
       needed.

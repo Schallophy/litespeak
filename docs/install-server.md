@@ -69,6 +69,14 @@ For a non-systemd deployment redirect stderr to a file and rotate it with logrot
 or the supervisor's own rotation. The server does not keep a fixed-size log file.
 
 
+## Versioning
+
+The package version is `0.1.0` and the server is still pre-1.0. The protocol
+`version` verb reports the stock 3.13.9 identity so clients compare it as they
+would with an official server; the package version is separate. The state file
+carries `format=1`; a newer build may raise it, so back up before upgrading. A
+future format change must be explicit rather than silently replacing state.
+
 ## Back up and restore
 
 Stop the server, then copy:
