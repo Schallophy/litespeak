@@ -48,6 +48,7 @@ pub struct VirtualServer {
     flood_commands: std::sync::atomic::AtomicU32,
     flood_time: std::sync::atomic::AtomicU64,
     flood_ban_time: std::sync::atomic::AtomicU64,
+    query_max_connections: std::sync::atomic::AtomicU32,
     pub world: Arc<World>,
 }
 
@@ -65,6 +66,7 @@ impl VirtualServer {
             flood_commands: std::sync::atomic::AtomicU32::new(10),
             flood_time: std::sync::atomic::AtomicU64::new(3),
             flood_ban_time: std::sync::atomic::AtomicU64::new(600),
+            query_max_connections: std::sync::atomic::AtomicU32::new(5),
             world,
         }
     }
@@ -129,6 +131,9 @@ impl VirtualServer {
             query_flood_ban_time: self
                 .flood_ban_time
                 .load(std::sync::atomic::Ordering::Acquire),
+            query_max_connections_per_ip: self
+                .query_max_connections
+                .load(std::sync::atomic::Ordering::Acquire),
             started_at: self.uptime_started_at(),
         }
     }
@@ -159,7 +164,9 @@ impl Registry {
     }
 
     /// Applies the instance ServerQuery flood settings to every live server.
-    pub fn set_query_flood(&self, commands: u32, time: u64, ban_time: u64) {
+    pub fn set_query_flood(
+        &self, commands: u32, time: u64, ban_time: u64, max_connections: u32,
+    ) {
         for server in self.lock().values() {
             server
                 .flood_commands
@@ -170,6 +177,9 @@ impl Registry {
             server
                 .flood_ban_time
                 .store(ban_time, std::sync::atomic::Ordering::Release);
+            server
+                .query_max_connections
+                .store(max_connections, std::sync::atomic::Ordering::Release);
         }
     }
 
