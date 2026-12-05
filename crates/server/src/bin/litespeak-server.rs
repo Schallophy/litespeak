@@ -26,6 +26,7 @@ use litespeak_server::transfer::Transfers;
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     litespeak_server::commands::mark_instance_start();
+    let process_started = std::time::Instant::now();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     // `--config <ts3server.ini>` makes this server read an official config and,
@@ -318,6 +319,30 @@ async fn main() -> std::io::Result<()> {
             save(&save_store, &save_registry, save_transfer_port, save_voice_port);
         }
     });
+
+    if let Ok(path) = std::env::var("LITESPEAK_METRICS") {
+        if !path.is_empty() {
+            let interval = std::env::var("LITESPEAK_METRICS_INTERVAL")
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(60)
+                .max(5);
+            let metrics_registry = registry.clone();
+            let metrics_state = std::path::PathBuf::from(&state_path);
+            let metrics_database = database.clone();
+            tokio::spawn(async move {
+                metrics_loop(
+                    metrics_registry,
+                    metrics_state,
+                    metrics_database,
+                    std::path::PathBuf::from(path),
+                    interval,
+                    process_started,
+                )
+                .await
+            });
+        }
+    }
 
     // ServerQuery on its own port. The password comes from the environment;
     // with none set, login is disabled rather than open, so a default install
@@ -738,6 +763,103 @@ fn spawn_session(
 ///
 /// A full disk must not take the server down: the connections in memory are
 /// still serving, and losing the file is less bad than dropping everyone.
+async fn metrics_loop(
+    registry: Arc<Registry>,
+    state_path: std::path::PathBuf,
+    database: Option<std::path::PathBuf>,
+    path: std::path::PathBuf,
+    interval_secs: u64,
+    started: std::time::Instant,
+) {
+    use std::io::Write as _;
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    let mut file = match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(error) => {
+            log::error!("cannot open metrics file {}: {error}", path.display());
+            return;
+        }
+    };
+    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(interval_secs));
+    loop {
+        ticker.tick().await;
+        let process = litespeak_server::metrics::process_sample();
+        let state_bytes = litespeak_server::metrics::file_size(&state_path);
+        let db_bytes = database
+            .as_ref()
+            .and_then(|path| litespeak_server::metrics::file_size(path));
+        let wal_bytes = database.as_ref().and_then(|path| {
+            let wal = std::path::PathBuf::from(format!("{}-wal", path.display()));
+            litespeak_server::metrics::file_size(&wal)
+        });
+        let servers: Vec<_> = registry
+            .list()
+            .iter()
+            .map(|server| {
+                let (name, clients, queries, channels, uploaded, downloaded) =
+                    server.world.with_state(|state| {
+                        (
+                            state.name.clone(),
+                            state
+                                .clients
+                                .values()
+                                .filter(|client| client.client_type == 0)
+                                .count() as u64,
+                            state
+                                .clients
+                                .values()
+                                .filter(|client| client.client_type != 0)
+                                .count() as u64,
+                            state.channels.len() as u64,
+                            state.bytes_uploaded,
+                            state.bytes_downloaded,
+                        )
+                    });
+                serde_json::json!({
+                    "id": server.id,
+                    "name": name,
+                    "uptime_s": server.uptime(),
+                    "clients_online": clients,
+                    "query_clients": queries,
+                    "channels": channels,
+                    "filetransfer_bytes_uploaded": uploaded,
+                    "filetransfer_bytes_downloaded": downloaded,
+                })
+            })
+            .collect();
+        let line = serde_json::json!({
+            "version": 1,
+            "ts": time::OffsetDateTime::now_utc().unix_timestamp(),
+            "instance_uptime_s": started.elapsed().as_secs(),
+            "rss_kb": process.rss_kb,
+            "fd": process.fd,
+            "threads": process.threads,
+            "state_bytes": state_bytes,
+            "db_bytes": db_bytes,
+            "wal_bytes": wal_bytes,
+            "save_failures": SAVE_FAILURES.load(std::sync::atomic::Ordering::Acquire),
+            "servers": servers,
+        });
+        match serde_json::to_string(&line) {
+            Ok(text) => {
+                if let Err(error) = writeln!(file, "{text}") {
+                    log::error!("cannot write metrics {}: {error}", path.display());
+                }
+            }
+            Err(error) => log::error!("cannot encode metrics: {error}"),
+        }
+    }
+}
+
 /// Consecutive save failures before the process stops rather than accepting
 /// more edits it cannot persist.
 static SAVE_FAILURES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);

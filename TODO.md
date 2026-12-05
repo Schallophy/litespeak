@@ -98,18 +98,24 @@ on macOS. See the git log for the latest commit.
       release. It has not yet been run on a real tag.
 - [x] Added `docs/install-server.md` (build, run, backup/restore, migration,
       systemd, security) and `CHANGELOG.md`.
-- [x] First release targets decided: Linux x86_64, macOS arm64, Windows
-      x86_64; unsigned binaries with `SHA256SUMS`. Documented in
+- [x] Release matrix covers Linux x86_64/arm64, macOS x86_64/arm64 and
+      Windows x86_64; unsigned binaries with `SHA256SUMS`. Documented in
       `docs/install-server.md`.
-- [ ] Add macOS x86_64/universal, Linux arm64 and signing/notarization when
-      the required runners and Apple credentials are available.
+- [ ] Add macOS universal binaries, Windows arm64 and signing/notarization
+      when the required runners/credentials are available.
 - [x] Version policy recorded: package `0.1.0` pre-1.0, protocol version
       reports stock 3.13.9, state `format=1`, back up before upgrades. Workspace
       `publish = false` until the API/state format are stable.
-- [x] Added `tools/server-soak.py`; a 200-cycle query reconnect soak used
-      RSS 4.7 MiB -> 5.4 MiB and stayed at 16 file descriptors with no exits.
+- [x] Added built-in optional JSONL metrics (`LITESPEAK_METRICS`): process
+      RSS/fd/threads on Linux, state/db/WAL sizes, save failures, per-server
+      clients/channels/uptime and file-transfer bytes, sampled every interval.
+      Off by default, no network listener, no extra process.
+- [x] Added `tools/server-soak.py` for local load generation; a 200-cycle
+      query reconnect soak used RSS 4.7 MiB -> 5.4 MiB and stayed at 16 file
+      descriptors with no exits.
 - [ ] Run a multi-day soak with reconnects, temporary channels and file
-      transfers; the short script is not a substitute.
+      transfers, using the built-in metrics file (or an equivalent external
+      collector) to review RSS/fd/threads/state/WAL growth.
 - [x] CI already runs the workspace tests on Linux/macOS/Windows; added a
       `server-smoke` job that builds the binary, starts it and speaks
       ServerQuery.
@@ -195,7 +201,8 @@ on macOS. See the git log for the latest commit.
       and the default landing server.
 - [ ] Admin recovery story: first-client promotion, bootstrap privilege key,
       how to remove/reset the last admin.
-- [ ] Metrics/health endpoint (optional) with no secrets in logs.
+- [x] Built-in optional JSONL metrics are available; an HTTP health/Prometheus
+      endpoint is still optional and not implemented.
 - [ ] Localization/error-text audit against the official client's expected
       messages.
 - [ ] Fuzz the command parser, snapshot decoder and file path code.
