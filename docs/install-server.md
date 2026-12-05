@@ -55,6 +55,15 @@ Useful environment variables:
 
 Ports can also come from the stock `ts3server.ini`; environment variables win.
 
+The SSH host key is `ssh_host_rsa_key` next to the state file, or
+`LITESPEAK_SSH_KEY` when set. It is generated once and reused. To rotate it,
+stop the server, remove the file (or point `LITESPEAK_SSH_KEY` at a new one) and
+restart; every SSH client will see a changed host key and must re-trust it.
+WebQuery bootstrap keys are ordinary API keys: rotate/revoke with
+`apikeyadd`/`apikeydelete` on the raw query port. Deleting all of them and
+restarting mints a new one-use bootstrap key.
+
+
 Logs go to standard error; under the systemd unit below they land in journald.
 For a non-systemd deployment redirect stderr to a file and rotate it with logrotate
 or the supervisor's own rotation. The server does not keep a fixed-size log file.
