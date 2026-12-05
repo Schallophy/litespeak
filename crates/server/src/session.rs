@@ -1695,7 +1695,7 @@ fn initserver(
     cmd.arg("virtualserver_name", &config.name);
     cmd.arg("virtualserver_welcomemessage", &welcome);
     cmd.arg("virtualserver_platform", crate::commands::platform_name());
-    cmd.arg("virtualserver_version", crate::SERVER_VERSION);
+    cmd.arg("virtualserver_version", crate::server_version());
     cmd.arg("virtualserver_maxclients", config.max_clients);
     cmd.arg("virtualserver_created", created);
     let settings = &config.settings;
