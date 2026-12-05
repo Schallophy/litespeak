@@ -84,6 +84,8 @@ pub struct ServerConfig {
     pub query_flood_commands: u32,
     pub query_flood_time: u64,
     pub query_flood_ban_time: u64,
+    /// How many query connections one address may hold; 0 means unlimited.
+    pub query_max_connections_per_ip: u32,
     /// Unix seconds when this virtual server last started. `virtualserver_uptime`
     /// is the distance from here; a server stop/start resets it.
     pub started_at: i64,
@@ -101,6 +103,7 @@ impl Default for ServerConfig {
             query_flood_commands: 10,
             query_flood_time: 3,
             query_flood_ban_time: 600,
+            query_max_connections_per_ip: 5,
             started_at: instance_started_at(),
         }
     }
@@ -2076,7 +2079,6 @@ impl Dispatcher {
         cmd.arg("virtualserver_port", if settings.voice_port != 0 { i32::from(settings.voice_port) } else { i32::from(port) });
         cmd.arg("virtualserver_autostart", bool_int(settings.autostart));
         cmd.arg("virtualserver_machine_id", &settings.machine_id);
-        cmd.arg("virtualserver_integrations", &settings.integrations);
         cmd.arg(
             "virtualserver_needed_identity_security_level",
             settings.needed_identity_security_level,
@@ -2268,7 +2270,6 @@ impl Dispatcher {
         cmd.arg("virtualserver_port", if settings.voice_port != 0 { i32::from(settings.voice_port) } else { i32::from(self.config.port) });
         cmd.arg("virtualserver_autostart", bool_int(settings.autostart));
         cmd.arg("virtualserver_machine_id", &settings.machine_id);
-        cmd.arg("virtualserver_integrations", &settings.integrations);
         cmd.arg(
             "virtualserver_needed_identity_security_level",
             settings.needed_identity_security_level,
@@ -5518,9 +5519,15 @@ impl Dispatcher {
         self.log.set_enabled(enabled);
 
         let mut cmd = new_command("notifyserveredited");
-        cmd.arg("invokerid", 0);
-        cmd.arg("invokername", "");
-        cmd.arg("reasonid", 1);
+        // A stock 3.13.9 sends the invoker and `reasonid=10`; it leaves the
+        // edited values out and the client refetches. This server also fills the
+        // declared value fields, so a client whose book does not refetch still
+        // shows the new name and welcome message.
+        let (invoker_name, invoker_uid) = self.invoker(client_id);
+        cmd.arg("invokerid", if client_id == 0 { 0 } else { client_id });
+        cmd.arg("invokername", &invoker_name);
+        cmd.arg("invokeruid", &invoker_uid);
+        cmd.arg("reasonid", 10);
         cmd.arg("virtualserver_name", &updated.0);
         cmd.arg("virtualserver_welcomemessage", &updated.1);
         cmd.arg(
@@ -7047,6 +7054,12 @@ impl Dispatcher {
         cmd.arg("serverinstance_template_channeldefault_group", 4);
         cmd.arg("serverinstance_permissions_version", 24);
         cmd.arg("serverinstance_pending_connections_per_ip", 0);
+        // ServerQuery-only; a stock 3.13.9 writes it last, after the fields
+        // every client declares.
+        cmd.arg(
+            "serverinstance_serverquery_max_connections_per_ip",
+            self.config.query_max_connections_per_ip,
+        );
         out.push(cmd.into_packet());
         0
     }
