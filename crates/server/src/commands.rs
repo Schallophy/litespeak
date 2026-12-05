@@ -1303,8 +1303,8 @@ impl Dispatcher {
             // so treat them as handled rather than "command not found".
             b"clientinit" | b"clientinitiv" => 0,
             b"whoami" => self.whoami(client_id, out),
-            b"clientlist" => self.client_list(client_id, out),
-            b"channellist" => self.channel_list(client_id, out),
+            b"clientlist" => self.client_list(client_id, command, out),
+            b"channellist" => self.channel_list(client_id, command, out),
             b"channelinfo" => self.channel_info(client_id, command, out),
             b"clientinfo" => self.client_info(client_id, command, out),
             b"serverinfo" => self.server_info(out),
@@ -1327,8 +1327,8 @@ impl Dispatcher {
             // minute. A stock server answers `ok`; `command not found` here
             // leaves the client's stats pane without data.
             b"connectioninfoautoupdate" => 0,
-            b"servergrouplist" => self.server_group_list(out),
-            b"channelgrouplist" => self.channel_group_list(out),
+            b"servergrouplist" => self.server_group_list(client_id == 0, out),
+            b"channelgrouplist" => self.channel_group_list(client_id == 0, out),
             b"clientupdate" => self.client_update(client_id, command, out),
             b"clientmove" => self.client_move(client_id, command, out),
             b"channelcreate" => self.channel_create(client_id, command, out),
@@ -1393,9 +1393,9 @@ impl Dispatcher {
             b"ftinitdownload" => self.file_init_download(client_id, command, out),
             b"ftstop" => self.file_stop(command),
             b"servergroupadd" => self.server_group_add(client_id, command, out),
-            b"servergroupdel" => self.server_group_del(command, out),
-            b"servergrouprename" => self.server_group_rename(command, out),
-            b"servergroupcopy" => self.server_group_copy(command, out),
+            b"servergroupdel" => self.server_group_del(client_id, command, out),
+            b"servergrouprename" => self.server_group_rename(client_id, command, out),
+            b"servergroupcopy" => self.server_group_copy(client_id, command, out),
             b"servergroupaddclient" | b"clientaddservergroup" => {
                 self.server_group_add_client(client_id, command, out)
             }
@@ -1410,13 +1410,15 @@ impl Dispatcher {
                 self.server_group_del_client(client_id, command, out)
             }
 
-            b"servergroupclientlist" => self.server_group_client_list(command, out),
-            b"servergroupsbyclientid" => self.server_groups_by_client(command, out),
-            b"channelgroupadd" => self.channel_group_add(command, out),
-            b"channelgroupdel" => self.channel_group_del(command, out),
-            b"channelgrouprename" => self.channel_group_rename(command, out),
-            b"channelgroupcopy" => self.channel_group_copy(command, out),
-            b"channelgroupclientlist" => self.channel_group_client_list(command, out),
+            b"servergroupclientlist" => self.server_group_client_list(client_id, command, out),
+            b"servergroupsbyclientid" => self.server_groups_by_client(client_id, command, out),
+            b"channelgroupadd" => self.channel_group_add(client_id, command, out),
+            b"channelgroupdel" => self.channel_group_del(client_id, command, out),
+            b"channelgrouprename" => self.channel_group_rename(client_id, command, out),
+            b"channelgroupcopy" => self.channel_group_copy(client_id, command, out),
+            b"channelgroupclientlist" => {
+                self.channel_group_client_list(client_id, command, out)
+            }
             b"custominfo" => self.custom_info(command, out),
             b"customsearch" => self.custom_search(command, out),
             b"customset" => self.custom_set(command),
@@ -1517,7 +1519,12 @@ impl Dispatcher {
         0
     }
 
-    fn client_list(&self, viewer: u16, out: &mut Vec<OutPacket>) -> u32 {
+    fn client_list(
+        &self,
+        viewer: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         // A client of type 1 is on the ServerQuery. Seeing one is a power:
         // `i_client_serverquery_view_power` must meet the query client's
         // `i_client_needed_serverquery_view_power`. Without this a normal client
@@ -1555,18 +1562,28 @@ impl Dispatcher {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
 
+        let options = ClientListOptions::from_command(command);
         let mut cmd = nameless();
         for (i, client) in clients.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
             }
-            write_client_list_part(&mut cmd, client);
+            if viewer == 0 {
+                write_client_list_query_part(&mut cmd, client, &options);
+            } else {
+                write_client_list_part(&mut cmd, client);
+            }
         }
         out.push(cmd.into_packet());
         0
     }
 
-    fn channel_list(&self, viewer: u16, out: &mut Vec<OutPacket>) -> u32 {
+    fn channel_list(
+        &self,
+        viewer: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let (channels, counts) = self.world.with_state(|state| {
             let own_channel = state.clients.get(&viewer).map(|c| c.channel).unwrap_or(0);
             let counts: BTreeMap<u64, u32> =
@@ -1595,19 +1612,42 @@ impl Dispatcher {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
 
-        let mut cmd = new_command("channellist");
-        for (i, channel) in channels.iter().enumerate() {
-            if i > 0 {
-                cmd.start_new_part();
+        // A ServerQuery caller gets the stock query shape: nameless rows and
+        // only the fields its `-topic`/`-flags`/... switches asked for. The
+        // desktop client keeps the named notification with its fixed field
+        // set; the client parser rejects a row missing any of those.
+        if viewer == 0 {
+            let options = ChannelListOptions::from_command(command);
+            let mut cmd = nameless();
+            for (i, channel) in channels.iter().enumerate() {
+                if i > 0 {
+                    cmd.start_new_part();
+                }
+                let family = channel_family_clients(channel.id, &channels, &counts);
+                write_channel_list_query_part(
+                    &mut cmd,
+                    channel,
+                    counts.get(&channel.id).copied().unwrap_or(0),
+                    family,
+                    &options,
+                );
             }
-            write_channel_list_part(
-                &mut cmd,
-                channel,
-                counts.get(&channel.id).copied().unwrap_or(0),
-                self.codec_encryption_mode(),
-            );
+            out.push(cmd.into_packet());
+        } else {
+            let mut cmd = new_command("channellist");
+            for (i, channel) in channels.iter().enumerate() {
+                if i > 0 {
+                    cmd.start_new_part();
+                }
+                write_channel_list_part(
+                    &mut cmd,
+                    channel,
+                    counts.get(&channel.id).copied().unwrap_or(0),
+                    self.codec_encryption_mode(),
+                );
+            }
+            out.push(cmd.into_packet());
         }
-        out.push(cmd.into_packet());
         0
     }
 
@@ -1633,10 +1673,17 @@ impl Dispatcher {
         };
 
         let mut cmd = nameless();
+        let filepath = self
+            .files_dir
+            .join(format!("virtualserver_{}", self.server_id))
+            .join(format!("channel_{}", channel.id))
+            .display()
+            .to_string();
         write_channel_info_part(
             &mut cmd,
             &channel,
             self.codec_encryption_mode(),
+            &filepath,
         );
         out.push(cmd.into_packet());
         0
@@ -1976,7 +2023,11 @@ impl Dispatcher {
             if i > 0 {
                 cmd.start_new_part();
             }
-            write_client_info_part(&mut cmd, client, show_addresses);
+            if viewer == 0 {
+                write_client_info_query_part(&mut cmd, client, show_addresses);
+            } else {
+                write_client_info_part(&mut cmd, client, show_addresses);
+            }
         }
         out.push(cmd.into_packet());
         0
@@ -2315,15 +2366,25 @@ impl Dispatcher {
         0
     }
 
-    fn server_group_list(&self, out: &mut Vec<OutPacket>) -> u32 {
+    fn server_group_list(&self, query: bool, out: &mut Vec<OutPacket>) -> u32 {
         let groups = self.world.with_state(|state| state.server_groups.clone());
-        push_group_list("notifyservergrouplist", "sgid", &groups, out);
+        push_group_list(
+            (!query).then_some("notifyservergrouplist"),
+            "sgid",
+            &groups,
+            out,
+        );
         0
     }
 
-    fn channel_group_list(&self, out: &mut Vec<OutPacket>) -> u32 {
+    fn channel_group_list(&self, query: bool, out: &mut Vec<OutPacket>) -> u32 {
         let groups = self.world.with_state(|state| state.channel_groups.clone());
-        push_group_list("notifychannelgrouplist", "cgid", &groups, out);
+        push_group_list(
+            (!query).then_some("notifychannelgrouplist"),
+            "cgid",
+            &groups,
+            out,
+        );
         0
     }
 
@@ -2336,8 +2397,8 @@ impl Dispatcher {
     /// zero.
     pub fn join_book(&self, client_id: u16) -> Vec<OutPacket> {
         let mut out = Vec::new();
-        self.channel_group_list(&mut out);
-        self.server_group_list(&mut out);
+        self.channel_group_list(false, &mut out);
+        self.server_group_list(false, &mut out);
 
         // The client's effective permission values, in the official numbering.
         let rows = self.world.with_state(|state| {
@@ -6455,7 +6516,7 @@ impl Dispatcher {
             ));
             return ERROR_INSUFFICIENT_PERMISSIONS;
         }
-        self.world.with_state(|state| {
+        let id = self.world.with_state(|state| {
             let id = state.server_groups.iter().map(|g| g.id).max().unwrap_or(0) + 1;
             let mut permissions = BTreeMap::new();
             // A group created this way is permanent (`savedb=1`), which is what
@@ -6468,16 +6529,27 @@ impl Dispatcher {
                 icon_id: 0,
                 permissions,
             });
+            id
         });
-        // A real server answers `servergroupadd` with the whole group list, not
-        // a single `sgid`. The client's book folds that list in and emits the
-        // "created" event from the diff; a one-row reply leaves it thinking
-        // nothing was added.
-        self.server_group_list(out);
+        if client_id == 0 {
+            // A stock query answers with the new id only.
+            let mut cmd = nameless();
+            cmd.arg("sgid", id);
+            out.push(cmd.into_packet());
+        } else {
+            // A client's book consumes the whole list and emits "created" from
+            // the diff; a one-row reply leaves it thinking nothing was added.
+            self.server_group_list(false, out);
+        }
         0
     }
 
-    fn server_group_del(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn server_group_del(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(id) = command.number::<u64>("sgid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -6523,12 +6595,19 @@ impl Dispatcher {
             // answer and the wrong one for a delete of one specific group.
             return ERROR_INVALID_GROUP_ID;
         }
-        // The updated list, so the book drops the group and emits the removal.
-        self.server_group_list(out);
+        if client_id != 0 {
+            // The updated list, so the book drops the group and emits the removal.
+            self.server_group_list(false, out);
+        }
         0
     }
 
-    fn server_group_rename(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn server_group_rename(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(id) = command.number::<u64>("sgid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -6543,11 +6622,18 @@ impl Dispatcher {
         if !found {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
-        self.server_group_list(out);
+        if client_id != 0 {
+            self.server_group_list(false, out);
+        }
         0
     }
 
-    fn server_group_copy(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn server_group_copy(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(source) = command.number::<u64>("ssgid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -6580,10 +6666,16 @@ impl Dispatcher {
             });
             Some(id)
         });
-        let Some(_id) = id else {
+        let Some(id) = id else {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
-        self.server_group_list(out);
+        if client_id == 0 {
+            let mut cmd = nameless();
+            cmd.arg("sgid", id);
+            out.push(cmd.into_packet());
+        } else {
+            self.server_group_list(false, out);
+        }
         0
     }
 
@@ -6671,7 +6763,12 @@ impl Dispatcher {
         0
     }
 
-    fn server_group_client_list(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn server_group_client_list(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(group) = command.number::<u64>("sgid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -6686,7 +6783,11 @@ impl Dispatcher {
         if rows.is_empty() {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
-        let mut cmd = new_command("notifyservergroupclientlist");
+        let mut cmd = if client_id == 0 {
+            nameless()
+        } else {
+            new_command("notifyservergroupclientlist")
+        };
         for (i, row) in rows.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
@@ -6700,7 +6801,12 @@ impl Dispatcher {
         0
     }
 
-    fn server_groups_by_client(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn server_groups_by_client(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -6720,27 +6826,36 @@ impl Dispatcher {
         let Some(groups) = groups else {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
-        let mut cmd = new_command("notifyservergroupsbyclientid");
+        let mut cmd = if client_id == 0 {
+            nameless()
+        } else {
+            new_command("notifyservergroupsbyclientid")
+        };
         for (i, (id, name)) in groups.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
             }
-            cmd.arg("sgid", id);
             cmd.arg("name", name);
+            cmd.arg("sgid", id);
             cmd.arg("cldbid", database_id);
         }
         out.push(cmd.into_packet());
         0
     }
 
-    fn channel_group_add(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn channel_group_add(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let name = command.text("name");
         if name.is_empty() {
             return ERROR_PARAMETER_MISSING;
         }
         // `type` 0 regular, 1 query, 2 template; a missing type is regular.
         let kind = command.number::<u32>("type").unwrap_or(1);
-        self.world.with_state(|state| {
+        let id = self.world.with_state(|state| {
             let id = state.channel_groups.iter().map(|g| g.id).max().unwrap_or(0) + 1;
             state.channel_groups.push(Group {
                 id,
@@ -6749,14 +6864,26 @@ impl Dispatcher {
                 icon_id: 0,
                 permissions: BTreeMap::new(),
             });
+            id
         });
-        // The same shape as `servergroupadd`: the full list, which is what the
-        // client's book consumes.
-        self.channel_group_list(out);
+        if client_id == 0 {
+            let mut cmd = nameless();
+            cmd.arg("cgid", id);
+            out.push(cmd.into_packet());
+        } else {
+            // The same shape as `servergroupadd`: the full list, which is what
+            // the client's book consumes.
+            self.channel_group_list(false, out);
+        }
         0
     }
 
-    fn channel_group_del(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn channel_group_del(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(id) = command.number::<u64>("cgid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -6800,11 +6927,18 @@ impl Dispatcher {
         if !found {
             return ERROR_INVALID_GROUP_ID;
         }
-        self.channel_group_list(out);
+        if client_id != 0 {
+            self.channel_group_list(false, out);
+        }
         0
     }
 
-    fn channel_group_rename(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn channel_group_rename(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(id) = command.number::<u64>("cgid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -6819,11 +6953,18 @@ impl Dispatcher {
         if !found {
             return ERROR_INVALID_GROUP_ID;
         }
-        self.channel_group_list(out);
+        if client_id != 0 {
+            self.channel_group_list(false, out);
+        }
         0
     }
 
-    fn channel_group_copy(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn channel_group_copy(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(source) = command.number::<u64>("scgid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -6858,14 +6999,25 @@ impl Dispatcher {
             });
             Some(id)
         });
-        let Some(_id) = id else {
+        let Some(id) = id else {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
-        self.channel_group_list(out);
+        if client_id == 0 {
+            let mut cmd = nameless();
+            cmd.arg("cgid", id);
+            out.push(cmd.into_packet());
+        } else {
+            self.channel_group_list(false, out);
+        }
         0
     }
 
-    fn channel_group_client_list(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn channel_group_client_list(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let channel = command.number::<u64>("cid");
         let group = command.number::<u64>("cgid");
         let database_id = command.number::<i64>("cldbid");
@@ -6883,7 +7035,11 @@ impl Dispatcher {
         if rows.is_empty() {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
-        let mut cmd = new_command("notifychannelgroupclientlist");
+        let mut cmd = if client_id == 0 {
+            nameless()
+        } else {
+            new_command("notifychannelgroupclientlist")
+        };
         for (i, (id, group)) in rows.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
@@ -8500,8 +8656,17 @@ fn bool_int(value: bool) -> &'static str {
     }
 }
 
-fn push_group_list(name: &str, id_field: &str, groups: &[Group], out: &mut Vec<OutPacket>) {
-    let mut cmd = new_command(name);
+fn push_group_list(
+    name: Option<&str>,
+    id_field: &str,
+    groups: &[Group],
+    out: &mut Vec<OutPacket>,
+) {
+    // A ServerQuery reply is nameless; a client notification keeps the name.
+    let mut cmd = match name {
+        Some(name) => new_command(name),
+        None => nameless(),
+    };
     for (i, group) in groups.iter().enumerate() {
         if i > 0 {
             cmd.start_new_part();
@@ -8572,6 +8737,105 @@ fn push_group_list(name: &str, id_field: &str, groups: &[Group], out: &mut Vec<O
     out.push(cmd.into_packet());
 }
 
+/// The optional columns a ServerQuery `clientlist` asks for.
+struct ClientListOptions {
+    uid: bool,
+    away: bool,
+    voice: bool,
+    times: bool,
+    groups: bool,
+    info: bool,
+    icon: bool,
+    country: bool,
+    ip: bool,
+}
+
+impl ClientListOptions {
+    fn from_command(command: &Command) -> Self {
+        let has = |name: &str| {
+            command.flag(name).is_some() || command.flag(&format!("-{name}")).is_some()
+        };
+        Self {
+            uid: has("uid"),
+            away: has("away"),
+            voice: has("voice"),
+            times: has("times"),
+            groups: has("groups"),
+            info: has("info"),
+            icon: has("icon"),
+            country: has("country"),
+            ip: has("ip"),
+        }
+    }
+}
+
+/// One row of a ServerQuery `clientlist`.
+///
+/// A stock query reply is nameless and only carries the columns its switches
+/// asked for. The order is the one a 3.13.9 writes, not the switch order.
+fn write_client_list_query_part(cmd: &mut OutCommand, client: &Client, options: &ClientListOptions) {
+    cmd.arg("clid", client.id);
+    cmd.arg("cid", client.channel);
+    cmd.arg("client_database_id", client.database_id);
+    cmd.arg("client_nickname", &client.nickname);
+    cmd.arg("client_type", client.client_type);
+    if options.away {
+        cmd.arg("client_away", bool_int(client.is_away));
+        cmd.arg("client_away_message", &client.away_message);
+    }
+    if options.voice {
+        cmd.arg("client_flag_talking", bool_int(client.is_talker));
+        cmd.arg("client_input_muted", bool_int(client.input_muted));
+        cmd.arg("client_output_muted", bool_int(client.output_muted));
+        cmd.arg("client_input_hardware", bool_int(client.input_hardware));
+        cmd.arg("client_output_hardware", bool_int(client.output_hardware));
+        cmd.arg("client_talk_power", client.talk_power);
+        cmd.arg("client_is_talker", bool_int(client.is_talker));
+        cmd.arg(
+            "client_is_priority_speaker",
+            bool_int(client.is_priority_speaker),
+        );
+        cmd.arg("client_is_recording", bool_int(client.is_recording));
+        cmd.arg(
+            "client_is_channel_commander",
+            bool_int(client.is_channel_commander),
+        );
+    }
+    if options.uid {
+        cmd.arg("client_unique_identifier", &client.uid);
+    }
+    if options.groups {
+        cmd.arg("client_servergroups", join_ids(&client.server_groups));
+        cmd.arg("client_channel_group_id", client.channel_group);
+        cmd.arg(
+            "client_channel_group_inherited_channel_id",
+            client.channel,
+        );
+    }
+    if options.info {
+        cmd.arg("client_version", &client.version);
+        cmd.arg("client_platform", &client.platform);
+    }
+    if options.times {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        cmd.arg(
+            "client_idle_time",
+            now.saturating_sub(client.last_activity).max(0) * 1000,
+        );
+        cmd.arg("client_created", client.connected_at);
+        cmd.arg("client_lastconnected", client.connected_at);
+    }
+    if options.icon {
+        cmd.arg("client_icon_id", client.icon_id);
+    }
+    if options.country {
+        cmd.arg("client_country", &client.country);
+    }
+    if options.ip {
+        cmd.arg("connection_client_ip", &client.ip);
+    }
+}
+
 /// One row of `clientlist`.
 fn write_client_list_part(cmd: &mut OutCommand, client: &Client) {
     cmd.arg("clid", client.id);
@@ -8609,6 +8873,113 @@ fn write_client_list_part(cmd: &mut OutCommand, client: &Client) {
     cmd.arg("client_country", &client.country);
     cmd.arg("client_badges", &client.badges);
     cmd.arg("client_signed_badges", &client.signed_badges);
+}
+
+/// The optional columns a ServerQuery `channellist` asks for.
+struct ChannelListOptions {
+    topic: bool,
+    flags: bool,
+    voice: bool,
+    icon: bool,
+    limits: bool,
+    seconds_empty: bool,
+}
+
+impl ChannelListOptions {
+    fn from_command(command: &Command) -> Self {
+        let has = |name: &str| {
+            command.flag(name).is_some() || command.flag(&format!("-{name}")).is_some()
+        };
+        Self {
+            topic: has("topic"),
+            flags: has("flags"),
+            voice: has("voice"),
+            icon: has("icon"),
+            limits: has("limits"),
+            seconds_empty: has("secondsempty"),
+        }
+    }
+}
+
+/// Clients in `channel` and every descendant, for `total_clients_family`.
+fn channel_family_clients(
+    channel: u64,
+    channels: &[Channel],
+    counts: &BTreeMap<u64, u32>,
+) -> u32 {
+    channels
+        .iter()
+        .filter(|candidate| {
+            let mut current = candidate.id;
+            for _ in 0..64 {
+                if current == channel {
+                    return true;
+                }
+                if current == 0 {
+                    return false;
+                }
+                let Some(parent) = channels
+                    .iter()
+                    .find(|c| c.id == current)
+                    .map(|c| c.parent)
+                else {
+                    return false;
+                };
+                current = parent;
+            }
+            false
+        })
+        .map(|candidate| counts.get(&candidate.id).copied().unwrap_or(0))
+        .sum()
+}
+
+/// One row of a ServerQuery `channellist`.
+///
+/// A stock query reply is nameless and only carries the columns its switches
+/// asked for; a desktop-client reply is named and always carries the whole set.
+fn write_channel_list_query_part(
+    cmd: &mut OutCommand,
+    channel: &Channel,
+    clients: u32,
+    family: u32,
+    options: &ChannelListOptions,
+) {
+    cmd.arg("cid", channel.id);
+    cmd.arg("pid", channel.parent);
+    cmd.arg("channel_order", channel.order);
+    cmd.arg("channel_name", &channel.name);
+    if options.topic {
+        cmd.arg("channel_topic", &channel.topic);
+    }
+    if options.flags {
+        cmd.arg("channel_flag_default", bool_int(channel.is_default));
+        cmd.arg("channel_flag_password", bool_int(channel.has_password));
+        cmd.arg("channel_flag_permanent", bool_int(channel.is_permanent));
+        cmd.arg(
+            "channel_flag_semi_permanent",
+            bool_int(channel.is_semi),
+        );
+    }
+    if options.voice {
+        cmd.arg("channel_codec", channel.codec);
+        cmd.arg("channel_codec_quality", channel.codec_quality);
+        cmd.arg("channel_needed_talk_power", channel.needed_talk_power);
+    }
+    if options.icon {
+        cmd.arg("channel_icon_id", 0);
+    }
+    if options.seconds_empty {
+        // Occupancy history is only kept for temporary channels; -1 is what a
+        // stock server reports for a channel it has not timed.
+        cmd.arg("seconds_empty", -1);
+    }
+    if options.limits {
+        cmd.arg("total_clients_family", family);
+        cmd.arg("channel_maxclients", channel.max_clients);
+        cmd.arg("channel_maxfamilyclients", channel.max_family_clients);
+    }
+    cmd.arg("total_clients", clients);
+    cmd.arg("channel_needed_subscribe_power", 0);
 }
 
 /// One row of `channellist`.
@@ -8666,7 +9037,12 @@ pub(crate) fn write_channel_list_part(
 }
 
 /// One row of `channelinfo`.
-fn write_channel_info_part(cmd: &mut OutCommand, channel: &Channel, encryption_mode: u32) {
+fn write_channel_info_part(
+    cmd: &mut OutCommand,
+    channel: &Channel,
+    encryption_mode: u32,
+    filepath: &str,
+) {
     cmd.arg("pid", channel.parent);
     cmd.arg("channel_name", &channel.name);
     cmd.arg("channel_topic", &channel.topic);
@@ -8686,7 +9062,6 @@ fn write_channel_info_part(cmd: &mut OutCommand, channel: &Channel, encryption_m
         bool_int(channel.is_semi),
     );
     cmd.arg("channel_flag_default", bool_int(channel.is_default));
-    cmd.arg("channel_flag_private", bool_int(channel.is_private));
     cmd.arg("channel_flag_password", bool_int(channel.has_password));
     cmd.arg("channel_codec_latency_factor", 1);
     // `virtualserver_codec_encryption_mode`: 0 per channel (this server does not
@@ -8698,6 +9073,10 @@ fn write_channel_info_part(cmd: &mut OutCommand, channel: &Channel, encryption_m
     cmd.arg("channel_security_salt", "");
     cmd.arg("channel_delete_delay", channel.delete_delay);
     cmd.arg(
+        "channel_unique_identifier",
+        crate::snapshot::channel_uuid(channel.id),
+    );
+    cmd.arg(
         "channel_flag_maxclients_unlimited",
         bool_int(channel.max_clients < 0),
     );
@@ -8706,7 +9085,7 @@ fn write_channel_info_part(cmd: &mut OutCommand, channel: &Channel, encryption_m
         bool_int(channel.max_family_clients < 0),
     );
     cmd.arg("channel_flag_maxfamilyclients_inherited", 0);
-    cmd.arg("channel_filepath", "");
+    cmd.arg("channel_filepath", filepath);
     cmd.arg("channel_needed_talk_power", channel.needed_talk_power);
     cmd.arg("channel_forced_silence", bool_int(channel.forced_silence));
     cmd.arg("channel_name_phonetic", &channel.name_phonetic);
@@ -8725,6 +9104,99 @@ fn write_channel_info_part(cmd: &mut OutCommand, channel: &Channel, encryption_m
 /// name is enough: `grant_power` looks it up in the same per-name store.
 fn grant_power_name(name: &str) -> String {
     format!("i_needed_modify_power_{name}")
+}
+
+/// One row of a ServerQuery `clientinfo`.
+///
+/// A stock query reply is nameless and in the query order, which starts with
+/// `cid` and puts the connection counters at the end. The desktop client's
+/// `ClientInfo` declaration uses a different order (the one
+/// [`write_client_info_part`] writes), so the two shapes stay separate.
+fn write_client_info_query_part(cmd: &mut OutCommand, client: &Client, show_address: bool) {
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    cmd.arg("cid", client.channel);
+    cmd.arg(
+        "client_idle_time",
+        now.saturating_sub(client.last_activity).max(0) * 1000,
+    );
+    cmd.arg("client_unique_identifier", &client.uid);
+    cmd.arg("client_nickname", &client.nickname);
+    cmd.arg("client_version", &client.version);
+    cmd.arg("client_platform", &client.platform);
+    cmd.arg("client_input_muted", bool_int(client.input_muted));
+    cmd.arg("client_output_muted", bool_int(client.output_muted));
+    cmd.arg(
+        "client_outputonly_muted",
+        bool_int(client.output_only_muted),
+    );
+    cmd.arg("client_input_hardware", bool_int(client.input_hardware));
+    cmd.arg("client_output_hardware", bool_int(client.output_hardware));
+    cmd.arg("client_default_channel", "");
+    cmd.arg("client_meta_data", "");
+    cmd.arg("client_is_recording", bool_int(client.is_recording));
+    cmd.arg("client_version_sign", "");
+    cmd.arg("client_security_hash", "");
+    cmd.arg("client_login_name", "");
+    cmd.arg("client_database_id", client.database_id);
+    cmd.arg("client_channel_group_id", client.channel_group);
+    cmd.arg("client_servergroups", join_ids(&client.server_groups));
+    cmd.arg("client_created", client.connected_at);
+    cmd.arg("client_lastconnected", client.connected_at);
+    cmd.arg("client_totalconnections", 1);
+    cmd.arg("client_away", bool_int(client.is_away));
+    cmd.arg("client_away_message", &client.away_message);
+    cmd.arg("client_type", client.client_type);
+    cmd.arg("client_flag_avatar", "");
+    cmd.arg("client_talk_power", client.talk_power);
+    cmd.arg("client_talk_request", bool_int(client.talk_request));
+    cmd.arg("client_talk_request_msg", &client.talk_request_message);
+    cmd.arg("client_description", &client.description);
+    cmd.arg("client_is_talker", bool_int(client.is_talker));
+    cmd.arg("client_month_bytes_uploaded", 0);
+    cmd.arg("client_month_bytes_downloaded", 0);
+    cmd.arg("client_total_bytes_uploaded", 0);
+    cmd.arg("client_total_bytes_downloaded", 0);
+    cmd.arg(
+        "client_is_priority_speaker",
+        bool_int(client.is_priority_speaker),
+    );
+    cmd.arg("client_nickname_phonetic", &client.name_phonetic);
+    cmd.arg(
+        "client_needed_serverquery_view_power",
+        client.needed_view_power,
+    );
+    cmd.arg("client_default_token", "");
+    cmd.arg("client_icon_id", client.icon_id);
+    cmd.arg(
+        "client_is_channel_commander",
+        bool_int(client.is_channel_commander),
+    );
+    cmd.arg("client_country", &client.country);
+    cmd.arg(
+        "client_channel_group_inherited_channel_id",
+        client.channel,
+    );
+    cmd.arg("client_badges", &client.badges);
+    cmd.arg("client_myteamspeak_id", "");
+    cmd.arg("client_integrations", "");
+    cmd.arg("client_myteamspeak_avatar", "");
+    cmd.arg("client_signed_badges", &client.signed_badges);
+    cmd.arg("client_base64HashClientUID", "");
+    cmd.arg("connection_filetransfer_bandwidth_sent", 0);
+    cmd.arg("connection_filetransfer_bandwidth_received", 0);
+    cmd.arg("connection_packets_sent_total", 0);
+    cmd.arg("connection_bytes_sent_total", 0);
+    cmd.arg("connection_packets_received_total", 0);
+    cmd.arg("connection_bytes_received_total", 0);
+    cmd.arg("connection_bandwidth_sent_last_second_total", 0);
+    cmd.arg("connection_bandwidth_sent_last_minute_total", 0);
+    cmd.arg("connection_bandwidth_received_last_second_total", 0);
+    cmd.arg("connection_bandwidth_received_last_minute_total", 0);
+    cmd.arg("connection_connected_time", 0);
+    cmd.arg(
+        "connection_client_ip",
+        if show_address { client.ip.as_str() } else { "" },
+    );
 }
 
 fn write_client_info_part(cmd: &mut OutCommand, client: &Client, show_address: bool) {
@@ -9812,17 +10284,24 @@ mod tests {
         let world = World::new();
         // The mode is live state, not the config snapshot the dispatcher was
         // built with; setting it on the world is what a `serveredit` does.
-        world.with_state(|state| state.settings.codec_encryption_mode = 2);
+        world.with_state(|state| {
+            state.settings.codec_encryption_mode = 2;
+            // The client shape is only sent to a real client; id 0 is the
+            // query, which gets the stock query columns instead.
+            let (_, database_id) =
+                state.add_client("a".into(), "a".into(), String::new(), String::new());
+            state.promote_to_admin(database_id);
+        });
         let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
 
-        let reply = dispatcher.handle(0, b"channelinfo cid=1");
+        let reply = dispatcher.handle(1, b"channelinfo cid=1");
         let body = String::from_utf8_lossy(reply[0].content()).into_owned();
         assert!(
             body.contains("channel_codec_is_unencrypted=0"),
             "forced encryption still reported the channel unencrypted: {body}"
         );
 
-        let reply = dispatcher.handle(0, b"channellist");
+        let reply = dispatcher.handle(1, b"channellist");
         let body = String::from_utf8_lossy(reply[0].content()).into_owned();
         assert!(body.contains("channel_codec_is_unencrypted=0"), "{body}");
     }
@@ -10541,7 +11020,9 @@ mod tests {
         world.with_state(|state| {
             state.settings.min_clients_in_channel_before_forced_silence = 1;
             // Two clients in the default channel is one over the limit of one.
-            state.add_client("a".into(), "a".into(), String::new(), String::new());
+            let (_, database_id) =
+                state.add_client("a".into(), "a".into(), String::new(), String::new());
+            state.promote_to_admin(database_id);
             state.add_client("b".into(), "b".into(), String::new(), String::new());
         });
         let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
@@ -10553,7 +11034,7 @@ mod tests {
             "an over-limit channel was not silenced: {body}"
         );
 
-        let reply = dispatcher.handle(0, b"channellist");
+        let reply = dispatcher.handle(1, b"channellist");
         let body = String::from_utf8_lossy(reply[0].content()).into_owned();
         assert!(body.contains("channel_forced_silence=1"), "{body}");
 
