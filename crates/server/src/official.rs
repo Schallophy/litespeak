@@ -1598,13 +1598,15 @@ fn write_server(
             rusqlite::params![
                 sid,
                 token.token,
-                token.token_type,
-                if token.token_type == 1 { channel_group } else { group },
-                if token.token_type == 1 {
+                i64::from(token.token_type),
+                i64::try_from(if token.token_type == 1 { channel_group } else { group })
+                    .unwrap_or(i64::MAX),
+                i64::try_from(if token.token_type == 1 {
                     *channel_map.get(&token.channel).unwrap_or(&token.channel)
                 } else {
                     0
-                },
+                })
+                .unwrap_or(i64::MAX),
                 token.created_at,
                 token.description,
                 extras.customset,
