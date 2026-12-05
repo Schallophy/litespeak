@@ -1697,14 +1697,7 @@ fn initserver(
     // missing name at a position), so do not reorder these.
     cmd.arg("virtualserver_name", &config.name);
     cmd.arg("virtualserver_welcomemessage", &welcome);
-    cmd.arg(
-        "virtualserver_platform",
-        if std::env::consts::OS == "macos" {
-            "OS X"
-        } else {
-            std::env::consts::OS
-        },
-    );
+    cmd.arg("virtualserver_platform", crate::commands::platform_name());
     cmd.arg("virtualserver_version", crate::SERVER_VERSION);
     cmd.arg("virtualserver_maxclients", config.max_clients);
     cmd.arg("virtualserver_created", created);

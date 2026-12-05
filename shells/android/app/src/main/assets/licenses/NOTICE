@@ -8,6 +8,20 @@ owner and is used here only to describe what this software interoperates with.
 Compatibility with TeamSpeak 6 servers is not guaranteed.
 
 --------------------------------------------------------------------------------
+Icons
+--------------------------------------------------------------------------------
+
+TeamSpeak dark icon pack (dark.ts3_iconpack v1.0.1)
+  Copyright (c) 2009-2020 TeamSpeak Systems GmbH
+  Copyright (c) 2020 random-host.tv
+  https://github.com/randomhost/teamspeak-dark
+  Licensed under the BSD 3-Clause license. The published release artifact is
+  committed at shells/android/iconpack/dark.ts3_iconpack; shells/swiftui copies
+  the files it draws out of it into its own bundle, and both shells therefore
+  ship the same artwork. The licence text travels with the icons as
+  shells/swiftui/Sources/LiteSpeakDesktop/Resources/LICENSE-TEAMSPEAK-ICONS.
+
+--------------------------------------------------------------------------------
 Third-party components statically linked into every artifact
 --------------------------------------------------------------------------------
 

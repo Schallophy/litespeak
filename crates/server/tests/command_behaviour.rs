@@ -1235,7 +1235,7 @@ fn the_server_reports_its_own_uptime() {
 }
 
 /// `serverinfo` reports the stock field values, not placeholders: the file
-/// base, the listening addresses, the macOS platform name, unlimited
+/// base, the listening addresses, the host platform name, unlimited
 /// bandwidth/quotas as `u64::MAX`, a bare password field, and a real creation
 /// timestamp. These are the fields a stock 3.13.9 sends that used to be empty
 /// or 0 here.
@@ -1243,10 +1243,18 @@ fn the_server_reports_its_own_uptime() {
 fn serverinfo_matches_the_stock_field_values() {
     let (_, d, _, _) = seeded();
     let info = run(&d, 0, "serverinfo");
+    // The value is the host OS name as a stock server spells it. The query
+    // encoding escapes the space in `OS X`.
+    let platform = match std::env::consts::OS {
+        "macos" => "OS\\sX",
+        "linux" => "Linux",
+        "windows" => "Windows",
+        other => other,
+    };
+    let expected_platform = format!("virtualserver_platform={platform}");
     for expected in [
         "virtualserver_filebase=files\\/virtualserver_1",
         "virtualserver_ip=0.0.0.0,\\s::",
-        "virtualserver_platform=OS\\sX",
         "virtualserver_max_download_total_bandwidth=18446744073709551615",
         "virtualserver_max_upload_total_bandwidth=18446744073709551615",
         "virtualserver_download_quota=18446744073709551615",
@@ -1262,6 +1270,10 @@ fn serverinfo_matches_the_stock_field_values() {
     ] {
         assert!(info.contains(expected), "missing {expected}: {info}");
     }
+    assert!(
+        info.contains(&expected_platform),
+        "missing {expected_platform}: {info}"
+    );
     assert!(
         !info.contains("virtualserver_password=0"),
         "an empty password is not the string 0: {info}"
