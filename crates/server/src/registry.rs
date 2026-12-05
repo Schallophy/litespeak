@@ -96,6 +96,11 @@ impl VirtualServer {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// Seconds since this server last started, for `serverlist`.
+    pub fn uptime(&self) -> i64 {
+        (time::OffsetDateTime::now_utc().unix_timestamp() - self.uptime_started_at()).max(0)
+    }
+
     /// The stored shape with the live world folded in.
     pub fn snapshot(&self) -> Stored {
         self.world.with_state(|state| state.to_stored(&self.stored))

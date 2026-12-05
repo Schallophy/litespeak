@@ -856,6 +856,13 @@ switches ask for, `clientinfo` and `channelinfo` in the query order, and
 `servergroupadd`/`channelgroupadd` answering `sgid=`/`cgid=` instead of the
 group list. The field sets and switch maps were compared with a live 3.13.9.
 
+The same split applies to the other readers: `serverlist` honours `-short`
+and `-uid` and reports the stock column set; `version` reports the 3.13.9
+identity; `hostinfo` carries the 12 aggregate connection columns (not the
+per-class breakdown `serverinfo` uses); the permission lists are nameless and
+put the owner id first for a query; `clientdblist` uses the stock order and
+`client_login_name`; `serverrequestconnectioninfo` is nameless for a query.
+
 The counters are measured, not client-claimed: the UDP resender's per-class
 packet/byte/bandwidth totals are copied into the client before every command
 and once a second, so `clientinfo`'s `connection_*` columns and the 24
