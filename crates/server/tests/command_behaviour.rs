@@ -580,9 +580,9 @@ fn state_changing_commands_have_an_effect() {
 
         assert_ok_with(&run(&d, id, "ftcreatedir cid=1 dirname=docs"), "error id=0");
         std::fs::write(dir.join("virtualserver_1/channel_1/a.txt"), b"abcd").expect("write");
-        assert_ok_with(&run(&d, id, "ftgetfilelist cid=1 path=/"), "notifyfilelist");
+        assert_ok_with(&run(&d, id, "ftgetfilelist cid=1 cpw= path=/"), "notifyfilelist");
         assert_ok_with(
-            &run(&d, id, "ftgetfileinfo cid=1 name=/a.txt"),
+            &run(&d, id, "ftgetfileinfo cid=1 cpw= name=/a.txt"),
             "notifyfileinfo",
         );
         assert_ok_with(
@@ -800,7 +800,10 @@ fn state_changing_commands_have_an_effect() {
     // `permfind` lists the grants the groups actually carry.
     {
         let (_, d, id, _) = seeded();
-        assert_ok_with(&run(&d, id, "permfind"), "notifypermfind");
+        assert_ok_with(
+            &run(&d, id, "permfind permsid=b_virtualserver_info_view"),
+            "t=0",
+        );
     }
 
     // `servercreate` adds a real server to a registry.

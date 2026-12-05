@@ -123,6 +123,10 @@ fn wait_connected(handle: &litespeak_core::Handle) {
     while std::time::Instant::now() < deadline {
         for _ in handle.drain_events() {}
         if handle.is_connected() {
+            // The join's last notifications arrive just after the core flips
+            // its connected flag; give the command loop a moment before the
+            // test sends a command that depends on the book.
+            std::thread::sleep(Duration::from_millis(300));
             return;
         }
         std::thread::sleep(Duration::from_millis(50));
