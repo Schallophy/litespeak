@@ -726,10 +726,12 @@ pub struct State {
     /// API keys created with `apikeyadd`.
     pub api_keys: Vec<crate::store::StoredApiKey>,
     pub next_api_key_id: u64,
-    /// When a temporary channel was first seen without clients, so the sweep
-    /// can apply `channel_delete_delay`. Runtime only: a restart deletes every
-    /// non-permanent channel anyway.
-    pub temp_empty_since: BTreeMap<u64, std::time::Instant>,
+    /// When a channel was first seen without clients, as Unix seconds.
+    ///
+    /// `channellist -secondsempty` reports the age of this, and the sweep uses
+    /// the same clock to apply `channel_delete_delay`. Runtime only: a restart
+    /// deletes every non-permanent channel anyway.
+    pub empty_since: BTreeMap<u64, i64>,
 }
 
 impl State {
@@ -847,7 +849,7 @@ impl State {
             query_logins: stored.query_logins.clone(),
             api_keys: stored.api_keys.clone(),
             next_api_key_id: stored.next_api_key_id.max(1),
-            temp_empty_since: BTreeMap::new(),
+            empty_since: BTreeMap::new(),
         }
     }
 

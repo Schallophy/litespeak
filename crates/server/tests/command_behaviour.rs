@@ -1251,6 +1251,11 @@ fn serverinfo_matches_the_stock_field_values() {
         "virtualserver_min_android_version=1559834030",
         "virtualserver_min_ios_version=1559144369",
         "virtualserver_welcomemessage=Welcome\\sto\\sTeamSpeak",
+        "virtualserver_capability_extensions",
+        "virtualserver_file_storage_class",
+        "connection_packets_sent_total=0",
+        "connection_bytes_received_total=0",
+        "connection_bandwidth_sent_last_minute_total=0",
     ] {
         assert!(info.contains(expected), "missing {expected}: {info}");
     }
