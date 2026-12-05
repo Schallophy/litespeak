@@ -69,8 +69,12 @@ smoke-tested locally. See the git log for the latest commit.
       Backup/restore/rollback is covered in `docs/install-server.md`.
 - [x] A read-only official database now refuses at startup with a clear
       `not writable` error instead of serving edits that cannot be saved.
-- [ ] Test a kill during an official-SQLite export and disk-full handling; the
-      JSON atomic-save path is covered.
+- [x] A failed save now stops the process after three consecutive failures
+      instead of accepting edits that cannot be persisted (verified by making
+      the database read-only after startup). Also fixed the export's API-key
+      primary-key collision when the instance key and server key coexist.
+- [ ] Kill during an official-SQLite export and disk-full handling still need
+      an explicit test; the JSON atomic-save path is covered.
 - [x] Saves use a unique temporary sibling, fsync the file before the rename
       and fsync the parent directory on Unix; failures remove the temporary.
 - [ ] Verify file permissions and crash recovery after a kill during a save on

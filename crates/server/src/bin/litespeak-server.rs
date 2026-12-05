@@ -738,6 +738,10 @@ fn spawn_session(
 ///
 /// A full disk must not take the server down: the connections in memory are
 /// still serving, and losing the file is less bad than dropping everyone.
+/// Consecutive save failures before the process stops rather than accepting
+/// more edits it cannot persist.
+static SAVE_FAILURES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 fn save(store: &Store, registry: &Registry, transfer_port: u16, voice_port: u16) {
     let servers = registry.snapshot_all();
     log::debug!("saving {} virtual server(s)", servers.len());
@@ -762,6 +766,18 @@ fn save(store: &Store, registry: &Registry, transfer_port: u16, voice_port: u16)
         })
         .collect();
     if let Err(e) = store.save(&stored) {
-        log::error!("failed to write {}: {e}", store.path().display());
+        let failures = SAVE_FAILURES.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+        log::error!(
+            "failed to write {} ({failures} consecutive failure(s)): {e}",
+            store.path().display()
+        );
+        if failures >= 3 {
+            log::error!(
+                "state cannot be persisted; stopping instead of accepting edits that would be lost"
+            );
+            std::process::exit(1);
+        }
+    } else {
+        SAVE_FAILURES.store(0, std::sync::atomic::Ordering::Release);
     }
 }
