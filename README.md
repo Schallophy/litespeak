@@ -50,6 +50,9 @@ Linux   ── liblitespeak.so    ──┘
 | `docs/server.md` | The Rust server: handshake order, the licence chain, the world, reply shapes, permissions, persistence, ServerQuery, files, and what is deliberately out of scope. |
 | `docs/testing.md` | How this is tested, and the traps that made passing tests verify nothing. |
 | [`TODO.md`](TODO.md) | What is still missing before the server is safe to publish. |
+| [`docs/install-server.md`](docs/install-server.md) | Build, run, back up and migrate the Rust server. |
+| [`SECURITY.md`](SECURITY.md) | Reporting a vulnerability and safe deployment defaults. |
+| [`CHANGELOG.md`](CHANGELOG.md) | User-visible changes, including the server's unreleased state. |
 | `tools/` | Build and smoke-test scripts, and `live-server-clean.py` for the live-test server. |
 
 ## Design in one paragraph
