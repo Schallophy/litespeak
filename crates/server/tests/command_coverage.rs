@@ -96,11 +96,13 @@ fn handled_elsewhere() -> BTreeSet<&'static str> {
 /// The client table and the query documentation are different sources, and the
 /// audit has to start from each: a command can be documented for the query
 /// transport and absent from the client table entirely.
-fn documented_query_commands() -> BTreeSet<String> {
+fn documented_query_commands() -> Option<BTreeSet<String>> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../local/ts3server/teamspeak3-server_mac/doc/serverquery/serverquery.html");
-    let html = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("the ServerQuery doc is missing ({e}): {}", path.display()));
+    // The doc ships with the official server, which is not in every checkout
+    // (CI, for one). The parser table test below still runs; this audit is
+    // skipped rather than failed when the reference doc is absent.
+    let html = std::fs::read_to_string(&path).ok()?;
     let mut names = BTreeSet::new();
     // Each command is `<p class="function_name" id="name">`.
     for piece in html.split("class=\"function_name\"").skip(1) {
@@ -118,7 +120,7 @@ fn documented_query_commands() -> BTreeSet<String> {
             names.insert(name.to_string());
         }
     }
-    names
+    Some(names)
 }
 
 /// Whether a documented command declares required arguments.
@@ -233,7 +235,10 @@ fn takes_required_arguments(name: &str) -> bool {
 /// that comes back `command not found`.
 #[test]
 fn every_documented_query_command_is_answered() {
-    let documented = documented_query_commands();
+    let Some(documented) = documented_query_commands() else {
+        eprintln!("skipping: the official ServerQuery doc is not in this checkout");
+        return;
+    };
     assert!(
         documented.len() > 100,
         "the doc yielded {} commands; the extraction is wrong",
