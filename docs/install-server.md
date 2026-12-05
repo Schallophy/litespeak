@@ -52,6 +52,8 @@ Useful environment variables:
 | `LITESPEAK_FT_IP` | File-transfer bind address (default `0.0.0.0`; ini `filetransfer_ip`). |
 | `LITESPEAK_FILES_DIR` | File tree; defaults to the ini's directory or `files/`. |
 | `LITESPEAK_LICENSE_FILE` | Optional `licensekey.dat`; an unlicensed server caps slots at 32. |
+| `LITESPEAK_METRICS` | Optional JSONL metrics path; unset means no sampling. |
+| `LITESPEAK_METRICS_INTERVAL` | Seconds between metric samples (default 60, minimum 5). |
 
 Ports can also come from the stock `ts3server.ini`; environment variables win.
 
@@ -64,6 +66,22 @@ WebQuery bootstrap keys are ordinary API keys: rotate/revoke with
 restarting mints a new one-use bootstrap key.
 
 
+### Soak metrics
+
+For a deployment soak, set `LITESPEAK_METRICS=/var/lib/litespeak/metrics.jsonl`.
+The server appends one JSON line every interval with:
+
+- `rss_kb`, `fd`, `threads` — populated on Linux from `/proc/self`; `null` on
+  macOS/Windows;
+- `state_bytes`, `db_bytes`, `wal_bytes` — live state/database sizes;
+- `save_failures` — consecutive persistence failures;
+- `instance_uptime_s` and one entry per virtual server with clients, query
+  clients, channels, uptime and file-transfer bytes.
+
+No listener is opened and no extra process is needed. Rotate the file with
+logrotate or the supervisor; it is append-only. Voice audio quality is a
+client/device concern and is tested locally, not part of this server metric.
+
 Logs go to standard error; under the systemd unit below they land in journald.
 For a non-systemd deployment redirect stderr to a file and rotate it with logrotate
 or the supervisor's own rotation. The server does not keep a fixed-size log file.
@@ -75,8 +93,8 @@ Server releases use the `server-v*` tag prefix (for example
 `server-v0.1.0-alpha.1`), which is separate from the Android app's `v*` tags.
 
 
-The first server release builds Linux x86_64, macOS arm64 and Windows x86_64.
-macOS x86_64/universal and Linux arm64 are not built yet. The binaries are not
+Server releases build Linux x86_64/arm64, macOS x86_64/arm64 and Windows
+x86_64. macOS universal binaries and Windows arm64 are not built yet. The binaries are not
 code-signed or notarized; verify `SHA256SUMS` from the GitHub release before use.
 On macOS, Gatekeeper may require explicitly allowing the downloaded binary.
 
