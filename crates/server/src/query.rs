@@ -571,7 +571,7 @@ fn dispatch(
         "serverlist" => {
             // The same answer the dispatcher produces, so a script sees every
             // virtual server rather than a hard-coded one.
-            let body = run_through_dispatcher(dispatcher, "serverlist");
+            let body = run_through_dispatcher(dispatcher, line);
             (body, true)
         }
         "help" => ("error id=0 msg=ok\n\r".to_string(), true),
