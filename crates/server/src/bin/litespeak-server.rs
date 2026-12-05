@@ -272,6 +272,20 @@ async fn main() -> std::io::Result<()> {
         }
     });
 
+    // Temporary channels expire after their delete delay; the check has to
+    // outlive the last client's session, so it runs on an instance timer rather
+    // than inside a command loop.
+    let reap_registry = registry.clone();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
+        loop {
+            ticker.tick().await;
+            for server in reap_registry.list() {
+                litespeak_server::commands::sweep_temp_channels(&server.world);
+            }
+        }
+    });
+
     // Write once at startup so a first run leaves a file the next run reads.
     save(&store, &registry, transfers.port(), local.port());
 
