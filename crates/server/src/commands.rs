@@ -8432,6 +8432,7 @@ fn error_packet(code: u32, return_code: &str) -> OutPacket {
             ERROR_CHANNEL_NOT_EMPTY => "channel not empty",
             ERROR_GROUP_NOT_EMPTY => "group is not empty",
             ERROR_FILE_SERVER_QUOTA => "file transfer server quota exceeded",
+            ERROR_FILE_NO_FILES => "no files available",
             ERROR_CHANNEL_INSUFFICIENT_TALK_POWER => "insufficient client permissions",
             ERROR_INVALID_GROUP_ID => "invalid group ID",
             ERROR_SERVER_INVALID_ID => "invalid serverID",
