@@ -1984,7 +1984,7 @@ fn file_browsing_needs_the_browse_power() {
     // Raise the *needed* power above the admin's browse power. The threshold is
     // a virtual-server permission, resolved at the default channel.
     let refused = without_permission(&world, known::i_ft_file_browse_power(), || {
-        d.handle(id, b"ftgetfilelist cid=1 path=/")
+        d.handle(id, b"ftgetfilelist cid=1 cpw= path=/")
     });
     assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
     assert!(
@@ -1993,7 +1993,7 @@ fn file_browsing_needs_the_browse_power() {
         body(&refused)
     );
 
-    let allowed = d.handle(id, b"ftgetfilelist cid=1 path=/");
+    let allowed = d.handle(id, b"ftgetfilelist cid=1 cpw= path=/");
     assert_ne!(error_id(&allowed), Some(2568), "{}", body(&allowed));
 }
 
