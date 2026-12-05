@@ -130,7 +130,10 @@ fn a_channel_survives_a_restart() {
     handle.send(
         litespeak_core::command::parse(
             "channel_create",
-            r#"{"name":"Persisted","permanent":true}"#,
+            // `permanent` is not a command field; the wire flag rides in
+            // `properties`. A temporary channel is deleted when empty and is
+            // not saved, so it could not test a restart.
+            r#"{"name":"Persisted","properties":{"channel_flag_permanent":"1"}}"#,
         )
         .expect("a valid command"),
     );
