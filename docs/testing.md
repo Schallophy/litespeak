@@ -239,6 +239,11 @@ the code.
 
 ### The audit is a tool, not a claim
 
+`tools/server-soak.py` starts the release binary, drives repeated query
+login/disconnect cycles and reports RSS/file-descriptor growth. A 30-cycle run
+stays at 16 descriptors and grows RSS from 4.9 to 5.5 MiB; it is a smoke soak,
+not the multi-day release soak.
+
 `tools/permission-audit.py` is what makes "how much of the permission table is
 enforced" a number instead of an impression. It lists every permission in
 `Permissions.csv` and every one the server consults. Run it before claiming
