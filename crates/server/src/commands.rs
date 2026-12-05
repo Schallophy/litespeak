@@ -2984,6 +2984,34 @@ impl Dispatcher {
         out.push(packet.clone());
         self.world
             .broadcast_event(Some(client_id), &packet, EventCategory::Channel(channel.id));
+
+        // A stock server moves the creator into a new temporary channel. The
+        // channel exists only while someone is in it, so leaving the creator
+        // behind would hand them a channel the sweep deletes a second later.
+        // Semi-permanent and permanent channels stay where the creator is.
+        if !is_permanent && !is_semi {
+            let moved = self.world.with_state(|state| {
+                let from = state.clients.get(&client_id)?.channel;
+                let client = state.clients.get_mut(&client_id)?;
+                client.channel = channel.id;
+                Some((from, client.clone()))
+            });
+            if let Some((from, client)) = moved {
+                let (invoker_name, invoker_uid) = self.invoker(client_id);
+                let mut cmd = new_command("notifyclientmoved");
+                cmd.arg("clid", client.id);
+                cmd.arg("reasonid", 1);
+                cmd.arg("cfid", from);
+                cmd.arg("ctid", channel.id);
+                cmd.arg("invokerid", client_id);
+                cmd.arg("invokername", &invoker_name);
+                cmd.arg("invokeruid", &invoker_uid);
+                let packet = cmd.into_packet();
+                out.push(packet.clone());
+                self.world.broadcast(Some(client_id), &packet);
+            }
+        }
+
         self.log.record(
             crate::log::Category::Channel,
             format!("channel `{}` ({}) created", channel.name, channel.id),

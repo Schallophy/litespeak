@@ -1105,6 +1105,12 @@ fn a_normal_client_can_create_temporary_and_semi_but_not_permanent() {
         temporary.contains("channel_flag_semi_permanent=0"),
         "{temporary}"
     );
+    // A stock server moves the creator into a new temporary channel; otherwise
+    // the empty channel would be swept immediately.
+    assert!(
+        temporary.contains("notifyclientmoved"),
+        "the creator was not moved into the temporary channel: {temporary}"
+    );
 
     let semi = run(
         &d,
@@ -1113,6 +1119,10 @@ fn a_normal_client_can_create_temporary_and_semi_but_not_permanent() {
     );
     assert!(semi.contains("notifychannelcreated"), "{semi}");
     assert!(semi.contains("channel_flag_semi_permanent=1"), "{semi}");
+    assert!(
+        !semi.contains("notifyclientmoved"),
+        "a semi-permanent create moved the creator: {semi}"
+    );
 
     let permanent = run(
         &d,
