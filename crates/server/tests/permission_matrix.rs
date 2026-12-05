@@ -582,8 +582,10 @@ fn a_fresh_guest_may_not_administer() {
 /// server whose default group had been left at Server Admin, so its "anonymous"
 /// client was an admin and every read succeeded. Re-run against a server with
 /// the stock Guest default, a 3.13.9 refuses all of them. A client still gets
-/// its tree: `channelsubscribeall` is not gated and pushes
-/// `notifychannelcreated` per channel, which is how the real server does it.
+/// its tree through the join's `channellist`: `channelsubscribeall` is not
+/// gated and answers with `notifychannelsubscribed` per channel. It must not
+/// repeat the tree as `notifychannelcreated`; the client already has those ids
+/// and rejects the duplicates with `invalid channelID`.
 #[test]
 fn the_list_commands_each_need_their_permission() {
     let (_world, d, guest, _admin) = two_clients();
@@ -622,13 +624,13 @@ fn the_list_commands_each_need_their_permission() {
     );
 }
 
-/// A guest that cannot list channels still gets the whole tree: subscribing
-/// pushes a `notifychannelcreated` for every channel, the way a real server
-/// delivers it.
+/// `channelsubscribeall` only acknowledges the subscriptions. The tree itself
+/// is pushed once at join by `channellist`, which is not gated, so a guest can
+/// still build it; repeating the tree here would duplicate ids.
 #[test]
-fn subscribing_delivers_the_channel_tree() {
+fn subscribing_only_acknowledges_the_subscriptions() {
     let (world, d, guest, _admin) = two_clients();
-    // A second channel, so "the tree" means more than the default one.
+    // A second channel, so the acknowledgement covers more than the default.
     world.with_state(|state| {
         let mut extra = state.channels.get(&1).expect("default").clone();
         extra.id = 2;
@@ -638,13 +640,15 @@ fn subscribing_delivers_the_channel_tree() {
     });
     let packets = d.handle(guest, b"channelsubscribeall");
     let text = body(&packets);
+    for cid in [1, 2] {
+        assert!(
+            text.contains(&format!("notifychannelsubscribed cid={cid}")),
+            "channel {cid} was not acknowledged: {text}"
+        );
+    }
     assert!(
-        text.contains("notifychannelcreated") && text.contains("channel_name=Second"),
-        "subscribing did not deliver the tree: {text}"
-    );
-    assert!(
-        text.contains("channel_name=Default"),
-        "the default channel is missing from the tree: {text}"
+        !text.contains("notifychannelcreated"),
+        "subscribing repeated the tree and duplicated ids: {text}"
     );
 }
 
