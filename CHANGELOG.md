@@ -1,3 +1,11 @@
+## server-v0.1.0-alpha.4 — 2026-12-06
+
+- Fix a latent identity round-trip bug in the vendored crypto parser: a DER
+  coordinate or scalar with its high bit set can be 33 bytes, which was
+  rejected. A fresh random identity could therefore fail to load after a
+  restart, and the server silently generated a new UID. The parser now
+  normalizes both shapes, with a 128-key round-trip test.
+
 ## server-v0.1.0-alpha.3 — 2026-12-06
 
 - `LITESPEAK_SERVER_VERSION` lets a deployment report a project version in

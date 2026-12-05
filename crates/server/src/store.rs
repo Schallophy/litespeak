@@ -749,6 +749,23 @@ mod tests {
         );
     }
 
+    /// Every generated identity has to survive `to_ts` -> `from_ts`.
+    ///
+    /// DER prefixes a coordinate or scalar with 0x00 when its high bit is set.
+    /// The vendored parser used to reject that 33-byte shape, so a random key
+    /// could fail to load and the server silently generated a new one on the
+    /// next restart, changing the UID. Random keys make this test cover both
+    /// shapes quickly.
+    #[test]
+    fn identities_round_trip_over_many_keys() {
+        for _ in 0..128 {
+            let key = EccKeyPrivP256::create();
+            let text = key.to_ts();
+            let parsed = EccKeyPrivP256::from_ts(&text).expect("the identity parses");
+            assert_eq!(key.to_pub().get_uid(), parsed.to_pub().get_uid());
+        }
+    }
+
     #[test]
     fn a_saved_state_reads_back_unchanged() {
         let dir = temp_dir();
