@@ -339,7 +339,15 @@ async fn main() -> std::io::Result<()> {
     // One log for the whole process: a query connection watching server 2 reads
     // the lines its own handlers wrote, not a separate buffer.
     query_dispatcher.log.set_enabled(enabled);
-    let mut query_config = litespeak_server::query::QueryConfig::default();
+    // The stock instance values; an official database overrides them below.
+    // A JSON-only server used to leave flooding off, which made `instanceinfo`
+    // disagree with a stock server and left the query port unbounded.
+    let mut query_config = litespeak_server::query::QueryConfig {
+        flood_commands: 10,
+        flood_time: std::time::Duration::from_secs(3),
+        max_connections_per_ip: 5,
+        ..Default::default()
+    };
     for (variable, file, target) in [
         ("LITESPEAK_QUERY_ALLOWLIST", "query_ip_allowlist.txt", true),
         ("LITESPEAK_QUERY_DENYLIST", "query_ip_denylist.txt", false),
@@ -374,8 +382,8 @@ async fn main() -> std::io::Result<()> {
                 "ServerQuery flood limit: {commands} command(s) per {seconds}s (official instance setting)"
             );
             // The same stock instance setting also caps how many query
-            // connections one address may hold open. A missing value means
-            // unlimited, which is what a JSON-only server has always done.
+            // connections one address may hold open; a JSON-only server keeps
+            // the same stock five set above.
             match litespeak_server::official::instance_query_connection_limit(database) {
                 Ok(limit) => {
                     query_config.max_connections_per_ip = limit;
@@ -399,6 +407,7 @@ async fn main() -> std::io::Result<()> {
         query_config.flood_commands,
         query_config.flood_time.as_secs(),
         600,
+        query_config.max_connections_per_ip,
     );
     let query = QueryServer {
         dispatcher: query_dispatcher.clone(),

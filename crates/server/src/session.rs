@@ -959,11 +959,18 @@ fn enter_packet(client: &crate::world::Client, myts_id: &str, signed_badges: &st
         }
     }
     // The tail a stock server sends for the myTeamSpeak fields; the list stops
-    // at `client_signed_badges`, with no extra optional fields after it.
-    body.push_str(&format!(
-        " client_myteamspeak_id={myts_id} client_integrations= \
-         client_myteamspeak_avatar= client_signed_badges={signed_badges}"
-    ));
+    // at `client_signed_badges`, with no extra optional fields after it. An
+    // empty value is a bare name, as everywhere else in this packet.
+    body.push_str(" client_myteamspeak_id");
+    if !myts_id.is_empty() {
+        body.push('=');
+        body.push_str(myts_id);
+    }
+    body.push_str(" client_integrations client_myteamspeak_avatar client_signed_badges");
+    if !signed_badges.is_empty() {
+        body.push('=');
+        body.push_str(signed_badges);
+    }
     if std::env::var("LITESPEAK_EXPERIMENT")
         .unwrap_or_default()
         .split(',')
@@ -1742,4 +1749,70 @@ fn initserver(
         client.needed_view_power,
     );
     cmd.into_packet()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::enter_packet;
+
+    /// The myTeamSpeak tail matches a stock server: an absent id or badge is a
+    /// bare attribute name (`client_myteamspeak_id`), not `client_myteamspeak_id=`.
+    /// A 3.13.9 sends the bare form, and the client parses it as empty.
+    #[test]
+    fn empty_myteamspeak_fields_are_bare() {
+        let world = crate::world::World::new();
+        let packet = world.with_state(|state| {
+            let (id, _) = state.add_client(
+                "AAAA".into(),
+                "probe".into(),
+                "3.6.3".into(),
+                "Windows".into(),
+            );
+            enter_packet(&state.clients[&id], "", "")
+        });
+        let body = String::from_utf8_lossy(packet.content()).into_owned();
+        assert!(
+            body.contains("client_myteamspeak_id "),
+            "an empty id is not the bare name: {body}"
+        );
+        for field in [
+            "client_integrations",
+            "client_myteamspeak_avatar",
+            "client_signed_badges",
+        ] {
+            assert!(
+                body.contains(&format!(" {field} "))
+                    || body.ends_with(&format!(" {field}")),
+                "an empty {field} is not the bare name: {body}"
+            );
+            assert!(
+                !body.contains(&format!("{field}=")),
+                "an empty {field} was written with `=`: {body}"
+            );
+        }
+    }
+
+    /// A present id or badge keeps its value: the bare form is only for empty.
+    #[test]
+    fn present_myteamspeak_fields_keep_their_value() {
+        let world = crate::world::World::new();
+        let packet = world.with_state(|state| {
+            let (id, _) = state.add_client(
+                "AAAA".into(),
+                "probe".into(),
+                "3.6.3".into(),
+                "Windows".into(),
+            );
+            enter_packet(&state.clients[&id], "abc=", "1,2,3")
+        });
+        let body = String::from_utf8_lossy(packet.content()).into_owned();
+        assert!(
+            body.contains("client_myteamspeak_id=abc= "),
+            "the id was not kept: {body}"
+        );
+        assert!(
+            body.contains("client_signed_badges=1,2,3"),
+            "the badges were not kept: {body}"
+        );
+    }
 }
