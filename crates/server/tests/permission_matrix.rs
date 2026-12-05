@@ -860,9 +860,11 @@ fn channeledit_making_a_channel_temporary_needs_its_permission() {
 fn a_private_channel_is_hidden_from_a_stranger() {
     let (world, d, guest, admin) = two_clients();
     // Admin creates a private channel; both stay in the default channel.
+    // Permanent, so the creator is not automatically moved into it: the test
+    // needs an admin who is outside the private channel to act as a stranger.
     let created = d.handle(
         admin,
-        b"channelcreate channel_name=Hidden channel_flag_private=1",
+        b"channelcreate channel_name=Hidden channel_flag_permanent=1 channel_flag_private=1",
     );
     assert_ne!(error_id(&created), Some(2568), "{}", body(&created));
     let private_id = world.with_state(|state| {
