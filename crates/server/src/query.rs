@@ -280,11 +280,16 @@ impl Session {
 
     /// Moves the query client to the world a `use sid=` selects.
     pub(crate) fn move_client(&mut self, dispatcher: &Dispatcher) {
-        if self.client.is_some() {
-            self.detach_client();
-            let name = self.login_name.clone();
-            self.attach_client(dispatcher, &name);
+        let Some((world, _, _)) = &self.client else {
+            return;
+        };
+        let target = selected_world(dispatcher, self.server);
+        if Arc::ptr_eq(world, &target) {
+            return;
         }
+        self.detach_client();
+        let name = self.login_name.clone();
+        self.attach_client(dispatcher, &name);
     }
 
     /// Answers one submitted line. The second value is whether the connection
@@ -636,6 +641,7 @@ fn dispatch(
             session.unsubscribe();
             ("error id=0 msg=ok\n\r".to_string(), true)
         }
+        "whoami" => (whoami_reply(dispatcher, session.client.as_ref()), true),
         _ => {
             // Everything else goes through the same dispatcher the UDP clients
             // use, with the query's own client id. A read-only command works
@@ -750,7 +756,7 @@ fn run_through_dispatcher(dispatcher: &Dispatcher, line: &str) -> String {
             .world
             .with_state(|state| state.clients.contains_key(&0))
     {
-        return whoami_reply(dispatcher);
+        return whoami_reply(dispatcher, None);
     }
     // A query has no connected client; id 0 is the server itself, which is what
     // the official server uses for query-originated changes.
@@ -784,15 +790,50 @@ fn run_through_dispatcher(dispatcher: &Dispatcher, line: &str) -> String {
 /// builds for this verb has no client to describe. Every field here is what the
 /// official answer carries; `client_id` 0 is the query connection's own
 /// reserved id.
-fn whoami_reply(dispatcher: &Dispatcher) -> String {
-    let channel = dispatcher.world.with_state(|state| state.default_channel());
-    let uid = escape(&dispatcher.config.identity.to_pub().get_uid());
+fn whoami_reply(
+    dispatcher: &Dispatcher,
+    client: Option<&(Arc<World>, u16, i64)>,
+) -> String {
+    let (client_id, channel, nickname, database_id, login_name, unique) = match client {
+        Some((world, id, database_id)) => {
+            let (channel, nickname, uid) = world.with_state(|state| {
+                let default_channel = state.default_channel();
+                state
+                    .clients
+                    .get(id)
+                    .map(|client| (client.channel, client.nickname.clone(), client.uid.clone()))
+                    .unwrap_or_else(|| {
+                        (
+                            default_channel,
+                            "serveradmin".to_string(),
+                            "serveradmin".to_string(),
+                        )
+                    })
+            });
+            (*id, channel, nickname, *database_id, "serveradmin", uid)
+        }
+        None => {
+            let channel = dispatcher.world.with_state(|state| state.default_channel());
+            (
+                0,
+                channel,
+                "serveradmin".to_string(),
+                1,
+                "<internal>",
+                "serveradmin".to_string(),
+            )
+        }
+    };
+    let server_uid = escape(&dispatcher.config.identity.to_pub().get_uid());
     format!(
-        "client_id=0 client_channel_id={channel} client_nickname=serveradmin \
-client_database_id=1 client_login_name=<internal> client_origin_server_id=0 \
-virtualserver_id={} virtualserver_unique_identifier={uid} virtualserver_port={} \
-virtualserver_status=online client_unique_identifier=serveradmin\n\rerror id=0 msg=ok\n\r",
-        dispatcher.server_id, dispatcher.config.port
+        "virtualserver_status=online virtualserver_id={} virtualserver_unique_identifier={server_uid} \
+         virtualserver_port={} client_id={client_id} client_channel_id={channel} \
+         client_nickname={} client_database_id={database_id} client_login_name={login_name} \
+         client_unique_identifier={} client_origin_server_id=0\n\rerror id=0 msg=ok\n\r",
+        dispatcher.server_id,
+        dispatcher.config.port,
+        escape(&nickname),
+        escape(&unique)
     )
 }
 
@@ -1139,6 +1180,45 @@ mod tests {
         assert!(
             !reply.contains("client_nickname=serveradmin"),
             "the query stayed listed after logout: {reply}"
+        );
+    }
+
+    /// `whoami` names the live query client and its persistent database row,
+    /// not a placeholder server id.
+    #[test]
+    fn whoami_names_the_live_query_client() {
+        let dispatcher = dispatcher();
+        let mut session = session();
+        session.attach_client(&dispatcher, "serveradmin");
+        let (id, database_id) = {
+            let (_, id, database_id) = session.client.as_ref().expect("client");
+            (*id, *database_id)
+        };
+        let (reply, _) = dispatch("whoami", &mut session, &dispatcher, &account());
+        let first = reply.lines().next().unwrap_or("");
+        assert!(
+            first.starts_with("virtualserver_status=online"),
+            "not the stock field order: {reply}"
+        );
+        assert!(reply.contains(&format!("client_id={id}")), "{reply}");
+        assert!(
+            reply.contains(&format!("client_database_id={database_id}")),
+            "{reply}"
+        );
+        assert!(reply.contains("client_login_name=serveradmin"), "{reply}");
+        assert!(
+            reply.contains("client_unique_identifier=serveradmin"),
+            "{reply}"
+        );
+
+        let (reply, _) = dispatch("clientdblist", &mut session, &dispatcher, &account());
+        assert!(
+            !reply.contains("notifyclientdblist"),
+            "a query clientdblist is not a notification: {reply}"
+        );
+        assert!(
+            reply.contains(&format!("cldbid={database_id}")),
+            "the query database row is not listed: {reply}"
         );
     }
 
