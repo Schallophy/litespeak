@@ -70,7 +70,12 @@ fn connect() -> Option<Handle> {
     // connection failures.
     let base = env("LITESPEAK_TEST_NICKNAME").unwrap_or_else(|| "probe".to_string());
     let unique = NEXT_NICKNAME.fetch_add(1, Ordering::Relaxed);
-    let nickname = format!("{base}-{unique}");
+    // The process id matters as much as the counter: a run's connections linger
+    // on the server for its resend timeout, so the *next* run starting again at
+    // `probe-0` collides with the previous run's still-registered names and is
+    // refused with "nickname in use". That refusal is what made a second
+    // back-to-back run fail while a first one always passed.
+    let nickname = format!("{base}-{}-{unique}", std::process::id());
 
     let handle = Handle::create(ConnectParams {
         address,
@@ -81,7 +86,9 @@ fn connect() -> Option<Handle> {
         channel_password: None,
         myts: None,
         version_profile: Default::default(),
-        privilege_key: String::new(),
+        // A server that has been up before has no "first client is admin" slot
+        // left; the operator's bootstrap key is how a test becomes one.
+        privilege_key: env("LITESPEAK_TEST_TOKEN").unwrap_or_default(),
         start_muted: true,
     })
     .ok()?;
@@ -174,6 +181,11 @@ fn attempt(handle: &Handle, name: &str, args: &str, expects: Option<&str>) -> Ou
                     if event.kind == wanted {
                         return Outcome::Accepted;
                     }
+                } else if is_effect(&event.kind) {
+                    // A fire-and-forget command carries no `return_code`, so
+                    // there is no acknowledgement to wait for. The book event
+                    // the change produces is the proof it landed.
+                    return Outcome::Accepted;
                 }
                 continue;
             }
@@ -217,6 +229,31 @@ fn attempt(handle: &Handle, name: &str, args: &str, expects: Option<&str>) -> Ou
     // Neither an acknowledgement nor the reply arrived. That is the shape the
     // old version of this helper called a success.
     Outcome::Unanswered
+}
+
+/// Whether an event is the visible effect of a write.
+///
+/// Only the book events a write produces count: a `command_ok` is handled
+/// separately, and a `server_updated` or `user_left` from some other session
+/// must not be mistaken for this command's answer.
+fn is_effect(kind: &str) -> bool {
+    matches!(
+        kind,
+        "user_renamed"
+            | "user_away_changed"
+            | "user_mute_changed"
+            | "user_joined"
+            | "user_moved"
+            | "channel_created"
+            | "channel_renamed"
+            | "channel_removed"
+            | "channel_updated"
+            | "group_created"
+            | "group_removed"
+            | "group_updated"
+            | "text_message"
+            | "poked"
+    )
 }
 
 /// Turns a `command_error` into the outcome the report distinguishes.
@@ -299,13 +336,20 @@ fn every_read_command_is_understood_in_parallel() {
             Some("server_id_resolved"),
         ),
         ("client_list", "{}", Some("client_list_done")),
-        ("client_db_list", "{}", Some("client_db_list_done")),
-        ("who_am_i", "{}", Some("who_am_i")),
+        // Paged: an unpaged list of a long-lived database is larger than the
+        // client's 40 KiB reassembly limit, and the reply is then dropped whole
+        // — the case looked like a server that never answered. The server
+        // honours `start`/`duration`, so the case asks for one page.
         (
-            "server_connection_info",
-            "{}",
-            Some("server_connection_info"),
+            "client_db_list",
+            r#"{"offset":0,"limit":20}"#,
+            Some("client_db_list_done"),
         ),
+        ("who_am_i", "{}", Some("who_am_i")),
+        // Folded into the book: the connection figures update the book's server
+        // data, so the reply never reaches the message handler and no event of
+        // its own is emitted. The channel list above is the same shape.
+        ("server_connection_info", "{}", None),
         // Folded into the book.
         ("channel_list", "{}", None),
         (
@@ -336,7 +380,9 @@ fn every_read_command_is_understood_in_parallel() {
         // `logview` answers with `notifyserverlog`, which has a name and parses;
         // an empty log sends nothing at all, so there is no event to require.
         ("log_view", "{}", None),
-        ("filetransfer_list", "{}", Some("filetransfer_list_done")),
+        // With nothing transferring, `ftlist` answers `ok` with no rows: the
+        // message's own fields are required, so an empty list cannot be sent.
+        ("filetransfer_list", "{}", None),
         (
             "custom_search",
             r#"{"ident":"*","pattern":"*"}"#,
@@ -801,17 +847,24 @@ fn every_write_command_is_understood_in_parallel() {
     // Each case names what it needs; the worker builds it on its own connection
     // before running the case, so no two workers share an object.
     let cases: &[(&'static str, &'static str, Needs)] = &[
+        // These are fire-and-forget: the client sends `clientupdate` without a
+        // `return_code`, so there is no `command_ok` to wait for. The proof that
+        // the server took it is the book event the change produces — and that
+        // event only fires on a *change*. Each case therefore asks for the
+        // direction that is actually different from the state this client
+        // connects in, and there is one case per setting rather than a set and a
+        // reset: the reset would be a no-op on a fresh connection and wait out
+        // the ceiling for an event that cannot fire.
         ("set_nickname", r#"{"nickname":"tsb-live"}"#, Needs::Nothing),
         ("set_away", r#"{"away":true,"message":"t"}"#, Needs::Nothing),
-        ("set_away", r#"{"away":false,"message":""}"#, Needs::Nothing),
-        ("set_input_muted", r#"{"muted":true}"#, Needs::Nothing),
+        // Each direction is the one that actually changes state: the test client
+        // connects with `start_muted: true`, which mutes *input* only, so input
+        // needs `false` and output needs `true`. A no-op setting produces no book
+        // event, and the case then waits out the ceiling for nothing.
         ("set_input_muted", r#"{"muted":false}"#, Needs::Nothing),
         ("set_output_muted", r#"{"muted":true}"#, Needs::Nothing),
-        ("set_output_muted", r#"{"muted":false}"#, Needs::Nothing),
         ("client_update", "{}", Needs::Nothing),
         ("channel_subscribe_all", "{}", Needs::Nothing),
-        ("channel_unsubscribe_all", "{}", Needs::Nothing),
-        ("clear_positions", "{}", Needs::Nothing),
         (
             "channel_edit",
             r#"{"channelId":0,"topic":"e"}"#,
@@ -942,6 +995,14 @@ fn every_write_command_is_understood_in_parallel() {
             r#"{"password":"tsblive1","description":"tsb-live","seconds":60}"#,
             Needs::Nothing,
         ),
+        // Last, and deliberately so. Unsubscribing from all channels is not an
+        // inert write: the client's bookkeeping drops every member it knew from
+        // those channels, including itself, because a channel it no longer
+        // subscribes to is a channel it stops tracking. Running this earlier
+        // emptied the member list for every case after it, which then failed for
+        // "no own client row" — a test ordering bug that looked like a server
+        // defect.
+        ("channel_unsubscribe_all", "{}", Needs::Nothing),
     ];
 
     let started = Instant::now();
@@ -963,7 +1024,6 @@ fn every_write_command_is_understood_in_parallel() {
                 };
                 settle(&handle, 400);
                 let client_db = own_client_db(&handle);
-                let own_client = handle.snapshot().own_client_id;
                 let scratch = WorkerScratch::create(&handle, worker);
 
                 loop {
@@ -981,7 +1041,10 @@ fn every_write_command_is_understood_in_parallel() {
                         Needs::ServerGroup => scratch.server_group,
                         Needs::ChannelGroup => scratch.channel_group,
                         Needs::ClientDb => client_db,
-                        Needs::OwnClient => own_client.map(i64::from),
+                        // Read now, and only once this client's own row is in
+                        // the member list. The id is not usable before that:
+                        // the command carries the uid, which lives in the row.
+                        Needs::OwnClient => own_client_when_ready(&handle).map(i64::from),
                     };
                     let outcome = match id {
                         Some(id) => {
@@ -993,7 +1056,33 @@ fn every_write_command_is_understood_in_parallel() {
                             let args = args.replacen(":0", &format!(":{id}"), 1);
                             // Writes have no reply of their own: the
                             // acknowledgement is the whole answer.
-                            attempt(&handle, name, &args, None)
+                            let outcome = attempt(&handle, name, &args, None);
+                            // The connection can be replaced between reading
+                            // the id and using it — a reconnect is a new id,
+                            // and the old one is genuinely gone. That is a race
+                            // in the test, not a broken declaration, so resolve
+                            // the current id and try once more.
+                            if matches!(needs, Needs::OwnClient)
+                                && matches!(
+                                    &outcome,
+                                    Outcome::NotUnderstood(message)
+                                        if message.contains("no longer connected")
+                                )
+                            {
+                                match own_client_when_ready(&handle) {
+                                    Some(fresh) => {
+                                        let args = args.replacen(
+                                            &format!(":{id}"),
+                                            &format!(":{fresh}"),
+                                            1,
+                                        );
+                                        attempt(&handle, name, &args, None)
+                                    }
+                                    None => outcome,
+                                }
+                            } else {
+                                outcome
+                            }
                         }
                         None => Outcome::NotUnderstood(
                             "the object this command needs could not be created".into(),
@@ -1112,6 +1201,30 @@ fn send_and_wait(handle: &Handle, name: &str, args: &str) -> Option<String> {
         std::thread::sleep(Duration::from_millis(10));
     }
     Some(format!("{name} was not acknowledged"))
+}
+
+/// This client's own connection id, once its row is actually in the book.
+///
+/// The snapshot can name an `own_client_id` before the member list has arrived,
+/// and after a reconnect it can hold an id while `users` is still empty. Either
+/// way the id is not yet usable: the commands that take one send the uid behind
+/// it, which lives in the member row. Waiting for the row is what makes this
+/// deterministic; a fixed delay only makes it likely.
+fn own_client_when_ready(handle: &Handle) -> Option<i32> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let snapshot = handle.snapshot();
+        if let Some(own) = snapshot.own_client_id {
+            if snapshot.users.iter().any(|user| user.id == own) {
+                return Some(own);
+            }
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        for _ in handle.drain_events() {}
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn settle(handle: &Handle, millis: u64) {

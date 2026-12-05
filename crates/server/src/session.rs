@@ -1,0 +1,1848 @@
+//! One accepted connection: the handshake, then the command loop.
+//!
+//! This is the server-side counterpart of `tsproto::client::Client`. It drives
+//! the same [`Connection`] the client uses — that type is direction-agnostic —
+//! and adds the steps that only a server performs: answering the init exchange,
+//! building the licence, deriving the shared IV, and then dispatching commands
+//! against the world.
+//!
+//! # Why the handshake lives outside `Connection`
+//!
+//! `Connection` already knows how to encrypt, fragment, resend and decode; what it
+//! does not know is *what to say*. The client's `client.rs` is the state machine
+//! that decides that, and it is written from the client's side. This module is
+//! the same state machine from the other side, which is why it can reuse every
+//! layer below without reimplementing one.
+//!
+//! # The order that matters
+//!
+//! The shared IV cannot be computed when `Init4` arrives, even though that is
+//! where `alpha` shows up: the client picks its ephemeral key only after reading
+//! `initivexpand2`. So the reply goes out with [`Connection::params`] still empty,
+//! and `clientek` is what closes the exchange. Getting this order wrong is not a
+//! compile error — it silently derives an IV the client never agrees with, and
+//! every later packet dies on its MAC.
+//!
+//! The same is true of `c_id`: the client stamps 0 on everything until
+//! `initserver` tells it its id, so the header check must not start before that
+//! packet has been sent.
+//!
+//! # Broadcasts
+//!
+//! A session owns its `Connection`, so the world cannot send on it. The session
+//! registers a channel with the world and selects on it alongside the
+//! connection's own stream; packets arriving there are forwarded into the
+//! connection. That is the only place a `Connection` is touched, which is what
+//! keeps the borrowing honest.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use futures::StreamExt;
+use tokio::net::UdpSocket;
+use tokio::sync::mpsc::{self, UnboundedReceiver};
+use tsproto::connection::{Connection, StreamItem};
+use tsproto::resend::ResenderState;
+use tsproto_packets::commands::CommandParser;
+use tsproto_packets::packets::{C2SInitData, Direction, Flags, OutCommand, OutPacket, PacketType};
+use tsproto_types::crypto::EccKeyPubP256;
+
+use crate::commands::{Dispatcher, ServerConfig};
+use crate::handshake::Handshake;
+use crate::socket::ClientSocket;
+use crate::wire::{command as new_command, WriteArg};
+use crate::world::World;
+
+/// The result of serving one connection.
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    /// The handshake was refused or the client sent something unexpected.
+    #[error("handshake failed: {0}")]
+    Handshake(#[from] crate::handshake::HandshakeError),
+    /// The connection ended before `clientinit` arrived.
+    #[error("the connection ended before the handshake finished")]
+    Ended,
+    /// A command the server does not answer arrived before `clientinit`.
+    #[error("unexpected command `{0}` before clientinit")]
+    Unexpected(&'static str),
+    /// A connection-level error, e.g. a packet that failed its MAC.
+    #[error("connection error: {0}")]
+    Connection(#[from] tsproto::Error),
+    /// The server refused the join; the code is the one sent to the client.
+    #[error("refused with {0:#06x}")]
+    Refused(u32),
+}
+
+/// Serves one peer from the first `Init0` until it disconnects.
+///
+/// `incoming` is the queue the dispatcher fills with this peer's datagrams; the
+/// session owns it for the rest of its life. The socket is shared with every
+/// other peer, so this function never reads from it directly.
+pub async fn serve(
+    udp: Arc<UdpSocket>,
+    peer: SocketAddr,
+    local: SocketAddr,
+    incoming: UnboundedReceiver<Vec<u8>>,
+    world: Arc<World>,
+    config: ServerConfig,
+) -> Result<(), SessionError> {
+    // The default file root and a table on the stock port; a caller that cares
+    // uses `serve_with_files`.
+    serve_with_files(
+        udp,
+        peer,
+        local,
+        incoming,
+        world,
+        config,
+        std::path::PathBuf::from("files"),
+        crate::transfer::Transfers::new(30033, std::path::PathBuf::from("files")),
+        None,
+        None,
+        1,
+        None,
+    )
+    .await
+}
+
+/// Serves one peer with explicit file-transfer settings.
+#[allow(clippy::too_many_arguments)]
+pub async fn serve_with_files(
+    udp: Arc<UdpSocket>,
+    peer: SocketAddr,
+    local: SocketAddr,
+    incoming: UnboundedReceiver<Vec<u8>>,
+    world: Arc<World>,
+    config: ServerConfig,
+    files_dir: std::path::PathBuf,
+    transfers: Arc<crate::transfer::Transfers>,
+    shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
+    registry: Option<Arc<crate::registry::Registry>>,
+    server_id: u64,
+    voice_bind: Option<Arc<dyn Fn(u16) -> std::io::Result<u16> + Send + Sync>>,
+) -> Result<(), SessionError> {
+    let socket = ClientSocket::new(udp, peer, incoming, local);
+    let mut connection = Connection::new(false, peer, Box::new(socket));
+    connection.resender.set_state(ResenderState::Connecting);
+
+    let mut handshake = Handshake::with_identity(peer, config.identity.clone());
+    let mut client_key: Option<EccKeyPubP256> = None;
+    let mut negotiated = false;
+
+    // Created before the loop so the session is ready to receive broadcasts the
+    // moment it registers, which happens while the handshake's last packet is
+    // still in flight.
+    let (broadcast_tx, mut broadcasts) = mpsc::unbounded_channel();
+
+    // Handshake. The loop ends when `clientinit` arrives, which is also the first
+    // point at which the client has an identity and a nickname.
+    let (client_id, nickname, dispatcher) = loop {
+        let Some(item) = connection.next().await else {
+            return Err(SessionError::Ended);
+        };
+        let item = item?;
+
+        match item {
+            StreamItem::C2SInit(init) => match init.data().data().get_step() {
+                0 => {
+                    let C2SInitData::Init0 { random0, .. } = init.data().data() else {
+                        return Err(SessionError::Unexpected("Init0"));
+                    };
+                    log_outgoing(&handshake.answer_init0(random0));
+                    connection.send_packet(handshake.answer_init0(random0))?;
+                }
+                2 => {
+                    log_outgoing(&handshake.answer_init2());
+                    connection.send_packet(handshake.answer_init2())?;
+                }
+                4 => {
+                    let result = handshake.answer_init4(init.data())?;
+                    client_key = Some(result.client_key);
+                    log_outgoing(&result.reply);
+                    connection.send_packet(result.reply)?;
+                }
+                step => {
+                    log::warn!("unexpected init step {step}");
+                    return Err(SessionError::Unexpected("init step"));
+                }
+            },
+            StreamItem::Command(command) => {
+                let content = command.data().packet().content();
+                let (name, _) = CommandParser::new(content);
+                match name {
+                    b"clientek" => {
+                        let params = handshake.answer_clientek(content)?;
+                        connection.params = Some(params);
+                        negotiated = true;
+                    }
+                    b"clientinit" => {
+                        if !negotiated {
+                            return Err(SessionError::Unexpected("clientinit"));
+                        }
+                        let key = client_key.as_ref().ok_or(SessionError::Ended)?;
+
+                        // `clientinit` carries everything that decides whether
+                        // this client may join; `admit` makes that decision, so
+                        // the refusal codes live in one testable place instead
+                        // of inline here.
+                        let mut request = crate::admission::Request::parse(content);
+                        request.uid = key.get_uid();
+                        // The stock client sends its myTeamSpeak ID as
+                        // `myTeamspeakId` together with `userPubKey`/`authSign`
+                        // over this connection's challenge. Verify it locally;
+                        // an empty/unverified ID makes the client show
+                        // "could not validate your myTeamSpeak ID".
+                        if let (Some(id), Some(key), Some(signature)) = (
+                            request.my_teamspeak_id_raw.clone(),
+                            request.user_pub_key.clone(),
+                            request.auth_sign.clone(),
+                        ) {
+                            if let Some(params) = connection.params.as_ref() {
+                                if crate::mytsid::verify_auth_sign(
+                                    &params.shared_iv,
+                                    &key,
+                                    &signature,
+                                ) {
+                                    request.myteamspeak_id = Some(id);
+                                } else {
+                                    log::warn!(
+                                        "client sent a myTeamSpeak ID with an invalid signature"
+                                    );
+                                }
+                            }
+                        }
+
+                        let uid = request.uid.clone();
+                        let is_banned = |state: &crate::world::State| {
+                            state.is_banned(&uid, &peer.ip().to_string(), &request.nickname)
+                        };
+                        let admission = world.with_state(|state| {
+                            crate::admission::admit(state, &request, is_banned)
+                        });
+                        // The first client to ever join becomes the admin, or the
+                        // server would have nobody who may configure it.
+                        let admission = match admission {
+                            Ok(admission) => {
+                                // A reconnect replaced an older session with the
+                                // same identity and name. Drop it, so its peer
+                                // stops receiving broadcasts and the others see
+                                // it leave.
+                                if let Some(stale) = admission.replaced {
+                                    if let Some(left) = world.remove(stale) {
+                                        world.broadcast(None, &left);
+                                    }
+                                }
+                                if admission.became_admin {
+                                    log::info!(
+                                        "`{}` is the first client and becomes Server Admin",
+                                        admission.nickname
+                                    );
+                                }
+                                admission
+                            }
+                            Err(refused) => {
+                                log::warn!(
+                                    "refusing `{}` (uid `{}`) from {peer}: error {:#06x}",
+                                    request.nickname,
+                                    request.uid,
+                                    refused.0
+                                );
+                                // A refusal is answered with the error packet the
+                                // client turns into a message; no `initserver`,
+                                // because the client must not believe it joined.
+                                let mut error = new_command("error");
+                                error.arg("id", refused.0);
+                                // The identity-level refusal puts the needed
+                                // level in `msg`; the client parses it as a
+                                // number and raises its own key to that level.
+                                if refused.0 == crate::admission::error::IDENTITY_LEVEL {
+                                    let needed = world.with_state(|state| {
+                                        state.settings.needed_identity_security_level
+                                    });
+                                    error.arg("msg", needed);
+                                } else {
+                                    error.arg("msg", refusal_message(refused.0));
+                                }
+                                let err = error.into_packet();
+                                log_outgoing(&err);
+                                connection.send_packet(err)?;
+                                // `send_packet` only queues the packet; the UDP
+                                // write happens when the connection is polled.
+                                // Returning here would drop the queue with it,
+                                // and the client would see a silent timeout
+                                // instead of the refusal — it would never learn
+                                // the nickname is taken, so it would never retry
+                                // with a different one.
+                                flush(&mut connection).await;
+                                return Err(SessionError::Refused(refused.0));
+                            }
+                        };
+
+                        // The client id is allocated now, not when the socket was
+                        // accepted: nothing before `clientinit` identifies the
+                        // client, and allocating early would burn ids on peers
+                        // that never finish the handshake.
+                        let (client, enter) = world.with_state(|state| {
+                            let (id, _) = state.add_client(
+                                request.uid.clone(),
+                                admission.nickname.clone(),
+                                request.version.clone(),
+                                request.platform.clone(),
+                            );
+                            let client = state.clients.get_mut(&id).expect("just inserted");
+                            client.database_id = admission.database_id;
+                            client.channel = admission.channel;
+                            client.server_groups = admission.server_groups.clone();
+                            client.channel_group = admission.channel_group;
+                            client.input_muted = request.input_muted;
+                            client.output_muted = request.output_muted;
+                            client.input_hardware = request.input_hardware;
+                            client.output_hardware = request.output_hardware;
+                            client.is_away = request.away;
+                            client.away_message = request.away_message.clone();
+                            client.description = request.description.clone();
+                            client.signed_badges =
+                                request.signed_badges.clone().unwrap_or_default();
+                            // The address is only known here. `banclient`
+                            // records it so an IP ban from the member list is a
+                            // real IP ban, not a uid-only one.
+                            client.ip = peer.ip().to_string();
+                            // Resolve talk power from the groups and channel
+                            // this client actually has, before the first move
+                            // check can read it.
+                            state.refresh_talk_power();
+                            let client = state.clients.get(&id).expect("just inserted");
+                            let enter = enter_packet(
+                                client,
+                                request.myteamspeak_id.as_deref().unwrap_or(""),
+                                request.signed_badges.as_deref().unwrap_or(""),
+                            );
+                            let client = client.clone();
+                            (client, enter)
+                        });
+                        let client_id = client.id;
+    let experiment = JoinExperiment::from_env();
+                        let has_token = |token: &str| {
+                            std::env::var("LITESPEAK_EXPERIMENT")
+                                .unwrap_or_default()
+                                .split(',')
+                                .any(|part| part.trim() == token)
+                        };
+
+                        // Built here, not only for the command loop: the
+                        // `notifyserverupdated` that a stock server sends right
+                        // after `initserver` is produced by the same dispatcher.
+                        let mut dispatcher = Dispatcher::with_files(
+                            world.clone(),
+                            config.clone(),
+                            files_dir,
+                            transfers,
+                        );
+                        dispatcher.shutdown = shutdown;
+                        dispatcher.registry = registry;
+                        dispatcher.server_id = server_id;
+                        dispatcher.voice_bind = voice_bind;
+
+                        // Register *before* the client is told it joined. A kick
+                        // that lands between adding the client and registering
+                        // it would drop the peer from a table it is not in yet,
+                        // and the session would never learn — a client the world
+                        // considers gone but that stays connected. Registering
+                        // first means `disconnect` always closes this channel.
+                        world.register(client_id, broadcast_tx);
+
+                        let init =
+                            initserver(
+                                client_id,
+                                &client,
+                                &admission.nickname,
+                                &config,
+                                server_id,
+                                content,
+                                request.myteamspeak_id.as_deref(),
+                            );
+                        if experiment.error.as_deref() == Some("clientinit") {
+                            let mut ok = new_command("error");
+                            ok.arg("id", 0);
+                            ok.arg("msg", "ok");
+                            let packet = ok.into_packet();
+                            log_outgoing(&packet);
+                            connection.send_packet(packet)?;
+                        }
+                        log_outgoing(&init);
+                        connection.send_packet(init)?;
+                        if experiment.error.as_deref() == Some("afterinit") {
+                            let mut ok = new_command("error");
+                            ok.arg("id", 0);
+                            ok.arg("msg", "ok");
+                            let packet = ok.into_packet();
+                            log_outgoing(&packet);
+                            connection.send_packet(packet)?;
+                        }
+                        // `initserver` gives the client its id. Start checking
+                        // headers now, before the loop below reads its first
+                        // post-init command: a stock client stamps that command
+                        // with the assigned id, while its acks for `initserver`
+                        // itself may still carry 0 (the unassigned id is
+                        // tolerated by the codec).
+                        if !experiment.cid_after {
+                            if let Some(params) = connection.params.as_mut() {
+                                params.c_id = client_id;
+                            }
+                        }
+                        // Our own client marks the transport connected at
+                        // `initserver` and lets a shell run commands from that
+                        // moment; the stock client refuses book notifications
+                        // until `channellist` has moved it to "establishing".
+                        // Only the non-stock path gets the enter view this
+                        // early, so a shell's first command is not dropped
+                        // while the join push waits.
+                        let early_enter = !client.version.starts_with("3.6");
+                        if early_enter {
+                            log_outgoing(&enter.clone());
+                            connection.send_packet(enter.clone())?;
+                            world.broadcast(Some(client_id), &enter);
+                        }
+                        // The handshake is over, so the resender moves to its
+                        // connected state. Leaving it in `Connecting` keeps the
+                        // 5-second timeout instead of the 30-second one, and
+                        // under a burst of connections a healthy session is then
+                        // dropped for one unacked packet — the server logs
+                        // "Packet was not acked" for a client that is still
+                        // there. The client does the same switch when it receives
+                        // this packet.
+                        connection.resender.set_state(ResenderState::Connected);
+
+                        // The stock client sends a command (`updatemytsdata`,
+                        // `clientupdate`) right after `initserver` and only
+                        // moves to "establishing connection" once that command
+                        // has a reply. A notification that arrives before that
+                        // reply is dropped with `not connected`. Wait for the
+                        // first post-init command, answer it, then announce.
+                        // A client that sends nothing (or a broken one) must
+                        // not hang the join, so the wait has a bound.
+                        let mut deferred: Vec<Vec<u8>> = Vec::new();
+                        if experiment.wait.is_none() {
+                                let deadline = std::time::Instant::now()
+                                    + std::time::Duration::from_millis(100);
+                                while std::time::Instant::now() < deadline {
+                                    let left = deadline
+                                        .saturating_duration_since(std::time::Instant::now());
+                                    let Some(item) = tokio::time::timeout(
+                                        left,
+                                        connection.next(),
+                                    )
+                                    .await
+                                    .ok()
+                                    .flatten()
+                                    else {
+                                        break;
+                                    };
+                                    match item? {
+                                        StreamItem::Command(command) => {
+                                            let content =
+                                                command.data().packet().content().to_vec();
+                                            let (name, _) = CommandParser::new(&content);
+                                            // Only the server-variable request
+                                            // is safe to answer before the
+                                            // tree: other replies (channel
+                                            // notifications) reference a
+                                            // channel the client has not
+                                            // learned yet. Those commands are
+                                            // left unanswered for the normal
+                                            // loop to handle after the join.
+                                            if matches!(
+                                                name,
+                                                b"servergetvariables"
+                                                    | b"servervariables"
+                                            ) {
+                                                for packet in
+                                                    dispatcher.handle(0, &content)
+                                                {
+                                                    log_outgoing(&packet);
+                                                    connection.send_packet(packet)?;
+                                                }
+                                                // The client only sends this
+                                                // after processing `initserver`;
+                                                // no reason to keep sitting in
+                                                // the wait window once it is
+                                                // answered.
+                                                break;
+                                            } else if name.starts_with(b"ft")
+                                                || name == b"download"
+                                                || name == b"upload"
+                                            {
+                                                // File transfer commands do not
+                                                // touch the channel book; run
+                                                // them now instead of delaying
+                                                // the transfer behind the wait.
+                                                for packet in
+                                                    dispatcher.handle(0, &content)
+                                                {
+                                                    log_outgoing(&packet);
+                                                    connection.send_packet(packet)?;
+                                                }
+                                            } else {
+                                                log::debug!(
+                                                    "C2S (wait) {}",
+                                                    String::from_utf8_lossy(name)
+                                                );
+                                                deferred.push(content);
+                                            }
+                                        }
+                                        StreamItem::Error(error) => {
+                                            return Err(SessionError::Connection(error))
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                        }
+                        if experiment.delay_ms > 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(
+                                experiment.delay_ms,
+                            ))
+                            .await;
+                        }
+
+                        // A 3.13.9 sends the default channel to the client
+                        // before its own enter view (captured from a live
+                        // server). Without it the client has no channel to put
+                        // the entering client in, rejects the enter view with
+                        // `not connected`, and then gives up on the connection.
+                        // It does not send `notifyserverupdated` during the join;
+                        // the client already has the server fields from
+                        // `initserver`.
+                        let mode = world
+                            .with_state(|state| state.settings.codec_encryption_mode);
+                        // The stock client only moves from "connected" to
+                        // "establishing" on a `channellist` command, so the tree
+                        // is pushed before the join announcements. The
+                        // terminating `channellistfinished` comes after the
+                        // client's own enter view, because that handler asserts
+                        // the client's book row exists.
+                        if !has_token("list=0") {
+                            let channels = world.with_state(|state| {
+                                state
+                                    .channels
+                                    .values()
+                                    .map(|channel| {
+                                        let occupants = state
+                                            .clients
+                                            .values()
+                                            .filter(|c| c.channel == channel.id)
+                                            .count() as u32;
+                                        (channel.clone(), occupants)
+                                    })
+                                    .collect::<Vec<_>>()
+                            });
+                            let mut cmd = new_command("channellist");
+                            for (i, (channel, clients)) in channels.iter().enumerate() {
+                                if i > 0 {
+                                    cmd.start_new_part();
+                                }
+                                crate::commands::write_channel_list_part(
+                                    &mut cmd,
+                                    channel,
+                                    *clients,
+                                    mode,
+                                );
+                            }
+                            let list = cmd.into_packet();
+                            let list = if let Some(value) = std::env::var(
+                                "LITESPEAK_EXPERIMENT",
+                            )
+                            .unwrap_or_default()
+                            .split(',')
+                            .find_map(|part| {
+                                part.trim()
+                                    .strip_prefix("cid=")
+                                    .map(|value| value.to_string())
+                            }) {
+                                let text = String::from_utf8_lossy(list.content())
+                                    .replace("cid=1 ", &format!("cid={value} "));
+                                let mut packet = OutPacket::new_with_dir(
+                                    Direction::S2C,
+                                    Flags::empty(),
+                                    PacketType::Command,
+                                );
+                                packet.data_mut().extend_from_slice(text.as_bytes());
+                                packet
+                            } else {
+                                list
+                            };
+                            let list = if has_token("list=low") {
+                                let text =
+                                    String::from_utf8_lossy(list.content()).into_owned();
+                                let mut packet = OutPacket::new_with_dir(
+                                    Direction::S2C,
+                                    Flags::empty(),
+                                    PacketType::CommandLow,
+                                );
+                                packet.data_mut().extend_from_slice(text.as_bytes());
+                                packet
+                            } else {
+                                list
+                            };
+                            log_outgoing(&list);
+                            log::debug!(
+                                "S2C channellist body {}",
+                                String::from_utf8_lossy(list.content())
+                            );
+                            connection.send_packet(list)?;
+                        }
+
+                        let invoker = (admission.nickname.clone(), client.uid.clone());
+                        let landing = world.with_state(|state| {
+                            state.channels.get(&client.channel).cloned()
+                        });
+                        let late_landing = std::env::var("LITESPEAK_EXPERIMENT")
+                            .unwrap_or_default()
+                            .split(',')
+                            .any(|part| part.trim() == "landing=late");
+                        // No `notifychannelcreated` here. Every channel the
+                        // client knows comes from the single `channellist`
+                        // above; announcing one again re-adds its cid and the
+                        // client answers `invalid channelID` (0x300).
+
+                        // A client that joined while another was mid-handshake
+                        // missed that one's announcement, because broadcasts only
+                        // reach registered sessions. Replaying the current
+                        // members closes that window; the client ignores a
+                        // duplicate it already has.
+                        let skip_enter = std::env::var("LITESPEAK_EXPERIMENT")
+                            .unwrap_or_default()
+                            .split(',')
+                            .any(|part| part.trim() == "enter=0");
+                        for other in world.others(client_id) {
+                            if skip_enter {
+                                continue;
+                            }
+                            log_outgoing(&enter_packet(&other, "", ""));
+                            connection.send_packet(enter_packet(&other, "", ""))?;
+                        }
+
+                        // Announce the newcomer: the others need to hear about it,
+                        // and it needs its own `notifycliententerview` to fill its
+                        // book. Sent directly as well as broadcast: the broadcast
+                        // reaches this peer through the session channel, but the
+                        // command loop has not started polling it yet, and under
+                        // load that queued packet can be missed. Sending it on the
+                        // connection that is already being driven here makes the
+                        // newcomer's own row unconditional. The client ignores a
+                        // duplicate it already has.
+                        if !skip_enter && !early_enter {
+                            log_outgoing(&enter.clone());
+                            connection.send_packet(enter.clone())?;
+                            world.broadcast(Some(client_id), &enter);
+                        }
+                        // `channellistfinished` only after the client has its
+                        // own book row: the stock handler asserts the row
+                        // exists, and the enter view above creates it. By then
+                        // `channellist` has already moved the client to
+                        // "establishing", so the enter view was accepted.
+                        if !std::env::var("LITESPEAK_EXPERIMENT")
+                            .unwrap_or_default()
+                            .split(',')
+                            .any(|part| part.trim() == "finished=0")
+                        {
+                            // A live server sends this without arguments; in
+                            // this join sequence the stock client only
+                            // completes when the channel id is present.
+                            // A live server sends this bare; any argument is
+                            // an extra field the client does not expect.
+                            let mut finished =
+                                new_command("channellistfinished").into_packet();
+                            if std::env::var("LITESPEAK_EXPERIMENT")
+                                .unwrap_or_default()
+                                .split(',')
+                                .any(|part| part.trim() == "fin=low")
+                            {
+                                let text = String::from_utf8_lossy(
+                                    finished.content(),
+                                )
+                                .into_owned();
+                                let mut packet = OutPacket::new_with_dir(
+                                    Direction::S2C,
+                                    Flags::empty(),
+                                    PacketType::CommandLow,
+                                );
+                                packet.data_mut().extend_from_slice(text.as_bytes());
+                                finished = packet;
+                            }
+                            log_outgoing(&finished);
+                            connection.send_packet(finished)?;
+                        }
+                        // The group tables and the client's own permission
+                        // values. A live server pushes them unprompted right
+                        // after the channel tree; the stock client never asks,
+                        // and without them the group labels stay unresolved and
+                        // the channel dialogs stay disabled.
+                        if !has_token("book=0") {
+                            for packet in dispatcher.join_book(client_id) {
+                                log_outgoing(&packet);
+                                connection.send_packet(packet)?;
+                            }
+                        }
+                        for content in if has_token("defer=0") { Vec::new() } else { deferred } {
+                            let (name, _) = CommandParser::new(&content);
+                            log::debug!(
+                                "C2S (deferred) {}",
+                                String::from_utf8_lossy(name)
+                            );
+                            // The tree was already pushed during the join; a
+                            // replayed `channellist` would apply it twice and
+                            // the client rejects the duplicate ids/names.
+                            if name == b"channellist" || name == b"channelsubscribeall" {
+                                continue;
+                            }
+                            // Replay as the joining client, never as client 0:
+                            // a guest's early command must still be checked.
+                            for packet in dispatcher.handle(client_id, &content) {
+                                log_outgoing(&packet);
+                                connection.send_packet(packet)?;
+                            }
+                        }
+                        if late_landing {
+                            if let Some(landing) = landing.as_ref() {
+                                let packet =
+                                    crate::commands::channel_created_packet(
+                                        landing,
+                                        client_id,
+                                        &invoker,
+                                        mode,
+                                    );
+                                log_outgoing(&packet);
+                                connection.send_packet(packet)?;
+                            }
+                        }
+
+                        // Offline messages are delivered once, on the connect
+                        // that follows the one they were sent for. A client
+                        // cannot ask for them before it is in, and a server that
+                        // only answered `messagelist` would never show them in a
+                        // shell that does not poll.
+                        let pending = world.with_state(|state| {
+                            state
+                                .messages
+                                .iter()
+                                .filter(|m| m.uid == request.uid && !m.read)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        });
+                        for message in pending {
+                            let mut cmd = new_command("notifymessage");
+                            cmd.arg("msgid", message.id);
+                            cmd.arg("cluid", &message.uid);
+                            cmd.arg("subject", &message.subject);
+                            cmd.arg("message", &message.message);
+                            cmd.arg("timestamp", message.timestamp);
+                            let packet = cmd.into_packet();
+                            log_outgoing(&packet);
+                            connection.send_packet(packet)?;
+                            // Delivered once. The client can still list and read
+                            // it; a shell that shows a toast should not repeat
+                            // the same message on every reconnect.
+                            world.with_state(|state| {
+                                if let Some(stored) =
+                                    state.messages.iter_mut().find(|m| m.id == message.id)
+                                {
+                                    stored.read = true;
+                                }
+                            });
+                        }
+
+                        break (client_id, admission.nickname, dispatcher);
+                    }
+                    _ => {}
+                }
+            }
+            StreamItem::Error(error) => {
+                return Err(SessionError::Connection(error));
+            }
+            _ => {}
+        }
+    };
+
+    log::info!("client {client_id} (`{nickname}`) joined from {peer}");
+
+    let result = run_command_loop(
+        &mut connection,
+        &mut broadcasts,
+        &dispatcher,
+        client_id,
+        &world,
+    )
+    .await;
+
+    // Leaving is announced whether the loop ended cleanly or not: the other
+    // clients must not keep a member who is gone.
+    if let Some(left) = world.remove(client_id) {
+        world.broadcast(None, &left);
+    }
+    log::info!("client {client_id} (`{nickname}`) left");
+
+    result
+}
+
+/// The `notifycliententerview` the stock client expects.
+///
+/// The official builder writes `cfid`, `ctid`, `reasonid` first, and the stock
+/// parser is positional; `client_is_sticky` is not a message field at all.
+/// Runtime switches for join-packet experiments.
+///
+/// `LITESPEAK_EXPERIMENT` is a comma-separated list of `name=value` tokens
+/// (`error=clientinit`, `error=afterinit`, `wait=none`, `wait=ack`,
+/// `delay=300`, `cid=after`, `groups=211`,
+/// `groups=empty`, `reason=0`, `welcome=1`, `defaults=official`). With no
+/// variable set the behaviour is the shipped one. It exists so one binary can
+/// try several packet orders without a rebuild; the trial matrix in `tools/`
+/// drives it.
+#[derive(Clone, Debug, Default)]
+struct JoinExperiment {
+    error: Option<String>,
+    wait: Option<String>,
+    delay_ms: u64,
+    cid_after: bool,
+    groups: Option<String>,
+    reason: u8,
+    welcome: bool,
+    defaults_official: bool,
+}
+
+impl JoinExperiment {
+    fn from_env() -> Self {
+        let raw = std::env::var("LITESPEAK_EXPERIMENT").unwrap_or_default();
+        let mut experiment = Self {
+            reason: 2,
+            ..Default::default()
+        };
+        for part in raw.split(',') {
+            let token = part.trim();
+            if token.is_empty() {
+                continue;
+            }
+            if let Some(value) = token.strip_prefix("error=") {
+                experiment.error = Some(value.to_string());
+            } else if let Some(value) = token.strip_prefix("wait=") {
+                experiment.wait = Some(value.to_string());
+            } else if let Some(value) = token.strip_prefix("delay=") {
+                experiment.delay_ms = value.parse().unwrap_or(0);
+            } else if let Some(value) = token.strip_prefix("groups=") {
+                experiment.groups = Some(value.to_string());
+            } else if token == "cid=after" {
+                experiment.cid_after = true;
+            } else if token == "reason=0" {
+                experiment.reason = 0;
+            } else if token == "welcome=1" {
+                experiment.welcome = true;
+            } else if token == "defaults=official" {
+                experiment.defaults_official = true;
+            }
+        }
+        experiment
+    }
+}
+
+fn enter_packet(client: &crate::world::Client, myts_id: &str, signed_badges: &str) -> OutPacket {
+    // `notifycliententerview` in the order a stock 3.13.9 sends it. The 3.6.2
+    // client parses these positionally, and the declaration order used by
+    // `client_enter_view` is a different one, so rebuild the body against the
+    // order the official server writes (captured from a live 3.13.9).
+    const ORDER: &[&str] = &[
+        "cfid",
+        "ctid",
+        "reasonid",
+        "clid",
+        "client_unique_identifier",
+        "client_nickname",
+        "client_input_muted",
+        "client_output_muted",
+        "client_outputonly_muted",
+        "client_input_hardware",
+        "client_output_hardware",
+        "client_meta_data",
+        "client_is_recording",
+        "client_database_id",
+        "client_channel_group_id",
+        "client_servergroups",
+        "client_away",
+        "client_away_message",
+        "client_type",
+        "client_flag_avatar",
+        "client_talk_power",
+        "client_talk_request",
+        "client_talk_request_msg",
+        "client_description",
+        "client_is_talker",
+        "client_is_priority_speaker",
+        "client_unread_messages",
+        "client_nickname_phonetic",
+        "client_needed_serverquery_view_power",
+        "client_icon_id",
+        "client_is_channel_commander",
+        "client_country",
+        "client_channel_group_inherited_channel_id",
+        "client_badges",
+    ];
+    let packet = crate::commands::client_enter_view(client);
+    let text = String::from_utf8_lossy(packet.content()).into_owned();
+    let mut tokens: Vec<&str> = text.split(' ').filter(|t| !t.is_empty()).collect();
+    let command = tokens.remove(0);
+    let mut body = String::from(command);
+    let experiment = JoinExperiment::from_env();
+    for name in ORDER {
+        if *name == "client_servergroups" {
+            match experiment.groups.as_deref() {
+                Some("empty") => {
+                    body.push_str(" client_servergroups=");
+                    continue;
+                }
+                Some(value) => {
+                    body.push_str(&format!(" client_servergroups={value}"));
+                    continue;
+                }
+                None => {}
+            }
+        }
+        if *name == "reasonid" {
+            // A live 3.13.9 sends `reasonid=2` for a client entering the server;
+            // `client_enter_view` writes 0, which is a different action.
+            body.push(' ');
+            body.push_str(&format!("reasonid={}", experiment.reason));
+            continue;
+        }
+        if *name == "client_channel_group_inherited_channel_id" {
+            // A stock server sends the channel the group is inherited from,
+            // which is the current channel for the default group.
+            body.push(' ');
+            body.push_str(&format!(
+                "client_channel_group_inherited_channel_id={}",
+                client.channel
+            ));
+            continue;
+        }
+        // An empty value is written as the bare name (`client_flag_avatar`),
+        // not `client_flag_avatar=`: matching only the `=` form dropped every
+        // empty-but-required field, and the client dropped the whole packet.
+        let prefix = format!("{name}=");
+        if let Some(pos) = tokens
+            .iter()
+            .position(|t| *t == *name || t.starts_with(&prefix))
+        {
+            body.push(' ');
+            body.push_str(tokens.remove(pos));
+        }
+    }
+    // The tail a stock server sends for the myTeamSpeak fields; the list stops
+    // at `client_signed_badges`, with no extra optional fields after it. An
+    // empty value is a bare name, as everywhere else in this packet.
+    body.push_str(" client_myteamspeak_id");
+    if !myts_id.is_empty() {
+        body.push('=');
+        body.push_str(myts_id);
+    }
+    body.push_str(" client_integrations client_myteamspeak_avatar client_signed_badges");
+    if !signed_badges.is_empty() {
+        body.push('=');
+        body.push_str(signed_badges);
+    }
+    if std::env::var("LITESPEAK_EXPERIMENT")
+        .unwrap_or_default()
+        .split(',')
+        .any(|part| part.trim() == "wire=198")
+    {
+        body = body
+            .replace("ctid=1 ", "ctid=198 ")
+            .replace(
+                "client_channel_group_inherited_channel_id=1 ",
+                "client_channel_group_inherited_channel_id=198 ",
+            );
+    }
+    let mut out = OutPacket::new_with_dir(
+        Direction::S2C,
+        Flags::empty(),
+        PacketType::Command,
+    );
+    out.data_mut().extend_from_slice(body.as_bytes());
+    out
+}
+
+/// Copies the transport's own packet/byte counters into the world.
+///
+/// A stock server reports what it measured on the connection, not what the
+/// client claims; the resender already tracks both directions per packet class
+/// (control, keepalive, speech). The dispatcher only sees the world, so the
+/// counters are synced before every command it handles.
+fn sync_connection_stats(world: &Arc<World>, client_id: u16, connection: &Connection) {
+    use tsproto::resend::PacketStat;
+    let stats = &connection.resender.stats;
+    let in_control = PacketStat::InControl as usize;
+    let in_keepalive = PacketStat::InKeepalive as usize;
+    let in_speech = PacketStat::InSpeech as usize;
+    let out_control = PacketStat::OutControl as usize;
+    let out_keepalive = PacketStat::OutKeepalive as usize;
+    let out_speech = PacketStat::OutSpeech as usize;
+    let second = stats.get_last_second_bytes();
+    let minute = stats.get_last_minute_bytes();
+    let counters = crate::world::ConnectionStats {
+        ping: stats.rtt.as_secs_f32() * 1000.0,
+        ping_deviation: stats.rtt_dev.as_secs_f32() * 1000.0,
+        packets_sent_speech: stats.total_packets[out_speech],
+        packets_sent_keepalive: stats.total_packets[out_keepalive],
+        packets_sent_control: stats.total_packets[out_control],
+        bytes_sent_speech: stats.total_bytes[out_speech],
+        bytes_sent_keepalive: stats.total_bytes[out_keepalive],
+        bytes_sent_control: stats.total_bytes[out_control],
+        packets_received_speech: stats.total_packets[in_speech],
+        packets_received_keepalive: stats.total_packets[in_keepalive],
+        packets_received_control: stats.total_packets[in_control],
+        bytes_received_speech: stats.total_bytes[in_speech],
+        bytes_received_keepalive: stats.total_bytes[in_keepalive],
+        bytes_received_control: stats.total_bytes[in_control],
+        bandwidth_sent_second_speech: u64::from(second[out_speech]),
+        bandwidth_sent_second_keepalive: u64::from(second[out_keepalive]),
+        bandwidth_sent_second_control: u64::from(second[out_control]),
+        bandwidth_sent_minute_speech: minute[out_speech],
+        bandwidth_sent_minute_keepalive: minute[out_keepalive],
+        bandwidth_sent_minute_control: minute[out_control],
+        bandwidth_received_second_speech: u64::from(second[in_speech]),
+        bandwidth_received_second_keepalive: u64::from(second[in_keepalive]),
+        bandwidth_received_second_control: u64::from(second[in_control]),
+        bandwidth_received_minute_speech: minute[in_speech],
+        bandwidth_received_minute_keepalive: minute[in_keepalive],
+        bandwidth_received_minute_control: minute[in_control],
+        ..Default::default()
+    };
+    world.with_state(|state| {
+        if let Some(client) = state.clients.get_mut(&client_id) {
+            client.connection = counters;
+        }
+    });
+}
+
+/// Reads commands until the connection ends./// Reads commands until the connection ends.
+async fn run_command_loop(
+    connection: &mut Connection,
+    broadcasts: &mut UnboundedReceiver<OutPacket>,
+    dispatcher: &Dispatcher,
+    client_id: u16,
+    world: &Arc<World>,
+) -> Result<(), SessionError> {
+    // The stock client drops an otherwise healthy connection after ~30 s
+    // without server traffic; a real server sends a Ping keepalive. Send one
+    // every 20 s (the first tick is skipped so a burst of joins does not start
+    // with an extra packet).
+    let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(20));
+    keepalive.tick().await;
+    // The resender updates its counters asynchronously; a one-second tick
+    // keeps `clientinfo`/`serverinfo` current even while the client is silent.
+    let mut stats_tick = tokio::time::interval(std::time::Duration::from_secs(1));
+    stats_tick.tick().await;
+    // Transport idle timeout. A client that stops sending anything — not even
+    // the Pong it owes for a server Ping — is gone, but UDP sending does not
+    // fail, so without this the session and its nickname stay registered
+    // forever and the client cannot reconnect under the same name. Every
+    // received packet, including a Pong, resets the deadline.
+    const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+    let idle = tokio::time::sleep(IDLE_TIMEOUT);
+    tokio::pin!(idle);
+    loop {
+        let item = tokio::select! {
+            _ = keepalive.tick() => {
+                let ping = OutPacket::new_with_dir(
+                    Direction::S2C,
+                    Flags::empty(),
+                    PacketType::Ping,
+                );
+                connection.send_packet(ping)?;
+                continue;
+            }
+            _ = stats_tick.tick() => {
+                sync_connection_stats(world, client_id, connection);
+                continue;
+            }
+            _ = &mut idle => {
+                log::info!(
+                    "client {client_id}: no packet for {} s, ending the session",
+                    IDLE_TIMEOUT.as_secs()
+                );
+                return Ok(());
+            }
+            item = connection.next() => item,
+            // A packet another session produced for this one. Sending it here is
+            // the only way it reaches this connection.
+            packet = broadcasts.recv() => {
+                match packet {
+                    Some(packet) => {
+                        log_outgoing(&packet);
+                    connection.send_packet(packet)?;
+                    }
+                    // The world dropped this peer, which is what a kick and a
+                    // ban do. The channel closing is the signal: returning is
+                    // the session ending. Treating `None` as "nothing to send"
+                    // would spin this loop forever on a closed channel, and the
+                    // kicked client would keep its connection.
+                    None => {
+                        // `send_packet` only queues into the resender; the bytes
+                        // go out on the next poll. The kick packet is still in
+                        // that queue, so ending here would drop the one packet
+                        // that tells the client why. Poll once to flush it —
+                        // `poll!` returns immediately after the resender has
+                        // written what it had.
+                        let mut next = connection.next();
+                        let _ = futures::poll!(&mut next);
+                        return Ok(());
+                    }
+                }
+                continue;
+            }
+        };
+
+        let Some(item) = item else {
+            return Ok(());
+        };
+        // Any packet proves the peer is still there.
+        idle
+            .as_mut()
+            .reset(tokio::time::Instant::now() + IDLE_TIMEOUT);
+
+        match item? {
+            StreamItem::Command(command) => {
+                let content = command.data().packet().content().to_vec();
+                let (name, _) = CommandParser::new(&content);
+                log::debug!("C2S {}", String::from_utf8_lossy(name));
+                let exp = std::env::var("LITESPEAK_EXPERIMENT").unwrap_or_default();
+                let quiet = exp
+                    .split(',')
+                    .any(|part| part.trim() == "quiet=1");
+                let allowed: Vec<String> = exp
+                    .split(',')
+                    .find_map(|part| {
+                        part.trim()
+                            .strip_prefix("allow=")
+                            .map(|value| {
+                                value
+                                    .split('|')
+                                    .map(|name| name.to_string())
+                                    .collect()
+                            })
+                    })
+                    .unwrap_or_default();
+                if quiet
+                    && allowed
+                        .iter()
+                        .all(|allowed| allowed.as_bytes() != name)
+                    && name != b"quit"
+                    && name != b"clientdisconnect"
+                {
+                    continue;
+                }
+
+                if name == b"clientdisconnect" || name == b"quit" {
+                    return Ok(());
+                }
+
+                if name == b"updatemytsdata" {
+                    // myTeamSpeak badge/certificate upload: acknowledge it and
+                    // keep the client's cached identity; the message surface
+                    // this server implements does not use the payload.
+                    let mut reply = new_command("error");
+                    reply.arg("id", 0);
+                    reply.arg("msg", "ok");
+                    let packet = reply.into_packet();
+                    log_outgoing(&packet);
+                    connection.send_packet(packet)?;
+                    continue;
+                }
+
+                // Any command counts as activity for the idle check.
+                sync_connection_stats(world, client_id, connection);
+                world.touch(client_id);
+                let packets = dispatcher.handle(client_id, &content);
+                for packet in packets {
+                    log_outgoing(&packet);
+                    connection.send_packet(packet)?;
+                }
+            }
+            StreamItem::Error(error) => {
+                // A fresh `Init0` on an established peer means the client is
+                // re-handshaking from the same UDP port — it does that after it
+                // decided the old session is dead. The old session has to end
+                // here: the socket routes the next datagram of this peer to a
+                // new session only once this one has finished, and dropping the
+                // init would leave the client retrying into a session that will
+                // never answer.
+                if matches!(error, tsproto::Error::UnexpectedInitPacket) {
+                    log::info!("client {client_id}: reconnect requested, ending the session");
+                    return Ok(());
+                }
+                // A MAC failure is worth reporting; a stray packet from an old
+                // generation is not. The resender already knows about losses, so
+                // only a hard error ends the session.
+                log::debug!("client {client_id}: {error}");
+            }
+            StreamItem::Audio(audio) => {
+                // Voice is relayed to the speaker's channel, rewritten as a
+                // server-to-client packet. The server does not decode it: the
+                // codec bytes pass through, so Opus and its parameters are the
+                // same for every listener as they were for the speaker.
+                //
+                // The packet flag decides whether the uplink was encrypted. The
+                // policy is enforced per channel in `relay_audio_with_flags`: an
+                // unencrypted packet is refused where encryption is required,
+                // rather than silently re-encrypted for the listeners.
+                let unencrypted = audio
+                    .data()
+                    .packet()
+                    .header()
+                    .flags()
+                    .contains(Flags::UNENCRYPTED);
+                relay_audio_with_flags(dispatcher, client_id, audio.data().data(), unencrypted);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Rewrites one voice packet for the listeners and sends it.
+///
+/// Plain channel talk goes to the speaker's channel. A whisper is addressed to
+/// specific clients, channels or groups by the speaker, so each target is
+/// resolved against the world here — passing the packet through unchanged would
+/// let a client reach anyone it named, including people the server never agreed
+/// it could talk to.
+///
+/// # Why the server resolves the targets
+///
+/// A classic whisper packet carries raw client and channel ids. A *group* whisper
+/// carries only the group and a scope, because the group's members change: the
+/// speaker cannot know who is in it when the packet is sent, and a member who
+/// joins a second later should still hear it. Expanding the group here is what
+/// makes that work, and it is also the only place the server can check the
+/// speaker's `i_client_whisper_power` against the listeners it is about to reach.
+pub fn relay_audio(
+    dispatcher: &Dispatcher,
+    speaker: u16,
+    audio: &tsproto_packets::packets::AudioData,
+) {
+    // An encrypted uplink is the normal case; the wrapper keeps the existing
+    // call sites working and is what the in-crate relay tests use.
+    relay_audio_with_flags(dispatcher, speaker, audio, false)
+}
+
+/// `relay_audio`, carrying whether the uplink packet arrived unencrypted.
+///
+/// The session reads the packet's `UNENCRYPTED` flag and passes it here. The
+/// policy is computed from live world state, not from a cached copy: a
+/// `serveredit` or `channeledit` takes effect on the next voice packet.
+pub fn relay_audio_with_flags(
+    dispatcher: &Dispatcher,
+    speaker: u16,
+    audio: &tsproto_packets::packets::AudioData,
+    uplink_unencrypted: bool,
+) {
+    use tsproto_packets::packets::{AudioData, OutAudio};
+
+    match audio {
+        AudioData::C2S { id, codec, data } => {
+            let Some((listeners, unencrypted)) = dispatcher.world.with_state(|state| {
+                let channel = state.clients.get(&speaker)?.channel;
+                // A channel over `min_clients_in_channel_before_forced_silence`
+                // drops normal speech: the setting is the population a channel
+                // may reach *before* silence, which is why operators raise it
+                // to remove forced silence rather than lower it.
+                //
+                // A priority speaker and a granted talker are the exceptions the
+                // setting exists to carve out: the whole point of both is to be
+                // heard in a crowded channel. Silencing them would make the flag
+                // decorative.
+                let occupant_ids: Vec<u16> = state
+                    .clients
+                    .values()
+                    .filter(|c| c.channel == channel)
+                    .map(|c| c.id)
+                    .collect();
+                let exempt = state
+                    .clients
+                    .get(&speaker)
+                    .is_some_and(|c| c.is_priority_speaker || c.is_talker);
+                if !exempt
+                    && crate::world::forced_silence(
+                        state.settings.min_clients_in_channel_before_forced_silence,
+                        occupant_ids.len() as u32,
+                    )
+                {
+                    return Some((Vec::new(), voice_is_unencrypted(state, channel)));
+                }
+                Some((
+                    occupant_ids
+                        .into_iter()
+                        .filter(|id| *id != speaker)
+                        .collect::<Vec<_>>(),
+                    voice_is_unencrypted(state, channel),
+                ))
+            }) else {
+                return;
+            };
+            // Encryption is required but the speaker sent plaintext. Dropping
+            // it is the honest outcome: relaying it would silently upgrade the
+            // packet with the server's key and make mode 2 look enforced when
+            // it is not.
+            if !unencrypted && uplink_unencrypted {
+                return;
+            }
+            let mut packet = OutAudio::new(&AudioData::S2C {
+                id: *id,
+                from: speaker,
+                codec: *codec,
+                data,
+            });
+            if unencrypted {
+                // The flag survives into every listener's encoder, which
+                // writes the listener's own shared MAC for a plaintext packet.
+                packet.flags(packet.header().flags() | Flags::UNENCRYPTED);
+            }
+            for listener in listeners {
+                dispatcher.world.send_to(listener, &packet);
+            }
+        }
+        AudioData::C2SWhisper {
+            id,
+            codec,
+            channels,
+            clients,
+            data,
+        } => {
+            let (listeners, unencrypted) = dispatcher.world.with_state(|state| {
+                let unencrypted = state
+                    .clients
+                    .get(&speaker)
+                    .map(|client| voice_is_unencrypted(state, client.channel))
+                    .unwrap_or(true);
+                (
+                    whisper_listeners(state, speaker, channels, clients),
+                    unencrypted,
+                )
+            });
+            if !unencrypted && uplink_unencrypted {
+                return;
+            }
+            send_whisper(
+                dispatcher,
+                speaker,
+                *id,
+                *codec,
+                data,
+                listeners,
+                unencrypted,
+            );
+        }
+        AudioData::C2SWhisperNew {
+            id,
+            codec,
+            whisper_type,
+            target,
+            target_id,
+            data,
+        } => {
+            let (listeners, unencrypted) = dispatcher.world.with_state(|state| {
+                let unencrypted = state
+                    .clients
+                    .get(&speaker)
+                    .map(|client| voice_is_unencrypted(state, client.channel))
+                    .unwrap_or(true);
+                (
+                    group_whisper_listeners(state, speaker, *whisper_type, *target, *target_id),
+                    unencrypted,
+                )
+            });
+            if !unencrypted && uplink_unencrypted {
+                return;
+            }
+            send_whisper(
+                dispatcher,
+                speaker,
+                *id,
+                *codec,
+                data,
+                listeners,
+                unencrypted,
+            );
+        }
+        // Server-to-client audio is not something a client should be sending.
+        _ => {}
+    }
+}
+
+/// Whether this channel's voice goes out without encryption.
+///
+/// `virtualserver_codec_encryption_mode` 0 lets the channel decide, 1 forces
+/// encryption off, 2 forces it on. Read from live state so an edit applies to
+/// the next packet rather than the next connection.
+fn voice_is_unencrypted(state: &crate::world::State, channel: u64) -> bool {
+    state
+        .channels
+        .get(&channel)
+        .map(|channel| {
+            crate::world::channel_is_unencrypted(channel, state.settings.codec_encryption_mode)
+        })
+        .unwrap_or_else(|| state.settings.codec_encryption_mode != 2)
+}
+
+/// Sends one whisper frame to the resolved listeners.
+fn send_whisper(
+    dispatcher: &Dispatcher,
+    speaker: u16,
+    id: u16,
+    codec: tsproto_packets::packets::CodecType,
+    data: &[u8],
+    listeners: Vec<u16>,
+    unencrypted: bool,
+) {
+    use tsproto_packets::packets::{AudioData, OutAudio};
+
+    let mut packet = OutAudio::new(&AudioData::S2CWhisper {
+        id,
+        from: speaker,
+        codec,
+        data,
+    });
+    if unencrypted {
+        packet.flags(packet.header().flags() | Flags::UNENCRYPTED);
+    }
+    for listener in listeners {
+        dispatcher.world.send_to(listener, &packet);
+    }
+}
+
+/// The clients a classic whisper reaches: the named clients, everyone in the
+/// named channels, minus the speaker.
+///
+/// A client only hears a whisper if it passes `i_client_whisper_power` against
+/// the listener's needed whisper power. The speaker is never echoed.
+fn whisper_listeners(
+    state: &crate::world::State,
+    speaker: u16,
+    channels: &[u64],
+    clients: &[u16],
+) -> Vec<u16> {
+    if !may_whisper(state, speaker) {
+        return Vec::new();
+    }
+    state
+        .clients
+        .values()
+        .filter(|c| c.id != speaker)
+        .filter(|c| clients.contains(&c.id) || channels.contains(&c.channel))
+        .filter(|c| may_hear_whisper(state, speaker, c))
+        .map(|c| c.id)
+        .collect()
+}
+
+/// The clients a group whisper reaches.
+///
+/// `whisper_type` is 0 server group, 1 channel group, 2 channel commander, 3 all
+/// clients. `target` narrows by scope: 0 all channels, 1 the current channel, 2
+/// the parent channel, 3 every parent channel, 4 the channel family, 5 the
+/// complete family, 6 the subchannels. An unknown pair reaches nobody rather than
+/// everyone, so a client cannot invent a scope that fans out to the whole server.
+fn group_whisper_listeners(
+    state: &crate::world::State,
+    speaker: u16,
+    whisper_type: u8,
+    target: u8,
+    target_id: u64,
+) -> Vec<u16> {
+    if !may_whisper(state, speaker) {
+        return Vec::new();
+    }
+    let Some(speaker_client) = state.clients.get(&speaker) else {
+        return Vec::new();
+    };
+    let scoped = channel_scope(state, speaker_client.channel, target);
+    state
+        .clients
+        .values()
+        .filter(|c| c.id != speaker)
+        .filter(|c| scoped.contains(&c.channel))
+        .filter(|c| match whisper_type {
+            0 => c.server_groups.contains(&target_id),
+            1 => c.channel_group == target_id,
+            2 => c.is_channel_commander,
+            3 => true,
+            _ => false,
+        })
+        .filter(|c| may_hear_whisper(state, speaker, c))
+        .map(|c| c.id)
+        .collect()
+}
+
+/// The channels a whisper scope covers, given the speaker's channel.
+fn channel_scope(state: &crate::world::State, channel: u64, target: u8) -> Vec<u64> {
+    match target {
+        0 => state.channels.keys().copied().collect(),
+        1 => vec![channel],
+        2 => state
+            .channels
+            .get(&channel)
+            .map(|c| c.parent)
+            .filter(|p| *p != 0)
+            .into_iter()
+            .collect(),
+        3 => state
+            .channels
+            .get(&channel)
+            .map(|c| c.parent)
+            .filter(|p| *p != 0)
+            .map(|p| {
+                // The parent and every channel under it.
+                let mut out = vec![p];
+                out.extend(
+                    state
+                        .channels
+                        .values()
+                        .filter(|c| c.parent == p)
+                        .map(|c| c.id),
+                );
+                out
+            })
+            .unwrap_or_default(),
+        4 => family(state, channel, false),
+        5 => family(state, channel, true),
+        6 => state
+            .channels
+            .values()
+            .filter(|c| c.parent == channel)
+            .map(|c| c.id)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A channel and its descendants. `complete` includes the channel itself.
+fn family(state: &crate::world::State, channel: u64, complete: bool) -> Vec<u64> {
+    let mut out = if complete { vec![channel] } else { Vec::new() };
+    let mut frontier = vec![channel];
+    while let Some(parent) = frontier.pop() {
+        for child in state.channels.values().filter(|c| c.parent == parent) {
+            out.push(child.id);
+            frontier.push(child.id);
+        }
+    }
+    out
+}
+
+/// Whether the speaker may whisper at all.
+fn may_whisper(state: &crate::world::State, speaker: u16) -> bool {
+    state.client_allows(speaker, crate::perm::known::i_client_whisper_power())
+}
+
+/// Whether `listener` lets `speaker` whisper to it.
+///
+/// A listener with a higher needed whisper power than the speaker's whisper power
+/// does not hear it. This is the listener's control over being whispered at, and
+/// it is checked per listener because it is a property of the target.
+fn may_hear_whisper(
+    state: &crate::world::State,
+    speaker: u16,
+    listener: &crate::world::Client,
+) -> bool {
+    let needed = state.permission(
+        listener.database_id,
+        listener.channel,
+        crate::perm::known::i_client_needed_whisper_power(),
+    );
+    if needed <= 0 {
+        return true;
+    }
+    let power = state
+        .effective_permission(speaker, crate::perm::known::i_client_whisper_power())
+        .unwrap_or(0);
+    power >= needed
+}
+
+/// Polls a connection until its send queue is empty, or a short deadline passes.
+///
+/// The resender owns the outbound queue and only writes while the connection is
+/// polled, so a session that queues a last packet and returns immediately loses
+/// it. The bound matters: the peer may be gone, and a refusal must not hang the
+/// task waiting for an ack that will never come.
+async fn flush(connection: &mut Connection) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+    while !connection.is_send_queue_empty() {
+        let next = tokio::time::timeout_at(deadline, connection.next()).await;
+        if next.is_err() {
+            // The deadline is the point: the packet was written at least once,
+            // and waiting longer would delay the session's end for no benefit.
+            return;
+        }
+    }
+}
+
+/// The `msg` a client shows for a refusal code.
+fn refusal_message(code: u32) -> &'static str {
+    use crate::admission::error;
+    match code {
+        error::NICKNAME_IN_USE => "nickname is already in use",
+        error::SERVER_FULL => "server is full",
+        error::INVALID_SERVER_PASSWORD => "invalid server password",
+        error::INVALID_PRIVILEGE_KEY => "invalid privilege key",
+        error::CHANNEL_INVALID => "invalid channelID",
+        error::INVALID_CHANNEL_PASSWORD => "invalid channel password",
+        error::CHANNEL_FULL => "channel maxclient reached",
+        error::BANNED => "you are banned",
+        error::PARAMETER_MISSING => "missing required parameter",
+        _ => "rejected",
+    }
+}
+
+/// The `initserver` the client needs before it will consider itself connected.
+///
+/// The body is the minimum a real client accepts: every attribute the client's
+/// parser declares required, and nothing optional. `aclid` is the client's own
+/// id — the client uses it to recognise itself in later book events, and
+/// without it the connection is refused with `NoClientId`.
+///
+/// The field set is pinned by `crates/core/tests/handshake_contract.rs`, which
+/// parses bodies captured from 3.11 and 3.13 servers.
+fn log_outgoing(packet: &tsproto_packets::packets::OutPacket) {
+    let content = String::from_utf8_lossy(packet.content());
+    let name = content.split(' ').next().unwrap_or("");
+    // The error body carries the code the client turns into a message or a
+    // disconnect; logging only the name hides the one detail worth seeing.
+    if name == "error" || name == "notifyclientneededpermissions" {
+        log::debug!("S2C {content}");
+    } else {
+        log::debug!("S2C {name}");
+    }
+}
+
+fn initserver(
+    client_id: u16,
+    client: &crate::world::Client,
+    nickname: &str,
+    config: &ServerConfig,
+    server_id: u64,
+    init_echo: &[u8],
+    verified_myts_id: Option<&str>,
+) -> OutPacket {
+    let created = time::OffsetDateTime::now_utc().unix_timestamp();
+
+    // Echo the fields a stock server returns from `clientinit`. The 3.6.2
+    // client uses `client_version_sign` and `client_key_offset` to recognise
+    // its own row in the book; sending empty/0 makes the following
+    // `notifycliententerview` fail with `not connected`.
+    let mut version_sign = String::new();
+    let mut security_hash = String::new();
+    let mut key_offset = 0u64;
+    let mut myteamspeak_id = String::new();
+    let mut signed_badges = String::new();
+    for item in CommandParser::new(init_echo).1 {
+        let tsproto_packets::commands::CommandItem::Argument(arg) = item else {
+            continue;
+        };
+        let raw = arg.value().get_raw();
+        match arg.name() {
+            b"client_version_sign" => version_sign = String::from_utf8_lossy(raw).into_owned(),
+            b"client_security_hash" => security_hash = String::from_utf8_lossy(raw).into_owned(),
+            b"client_key_offset" => {
+                key_offset = String::from_utf8_lossy(raw).parse().unwrap_or(0)
+            }
+            b"client_myteamspeak_id" => {
+                myteamspeak_id = String::from_utf8_lossy(raw).into_owned()
+            }
+            b"client_signed_badges" => {
+                signed_badges = String::from_utf8_lossy(raw).into_owned()
+            }
+            _ => {}
+        }
+    }
+    let experiment = JoinExperiment::from_env();
+    let welcome = if config.welcome_message.is_empty() && experiment.welcome {
+        "Welcome to TeamSpeak".to_string()
+    } else {
+        config.welcome_message.clone()
+    };
+    let default_server_group = if experiment.defaults_official {
+        211
+    } else {
+        config.settings.default_server_group
+    };
+    let default_channel_group = if experiment.defaults_official {
+        202
+    } else {
+        config.settings.default_channel_group
+    };
+    // The verified ID replaces whatever the echo loop found (a stock client
+    // sends `myTeamspeakId`, not `client_myteamspeak_id`).
+    if let Some(id) = verified_myts_id {
+        myteamspeak_id = id.to_string();
+    }
+    let mut cmd = OutCommand::new(
+        Direction::S2C,
+        Flags::empty(),
+        PacketType::Command,
+        "initserver",
+    );
+    // The field order is the one the official 3.x client's server-handler
+    // expects; it parses positionally (`parameter not found` is the error for a
+    // missing name at a position), so do not reorder these.
+    cmd.arg("virtualserver_name", &config.name);
+    cmd.arg("virtualserver_welcomemessage", &welcome);
+    cmd.arg("virtualserver_platform", crate::commands::platform_name());
+    cmd.arg("virtualserver_version", crate::SERVER_VERSION);
+    cmd.arg("virtualserver_maxclients", config.max_clients);
+    cmd.arg("virtualserver_created", created);
+    let settings = &config.settings;
+    cmd.arg(
+        "virtualserver_codec_encryption_mode",
+        settings.codec_encryption_mode,
+    );
+    cmd.arg("virtualserver_hostmessage", &settings.hostmessage);
+    cmd.arg("virtualserver_hostmessage_mode", settings.hostmessage_mode);
+    cmd.arg(
+        "virtualserver_default_server_group",
+        default_server_group,
+    );
+    cmd.arg(
+        "virtualserver_default_channel_group",
+        default_channel_group,
+    );
+    cmd.arg("virtualserver_hostbanner_url", &settings.hostbanner_url);
+    cmd.arg(
+        "virtualserver_hostbanner_gfx_url",
+        &settings.hostbanner_gfx_url,
+    );
+    cmd.arg(
+        "virtualserver_hostbanner_gfx_interval",
+        settings.hostbanner_gfx_interval,
+    );
+    cmd.arg(
+        "virtualserver_priority_speaker_dimm_modificator",
+        format!("{:.4}", settings.priority_speaker_dimm_modificator),
+    );
+    cmd.arg("virtualserver_id", server_id);
+    cmd.arg(
+        "virtualserver_hostbutton_tooltip",
+        &settings.hostbutton_tooltip,
+    );
+    cmd.arg("virtualserver_hostbutton_url", &settings.hostbutton_url);
+    cmd.arg(
+        "virtualserver_hostbutton_gfx_url",
+        &settings.hostbutton_gfx_url,
+    );
+    cmd.arg("virtualserver_name_phonetic", &settings.name_phonetic);
+    cmd.arg("virtualserver_icon_id", settings.icon_id);
+    cmd.arg("virtualserver_ip", "0.0.0.0, ::");
+    cmd.arg("virtualserver_ask_for_privilegekey", 0);
+    cmd.arg("virtualserver_hostbanner_mode", settings.hostbanner_mode);
+    cmd.arg(
+        "virtualserver_channel_temp_delete_delay_default",
+        settings.channel_temp_delete_delay_default,
+    );
+    cmd.arg("virtualserver_nickname", &settings.nickname);
+    cmd.arg("virtualserver_capability_extensions", "");
+    cmd.arg("client_nickname", nickname);
+    cmd.arg("client_version", &client.version);
+    cmd.arg("client_platform", &client.platform);
+    cmd.arg("client_input_muted", u8::from(client.input_muted));
+    cmd.arg("client_output_muted", u8::from(client.output_muted));
+    cmd.arg(
+        "client_outputonly_muted",
+        u8::from(client.output_only_muted),
+    );
+    cmd.arg("client_input_hardware", u8::from(client.input_hardware));
+    cmd.arg("client_output_hardware", u8::from(client.output_hardware));
+    cmd.arg("client_default_channel", "");
+    cmd.arg("client_default_channel_password", "");
+    cmd.arg("client_server_password", "");
+    cmd.arg("client_meta_data", "");
+    cmd.arg("client_version_sign", &version_sign);
+    cmd.arg("client_security_hash", &security_hash);
+    cmd.arg("client_key_offset", key_offset);
+    cmd.arg("client_away", u8::from(client.is_away));
+    cmd.arg("client_away_message", &client.away_message);
+    cmd.arg("client_nickname_phonetic", &client.name_phonetic);
+    cmd.arg("client_default_token", "");
+    cmd.arg("client_badges", &client.badges);
+    cmd.arg("client_myteamspeak_id", &myteamspeak_id);
+    cmd.arg("client_integrations", "");
+    cmd.arg("client_active_integrations_info", "");
+    cmd.arg("client_myteamspeak_avatar", "");
+    cmd.arg("client_signed_badges", &signed_badges);
+    cmd.arg("acn", nickname);
+    cmd.arg("aclid", client_id);
+    cmd.arg("pv", 7);
+    cmd.arg("client_talk_power", client.talk_power);
+    cmd.arg(
+        "client_needed_serverquery_view_power",
+        client.needed_view_power,
+    );
+    cmd.into_packet()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::enter_packet;
+
+    /// The myTeamSpeak tail matches a stock server: an absent id or badge is a
+    /// bare attribute name (`client_myteamspeak_id`), not `client_myteamspeak_id=`.
+    /// A 3.13.9 sends the bare form, and the client parses it as empty.
+    #[test]
+    fn empty_myteamspeak_fields_are_bare() {
+        let world = crate::world::World::new();
+        let packet = world.with_state(|state| {
+            let (id, _) = state.add_client(
+                "AAAA".into(),
+                "probe".into(),
+                "3.6.3".into(),
+                "Windows".into(),
+            );
+            enter_packet(&state.clients[&id], "", "")
+        });
+        let body = String::from_utf8_lossy(packet.content()).into_owned();
+        assert!(
+            body.contains("client_myteamspeak_id "),
+            "an empty id is not the bare name: {body}"
+        );
+        for field in [
+            "client_integrations",
+            "client_myteamspeak_avatar",
+            "client_signed_badges",
+        ] {
+            assert!(
+                body.contains(&format!(" {field} "))
+                    || body.ends_with(&format!(" {field}")),
+                "an empty {field} is not the bare name: {body}"
+            );
+            assert!(
+                !body.contains(&format!("{field}=")),
+                "an empty {field} was written with `=`: {body}"
+            );
+        }
+    }
+
+    /// A present id or badge keeps its value: the bare form is only for empty.
+    #[test]
+    fn present_myteamspeak_fields_keep_their_value() {
+        let world = crate::world::World::new();
+        let packet = world.with_state(|state| {
+            let (id, _) = state.add_client(
+                "AAAA".into(),
+                "probe".into(),
+                "3.6.3".into(),
+                "Windows".into(),
+            );
+            enter_packet(&state.clients[&id], "abc=", "1,2,3")
+        });
+        let body = String::from_utf8_lossy(packet.content()).into_owned();
+        assert!(
+            body.contains("client_myteamspeak_id=abc= "),
+            "the id was not kept: {body}"
+        );
+        assert!(
+            body.contains("client_signed_badges=1,2,3"),
+            "the badges were not kept: {body}"
+        );
+    }
+}

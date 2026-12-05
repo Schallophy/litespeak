@@ -1,0 +1,165 @@
+# Running the Rust server
+
+This is the server-side crate (`litespeak-server`). It speaks the TeamSpeak 3
+protocol to a stock desktop client and exposes the stock ServerQuery ports. It
+is usable for controlled testing; it is **not yet declared production-ready**.
+See [TODO.md](../TODO.md).
+
+## Build
+
+```sh
+cargo build --release -p litespeak-server --bin litespeak-server
+```
+
+The binary is `target/release/litespeak-server` (`.exe` on Windows). It has no
+platform runtime dependency beyond the bundled SQLite build.
+
+## Start
+
+With no configuration file:
+
+```sh
+LITESPEAK_QUERY_PASSWORD='choose-a-password' \
+./target/release/litespeak-server 0.0.0.0:9987
+```
+
+With a copied stock configuration and database:
+
+```sh
+cp /path/to/ts3server.ini .
+cp /path/to/ts3server.sqlitedb .
+LITESPEAK_QUERY_PASSWORD='choose-a-password' \
+./target/release/litespeak-server --config ts3server.ini 0.0.0.0:9987
+```
+
+With `--config` and an existing `ts3server.sqlitedb`, the official SQLite
+database is the live state: the server reads it on start and writes every change
+back to it in one transaction. Without an existing database it creates a JSON
+state next to the ini instead. Keep the original database untouched until the
+migration has been verified.
+
+Useful environment variables:
+
+| Variable | Meaning |
+|---|---|
+| `LITESPEAK_SERVER_STATE` | JSON state path. Default: config directory or `litespeak-server.json`. |
+| `LITESPEAK_QUERY_PASSWORD` | Enables raw/SSH query login. Unset means login disabled. |
+| `LITESPEAK_QUERY_PORT` | Raw ServerQuery port (default 10011; `0` picks one). |
+| `LITESPEAK_QUERY_IP` | Raw ServerQuery bind address (default `0.0.0.0`; ini `query_ip`). |
+| `LITESPEAK_HTTP_PORT` | WebQuery port (default 10080; `off` disables). |
+| `LITESPEAK_SSH_PORT` | SSH query port (default 10022; `off` disables). |
+| `LITESPEAK_FT_PORT` | File-transfer port (default 30033; `0` picks one). |
+| `LITESPEAK_FT_IP` | File-transfer bind address (default `0.0.0.0`; ini `filetransfer_ip`). |
+| `LITESPEAK_FILES_DIR` | File tree; defaults to the ini's directory or `files/`. |
+| `LITESPEAK_LICENSE_FILE` | Optional `licensekey.dat`; an unlicensed server caps slots at 32. |
+| `LITESPEAK_METRICS` | Optional JSONL metrics path; unset means no sampling. |
+| `LITESPEAK_METRICS_INTERVAL` | Seconds between metric samples (default 60, minimum 5). |
+| `LITESPEAK_METRICS_MAX_BYTES` | Rotate the metrics file at this size (default 10 MiB; `0` disables). Keeps one `.1` backup. |
+
+Ports can also come from the stock `ts3server.ini`; environment variables win.
+
+The SSH host key is `ssh_host_rsa_key` next to the state file, or
+`LITESPEAK_SSH_KEY` when set. It is generated once and reused. To rotate it,
+stop the server, remove the file (or point `LITESPEAK_SSH_KEY` at a new one) and
+restart; every SSH client will see a changed host key and must re-trust it.
+WebQuery bootstrap keys are ordinary API keys: rotate/revoke with
+`apikeyadd`/`apikeydelete` on the raw query port. Deleting all of them and
+restarting mints a new one-use bootstrap key.
+
+
+### Soak metrics
+
+For a deployment soak, set `LITESPEAK_METRICS=/var/lib/litespeak/metrics.jsonl`.
+The server appends one JSON line every interval with:
+
+- `rss_kb`, `fd`, `threads` — populated on Linux from `/proc/self`; `null` on
+  macOS/Windows;
+- `state_bytes`, `db_bytes`, `wal_bytes` — live state/database sizes;
+- `save_failures` — consecutive persistence failures;
+- `instance_uptime_s` and one entry per virtual server with clients, query
+  clients, channels, uptime and file-transfer bytes.
+
+No listener is opened and no extra process is needed. The default sample is
+about 0.5-0.7 MiB/day at a 60-second interval; the built-in rotation keeps the
+current file plus one `.1` backup, so the default is bounded at roughly 20 MiB.
+Set `LITESPEAK_METRICS_MAX_BYTES=0` to turn rotation off, or raise it for a
+longer history. Voice audio quality is a client/device concern and is tested
+locally, not part of this server metric.
+
+Logs go to standard error; under the systemd unit below they land in journald.
+For a non-systemd deployment redirect stderr to a file and rotate it with logrotate
+or the supervisor's own rotation. The server does not keep a fixed-size log file.
+
+
+## Release targets
+
+Server releases use the `server-v*` tag prefix (for example
+`server-v0.1.0-alpha.1`), which is separate from the Android app's `v*` tags.
+
+
+Server releases build Linux x86_64/arm64, macOS x86_64/arm64 and Windows
+x86_64. macOS universal binaries and Windows arm64 are not built yet. The binaries are not
+code-signed or notarized; verify `SHA256SUMS` from the GitHub release before use.
+On macOS, Gatekeeper may require explicitly allowing the downloaded binary.
+
+## Versioning
+
+The package version is `0.1.0` and the server is still pre-1.0. The protocol
+`version` verb reports the stock 3.13.9 identity so clients compare it as they
+would with an official server; the package version is separate. The state file
+carries `format=1`; a newer build may raise it, so back up before upgrading. A
+future format change must be explicit rather than silently replacing state.
+
+## Back up and restore
+
+Stop the server, then copy:
+
+- the live state: `ts3server.sqlitedb` when started with `--config`, otherwise
+  `litespeak-server.json` (or `LITESPEAK_SERVER_STATE`),
+- the `files/` tree (channel files, icons, avatars).
+
+Restoring only the JSON file without the file tree leaves file transfer entries
+pointing at missing files. Restoring only the file tree without JSON loses
+channels and identities. Keep them as one backup unit.
+
+## systemd example
+
+```ini
+[Unit]
+Description=LiteSpeak TeamSpeak server
+After=network-online.target
+
+[Service]
+User=litespeak
+WorkingDirectory=/srv/litespeak
+Environment=LITESPEAK_SERVER_STATE=/srv/litespeak/state.json
+Environment=LITESPEAK_QUERY_PASSWORD=change-me
+ExecStart=/usr/local/bin/litespeak-server 0.0.0.0:9987
+Restart=on-failure
+RestartSec=2
+# The server writes its state and files here.
+ReadWritePaths=/srv/litespeak
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+## Migration from a stock server
+
+1. Stop the stock server.
+2. Copy `ts3server.sqlitedb` and `files/` into a separate directory.
+3. Keep a read-only copy of the database.
+4. Start this server with `--config` and the copied ini.
+5. Connect with the stock client, then with `serveradmin` on 10011.
+6. Verify channels, groups, files and bans.
+7. Export/round-trip the database before switching a production deployment.
+
+The official server and this server must not run against the same ports or
+database at the same time.
+
+## Security
+
+Read [SECURITY.md](../SECURITY.md). Do not expose the query or file-transfer
+ports to the internet without an allowlist and a firewall.

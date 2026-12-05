@@ -1,0 +1,59 @@
+[package]
+name = "litespeak-server"
+description = "A TeamSpeak 3 server: the other end of the protocol litespeak speaks"
+version.workspace = true
+edition.workspace = true
+# `russh` 0.65 is edition 2024 and declares 1.89; the workspace's 1.85 no
+# longer covers this crate.
+rust-version = "1.89"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# No platform dependencies, same rule as the core: this crate has to build for
+# every target a server might run on. The one C dependency is the bundled
+# SQLite used only to read an official database during migration; it compiles
+# from source, so it does not depend on a system library.
+[dependencies]
+# The protocol engine, not the client session. `tsproto` is direction-agnostic
+# (`Connection::new(is_client, …)`), so the packet codec, resender, encryption
+# and licence code are used as-is. `tsclientlib` is deliberately *not* a
+# dependency: its `Connection` is a client state machine, and a server needs the
+# opposite one.
+tsproto.workspace = true
+tsproto-packets.workspace = true
+tsproto-types.workspace = true
+tokio.workspace = true
+futures.workspace = true
+log.workspace = true
+rand.workspace = true
+base64.workspace = true
+num-bigint.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Migration only: read the official `ts3server.sqlitedb` once, then use JSON.
+rusqlite.workspace = true
+zstd.workspace = true
+thiserror = "2"
+sha1.workspace = true
+sha2.workspace = true
+curve25519-dalek-ng = "4.1.1"
+time = "0.3"
+env_logger = "0.11"
+# The SSH ServerQuery listener. `ring` is the crypto backend already in the
+# graph through `ureq`; the default `aws-lc-rs` would add a second C/asm crypto
+# stack for the same job. `rsa` is what an `ssh_host_rsa_key` needs: the
+# official port authenticates with RSA and a password, nothing else.
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
+
+[dev-dependencies]
+# The real client. The point of these tests is that the *actual* litespeak
+# connection completes the handshake against this server, not a reimplementation
+# of it — a mock client would only prove the mock agrees with itself.
+litespeak-core = { path = "../core" }
+# A fixture official database is built with the same driver the importer uses.
+rusqlite.workspace = true
+# The message declarations, so a reply can be checked against the same parser
+# the client uses before it goes on the wire. Test-only: the server does not
+# depend on the client's bookkeeping to produce packets.
+ts-bookkeeping = { path = "../../vendor/tsclientlib/utils/ts-bookkeeping" }
