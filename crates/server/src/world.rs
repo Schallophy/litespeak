@@ -2035,14 +2035,16 @@ impl World {
     }
 }
 
-/// `notifyclientleftview` for a client that is going away.
+/// `notifyclientleftview` for a client whose session ended.
+///
+/// The shape is the one a stock 3.13.9 sends for a clean disconnect:
+/// `cfid` is the channel the client was in, `ctid` is 0, and there is no
+/// `reasonid` (a kick or an idle timeout carries its own packet with one).
 fn client_left_view(client: &Client) -> OutPacket {
     let mut cmd = command("notifyclientleftview");
-    // 8 is "connection lost", the reason a dropped session reports.
-    cmd.arg("reasonid", 8);
-    cmd.arg("ctid", client.channel);
+    cmd.arg("cfid", client.channel);
+    cmd.arg("ctid", 0);
     cmd.arg("clid", client.id);
-    cmd.arg("cfid", 0);
     cmd.into_packet()
 }
 
@@ -2058,6 +2060,29 @@ mod tests {
             assert!(state.channels[&DEFAULT_CHANNEL].is_default);
             assert!(state.clients.is_empty());
         });
+    }
+
+    /// A clean leave matches a stock 3.13.9: `cfid` is the old channel, `ctid`
+    /// is 0, and there is no `reasonid`. A kick or timeout sends its own packet
+    /// with a reason instead.
+    #[test]
+    fn a_left_view_has_the_stock_shape() {
+        let world = World::new();
+        let (channel, id, packet) = world.with_state(|state| {
+            let (id, _) = state.add_client(
+                "AAAA".into(),
+                "probe".into(),
+                "3.6.3".into(),
+                "Windows".into(),
+            );
+            let client = &state.clients[&id];
+            (client.channel, client.id, client_left_view(client))
+        });
+        let body = String::from_utf8_lossy(packet.content()).into_owned();
+        assert_eq!(
+            body,
+            format!("notifyclientleftview cfid={channel} ctid=0 clid={id}")
+        );
     }
 
     #[test]

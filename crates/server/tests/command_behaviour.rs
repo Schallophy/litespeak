@@ -1226,6 +1226,64 @@ fn serverinfo_matches_the_stock_field_values() {
     assert!(created > 0, "the creation time was not set: {info}");
 }
 
+/// `instanceinfo` reports the stock instance values: database version 34, the
+/// guest query group and the template group ids, 10 commands in 3 seconds
+/// before a flood ban of 600 seconds, five query connections per address, and
+/// unlimited instance bandwidth as `u64::MAX`. A JSON-only server used to
+/// answer 0 for the flood and connection limits.
+#[test]
+fn instanceinfo_matches_the_stock_field_values() {
+    let (_, d, _, _) = seeded();
+    // `instanceinfo` is a query verb (`b_serverinstance_info_view`), which the
+    // Server Admin group does not hold; client 0 is the query connection.
+    let info = run(&d, 0, "instanceinfo");
+    for expected in [
+        "serverinstance_database_version=34",
+        "serverinstance_guest_serverquery_group=1",
+        "serverinstance_serverquery_flood_commands=10",
+        "serverinstance_serverquery_flood_time=3",
+        "serverinstance_serverquery_ban_time=600",
+        "serverinstance_serverquery_max_connections_per_ip=5",
+        "serverinstance_template_serveradmin_group=3",
+        "serverinstance_template_serverdefault_group=5",
+        "serverinstance_template_channeladmin_group=1",
+        "serverinstance_template_channeldefault_group=4",
+        "serverinstance_max_download_total_bandwidth=18446744073709551615",
+        "serverinstance_max_upload_total_bandwidth=18446744073709551615",
+    ] {
+        assert!(info.contains(expected), "missing {expected}: {info}");
+    }
+}
+
+/// `serveredit` announces with the caller as invoker and `reasonid=10`, the
+/// values a stock 3.13.9 writes. The packet carries no edited values; the
+/// `notifyserverupdated` after it does.
+#[test]
+fn serveredit_announces_the_invoker_and_reason_ten() {
+    let (world, d, id, _) = seeded();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    world.register(id, tx);
+    let reply = run(&d, id, "serveredit virtualserver_name=Renamed");
+    assert_eq!(error_code(&reply), Some(0), "{reply}");
+    let mut note = None;
+    while let Ok(packet) = rx.try_recv() {
+        let body = String::from_utf8_lossy(packet.content()).into_owned();
+        if body.starts_with("notifyserveredited") {
+            note = Some(body);
+        }
+    }
+    let note = note.unwrap_or_else(|| panic!("no broadcast notifyserveredited"));
+    assert!(
+        note.contains(&format!("invokerid={id}")),
+        "the invoker id is not the caller: {note}"
+    );
+    assert!(note.contains("invokername=probe"), "{note}");
+    assert!(note.contains("reasonid=10"), "{note}");
+    // Unlike a stock server, this one also fills the value fields, so a client
+    // that does not refetch still sees the new name.
+    assert!(note.contains("virtualserver_name=Renamed"), "{note}");
+}
+
 /// Commands that cannot be driven from a dispatcher, and why.
 fn not_drivable() -> BTreeSet<&'static str> {
     [

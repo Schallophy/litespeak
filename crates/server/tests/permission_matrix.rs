@@ -1588,7 +1588,12 @@ fn integrations_and_template_id_need_their_permissions() {
         7
     );
     let info = body(&d.handle(id, b"serverinfo"));
-    assert!(info.contains("virtualserver_integrations=abc"), "{info}");
+    // A stock 3.13.9 has neither field in `ServerInfoResponse`; the server
+    // still stores them for `serveredit`.
+    assert!(
+        !info.contains("virtualserver_integrations="),
+        "a stock 3.13.9 does not report integrations: {info}"
+    );
     assert!(
         !info.contains("virtualserver_template_id="),
         "a stock 3.13.9 does not report template_id: {info}"
