@@ -1376,7 +1376,7 @@ impl Dispatcher {
             b"channelmove" => self.channel_move(client_id, command, out),
             b"clientdbedit" => self.client_db_edit(client_id, command, out),
             b"clientdbfind" => self.client_db_find(command, out),
-            b"clientdblist" => self.client_db_list(command, out),
+            b"clientdblist" => self.client_db_list(client_id, command, out),
             b"channelgetdescription" => self.channel_description(client_id, command, out),
             b"ftgetfilelist" => self.file_list(client_id, command, out),
             b"ftgetfileinfo" => self.file_info(client_id, command, out),
@@ -5730,14 +5730,6 @@ impl Dispatcher {
         // not hear about a server it is not on.
         target_world.broadcast(None, &cmd.into_packet());
 
-        // The settings half has its own notification. A client that shows the
-        // host message or the client limit has to learn they changed; without
-        // this it keeps the values from `initserver` until it reconnects.
-        let mut updated = Vec::new();
-        self.server_updated(&mut updated);
-        if let Some(packet) = updated.first() {
-            target_world.broadcast(None, packet);
-        }
         0
     }
 
@@ -5927,7 +5919,12 @@ impl Dispatcher {
     }
 
     /// `clientdblist` — every row of the client database.
-    fn client_db_list(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn client_db_list(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let rows = self
             .world
             .with_state(|state| state.database.values().cloned().collect::<Vec<_>>());
@@ -5953,7 +5950,11 @@ impl Dispatcher {
                 .unwrap_or(MAX_ROWS_PER_REPLY)
                 .min(MAX_ROWS_PER_REPLY),
         );
-        let mut cmd = new_command("notifyclientdblist");
+        let mut cmd = if client_id == 0 {
+            nameless()
+        } else {
+            new_command("notifyclientdblist")
+        };
         for (i, row) in rows.enumerate() {
             if i > 0 {
                 cmd.start_new_part();
@@ -9266,7 +9267,10 @@ fn write_client_info_query_part(cmd: &mut OutCommand, client: &Client, show_addr
     cmd.arg("client_is_recording", bool_int(client.is_recording));
     cmd.arg("client_version_sign", "");
     cmd.arg("client_security_hash", "");
-    cmd.arg("client_login_name", "");
+    cmd.arg(
+        "client_login_name",
+        if client.client_type == 1 { "serveradmin" } else { "" },
+    );
     cmd.arg("client_database_id", client.database_id);
     cmd.arg("client_channel_group_id", client.channel_group);
     cmd.arg("client_servergroups", join_ids(&client.server_groups));
@@ -9406,7 +9410,10 @@ fn write_client_info_part(cmd: &mut OutCommand, client: &Client, show_address: b
     cmd.arg("client_platform", &client.platform);
     cmd.arg("client_default_channel", "");
     cmd.arg("client_security_hash", "");
-    cmd.arg("client_login_name", "");
+    cmd.arg(
+        "client_login_name",
+        if client.client_type == 1 { "serveradmin" } else { "" },
+    );
     cmd.arg("client_default_token", "");
     cmd.arg("connection_filetransfer_bandwidth_sent", 0);
     cmd.arg("connection_filetransfer_bandwidth_received", 0);

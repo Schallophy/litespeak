@@ -1965,15 +1965,48 @@ impl World {
     /// it exists for the connection and is removed with it.
     pub fn add_query_client(&self, nickname: &str) -> (u16, i64) {
         self.with_state(|state| {
-            let (id, database_id) = state.add_client(
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+            // The query account is a database client of a stock server, not a
+            // fresh identity per connection: `serveradmin` keeps one row and
+            // its database id across every query login.
+            let database_id = if let Some(row) = state.database.get_mut("serveradmin") {
+                row.nickname = nickname.into();
+                row.last_connected = now;
+                row.total_connections = row.total_connections.saturating_add(1);
+                row.database_id
+            } else {
+                let database_id = state.next_database_id;
+                state.next_database_id += 1;
+                state.database.insert(
+                    "serveradmin".into(),
+                    crate::store::StoredClient {
+                        database_id,
+                        uid: "serveradmin".into(),
+                        nickname: nickname.into(),
+                        description: String::new(),
+                        icon_id: 0,
+                        name_phonetic: String::new(),
+                        server_groups: vec![2],
+                        channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                        first_connected: now,
+                        last_connected: now,
+                        total_connections: 1,
+                        permissions: Vec::new(),
+                    },
+                );
+                database_id
+            };
+            // `add_client` always allocates a fresh id and row number; the row
+            // number is replaced with the persistent query account's.
+            let (id, _) = state.add_client(
                 "serveradmin".into(),
                 nickname.into(),
                 "3.13.9 [Build: 1794240694]".into(),
                 "Server".into(),
             );
-            let now = time::OffsetDateTime::now_utc().unix_timestamp();
             let channel = state.default_channel();
             if let Some(client) = state.clients.get_mut(&id) {
+                client.database_id = database_id;
                 client.client_type = 1;
                 client.channel = channel;
                 client.channel_group = crate::world::GUEST_CHANNEL_GROUP;
@@ -1983,36 +2016,15 @@ impl World {
                 client.needed_view_power = 100;
                 client.talk_power = 0;
             }
-            state.database.insert(
-                format!("query-{id}"),
-                crate::store::StoredClient {
-                    database_id,
-                    uid: "serveradmin".into(),
-                    nickname: nickname.into(),
-                    description: String::new(),
-                    icon_id: 0,
-                    name_phonetic: String::new(),
-                    server_groups: vec![2],
-                    channel_group: crate::world::GUEST_CHANNEL_GROUP,
-                    first_connected: now,
-                    last_connected: now,
-                    total_connections: 1,
-                    permissions: Vec::new(),
-                },
-            );
             (id, database_id)
         })
     }
 
-    /// Removes a query client and its temporary database row.
+    /// Removes the live query client. The `serveradmin` database row stays,
+    /// like a stock server's query account.
     pub fn remove_query_client(&self, client_id: u16) {
         self.with_state(|state| {
-            if let Some(client) = state.clients.remove(&client_id) {
-                let database_id = client.database_id;
-                state
-                    .database
-                    .retain(|_, row| row.database_id != database_id);
-            }
+            state.clients.remove(&client_id);
         });
         self.with_peers(|peers| peers.retain(|p| p.id != PeerId::Client(client_id)));
     }
