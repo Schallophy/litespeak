@@ -3456,37 +3456,12 @@ impl Dispatcher {
             subscribed.push(id);
         }
 
-        // `channelsubscribeall` is how a client learns the channel tree.
-        // `channellist` needs `b_virtualserver_channel_list`, which a stock Guest
-        // does not hold, but `channelsubscribeall` is not gated — and a real
-        // server answers it by pushing one `notifychannelcreated` per channel.
-        // Sending only `notifychannelsubscribed` would leave a guest with an
-        // empty tree, so the tree goes out here.
-        //
-        // Only the *all* variant sends the tree. A single `channelsubscribe
-        // cid=` must answer with just `notifychannelsubscribed`: a client that
-        // is subscribed to everything re-subscribes to each channel it is told
-        // about (that is how it follows a newly created channel), so answering
-        // with `notifychannelcreated` would make it ask again forever.
-        let subscribe_all = command.name == b"channelsubscribeall";
-        if subscribe_all {
-            let invoker = self.invoker(client_id);
-            let mode = self.codec_encryption_mode();
-            let own_channel = self.world.with_state(|state| {
-                state.clients.get(&client_id).map(|c| c.channel).unwrap_or(0)
-            });
-            let channels = self.world.with_state(|state| {
-                subscribed
-                    .iter()
-                    .filter_map(|id| state.channels.get(id).cloned())
-                    // A private channel is not in a stranger's tree.
-                    .filter(|c| !c.is_private || c.id == own_channel)
-                    .collect::<Vec<_>>()
-            });
-            for channel in &channels {
-                out.push(channel_created_packet(channel, client_id, &invoker, mode));
-            }
-        }
+        // `channelsubscribeall` is only the subscription acknowledgement.
+        // The tree arrives in the join's single `channellist`; answering this
+        // with a `notifychannelcreated` per channel repeats every id the client
+        // already has, and its book rejects the duplicate with
+        // `invalid channelID` (0x0300) and drops the connection. A stock server
+        // sends one `notifychannelsubscribed` per channel and nothing else.
         for id in subscribed {
             let mut cmd = new_command("notifychannelsubscribed");
             cmd.arg("cid", id);
