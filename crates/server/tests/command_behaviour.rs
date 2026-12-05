@@ -1304,6 +1304,24 @@ fn instanceinfo_matches_the_stock_field_values() {
     }
 }
 
+/// `serverlist` honours the stock `-short` and `-uid` switches.
+#[test]
+fn serverlist_flags_match_the_query_switches() {
+    let (_, d, id, _) = seeded();
+    let full = run(&d, id, "serverlist");
+    assert!(full.contains("virtualserver_name="), "{full}");
+    assert!(full.contains("virtualserver_queryclientsonline="), "{full}");
+    assert!(!full.contains("virtualserver_unique_identifier="), "{full}");
+
+    let short = run(&d, id, "serverlist -short");
+    assert!(short.contains("virtualserver_id="), "{short}");
+    assert!(!short.contains("virtualserver_name="), "{short}");
+
+    let uid = run(&d, id, "serverlist -uid");
+    assert!(uid.contains("virtualserver_unique_identifier="), "{uid}");
+    assert!(uid.contains("virtualserver_name="), "{uid}");
+}
+
 /// `serveredit` announces with the caller as invoker and `reasonid=10`, the
 /// values a stock 3.13.9 writes. The packet carries no edited values; the
 /// `notifyserverupdated` after it does.
