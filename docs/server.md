@@ -1062,10 +1062,12 @@ reports `Connect status: Connected`; the wrong-MAC error is gone. The join then
 follows the client's state machine: its connection status only moves from
 "connected" to "establishing" on a `channellist` command and to "established" on
 `channellistfinished`, and every book notification is refused with
-`not connected` below that status. The join sends the landing channel as a
-one-row `channellist` before the enter view, then the full tree after it,
-matching a stock 3.13.9; it answers the client's `servergetvariables` with the
-full `serverinfo` fields, keeps
+`not connected` below that status. The join sends one full `channellist`
+before the enter view, then `channellistfinished`. A stock 3.13.9 sends a
+one-row landing list before the enter view and the full tree after it; the
+3.6.2 client answers the second list with `invalid channelID`, so this server
+keeps the single-list order. It answers the client's `servergetvariables` with
+the full `serverinfo` fields, keeps
 `notifychannelcreated` for genuinely new channels only (a second add of a
 channel id is `invalid channelID`), and terminates with
 `channellistfinished` after the client's own enter view. A real 3.6.2 client
