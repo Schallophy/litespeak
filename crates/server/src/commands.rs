@@ -2045,10 +2045,17 @@ impl Dispatcher {
             if i > 0 {
                 cmd.start_new_part();
             }
+            let row = self.world.with_state(|state| {
+                state
+                    .database
+                    .values()
+                    .find(|row| row.database_id == client.database_id)
+                    .cloned()
+            });
             if viewer == 0 {
-                write_client_info_query_part(&mut cmd, client, show_addresses);
+                write_client_info_query_part(&mut cmd, client, show_addresses, row.as_ref());
             } else {
-                write_client_info_part(&mut cmd, client, show_addresses);
+                write_client_info_part(&mut cmd, client, show_addresses, row.as_ref());
             }
         }
         out.push(cmd.into_packet());
@@ -9644,7 +9651,12 @@ fn grant_power_name(name: &str) -> String {
 /// `cid` and puts the connection counters at the end. The desktop client's
 /// `ClientInfo` declaration uses a different order (the one
 /// [`write_client_info_part`] writes), so the two shapes stay separate.
-fn write_client_info_query_part(cmd: &mut OutCommand, client: &Client, show_address: bool) {
+fn write_client_info_query_part(
+    cmd: &mut OutCommand,
+    client: &Client,
+    show_address: bool,
+    row: Option<&crate::store::StoredClient>,
+) {
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     cmd.arg("cid", client.channel);
     cmd.arg(
@@ -9675,9 +9687,12 @@ fn write_client_info_query_part(cmd: &mut OutCommand, client: &Client, show_addr
     cmd.arg("client_database_id", client.database_id);
     cmd.arg("client_channel_group_id", client.channel_group);
     cmd.arg("client_servergroups", join_ids(&client.server_groups));
-    cmd.arg("client_created", client.connected_at);
-    cmd.arg("client_lastconnected", client.connected_at);
-    cmd.arg("client_totalconnections", 1);
+    let created = row.map(|row| row.first_connected).unwrap_or(client.connected_at);
+    let last = row.map(|row| row.last_connected).unwrap_or(client.connected_at);
+    let total = row.map(|row| row.total_connections).unwrap_or(1);
+    cmd.arg("client_created", created);
+    cmd.arg("client_lastconnected", last);
+    cmd.arg("client_totalconnections", total);
     cmd.arg("client_away", bool_int(client.is_away));
     cmd.arg("client_away_message", &client.away_message);
     cmd.arg("client_type", client.client_type);
@@ -9800,7 +9815,12 @@ fn stats_received_minute(stats: &crate::world::ConnectionStats) -> u64 {
         + stats.bandwidth_received_minute_control
 }
 
-fn write_client_info_part(cmd: &mut OutCommand, client: &Client, show_address: bool) {
+fn write_client_info_part(
+    cmd: &mut OutCommand,
+    client: &Client,
+    show_address: bool,
+    row: Option<&crate::store::StoredClient>,
+) {
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     cmd.arg(
         "client_idle_time",
@@ -9896,9 +9916,12 @@ fn write_client_info_part(cmd: &mut OutCommand, client: &Client, show_address: b
     cmd.arg("client_is_sticky", bool_int(client.is_sticky));
     cmd.arg("client_country", &client.country);
     cmd.arg("client_badges", &client.badges);
-    cmd.arg("client_created", client.connected_at);
-    cmd.arg("client_lastconnected", client.connected_at);
-    cmd.arg("client_totalconnections", 1);
+    let created = row.map(|row| row.first_connected).unwrap_or(client.connected_at);
+    let last = row.map(|row| row.last_connected).unwrap_or(client.connected_at);
+    let total = row.map(|row| row.total_connections).unwrap_or(1);
+    cmd.arg("client_created", created);
+    cmd.arg("client_lastconnected", last);
+    cmd.arg("client_totalconnections", total);
     // Monthly/total accounting lives in the database on a stock server and
     // stays 0 for a client that has not disconnected yet.
     cmd.arg("client_month_bytes_uploaded", 0);
