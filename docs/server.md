@@ -584,14 +584,23 @@ without any list permission is what the server pushes: `notifycliententerview`
 for everyone who joins, and the channel tree on subscribe. A real Guest receives
 `user_joined` for other members too, so broadcasting those is correct.
 
-The Guest and Admin grant tables are transcribed from a real 3.13.9 database
-(`guest_grants`, `admin_grants`), not guessed. The values matter — several are
-negative or `skip`, and the `i_*_power` ones are 75, not 1. The multi-server
-verbs (`servercreate`, `serverdelete`, `serverstart`, `serverstop`,
-`serverprocessstop`, `permreset` and the instance settings) are the one
-deliberate divergence: a stock server gives them to *Admin Server Query*, not to
-Server Admin, and this server has no separate query group, so a promoted admin
-holds them. Everything else keeps the stock split.
+The regular group tables are transcribed row for row from a real 3.13.9
+database: `normal()` and `guest()` for groups 212/213, and `server_admin()` for
+group 211. The values matter — several are negative or `skip`, the
+`i_*_power` ones are 75, not 1, and the `i_needed_modify_power_*` Grant-Powers
+are part of the table. The instance template groups are separate tables
+(`server_admin_template()`, `admin_server_query()`, `guest_server_query()`), so
+Admin Server Query holds the instance and start/stop verbs a stock server keeps
+out of Server Admin.
+
+A stock server hands those query verbs to a ServerQuery login, and this server
+does the same: the query front end runs with `admin_query_grants()`. The one
+remaining divergence is the *first voice client* on a fresh server. It is
+promoted to Server Admin because this server has no privilege-key flow that
+would give the operator a query login; `promote_to_admin` adds the query verbs
+to that client's own row (`operator_permissions`) rather than to group 211. The
+group table itself stays the stock 211 set, so a client later added to Server
+Admin gets exactly the stock permissions.
 
 ### Machine id and instance group types
 
@@ -736,7 +745,9 @@ request. A granted talker and a priority speaker are both exempt from
 `min_clients_in_channel_before_forced_silence`: the setting exists to quiet a
 crowded channel, and both flags exist to be heard in one.
 
-The first client to ever join is promoted to Server Admin. A server nobody can
+The first client to ever join is promoted to Server Admin, and its row gets the
+query-only instance verbs a stock server would keep in Admin Server Query.
+A server nobody can
 administer is unusable, and the operator answers the security question with a
 password.
 
@@ -958,7 +969,8 @@ obvious way to hand yourself a group you were not given.
 
 ## Getting in
 
-The first client ever to join is promoted to Server Admin. After that, the
+The first client ever to join is promoted to Server Admin (with the operator
+overlay described above). After that, the
 database remembers who that was, so a restored server — or one whose admin
 identity is gone — has no way in. On start, if no Server Admin exists, the binary
 prints a one-use bootstrap key:

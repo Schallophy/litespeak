@@ -29,6 +29,47 @@ use litespeak_server::world::{World, GUEST_CHANNEL_GROUP, GUEST_SERVER_GROUP};
 /// Every command below is aimed at one of these, so the id it is given is real.
 /// The client is a Server Admin so the change commands run instead of being
 /// refused before they build their reply.
+/// The multi-server and instance verbs a stock 3.13.9 keeps in Admin Server
+/// Query. The behaviour fixture has no query connection, so it grants these to
+/// its admin row directly; the real Server Admin group keeps the stock table.
+fn operator_permissions() -> Vec<(u32, i32, bool, bool)> {
+    [
+        "b_channel_create_modify_with_codec_celtmono48",
+        "b_channel_create_modify_with_codec_speex16",
+        "b_channel_create_modify_with_codec_speex32",
+        "b_channel_create_modify_with_codec_speex8",
+        "b_channel_create_private",
+        "b_channel_group_inheritance_end",
+        "b_client_is_sticky",
+        "b_group_is_permanent",
+        "b_serverinstance_modify_settings",
+        "b_serverinstance_permission_find",
+        "b_serverinstance_permission_list",
+        "b_serverinstance_stop",
+        "b_serverquery_login_create",
+        "b_serverquery_login_delete",
+        "b_serverquery_login_list",
+        "b_virtualserver_create",
+        "b_virtualserver_delete",
+        "b_virtualserver_permission_reset",
+        "b_virtualserver_select",
+        "b_virtualserver_start_any",
+        "b_virtualserver_stop_any",
+        "i_client_max_clones_uid",
+    ]
+    .iter()
+    .map(|name| {
+        (
+            litespeak_server::permissions::id(name)
+                .unwrap_or_else(|| panic!("unknown permission {name}")),
+            1,
+            false,
+            false,
+        )
+    })
+    .collect()
+}
+
 fn seeded() -> (std::sync::Arc<World>, Dispatcher, u16, i64) {
     let world = World::new();
     let client_id = world.with_state(|state| {
@@ -60,7 +101,7 @@ fn seeded() -> (std::sync::Arc<World>, Dispatcher, u16, i64) {
                 first_connected: 1,
                 last_connected: 2,
                 total_connections: 3,
-                permissions: Vec::new(),
+                permissions: operator_permissions(),
             },
         );
         state.tokens.push(litespeak_server::store::StoredToken {
@@ -1597,10 +1638,18 @@ fn clientaddservergroup_is_an_alias() {
     let (_world, d, id, database_id) = seeded();
     let created = run(&d, id, "servergroupadd name=Alias");
     assert_ok_with(&created, "sgid=");
+    // The reply carries the whole group list; find the new row by its name,
+    // not the first `sgid=` (that one is group 1, and adding a client to a
+    // query group has its own power threshold).
     let sgid = created
-        .split(|c: char| !c.is_ascii_digit())
-        .filter(|part| !part.is_empty())
-        .find(|part| part.parse::<u64>().is_ok())
+        .split('|')
+        .map(str::trim)
+        .find(|part| part.contains("name=Alias"))
+        .and_then(|part| {
+            part.split_whitespace()
+                .find_map(|token| token.strip_prefix("sgid="))
+        })
+        .and_then(|value| value.parse::<u64>().ok())
         .expect("a group id");
 
     let added = run(
@@ -1733,3 +1782,4 @@ fn channelcreate_carries_the_encryption_flag() {
         "the create announcement lost the flag: {created}"
     );
 }
+

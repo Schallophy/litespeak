@@ -65,11 +65,7 @@ fn get<'a>(row: &'a [(&'a str, &'a str)], key: &str) -> Option<&'a str> {
 
 fn permission_name(permid: u32) -> Option<String> {
     let name = if permid >= crate::world::GRANT_POWER_BASE {
-        let base = crate::permissions::name(permid - crate::world::GRANT_POWER_BASE);
-        if base == "unknown" {
-            return None;
-        }
-        format!("i_needed_modify_power_{base}")
+        crate::world::grant_power_name(permid)?
     } else {
         let name = crate::permissions::name(permid);
         if name == "unknown" {
@@ -660,6 +656,19 @@ mod tests {
     use super::*;
     use crate::commands::ServerConfig;
     use crate::store::Stored;
+
+    /// A Grant-Power is stored above the permission table under a synthetic
+    /// id. The snapshot's official name (`i_needed_modify_power_<base>`) must
+    /// round-trip back to that same id, or an imported snapshot loses every
+    /// group's right to hand permissions out.
+    #[test]
+    fn a_grant_power_survives_the_snapshot_name_mapping() {
+        let key =
+            crate::world::grant_power_key("i_group_needed_modify_power").expect("key");
+        let name = permission_name(key).expect("official name");
+        assert_eq!(name, "i_needed_modify_power_group_needed_modify_power");
+        assert_eq!(crate::world::grant_power_key(&name), Some(key));
+    }
 
     #[test]
     fn the_payload_declares_its_uncompressed_size() {
