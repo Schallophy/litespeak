@@ -124,6 +124,9 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          # This job never checks out, so gh cannot discover the repository
+          # from a .git directory.
+          GH_REPO: ${{ github.repository }}
         run: |
           assets=(dist/*)
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
