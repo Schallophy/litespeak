@@ -47,6 +47,20 @@ pub fn instance_started_at() -> i64 {
 }
 
 /// What the server calls itself.
+/// The wire value for an unlimited bandwidth or quota setting.
+///
+/// The server keeps `0` for "no limit" internally (the transfer code treats it
+/// that way); a stock server reports `u64::MAX` in `serverinfo`. The client
+/// displays that as unlimited, while a literal 0 reads as a zero allowance.
+fn unlimited(value: u64) -> u64 {
+    if value == 0 {
+        u64::MAX
+    } else {
+        value
+    }
+}
+
+/// What the server calls itself.
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
     pub name: String,
@@ -2013,11 +2027,11 @@ impl Dispatcher {
         );
         cmd.arg(
             "virtualserver_max_download_total_bandwidth",
-            settings.max_download_bandwidth_total,
+            unlimited(settings.max_download_bandwidth_total),
         );
         cmd.arg(
             "virtualserver_max_upload_total_bandwidth",
-            settings.max_upload_bandwidth_total,
+            unlimited(settings.max_upload_bandwidth_total),
         );
         cmd.arg(
             "virtualserver_complain_autoban_count",
@@ -2050,8 +2064,11 @@ impl Dispatcher {
         cmd.arg("virtualserver_client_connections", 0);
         cmd.arg("virtualserver_query_client_connections", 0);
         cmd.arg("virtualserver_queryclientsonline", 0);
-        cmd.arg("virtualserver_download_quota", settings.download_quota);
-        cmd.arg("virtualserver_upload_quota", settings.upload_quota);
+        cmd.arg(
+            "virtualserver_download_quota",
+            unlimited(settings.download_quota),
+        );
+        cmd.arg("virtualserver_upload_quota", unlimited(settings.upload_quota));
         cmd.arg("virtualserver_month_bytes_downloaded", downloaded);
         cmd.arg("virtualserver_month_bytes_uploaded", uploaded);
         cmd.arg("virtualserver_total_bytes_downloaded", downloaded);
@@ -2060,7 +2077,6 @@ impl Dispatcher {
         cmd.arg("virtualserver_autostart", bool_int(settings.autostart));
         cmd.arg("virtualserver_machine_id", &settings.machine_id);
         cmd.arg("virtualserver_integrations", &settings.integrations);
-        cmd.arg("virtualserver_template_id", settings.template_id);
         cmd.arg(
             "virtualserver_needed_identity_security_level",
             settings.needed_identity_security_level,
@@ -2088,8 +2104,11 @@ impl Dispatcher {
             "virtualserver_weblist_enabled",
             bool_int(settings.weblist_enabled),
         );
-        cmd.arg("virtualserver_min_android_version", 0);
-        cmd.arg("virtualserver_min_ios_version", 0);
+        // The stock 3.13.9 build numbers for the mobile clients. They are
+        // reported but not enforced; a server that wants a minimum sets
+        // `virtualserver_min_client_version` for the desktop clients.
+        cmd.arg("virtualserver_min_android_version", 1559834030);
+        cmd.arg("virtualserver_min_ios_version", 1559144369);
         cmd.arg("virtualserver_antiflood_points_needed_plugin_block", 0);
         cmd.into_packet()
     }
@@ -2119,7 +2138,7 @@ impl Dispatcher {
                 state.name.clone(),
                 state.welcome_message.clone(),
                 state.max_clients,
-                !state.password.is_empty(),
+                state.password.clone(),
                 state.settings.clone(),
                 state.bytes_uploaded,
                 state.bytes_downloaded,
@@ -2135,10 +2154,16 @@ impl Dispatcher {
         );
         cmd.arg("virtualserver_name", &name);
         cmd.arg("virtualserver_welcomemessage", &welcome);
-        cmd.arg("virtualserver_platform", std::env::consts::OS);
+        // A stock server names macOS `OS X`; `std::env::consts::OS` says
+        // `macos`, which the client would show verbatim.
+        let platform = match std::env::consts::OS {
+            "macos" => "OS X",
+            other => other,
+        };
+        cmd.arg("virtualserver_platform", platform);
         cmd.arg("virtualserver_version", crate::SERVER_VERSION);
         cmd.arg("virtualserver_maxclients", max_clients);
-        cmd.arg("virtualserver_password", bool_int(password));
+        cmd.arg("virtualserver_password", &password);
         cmd.arg("virtualserver_clientsonline", clients_online);
         cmd.arg("virtualserver_channelsonline", channels_online);
         cmd.arg("virtualserver_created", created);
@@ -2149,7 +2174,13 @@ impl Dispatcher {
         );
         cmd.arg("virtualserver_hostmessage", &settings.hostmessage);
         cmd.arg("virtualserver_hostmessage_mode", settings.hostmessage_mode);
-        cmd.arg("virtualserver_filebase", "");
+        cmd.arg(
+            "virtualserver_filebase",
+            self.files_dir
+                .join(format!("virtualserver_{}", self.server_id))
+                .display()
+                .to_string(),
+        );
         cmd.arg(
             "virtualserver_default_server_group",
             settings.default_server_group,
@@ -2158,18 +2189,18 @@ impl Dispatcher {
             "virtualserver_default_channel_group",
             settings.default_channel_group,
         );
-        cmd.arg("virtualserver_flag_password", bool_int(password));
+        cmd.arg("virtualserver_flag_password", bool_int(!password.is_empty()));
         cmd.arg(
             "virtualserver_default_channel_admin_group",
             settings.default_channel_admin_group,
         );
         cmd.arg(
             "virtualserver_max_download_total_bandwidth",
-            settings.max_download_bandwidth_total,
+            unlimited(settings.max_download_bandwidth_total),
         );
         cmd.arg(
             "virtualserver_max_upload_total_bandwidth",
-            settings.max_upload_bandwidth_total,
+            unlimited(settings.max_upload_bandwidth_total),
         );
         cmd.arg("virtualserver_hostbanner_url", &settings.hostbanner_url);
         cmd.arg(
@@ -2225,8 +2256,11 @@ impl Dispatcher {
             &settings.hostbutton_gfx_url,
         );
         cmd.arg("virtualserver_queryclientsonline", 0);
-        cmd.arg("virtualserver_download_quota", settings.download_quota);
-        cmd.arg("virtualserver_upload_quota", settings.upload_quota);
+        cmd.arg(
+            "virtualserver_download_quota",
+            unlimited(settings.download_quota),
+        );
+        cmd.arg("virtualserver_upload_quota", unlimited(settings.upload_quota));
         cmd.arg("virtualserver_month_bytes_downloaded", downloaded);
         cmd.arg("virtualserver_month_bytes_uploaded", uploaded);
         cmd.arg("virtualserver_total_bytes_downloaded", downloaded);
@@ -2235,7 +2269,6 @@ impl Dispatcher {
         cmd.arg("virtualserver_autostart", bool_int(settings.autostart));
         cmd.arg("virtualserver_machine_id", &settings.machine_id);
         cmd.arg("virtualserver_integrations", &settings.integrations);
-        cmd.arg("virtualserver_template_id", settings.template_id);
         cmd.arg(
             "virtualserver_needed_identity_security_level",
             settings.needed_identity_security_level,
@@ -2261,7 +2294,7 @@ impl Dispatcher {
         cmd.arg("virtualserver_total_packetloss_control", "0.0000");
         cmd.arg("virtualserver_total_packetloss_total", "0.0000");
         cmd.arg("virtualserver_total_ping", "0.0000");
-        cmd.arg("virtualserver_ip", "");
+        cmd.arg("virtualserver_ip", "0.0.0.0, ::");
         cmd.arg(
             "virtualserver_weblist_enabled",
             bool_int(settings.weblist_enabled),
@@ -2272,8 +2305,8 @@ impl Dispatcher {
             "virtualserver_channel_temp_delete_delay_default",
             settings.channel_temp_delete_delay_default,
         );
-        cmd.arg("virtualserver_min_android_version", 0);
-        cmd.arg("virtualserver_min_ios_version", 0);
+        cmd.arg("virtualserver_min_android_version", 1559834030);
+        cmd.arg("virtualserver_min_ios_version", 1559144369);
         cmd.arg("virtualserver_nickname", &settings.nickname);
         cmd.arg("virtualserver_antiflood_points_needed_plugin_block", 0);
         cmd.arg("virtualserver_status", "online");

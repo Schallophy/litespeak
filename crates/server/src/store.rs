@@ -494,7 +494,9 @@ impl Stored {
             format: FORMAT,
             identity: EccKeyPrivP256::create().to_ts(),
             name: "litespeak".to_string(),
-            welcome_message: String::new(),
+            welcome_message:
+                "Welcome to TeamSpeak, check [URL]www.teamspeak.com[/URL] for latest information"
+                    .to_string(),
             max_clients: 32,
             password: String::new(),
             filetransfer_port: default_ft_port(),

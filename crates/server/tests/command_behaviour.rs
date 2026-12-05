@@ -1190,6 +1190,42 @@ fn the_server_reports_its_own_uptime() {
     assert!((100..=102).contains(&uptime), "uptime was {uptime}: {reply}");
 }
 
+/// `serverinfo` reports the stock field values, not placeholders: the file
+/// base, the listening addresses, the macOS platform name, unlimited
+/// bandwidth/quotas as `u64::MAX`, a bare password field, and a real creation
+/// timestamp. These are the fields a stock 3.13.9 sends that used to be empty
+/// or 0 here.
+#[test]
+fn serverinfo_matches_the_stock_field_values() {
+    let (_, d, _, _) = seeded();
+    let info = run(&d, 0, "serverinfo");
+    for expected in [
+        "virtualserver_filebase=files\\/virtualserver_1",
+        "virtualserver_ip=0.0.0.0,\\s::",
+        "virtualserver_platform=OS\\sX",
+        "virtualserver_max_download_total_bandwidth=18446744073709551615",
+        "virtualserver_max_upload_total_bandwidth=18446744073709551615",
+        "virtualserver_download_quota=18446744073709551615",
+        "virtualserver_upload_quota=18446744073709551615",
+        "virtualserver_min_android_version=1559834030",
+        "virtualserver_min_ios_version=1559144369",
+        "virtualserver_welcomemessage=Welcome\\sto\\sTeamSpeak",
+    ] {
+        assert!(info.contains(expected), "missing {expected}: {info}");
+    }
+    assert!(
+        !info.contains("virtualserver_password=0"),
+        "an empty password is not the string 0: {info}"
+    );
+    let created: i64 = info
+        .split("virtualserver_created=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|value| value.parse().ok())
+        .unwrap_or_else(|| panic!("no creation time in {info}"));
+    assert!(created > 0, "the creation time was not set: {info}");
+}
+
 /// Commands that cannot be driven from a dispatcher, and why.
 fn not_drivable() -> BTreeSet<&'static str> {
     [
