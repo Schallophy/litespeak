@@ -1307,7 +1307,7 @@ impl Dispatcher {
             b"channellist" => self.channel_list(client_id, command, out),
             b"channelinfo" => self.channel_info(client_id, command, out),
             b"clientinfo" => self.client_info(client_id, command, out),
-            b"serverinfo" => self.server_info(out),
+            b"serverinfo" => self.server_info(client_id, out),
             // `servervariables` and `servergetvariables` ask for the subset the
             // `notifyserverupdated` notification carries, not the full
             // `serverinfo` reply. A client that parses the answer with the
@@ -1584,7 +1584,7 @@ impl Dispatcher {
         command: &Command,
         out: &mut Vec<OutPacket>,
     ) -> u32 {
-        let (channels, counts) = self.world.with_state(|state| {
+        let (channels, counts, seconds_empty) = self.world.with_state(|state| {
             let own_channel = state.clients.get(&viewer).map(|c| c.channel).unwrap_or(0);
             let counts: BTreeMap<u64, u32> =
                 state.clients.values().fold(BTreeMap::new(), |mut acc, c| {
@@ -1606,7 +1606,20 @@ impl Dispatcher {
                     channel
                 })
                 .collect::<Vec<_>>();
-            (channels, counts)
+            // The sweep maintains the clock; a query before the first sweep
+            // starts it here rather than reporting -1 for an empty channel.
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+            let mut seconds_empty = BTreeMap::new();
+            for channel in &channels {
+                if counts.get(&channel.id).copied().unwrap_or(0) > 0 {
+                    state.empty_since.remove(&channel.id);
+                    seconds_empty.insert(channel.id, -1);
+                } else {
+                    let since = *state.empty_since.entry(channel.id).or_insert(now);
+                    seconds_empty.insert(channel.id, now.saturating_sub(since));
+                }
+            }
+            (channels, counts, seconds_empty)
         });
         if channels.is_empty() {
             return ERROR_DATABASE_EMPTY_RESULT;
@@ -1629,6 +1642,7 @@ impl Dispatcher {
                     channel,
                     counts.get(&channel.id).copied().unwrap_or(0),
                     family,
+                    seconds_empty.get(&channel.id).copied().unwrap_or(-1),
                     &options,
                 );
             }
@@ -1655,7 +1669,7 @@ impl Dispatcher {
         let Some(channel_id) = command.number::<u64>("cid") else {
             return ERROR_CHANNEL_INVALID_ID;
         };
-        let channel = self.world.with_state(|state| {
+        let Some((channel, seconds_empty)) = self.world.with_state(|state| {
             let mut channel = state.channels.get(&channel_id)?.clone();
             let occupants = state
                 .clients
@@ -1666,9 +1680,16 @@ impl Dispatcher {
                 state.settings.min_clients_in_channel_before_forced_silence,
                 occupants as u32,
             );
-            Some(channel)
-        });
-        let Some(channel) = channel else {
+            let seconds = if occupants > 0 {
+                state.empty_since.remove(&channel_id);
+                -1
+            } else {
+                let now = time::OffsetDateTime::now_utc().unix_timestamp();
+                let since = *state.empty_since.entry(channel_id).or_insert(now);
+                now.saturating_sub(since)
+            };
+            Some((channel, seconds))
+        }) else {
             return ERROR_CHANNEL_INVALID_ID;
         };
 
@@ -1684,6 +1705,7 @@ impl Dispatcher {
             &channel,
             self.codec_encryption_mode(),
             &filepath,
+            seconds_empty,
         );
         out.push(cmd.into_packet());
         0
@@ -2180,7 +2202,7 @@ impl Dispatcher {
         cmd.into_packet()
     }
 
-    fn server_info(&self, out: &mut Vec<OutPacket>) -> u32 {
+    fn server_info(&self, client_id: u16, out: &mut Vec<OutPacket>) -> u32 {
         let (
             clients_online,
             query_clients_online,
@@ -2381,9 +2403,97 @@ impl Dispatcher {
         cmd.arg("virtualserver_min_ios_version", 1559144369);
         cmd.arg("virtualserver_nickname", &settings.nickname);
         cmd.arg("virtualserver_antiflood_points_needed_plugin_block", 0);
+        cmd.arg("virtualserver_capability_extensions", "");
+        cmd.arg("virtualserver_file_storage_class", "");
         cmd.arg("virtualserver_status", "online");
+        // A stock ServerQuery reply appends the query client's connection
+        // counters; a query has none, so they are zero. A voice client's own
+        // `setconnectioninfo` values are reported when it asks.
+        let stats = self
+            .world
+            .with_state(|state| state.clients.get(&client_id).map(|c| c.connection.clone()));
+        Self::append_connection_stats(&mut cmd, stats.as_ref());
         out.push(cmd.into_packet());
         0
+    }
+
+    /// The 24 `connection_*` columns a stock ServerQuery `serverinfo` appends.
+    fn append_connection_stats(
+        cmd: &mut OutCommand,
+        stats: Option<&crate::world::ConnectionStats>,
+    ) {
+        let stats = stats.cloned().unwrap_or_default();
+        cmd.arg("connection_filetransfer_bandwidth_sent", 0);
+        cmd.arg("connection_filetransfer_bandwidth_received", 0);
+        cmd.arg("connection_filetransfer_bytes_sent_total", 0);
+        cmd.arg("connection_filetransfer_bytes_received_total", 0);
+        cmd.arg("connection_packets_sent_speech", stats.packets_sent_speech);
+        cmd.arg("connection_bytes_sent_speech", stats.bytes_sent_speech);
+        cmd.arg(
+            "connection_packets_received_speech",
+            stats.packets_received_speech,
+        );
+        cmd.arg("connection_bytes_received_speech", stats.bytes_received_speech);
+        cmd.arg(
+            "connection_packets_sent_keepalive",
+            stats.packets_sent_keepalive,
+        );
+        cmd.arg("connection_bytes_sent_keepalive", stats.bytes_sent_keepalive);
+        cmd.arg(
+            "connection_packets_received_keepalive",
+            stats.packets_received_keepalive,
+        );
+        cmd.arg(
+            "connection_bytes_received_keepalive",
+            stats.bytes_received_keepalive,
+        );
+        cmd.arg(
+            "connection_packets_sent_control",
+            stats.packets_sent_control,
+        );
+        cmd.arg("connection_bytes_sent_control", stats.bytes_sent_control);
+        cmd.arg(
+            "connection_packets_received_control",
+            stats.packets_received_control,
+        );
+        cmd.arg(
+            "connection_bytes_received_control",
+            stats.bytes_received_control,
+        );
+        let sent_packets =
+            stats.packets_sent_speech + stats.packets_sent_keepalive + stats.packets_sent_control;
+        let sent_bytes = stats.bytes_sent_speech + stats.bytes_sent_keepalive + stats.bytes_sent_control;
+        let received_packets = stats.packets_received_speech
+            + stats.packets_received_keepalive
+            + stats.packets_received_control;
+        let received_bytes =
+            stats.bytes_received_speech + stats.bytes_received_keepalive + stats.bytes_received_control;
+        cmd.arg("connection_packets_sent_total", sent_packets);
+        cmd.arg("connection_bytes_sent_total", sent_bytes);
+        cmd.arg("connection_packets_received_total", received_packets);
+        cmd.arg("connection_bytes_received_total", received_bytes);
+        let sent_second = stats.bandwidth_sent_second_speech
+            + stats.bandwidth_sent_second_keepalive
+            + stats.bandwidth_sent_second_control;
+        let sent_minute = stats.bandwidth_sent_minute_speech
+            + stats.bandwidth_sent_minute_keepalive
+            + stats.bandwidth_sent_minute_control;
+        let received_second = stats.bandwidth_received_second_speech
+            + stats.bandwidth_received_second_keepalive
+            + stats.bandwidth_received_second_control;
+        let received_minute = stats.bandwidth_received_minute_speech
+            + stats.bandwidth_received_minute_keepalive
+            + stats.bandwidth_received_minute_control;
+        cmd.arg("connection_bandwidth_sent_last_second_total", sent_second);
+        cmd.arg("connection_bandwidth_sent_last_minute_total", sent_minute);
+        cmd.arg(
+            "connection_bandwidth_received_last_second_total",
+            received_second,
+        );
+        cmd.arg(
+            "connection_bandwidth_received_last_minute_total",
+            received_minute,
+        );
     }
 
     fn server_group_list(&self, query: bool, out: &mut Vec<OutPacket>) -> u32 {
@@ -8962,6 +9072,7 @@ fn write_channel_list_query_part(
     channel: &Channel,
     clients: u32,
     family: u32,
+    seconds_empty: i64,
     options: &ChannelListOptions,
 ) {
     cmd.arg("cid", channel.id);
@@ -8989,9 +9100,7 @@ fn write_channel_list_query_part(
         cmd.arg("channel_icon_id", 0);
     }
     if options.seconds_empty {
-        // Occupancy history is only kept for temporary channels; -1 is what a
-        // stock server reports for a channel it has not timed.
-        cmd.arg("seconds_empty", -1);
+        cmd.arg("seconds_empty", seconds_empty);
     }
     if options.limits {
         cmd.arg("total_clients_family", family);
@@ -9062,6 +9171,7 @@ fn write_channel_info_part(
     channel: &Channel,
     encryption_mode: u32,
     filepath: &str,
+    seconds_empty: i64,
 ) {
     cmd.arg("pid", channel.parent);
     cmd.arg("channel_name", &channel.name);
@@ -9112,7 +9222,7 @@ fn write_channel_info_part(
     cmd.arg("channel_icon_id", 0);
     cmd.arg("channel_banner_gfx_url", "");
     cmd.arg("channel_banner_mode", 0);
-    cmd.arg("seconds_empty", -1);
+    cmd.arg("seconds_empty", seconds_empty);
 }
 
 /// One row of `clientinfo`.
@@ -9172,6 +9282,8 @@ fn write_client_info_query_part(cmd: &mut OutCommand, client: &Client, show_addr
     cmd.arg("client_talk_request_msg", &client.talk_request_message);
     cmd.arg("client_description", &client.description);
     cmd.arg("client_is_talker", bool_int(client.is_talker));
+    // Monthly/total accounting lives in the database on a stock server and
+    // stays 0 for a client that has not disconnected yet.
     cmd.arg("client_month_bytes_uploaded", 0);
     cmd.arg("client_month_bytes_downloaded", 0);
     cmd.arg("client_total_bytes_uploaded", 0);
@@ -9204,23 +9316,91 @@ fn write_client_info_query_part(cmd: &mut OutCommand, client: &Client, show_addr
     cmd.arg("client_base64HashClientUID", "");
     cmd.arg("connection_filetransfer_bandwidth_sent", 0);
     cmd.arg("connection_filetransfer_bandwidth_received", 0);
-    cmd.arg("connection_packets_sent_total", 0);
-    cmd.arg("connection_bytes_sent_total", 0);
-    cmd.arg("connection_packets_received_total", 0);
-    cmd.arg("connection_bytes_received_total", 0);
-    cmd.arg("connection_bandwidth_sent_last_second_total", 0);
-    cmd.arg("connection_bandwidth_sent_last_minute_total", 0);
-    cmd.arg("connection_bandwidth_received_last_second_total", 0);
-    cmd.arg("connection_bandwidth_received_last_minute_total", 0);
-    cmd.arg("connection_connected_time", 0);
+    cmd.arg(
+        "connection_packets_sent_total",
+        stats_sent_packets(&client.connection),
+    );
+    cmd.arg("connection_bytes_sent_total", stats_sent_bytes(&client.connection));
+    cmd.arg(
+        "connection_packets_received_total",
+        stats_received_packets(&client.connection),
+    );
+    cmd.arg(
+        "connection_bytes_received_total",
+        stats_received_bytes(&client.connection),
+    );
+    cmd.arg(
+        "connection_bandwidth_sent_last_second_total",
+        stats_sent_second(&client.connection),
+    );
+    cmd.arg(
+        "connection_bandwidth_sent_last_minute_total",
+        stats_sent_minute(&client.connection),
+    );
+    cmd.arg(
+        "connection_bandwidth_received_last_second_total",
+        stats_received_second(&client.connection),
+    );
+    cmd.arg(
+        "connection_bandwidth_received_last_minute_total",
+        stats_received_minute(&client.connection),
+    );
+    cmd.arg(
+        "connection_connected_time",
+        now.saturating_sub(client.connected_at).max(0),
+    );
     cmd.arg(
         "connection_client_ip",
         if show_address { client.ip.as_str() } else { "" },
     );
 }
 
+fn stats_sent_packets(stats: &crate::world::ConnectionStats) -> u64 {
+    stats.packets_sent_speech + stats.packets_sent_keepalive + stats.packets_sent_control
+}
+
+fn stats_sent_bytes(stats: &crate::world::ConnectionStats) -> u64 {
+    stats.bytes_sent_speech + stats.bytes_sent_keepalive + stats.bytes_sent_control
+}
+
+fn stats_received_packets(stats: &crate::world::ConnectionStats) -> u64 {
+    stats.packets_received_speech + stats.packets_received_keepalive + stats.packets_received_control
+}
+
+fn stats_received_bytes(stats: &crate::world::ConnectionStats) -> u64 {
+    stats.bytes_received_speech + stats.bytes_received_keepalive + stats.bytes_received_control
+}
+
+fn stats_sent_second(stats: &crate::world::ConnectionStats) -> u64 {
+    stats.bandwidth_sent_second_speech
+        + stats.bandwidth_sent_second_keepalive
+        + stats.bandwidth_sent_second_control
+}
+
+fn stats_sent_minute(stats: &crate::world::ConnectionStats) -> u64 {
+    stats.bandwidth_sent_minute_speech
+        + stats.bandwidth_sent_minute_keepalive
+        + stats.bandwidth_sent_minute_control
+}
+
+fn stats_received_second(stats: &crate::world::ConnectionStats) -> u64 {
+    stats.bandwidth_received_second_speech
+        + stats.bandwidth_received_second_keepalive
+        + stats.bandwidth_received_second_control
+}
+
+fn stats_received_minute(stats: &crate::world::ConnectionStats) -> u64 {
+    stats.bandwidth_received_minute_speech
+        + stats.bandwidth_received_minute_keepalive
+        + stats.bandwidth_received_minute_control
+}
+
 fn write_client_info_part(cmd: &mut OutCommand, client: &Client, show_address: bool) {
-    cmd.arg("client_idle_time", 0);
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    cmd.arg(
+        "client_idle_time",
+        now.saturating_sub(client.last_activity).max(0) * 1000,
+    );
     cmd.arg("client_version", &client.version);
     cmd.arg("client_version_sign", "");
     cmd.arg("client_platform", &client.platform);
@@ -9230,15 +9410,39 @@ fn write_client_info_part(cmd: &mut OutCommand, client: &Client, show_address: b
     cmd.arg("client_default_token", "");
     cmd.arg("connection_filetransfer_bandwidth_sent", 0);
     cmd.arg("connection_filetransfer_bandwidth_received", 0);
-    cmd.arg("connection_packets_sent_total", 0);
-    cmd.arg("connection_packets_received_total", 0);
-    cmd.arg("connection_bytes_sent_total", 0);
-    cmd.arg("connection_bytes_received_total", 0);
-    cmd.arg("connection_bandwidth_sent_last_second_total", 0);
-    cmd.arg("connection_bandwidth_received_last_second_total", 0);
-    cmd.arg("connection_bandwidth_sent_last_minute_total", 0);
-    cmd.arg("connection_bandwidth_received_last_minute_total", 0);
-    cmd.arg("connection_connected_time", 0);
+    cmd.arg(
+        "connection_packets_sent_total",
+        stats_sent_packets(&client.connection),
+    );
+    cmd.arg(
+        "connection_packets_received_total",
+        stats_received_packets(&client.connection),
+    );
+    cmd.arg("connection_bytes_sent_total", stats_sent_bytes(&client.connection));
+    cmd.arg(
+        "connection_bytes_received_total",
+        stats_received_bytes(&client.connection),
+    );
+    cmd.arg(
+        "connection_bandwidth_sent_last_second_total",
+        stats_sent_second(&client.connection),
+    );
+    cmd.arg(
+        "connection_bandwidth_received_last_second_total",
+        stats_received_second(&client.connection),
+    );
+    cmd.arg(
+        "connection_bandwidth_sent_last_minute_total",
+        stats_sent_minute(&client.connection),
+    );
+    cmd.arg(
+        "connection_bandwidth_received_last_minute_total",
+        stats_received_minute(&client.connection),
+    );
+    cmd.arg(
+        "connection_connected_time",
+        now.saturating_sub(client.connected_at).max(0),
+    );
     cmd.arg(
         "connection_client_ip",
         if show_address { client.ip.as_str() } else { "" },
@@ -9259,7 +9463,7 @@ fn write_client_info_part(cmd: &mut OutCommand, client: &Client, show_address: b
     cmd.arg("client_meta_data", "");
     cmd.arg("client_is_recording", bool_int(client.is_recording));
     cmd.arg("client_channel_group_id", client.channel_group);
-    cmd.arg("client_channel_group_inherited_channel_id", 0);
+    cmd.arg("client_channel_group_inherited_channel_id", client.channel);
     cmd.arg("client_servergroups", join_ids(&client.server_groups));
     cmd.arg("client_away", bool_int(client.is_away));
     cmd.arg("client_away_message", &client.away_message);
@@ -9287,6 +9491,8 @@ fn write_client_info_part(cmd: &mut OutCommand, client: &Client, show_address: b
     cmd.arg("client_created", client.connected_at);
     cmd.arg("client_lastconnected", client.connected_at);
     cmd.arg("client_totalconnections", 1);
+    // Monthly/total accounting lives in the database on a stock server and
+    // stays 0 for a client that has not disconnected yet.
     cmd.arg("client_month_bytes_uploaded", 0);
     cmd.arg("client_month_bytes_downloaded", 0);
     cmd.arg("client_total_bytes_uploaded", 0);
@@ -9577,7 +9783,7 @@ pub fn join(
 /// second caller is harmless.
 pub fn sweep_temp_channels(world: &World) {
     let deletions = world.with_state(|state| {
-        let now = std::time::Instant::now();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
         let occupied: BTreeSet<u64> = state.clients.values().map(|c| c.channel).collect();
         let parents: BTreeSet<u64> = state
             .channels
@@ -9591,11 +9797,20 @@ pub fn sweep_temp_channels(world: &World) {
             .filter(|c| !c.is_permanent && !c.is_semi)
             .map(|c| c.id)
             .collect();
+        // Every channel keeps the empty clock, not only the temporary ones:
+        // `channellist -secondsempty` reports it for permanent channels too.
+        let channel_ids: Vec<u64> = state.channels.keys().copied().collect();
+        for id in channel_ids {
+            if occupied.contains(&id) {
+                state.empty_since.remove(&id);
+            } else {
+                state.empty_since.entry(id).or_insert(now);
+            }
+        }
 
         let mut remove = Vec::new();
         for id in candidates {
             if occupied.contains(&id) || parents.contains(&id) {
-                state.temp_empty_since.remove(&id);
                 continue;
             }
             let delay = state
@@ -9603,8 +9818,8 @@ pub fn sweep_temp_channels(world: &World) {
                 .get(&id)
                 .map(|c| u64::from(c.delete_delay))
                 .unwrap_or(0);
-            let since = *state.temp_empty_since.entry(id).or_insert(now);
-            if now.saturating_duration_since(since) >= std::time::Duration::from_secs(delay) {
+            let since = *state.empty_since.entry(id).or_insert(now);
+            if now.saturating_sub(since) >= delay as i64 {
                 remove.push(id);
             }
         }
@@ -9612,7 +9827,7 @@ pub fn sweep_temp_channels(world: &World) {
         let mut out = Vec::new();
         for id in remove {
             if let Some(channel) = state.channels.remove(&id) {
-                state.temp_empty_since.remove(&id);
+                state.empty_since.remove(&id);
                 let mut cmd = new_command("notifychanneldeleted");
                 cmd.arg("cid", channel.id);
                 cmd.arg("invokerid", 0);
@@ -10294,6 +10509,32 @@ mod tests {
         assert!(
             body.starts_with("notifystartupload"),
             "a within-quota upload was refused: {body}"
+        );
+    }
+
+    /// An empty channel reports its age in `channellist -secondsempty`, and an
+    /// occupied one reports -1.
+    #[test]
+    fn seconds_empty_reports_channel_age() {
+        let world = World::new();
+        world.with_state(|state| {
+            state.empty_since.insert(
+                1,
+                time::OffsetDateTime::now_utc().unix_timestamp() - 5,
+            );
+        });
+        let dispatcher = Dispatcher::new(world, ServerConfig::default());
+        let reply = dispatcher.handle(0, b"channellist -secondsempty");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        let seconds: i64 = body
+            .split("seconds_empty=")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_else(|| panic!("no seconds_empty in {body}"));
+        assert!(
+            (5..=7).contains(&seconds),
+            "an empty channel did not report its age: {seconds} in {body}"
         );
     }
 
@@ -10989,7 +11230,7 @@ mod tests {
             assert!(!state.channels.contains_key(&2), "an empty temporary channel survived");
             assert!(state.channels.contains_key(&3), "a semi-permanent channel was deleted");
             assert!(state.channels.contains_key(&4), "an occupied temporary channel was deleted");
-            assert!(!state.temp_empty_since.contains_key(&4), "an occupied channel kept its empty clock");
+            assert!(!state.empty_since.contains_key(&4), "an occupied channel kept its empty clock");
         });
     }
 

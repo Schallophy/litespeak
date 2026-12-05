@@ -517,23 +517,9 @@ pub async fn serve_with_files(
                         // server). Without it the client has no channel to put
                         // the entering client in, rejects the enter view with
                         // `not connected`, and then gives up on the connection.
-                        // A 3.13.9 sends `notifyserverupdated` between
-                        // `initserver` and the channel/enter-view packets;
-                        // without it the client's server book has no host
-                        // message and it drops the following notifications.
-                        if !experiment.notify_enter_only && !has_token("updated=0") {
-                            let updated =
-                                crate::commands::Dispatcher::server_updated_packet(
-                                    &world,
-                                    config.port,
-                                    (time::OffsetDateTime::now_utc().unix_timestamp()
-                                        - config.started_at)
-                                        .max(0),
-                                );
-                            log_outgoing(&updated);
-                            connection.send_packet(updated)?;
-                        }
-
+                        // It does not send `notifyserverupdated` during the join;
+                        // the client already has the server fields from
+                        // `initserver`.
                         let mode = world
                             .with_state(|state| state.settings.codec_encryption_mode);
                         // The stock client only moves from "connected" to
@@ -814,7 +800,7 @@ pub async fn serve_with_files(
 ///
 /// `LITESPEAK_EXPERIMENT` is a comma-separated list of `name=value` tokens
 /// (`error=clientinit`, `error=afterinit`, `wait=none`, `wait=ack`,
-/// `delay=300`, `notify=enteronly`, `cid=after`, `groups=211`,
+/// `delay=300`, `cid=after`, `groups=211`,
 /// `groups=empty`, `reason=0`, `welcome=1`, `defaults=official`). With no
 /// variable set the behaviour is the shipped one. It exists so one binary can
 /// try several packet orders without a rebuild; the trial matrix in `tools/`
@@ -824,7 +810,6 @@ struct JoinExperiment {
     error: Option<String>,
     wait: Option<String>,
     delay_ms: u64,
-    notify_enter_only: bool,
     cid_after: bool,
     groups: Option<String>,
     reason: u8,
@@ -852,8 +837,6 @@ impl JoinExperiment {
                 experiment.delay_ms = value.parse().unwrap_or(0);
             } else if let Some(value) = token.strip_prefix("groups=") {
                 experiment.groups = Some(value.to_string());
-            } else if token == "notify=enteronly" {
-                experiment.notify_enter_only = true;
             } else if token == "cid=after" {
                 experiment.cid_after = true;
             } else if token == "reason=0" {
@@ -992,7 +975,60 @@ fn enter_packet(client: &crate::world::Client, myts_id: &str, signed_badges: &st
     out
 }
 
-/// Reads commands until the connection ends.
+/// Copies the transport's own packet/byte counters into the world.
+///
+/// A stock server reports what it measured on the connection, not what the
+/// client claims; the resender already tracks both directions per packet class
+/// (control, keepalive, speech). The dispatcher only sees the world, so the
+/// counters are synced before every command it handles.
+fn sync_connection_stats(world: &Arc<World>, client_id: u16, connection: &Connection) {
+    use tsproto::resend::PacketStat;
+    let stats = &connection.resender.stats;
+    let in_control = PacketStat::InControl as usize;
+    let in_keepalive = PacketStat::InKeepalive as usize;
+    let in_speech = PacketStat::InSpeech as usize;
+    let out_control = PacketStat::OutControl as usize;
+    let out_keepalive = PacketStat::OutKeepalive as usize;
+    let out_speech = PacketStat::OutSpeech as usize;
+    let second = stats.get_last_second_bytes();
+    let minute = stats.get_last_minute_bytes();
+    let counters = crate::world::ConnectionStats {
+        ping: stats.rtt.as_secs_f32() * 1000.0,
+        ping_deviation: stats.rtt_dev.as_secs_f32() * 1000.0,
+        packets_sent_speech: stats.total_packets[out_speech],
+        packets_sent_keepalive: stats.total_packets[out_keepalive],
+        packets_sent_control: stats.total_packets[out_control],
+        bytes_sent_speech: stats.total_bytes[out_speech],
+        bytes_sent_keepalive: stats.total_bytes[out_keepalive],
+        bytes_sent_control: stats.total_bytes[out_control],
+        packets_received_speech: stats.total_packets[in_speech],
+        packets_received_keepalive: stats.total_packets[in_keepalive],
+        packets_received_control: stats.total_packets[in_control],
+        bytes_received_speech: stats.total_bytes[in_speech],
+        bytes_received_keepalive: stats.total_bytes[in_keepalive],
+        bytes_received_control: stats.total_bytes[in_control],
+        bandwidth_sent_second_speech: u64::from(second[out_speech]),
+        bandwidth_sent_second_keepalive: u64::from(second[out_keepalive]),
+        bandwidth_sent_second_control: u64::from(second[out_control]),
+        bandwidth_sent_minute_speech: minute[out_speech],
+        bandwidth_sent_minute_keepalive: minute[out_keepalive],
+        bandwidth_sent_minute_control: minute[out_control],
+        bandwidth_received_second_speech: u64::from(second[in_speech]),
+        bandwidth_received_second_keepalive: u64::from(second[in_keepalive]),
+        bandwidth_received_second_control: u64::from(second[in_control]),
+        bandwidth_received_minute_speech: minute[in_speech],
+        bandwidth_received_minute_keepalive: minute[in_keepalive],
+        bandwidth_received_minute_control: minute[in_control],
+        ..Default::default()
+    };
+    world.with_state(|state| {
+        if let Some(client) = state.clients.get_mut(&client_id) {
+            client.connection = counters;
+        }
+    });
+}
+
+/// Reads commands until the connection ends./// Reads commands until the connection ends.
 async fn run_command_loop(
     connection: &mut Connection,
     broadcasts: &mut UnboundedReceiver<OutPacket>,
@@ -1006,6 +1042,10 @@ async fn run_command_loop(
     // with an extra packet).
     let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(20));
     keepalive.tick().await;
+    // The resender updates its counters asynchronously; a one-second tick
+    // keeps `clientinfo`/`serverinfo` current even while the client is silent.
+    let mut stats_tick = tokio::time::interval(std::time::Duration::from_secs(1));
+    stats_tick.tick().await;
     // Transport idle timeout. A client that stops sending anything — not even
     // the Pong it owes for a server Ping — is gone, but UDP sending does not
     // fail, so without this the session and its nickname stay registered
@@ -1023,6 +1063,10 @@ async fn run_command_loop(
                     PacketType::Ping,
                 );
                 connection.send_packet(ping)?;
+                continue;
+            }
+            _ = stats_tick.tick() => {
+                sync_connection_stats(world, client_id, connection);
                 continue;
             }
             _ = &mut idle => {
@@ -1120,6 +1164,7 @@ async fn run_command_loop(
                 }
 
                 // Any command counts as activity for the idle check.
+                sync_connection_stats(world, client_id, connection);
                 world.touch(client_id);
                 let packets = dispatcher.handle(client_id, &content);
                 for packet in packets {
