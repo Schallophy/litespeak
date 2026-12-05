@@ -3,8 +3,9 @@
 Status: **not publish-ready.** The server is usable for controlled testing
 against the official desktop client and ServerQuery, but the protocol parity,
 security, packaging and operational work below is still open. Last full suite:
-718 passed / 0 failed, clippy clean; the release-profile binary was built and
-smoke-tested locally. See the git log for the latest commit.
+718 passed / 0 failed, clippy clean; the release-profile binary was built,
+smoke-tested locally, and the official 3.6.2 client connected and reconnected
+on macOS. See the git log for the latest commit.
 
 ## P0 — required before any public deployment
 
@@ -200,6 +201,20 @@ smoke-tested locally. See the git log for the latest commit.
 - [ ] Fuzz the command parser, snapshot decoder and file path code.
 - [ ] Add a conformance test that starts a stock 3.13.9 and this server and
       diffs the reply field sets automatically for a fixed list of commands.
+
+## Blocked on the user or external environment
+
+These cannot be completed from this checkout alone:
+
+- [ ] Windows and Linux runs of the official 3.6.2 client, plus the GUI
+      channel-create/edit and file-transfer exercises on all three OSes.
+- [ ] Signing/notarizing the macOS release, or an explicit decision to ship
+      unsigned binaries. This needs Apple Developer credentials.
+- [ ] Running `server-release.yml` on a real tag. It needs a tag/default-branch
+      action (a tag push can publish assets) or permission to merge first.
+- [ ] A multi-day soak and a real disk-full/crash-during-export test on the
+      target filesystem. The short soak and the read-only/fail-stop probe
+      cover the code paths but not elapsed time or every filesystem.
 
 ## Definition of publish-ready
 
