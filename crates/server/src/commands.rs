@@ -1429,7 +1429,7 @@ impl Dispatcher {
             b"serveridgetbyport" => self.server_id_by_port(out),
             b"permissionlist" => self.permission_list(client_id, out),
             b"permidgetbyname" => self.perm_id_by_name(command, out),
-            b"permfind" => self.perm_find(out),
+            b"permfind" => self.perm_find(client_id, command, out),
             b"serverrequestconnectioninfo" => self.server_connection_info(client_id, out),
             // `clientgetvariables` is answered with the named
             // `notifyclientupdated`, not a nameless `clientinfo` (the stock
@@ -6353,6 +6353,11 @@ impl Dispatcher {
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        // `cpw` is a required argument even when the channel is open, as a
+        // stock query documents.
+        if command.get("cpw").is_none() {
+            return ERROR_PARAMETER_NOT_FOUND;
+        }
         // A file command on a password-protected channel needs `cpw`, unless the
         // caller holds `b_ft_ignore_password`.
         if !self.ft_channel_open(client_id, channel, &command.text("cpw")) {
@@ -6366,7 +6371,27 @@ impl Dispatcher {
             Err(code) => return code,
         };
         if entries.is_empty() {
-            return ERROR_FILE_NO_FILES;
+            // A stock query answers an empty directory with `ok` and no rows.
+            return 0;
+        }
+
+        if client_id == 0 {
+            let mut cmd = nameless();
+            for (i, entry) in entries.iter().enumerate() {
+                if i > 0 {
+                    cmd.start_new_part();
+                }
+                if i == 0 {
+                    cmd.arg("cid", channel);
+                    cmd.arg("path", &path);
+                }
+                cmd.arg("name", &entry.name);
+                cmd.arg("size", entry.size);
+                cmd.arg("datetime", entry.datetime);
+                cmd.arg("type", u32::from(entry.is_file));
+            }
+            out.push(cmd.into_packet());
+            return 0;
         }
 
         let mut cmd = new_command("notifyfilelist");
@@ -6408,6 +6433,9 @@ impl Dispatcher {
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
+        if command.get("cpw").is_none() {
+            return ERROR_PARAMETER_NOT_FOUND;
+        }
         // A file command on a password-protected channel needs `cpw`, unless the
         // caller holds `b_ft_ignore_password`.
         if !self.ft_channel_open(client_id, channel, &command.text("cpw")) {
@@ -6450,9 +6478,15 @@ impl Dispatcher {
             Err(code) => return code,
         };
 
-        let mut cmd = new_command("notifyfileinfo");
+        let mut cmd = if client_id == 0 {
+            nameless()
+        } else {
+            new_command("notifyfileinfo")
+        };
         cmd.arg("cid", channel);
-        cmd.arg("path", &entry.path);
+        if client_id != 0 {
+            cmd.arg("path", &entry.path);
+        }
         cmd.arg("name", &entry.name);
         cmd.arg("size", entry.size);
         cmd.arg("datetime", entry.datetime);
@@ -7744,25 +7778,56 @@ impl Dispatcher {
     }
 
     /// `permfind` — where a permission is granted.
-    fn perm_find(&self, out: &mut Vec<OutPacket>) -> u32 {
-        let mut cmd = new_command("notifypermfind");
-        // The grants this server can have are the ones on its groups and
-        // channels; report each with its scope.
+    fn perm_find(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
+        let mut wanted = Vec::new();
+        for (name, value) in &command.args {
+            if *name == b"permid" {
+                if let Some(internal) = std::str::from_utf8(value)
+                    .ok()
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .and_then(crate::permissions::internal_id)
+                {
+                    wanted.push(internal);
+                }
+            } else if *name == b"permsid" {
+                let text = String::from_utf8_lossy(value);
+                if let Some(internal) = crate::permissions::id(&text)
+                    .or_else(|| crate::world::grant_power_key(&text))
+                {
+                    wanted.push(internal);
+                }
+            }
+        }
+        if wanted.is_empty() {
+            return ERROR_PARAMETER_NOT_FOUND;
+        }
         let entries = self.world.with_state(|state| {
             let mut entries = Vec::new();
-            for group in &state.server_groups {
-                for permid in group.permissions.keys() {
-                    entries.push((1u32, group.id, 0u64, *permid));
+            for permid in wanted {
+                for group in &state.server_groups {
+                    if group.permissions.contains_key(&permid) {
+                        entries.push((0u32, group.id, 0u64, permid));
+                    }
                 }
-            }
-            for group in &state.channel_groups {
-                for permid in group.permissions.keys() {
-                    entries.push((2u32, group.id, 0u64, *permid));
+                for group in &state.channel_groups {
+                    if group.permissions.contains_key(&permid) {
+                        entries.push((1u32, group.id, 0u64, permid));
+                    }
                 }
-            }
-            for channel in state.channels.values() {
-                for permid in channel.permissions.keys() {
-                    entries.push((3u32, channel.id, 0u64, *permid));
+                for channel in state.channels.values() {
+                    if channel.permissions.contains_key(&permid) {
+                        entries.push((2u32, channel.id, 0u64, permid));
+                    }
+                }
+                for row in state.database.values() {
+                    if stored_permissions(&row.permissions).contains_key(&permid) {
+                        entries.push((3u32, row.database_id as u64, 0u64, permid));
+                    }
                 }
             }
             entries
@@ -7770,6 +7835,11 @@ impl Dispatcher {
         if entries.is_empty() {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
+        let mut cmd = if client_id == 0 {
+            nameless()
+        } else {
+            new_command("notifypermfind")
+        };
         for (i, (kind, id1, id2, permid)) in entries.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
@@ -7777,7 +7847,7 @@ impl Dispatcher {
             cmd.arg("t", kind);
             cmd.arg("id1", id1);
             cmd.arg("id2", id2);
-            cmd.arg("p", permissions::wire_id(*permid));
+            cmd.arg("p", crate::permissions::wire_id(*permid));
         }
         out.push(cmd.into_packet());
         0
@@ -9110,6 +9180,7 @@ pub const ERROR_PARAMETER_MISSING: u32 = 0x0606;
 pub const ERROR_PARAMETER_INVALID: u32 = 0x0602;
 pub const ERROR_DATABASE_EMPTY_RESULT: u32 = 0x0501;
 pub const ERROR_INVALID_PERMISSION_ID: u32 = 2562;
+pub const ERROR_PARAMETER_NOT_FOUND: u32 = 0x0603;
 pub const ERROR_FILE_INVALID_NAME: u32 = 0x0800;
 pub const ERROR_FILE_ALREADY_EXISTS: u32 = 0x0802;
 pub const ERROR_FILE_NOT_FOUND: u32 = 0x0803;
@@ -9177,6 +9248,7 @@ fn error_packet(code: u32, return_code: &str) -> OutPacket {
             ERROR_INVALID_GROUP_ID => "invalid group ID",
             ERROR_SERVER_INVALID_ID => "invalid serverID",
             ERROR_PARAMETER_MISSING => "missing required parameter",
+            ERROR_PARAMETER_NOT_FOUND => "parameter not found",
             ERROR_INVALID_PERMISSION_ID => "invalid permission ID",
             _ => "invalid id",
         },
