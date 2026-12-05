@@ -38,6 +38,19 @@ use crate::world::{Channel, Client, EventCategory, Group, State, World};
 /// "now" on the first read, which is still a truthful lower bound.
 static INSTANCE_STARTED: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
 
+/// How a stock server names its host OS in `virtualserver_platform`.
+///
+/// Rust says `macos`, `linux` and `windows`; the 3.x servers say `OS X`,
+/// `Linux` and `Windows`. A client shows this string verbatim.
+pub fn platform_name() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "OS X",
+        "linux" => "Linux",
+        "windows" => "Windows",
+        other => other,
+    }
+}
+
 pub fn mark_instance_start() {
     let _ = INSTANCE_STARTED.set(time::OffsetDateTime::now_utc().unix_timestamp());
 }
@@ -2271,13 +2284,7 @@ impl Dispatcher {
         );
         cmd.arg("virtualserver_name", &name);
         cmd.arg("virtualserver_welcomemessage", &welcome);
-        // A stock server names macOS `OS X`; `std::env::consts::OS` says
-        // `macos`, which the client would show verbatim.
-        let platform = match std::env::consts::OS {
-            "macos" => "OS X",
-            other => other,
-        };
-        cmd.arg("virtualserver_platform", platform);
+        cmd.arg("virtualserver_platform", platform_name());
         cmd.arg("virtualserver_version", crate::SERVER_VERSION);
         cmd.arg("virtualserver_maxclients", max_clients);
         cmd.arg("virtualserver_password", &password);
