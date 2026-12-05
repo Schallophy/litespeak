@@ -86,7 +86,29 @@ impl ChannelFiles {
                 }
             }
         }
-        Ok(self.root.join(relative))
+        let path = self.root.join(relative);
+        // A symlink inside the channel tree could point anywhere on the
+        // machine. Refuse it in the path itself or in any ancestor rather
+        // than relying on the final open/metadata call to stay inside.
+        let mut prefix = self.root.clone();
+        for component in path
+            .strip_prefix(&self.root)
+            .unwrap_or(Path::new(""))
+            .components()
+        {
+            if let Component::Normal(part) = component {
+                prefix.push(part);
+                match std::fs::symlink_metadata(&prefix) {
+                    Ok(metadata) if metadata.file_type().is_symlink() => {
+                        return Err(error::FILE_INVALID_NAME);
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => return Err(error::FILE_NOT_FOUND),
+                }
+            }
+        }
+        Ok(path)
     }
 
     /// The client path of a location inside the root.
@@ -119,6 +141,14 @@ impl ChannelFiles {
 
         let mut entries = Vec::new();
         for entry in read.flatten() {
+            // `DirEntry::metadata` follows a symlink; skip it instead, so a
+            // link to `/etc` cannot be browsed or downloaded.
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
             let metadata = match entry.metadata() {
                 Ok(metadata) => metadata,
                 Err(_) => continue,
@@ -403,6 +433,33 @@ mod tests {
         let (files, _base) = temp_channel("traversal");
         assert_eq!(files.resolve("/../secret"), Err(error::FILE_INVALID_NAME));
         assert_eq!(files.resolve("sub/../../x"), Err(error::FILE_INVALID_NAME));
+    }
+
+    /// A symlink inside the channel tree cannot be used to escape it.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_escape_is_refused() {
+        use std::os::unix::fs::symlink;
+        let (files, base) = temp_channel("symlink");
+        std::fs::create_dir_all(files.root()).expect("root");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&outside).expect("outside");
+        std::fs::write(outside.join("secret"), b"private").expect("write");
+        symlink(&outside, files.root().join("escape")).expect("symlink");
+
+        assert_eq!(files.resolve("/escape/secret"), Err(error::FILE_INVALID_NAME));
+        assert!(matches!(
+            files.open_read("/escape/secret"),
+            Err(error::FILE_INVALID_NAME)
+        ));
+        assert!(matches!(files.info("/escape"), Err(error::FILE_INVALID_NAME)));
+        assert!(matches!(
+            files.open_write("/escape/new"),
+            Err(error::FILE_INVALID_NAME)
+        ));
+        // The listing skips the link instead of following it.
+        let entries = files.list("/", false).expect("list");
+        assert!(entries.iter().all(|entry| entry.name != "escape"));
     }
 
     #[test]
