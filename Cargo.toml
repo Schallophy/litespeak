@@ -35,7 +35,7 @@ serde_json = "1"
 zstd = "0.13"
 # The official server keeps its state in SQLite. Migration reads it once and
 # writes this server's own JSON, so the runtime never depends on SQLite.
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 # Pinned by revision on purpose: the whole point of this crate is a reproducible
 # build. A floating git dependency means two builds of the same commit can

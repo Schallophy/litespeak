@@ -31,9 +31,9 @@ smoke-tested locally. See the git log for the latest commit.
       query via `LITESPEAK_QUERY_IP`/`query_ip`; file transfer via
       `LITESPEAK_FT_IP`/`filetransfer_ip`; SSH/HTTP already had theirs. The
       install guide documents ports and firewalling.
-- [ ] Decide and document how SSH host keys and WebQuery bootstrap keys are
-      persisted, rotated and revoked. The implementation persists/generates
-      them; rotation/revocation is not documented yet.
+- [x] Documented SSH host-key location and rotation (`ssh_host_rsa_key` or
+      `LITESPEAK_SSH_KEY`) and WebQuery API-key rotation/revocation through
+      the API-key verbs, including bootstrap-key minting.
 - [x] Channel file paths reject `..` segments, absolute paths and symlinks in
       the path or any ancestor; listings skip symlinks. A Unix test covers an
       external symlink. Quota/permission/oversized-file tests still open.
@@ -44,7 +44,11 @@ smoke-tested locally. See the git log for the latest commit.
       permissive licenses only (MIT/Apache-2.0/BSD/ISC; one dual
       Apache-2.0-or-GPL-2.0 crate chosen as Apache). No missing license
       metadata.
-- [ ] Run a vulnerability scan (`cargo audit`/OSV) and keep `NOTICE` current.
+- [x] OSV scan over the 188 server dependency packages: zero known
+      vulnerabilities after upgrading `rusqlite`/`libsqlite3-sys` from
+      `0.32`/`0.30.1` to `0.41`/`0.39.1`, which fixes SQLite
+      CVE-2026-119375 / RUSTSEC-2026-0459. Keep `NOTICE` current as
+      dependencies move.
 - [x] Added `SECURITY.md` with deployment guidance and a private advisory
       reporting route.
 
