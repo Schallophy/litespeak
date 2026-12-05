@@ -50,7 +50,13 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          # Caches ~/.cargo and target/. The key includes the OS, architecture,
+          # job, toolchain and Cargo.lock, so a tag restores the cache a main
+          # workflow_dispatch created. Save only on main/dispatch: a tag-scoped
+          # cache cannot be reused by the next tag and would evict useful ones.
           shared-key: server-release
+          cache-on-failure: true
+          save-if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
 
       - name: Build
         run: cargo build --release -p litespeak-server --bin litespeak-server
