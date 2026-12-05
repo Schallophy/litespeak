@@ -19,8 +19,11 @@ smoke-tested locally. See the git log for the latest commit.
 - [ ] Verify the two ServerQuery transports (raw 10011, SSH 10022) and WebQuery
       against a clean server with no imported database, and again after
       importing a stock `ts3server.sqlitedb`.
-- [ ] Run with an official `ts3server.ini` and a copied `files/` tree, then
-      verify channel files and icons survive a restart.
+- [x] Channel files survive a restart with `LITESPEAK_FILES_DIR` (checked a
+      real file through two server starts). The database/restart path is
+      verified against a real 3.13.9 database.
+- [ ] Icons/avatars in a copied official `files/` tree still need the same
+      restart check.
 
 ### Security and operations
 
@@ -64,9 +67,10 @@ smoke-tested locally. See the git log for the latest commit.
 - [ ] Verify file permissions and crash recovery after a kill during a save on
       the release target; the official-SQLite export path still needs the same
       review.
-- [ ] Test migration from a real official database with a large channel/client
-      history, then export and reopen that database with a stock server. Small
-      fixtures and the export round-trip tests pass; scale is untested.
+- [x] Reopened a live 3.13.9 database with this server (`--config`), restarted
+      it and saw the official channels; then started the stock 3.13.9 against
+      the exported copy and it listed the same channels. This used a real,
+      small database. Large-scale history is still untested.
 - [x] Documented log rotation (stderr/journald or the supervisor's rotation)
       and the backup set in `docs/install-server.md`.
 - [ ] Verify disk-full behavior and backup retention policy on the release
@@ -83,9 +87,10 @@ smoke-tested locally. See the git log for the latest commit.
       and sign/notarize the macOS binary.
 - [ ] Set a server version policy before any binary is called stable; workspace
       `publish = false` until the API and state format are stable.
-- [ ] Run a long soak (multiple days) with reconnects, temporary channels,
-      query sessions and file transfers; watch RSS, file descriptors, timers and
-      log growth.
+- [x] Added `tools/server-soak.py` and ran a 30-cycle query reconnect soak:
+      RSS 4.9 MiB -> 5.5 MiB, 16 file descriptors before and after, no exits.
+- [ ] Run a multi-day soak with reconnects, temporary channels and file
+      transfers; the short script is not a substitute.
 - [x] CI already runs the workspace tests on Linux/macOS/Windows; added a
       `server-smoke` job that builds the binary, starts it and speaks
       ServerQuery.
