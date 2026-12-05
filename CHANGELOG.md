@@ -1,3 +1,13 @@
+## server-v0.1.0-alpha.3 — 2026-12-06
+
+- `LITESPEAK_SERVER_VERSION` lets a deployment report a project version in
+  `virtualserver_version` and the ServerQuery `version` verb, for example
+  `0.1.0-alpha.3 [Build: <unix>]`. The default remains the stock
+  `3.13.9 [Build: 1794240694]`; a stock 3.6.2 desktop client connected and
+  reached `Connection established` with the branded string.
+- Server release assets now contain only the platform binaries. LICENSE,
+  NOTICE and SHA256SUMS are no longer attached.
+
 ## server-v0.1.0-alpha.2 — 2026-12-06
 
 Migration fix. Server Admin accounts in an imported official database were
