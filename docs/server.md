@@ -788,9 +788,11 @@ What is carried both ways:
   and client bookmarks keep working.
 
 Fields this server does not model are carried through instead of being
-overwritten: client login name/password, traffic counters, last IP,
-client-specific custom properties, channel banner/encryption/salt/unique
-identifier and unknown channel/client properties keep their old values. Ban
+overwritten: client login name/password, traffic counters, last IP, channel
+banner/encryption/salt/unique identifier and unknown channel/client properties
+keep their old values. Runtime custom fields (`customset`/`custominfo`) are
+modelled and persisted in the JSON state; the official `custom_fields` table is
+not yet imported or exported, so those rows are carried through as before. Ban
 hashes, enforcements and invoker data, token custom sets and senders, message
 senders and complaint hashes are preserved as well. Properties whose owner was
 deleted are dropped.

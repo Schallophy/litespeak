@@ -80,9 +80,10 @@ security, packaging and operational work below is still open. Last full suite:
 
 ### Query/client data
 
-- [ ] `customset` / `custominfo` / `customsearch` / `customdelete` only model
-      the `description` field. Implement arbitrary `ident`/`value` custom
-      fields and persist them (the official schema has `custom_fields`).
+- [x] `customset` / `custominfo` / `customsearch` / `customdelete` model
+      arbitrary `ident`/`value` fields and persist them in the JSON state.
+- [ ] Import/export the official `custom_fields` table and map imported
+      database ids to the local rows.
 - [ ] `permfind` without arguments: a stock server answers `parameter not
       found`; verify and match the required argument/semantics.
 - [ ] `logview`: fields match (`last_pos`, `file_size`, one `l` per line) but
