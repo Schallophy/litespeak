@@ -212,6 +212,101 @@ async fn a_download_returns_the_file() {
     panic!("the file listing never arrived; files were {names:?}");
 }
 
+/// A non-ASCII (Chinese) file name survives the whole round trip: the client
+/// uploads it, the server stores and lists the UTF-8 name, and the client
+/// downloads it back to a Chinese local path.
+///
+/// The stock macOS TS3 client fails to open such a local path ("Illegal byte
+/// sequence") before it ever talks to a server; our client uses `Path`/`PathBuf`
+/// and the protocol escapes UTF-8, so it does not have that limitation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_unicode_filename_round_trips() {
+    let _ = env_logger::builder().is_test(true).try_init();
+    let files = temp_files("unicode");
+    let address = spawn_server(files.clone()).await;
+    let handle = connect(address, "probe");
+    wait_connected(&handle);
+
+    let remote = "中文文件.txt";
+    let source = files.join(remote);
+    std::fs::write(&source, b"unicode bytes").expect("source");
+    handle.send(
+        litespeak_core::command::parse(
+            "upload",
+            &format!(
+                r#"{{"channelId":1,"path":"/{}","local":"{}"}}"#,
+                remote,
+                source.display()
+            ),
+        )
+        .expect("a valid command"),
+    );
+
+    let target = files
+        .join("virtualserver_1")
+        .join("channel_1")
+        .join(remote);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        for _ in handle.drain_events() {}
+        if let Ok(body) = std::fs::read(&target) {
+            if !body.is_empty() {
+                assert_eq!(body, b"unicode bytes", "the uploaded bytes differ");
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        std::fs::read(&target).expect("the unicode-named file is on disk"),
+        b"unicode bytes"
+    );
+
+    // The listing must carry the same UTF-8 name to the client.
+    handle.send(
+        litespeak_core::command::parse("list_files", r#"{"channelId":1,"path":"/"}"#)
+            .expect("a valid command"),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        for _ in handle.drain_events() {}
+        if handle.snapshot().files.iter().any(|f| f.name == remote) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        handle.snapshot().files.iter().any(|f| f.name == remote),
+        "the listing lost the unicode name"
+    );
+
+    // And back down to a Chinese local path.
+    let destination = files.join("下载-中文.txt");
+    handle.send(
+        litespeak_core::command::parse(
+            "download",
+            &format!(
+                r#"{{"channelId":1,"path":"/{}","local":"{}"}}"#,
+                remote,
+                destination.display()
+            ),
+        )
+        .expect("a valid command"),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        for _ in handle.drain_events() {}
+        if std::fs::metadata(&destination).map(|m| m.len()).unwrap_or(0) > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        std::fs::read(&destination).expect("the download landed at the unicode path"),
+        b"unicode bytes"
+    );
+}
+
 /// A direct TCP download returns exactly the bytes, with no client in between.
 ///
 /// This is the wire check: the key the UDP reply would carry is the only thing
