@@ -67,11 +67,10 @@ smoke-tested locally. See the git log for the latest commit.
 - [x] Declared the two supported backends and documented them: JSON state
       without `--config`, official SQLite as the live state with `--config`.
       Backup/restore/rollback is covered in `docs/install-server.md`.
-- [ ] Official-SQLite save under a read-only database: the server keeps
-      serving, logs `failed to write ... readonly database` and leaves the
-      database unchanged, but the client command still answers ok. Decide
-      whether to fail-stop/return an error, then test a kill during export.
-      The JSON atomic-save path is covered.
+- [x] A read-only official database now refuses at startup with a clear
+      `not writable` error instead of serving edits that cannot be saved.
+- [ ] Test a kill during an official-SQLite export and disk-full handling; the
+      JSON atomic-save path is covered.
 - [x] Saves use a unique temporary sibling, fsync the file before the rename
       and fsync the parent directory on Unix; failures remove the temporary.
 - [ ] Verify file permissions and crash recovery after a kill during a save on
