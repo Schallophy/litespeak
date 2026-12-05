@@ -111,7 +111,9 @@ matrix are in place. See the git log for the latest commit.
 - [x] Added built-in optional JSONL metrics (`LITESPEAK_METRICS`): process
       RSS/fd/threads on Linux, state/db/WAL sizes, save failures, per-server
       clients/channels/uptime and file-transfer bytes, sampled every interval.
-      Off by default, no network listener, no extra process.
+      Off by default, no network listener, no extra process. The file rotates
+      at `LITESPEAK_METRICS_MAX_BYTES` (default 10 MiB, one `.1` backup), so a
+      long soak cannot fill the disk with metrics alone.
 - [x] Added `tools/server-soak.py` for local load generation; a 200-cycle
       query reconnect soak used RSS 4.7 MiB -> 5.4 MiB and stayed at 16 file
       descriptors with no exits.

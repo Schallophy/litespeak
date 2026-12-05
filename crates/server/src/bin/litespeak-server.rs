@@ -327,6 +327,13 @@ async fn main() -> std::io::Result<()> {
                 .and_then(|value| value.parse::<u64>().ok())
                 .unwrap_or(60)
                 .max(5);
+            // 10 MiB is about two weeks at the default one-minute sample and
+            // keeps one previous file. 0 disables rotation; an operator can
+            // raise it for a longer history.
+            let max_bytes = std::env::var("LITESPEAK_METRICS_MAX_BYTES")
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(10 * 1024 * 1024);
             let metrics_registry = registry.clone();
             let metrics_state = std::path::PathBuf::from(&state_path);
             let metrics_database = database.clone();
@@ -337,6 +344,7 @@ async fn main() -> std::io::Result<()> {
                     metrics_database,
                     std::path::PathBuf::from(path),
                     interval,
+                    max_bytes,
                     process_started,
                 )
                 .await
@@ -763,12 +771,20 @@ fn spawn_session(
 ///
 /// A full disk must not take the server down: the connections in memory are
 /// still serving, and losing the file is less bad than dropping everyone.
+fn open_metrics_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+}
+
 async fn metrics_loop(
     registry: Arc<Registry>,
     state_path: std::path::PathBuf,
     database: Option<std::path::PathBuf>,
     path: std::path::PathBuf,
     interval_secs: u64,
+    max_bytes: u64,
     started: std::time::Instant,
 ) {
     use std::io::Write as _;
@@ -778,12 +794,8 @@ async fn metrics_loop(
             let _ = std::fs::create_dir_all(parent);
         }
     }
-    let mut file = match std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        Ok(file) => file,
+    let mut file = match open_metrics_file(&path) {
+        Ok(file) => Some(file),
         Err(error) => {
             log::error!("cannot open metrics file {}: {error}", path.display());
             return;
@@ -792,6 +804,26 @@ async fn metrics_loop(
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(interval_secs));
     loop {
         ticker.tick().await;
+        if max_bytes > 0
+            && file
+                .as_ref()
+                .and_then(|file| file.metadata().ok())
+                .is_some_and(|metadata| metadata.len() >= max_bytes)
+        {
+            drop(file.take());
+            let backup = std::path::PathBuf::from(format!("{}.1", path.display()));
+            let _ = std::fs::remove_file(&backup);
+            if let Err(error) = std::fs::rename(&path, &backup) {
+                log::error!("cannot rotate metrics {}: {error}", path.display());
+            }
+            file = match open_metrics_file(&path) {
+                Ok(file) => Some(file),
+                Err(error) => {
+                    log::error!("cannot reopen metrics {}: {error}", path.display());
+                    return;
+                }
+            };
+        }
         let process = litespeak_server::metrics::process_sample();
         let state_bytes = litespeak_server::metrics::file_size(&state_path);
         let db_bytes = database
@@ -851,8 +883,10 @@ async fn metrics_loop(
         });
         match serde_json::to_string(&line) {
             Ok(text) => {
-                if let Err(error) = writeln!(file, "{text}") {
-                    log::error!("cannot write metrics {}: {error}", path.display());
+                if let Some(file) = file.as_mut() {
+                    if let Err(error) = writeln!(file, "{text}") {
+                        log::error!("cannot write metrics {}: {error}", path.display());
+                    }
                 }
             }
             Err(error) => log::error!("cannot encode metrics: {error}"),
