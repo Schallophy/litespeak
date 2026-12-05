@@ -1360,12 +1360,12 @@ impl Dispatcher {
             b"clientdelperm" => self.client_del_perm(client_id, command, out),
             b"channelclientaddperm" => self.channel_client_add_perm(client_id, command, out),
             b"channelclientdelperm" => self.channel_client_del_perm(client_id, command, out),
-            b"banlist" => self.ban_list(out),
+            b"banlist" => self.ban_list(client_id, out),
             b"banadd" => self.ban_add(client_id, command, out),
             b"bandel" => self.ban_del(client_id, command, out),
             b"bandelall" => self.ban_del_all(),
             b"banclient" => self.ban_client(client_id, command, out),
-            b"privilegekeyadd" | b"tokenadd" => self.token_add(command, out),
+            b"privilegekeyadd" | b"tokenadd" => self.token_add(client_id, command, out),
             b"privilegekeylist" | b"tokenlist" => self.token_list(client_id, out),
             b"privilegekeydelete" | b"tokendelete" => self.token_delete(command),
             b"privilegekeyuse" | b"tokenuse" => self.token_use(client_id, command, out),
@@ -4944,7 +4944,7 @@ impl Dispatcher {
     }
 
     /// `banlist` — every active ban.
-    fn ban_list(&self, out: &mut Vec<OutPacket>) -> u32 {
+    fn ban_list(&self, client_id: u16, out: &mut Vec<OutPacket>) -> u32 {
         let bans = self.world.with_state(|state| {
             // A ban whose time has run out is not a ban; drop it before listing
             // so the operator does not have to delete entries the server is
@@ -4957,16 +4957,18 @@ impl Dispatcher {
         }
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
 
-        let mut cmd = new_command("notifybanlist");
+        let mut cmd = if client_id == 0 {
+            nameless()
+        } else {
+            new_command("notifybanlist")
+        };
         for (i, ban) in bans.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
             }
-            // `count` prefixes the *first* row, not a part of its own. The
-            // parser builds one entry per `|`, so a standalone `count=2` part
-            // has no `banid` and the whole reply is rejected — the list looks
-            // lost even though every byte arrived.
-            if i == 0 {
+            // `count` prefixes the *first* row of a client notification; a
+            // ServerQuery reply has no count column.
+            if i == 0 && client_id != 0 {
                 cmd.arg("count", bans.len());
             }
             cmd.arg("banid", ban.id);
@@ -4985,6 +4987,7 @@ impl Dispatcher {
             );
             cmd.arg("name", "");
             cmd.arg("uid", &ban.uid);
+            cmd.arg("mytsid", "");
             cmd.arg("lastnickname", &ban.nickname);
             cmd.arg("created", ban.created_at);
             let duration = if ban.expires_at == 0 {
@@ -4993,8 +4996,23 @@ impl Dispatcher {
                 (ban.expires_at - now).max(0)
             };
             cmd.arg("duration", duration);
-            cmd.arg("invokercldbid", 0);
-            cmd.arg("invokername", "");
+            let (invoker_name, invoker_uid) = self.world.with_state(|state| {
+                state
+                    .database
+                    .values()
+                    .find(|row| row.database_id == ban.creator)
+                    .map(|row| (row.nickname.clone(), row.uid.clone()))
+                    .unwrap_or_default()
+            });
+            if client_id == 0 {
+                cmd.arg("invokername", &invoker_name);
+                cmd.arg("invokercldbid", ban.creator);
+                cmd.arg("invokeruid", &invoker_uid);
+            } else {
+                cmd.arg("invokercldbid", ban.creator);
+                cmd.arg("invokername", &invoker_name);
+                cmd.arg("invokeruid", &invoker_uid);
+            }
             cmd.arg("reason", &ban.reason);
             cmd.arg("enforcements", 0);
         }
@@ -5005,12 +5023,37 @@ impl Dispatcher {
     /// `banadd` — add a ban on an ip, a uid, or both.
     /// The caller's database id, or 0 for the query / an unknown client.
     fn caller_database_id(&self, client_id: u16) -> i64 {
+        if client_id == 0 {
+            // The stock query identity is `serveradmin`; use its database row
+            // when this server keeps one.
+            return self
+                .world
+                .with_state(|state| {
+                    state
+                        .database
+                        .values()
+                        .find(|row| row.uid == "serveradmin")
+                        .map(|row| row.database_id)
+                })
+                .unwrap_or(1);
+        }
         self.world.with_state(|state| {
             state
                 .clients
                 .get(&client_id)
                 .map(|c| c.database_id)
                 .unwrap_or(0)
+        })
+    }
+
+    /// The database id of the stock `serveradmin` query account, if stored.
+    fn query_account_database_id(&self) -> Option<i64> {
+        self.world.with_state(|state| {
+            state
+                .database
+                .values()
+                .find(|row| row.uid == "serveradmin")
+                .map(|row| row.database_id)
         })
     }
 
@@ -5030,6 +5073,11 @@ impl Dispatcher {
     /// (`time=0`) is only allowed when the cap is `-1`, because permanent is
     /// longer than any finite cap.
     fn max_ban_time(&self, client_id: u16) -> Option<i32> {
+        if client_id == 0 {
+            // Client 0 is the query/server itself and bypasses the permission
+            // layer; a stock query can create a ban of any length.
+            return Some(-1);
+        }
         self.world.with_state(|state| {
             state.effective_permission(
                 client_id,
@@ -5069,7 +5117,7 @@ impl Dispatcher {
         let creator = self.caller_database_id(invoker);
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
 
-        self.world.with_state(|state| {
+        let id = self.world.with_state(|state| {
             let id = state.next_ban_id;
             state.next_ban_id += 1;
             state.bans.push(crate::store::StoredBan {
@@ -5082,8 +5130,11 @@ impl Dispatcher {
                 expires_at: if seconds > 0 { now + seconds } else { 0 },
                 creator,
             });
+            id
         });
-        let _ = out;
+        let mut cmd = nameless();
+        cmd.arg("banid", id);
+        out.push(cmd.into_packet());
         0
     }
 
@@ -5217,7 +5268,12 @@ impl Dispatcher {
     }
 
     /// `privilegekeyadd` / `tokenadd` — create a key that grants a group.
-    fn token_add(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn token_add(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let group = command.number::<u64>("tokenid1").unwrap_or(0);
         let channel = command.number::<u64>("tokenid2").unwrap_or(0);
         // `tokentype`: 0 server group, 1 channel group.
@@ -5242,7 +5298,11 @@ impl Dispatcher {
             });
         });
 
-        let mut cmd = new_command("notifytokenadd");
+        let mut cmd = if client_id == 0 {
+            nameless()
+        } else {
+            new_command("notifytokenadd")
+        };
         cmd.arg("token", &token);
         out.push(cmd.into_packet());
         0
@@ -5275,6 +5335,7 @@ impl Dispatcher {
             }
             cmd.arg("token_created", token.created_at);
             cmd.arg("token_description", &token.description);
+            cmd.arg("token_customset", "");
         }
         out.push(cmd.into_packet());
         0
@@ -8548,10 +8609,15 @@ impl Dispatcher {
         let lifetime = command.number::<i64>("lifetime").unwrap_or(14);
         let owner = match command.number::<i64>("cldbid") {
             Some(id) => id,
-            None => self
-                .world
-                .with_state(|state| state.clients.get(&client_id).map(|c| c.database_id))
-                .unwrap_or(0),
+            None => {
+                if client_id == 0 {
+                    self.query_account_database_id().unwrap_or(0)
+                } else {
+                    self.world
+                        .with_state(|state| state.clients.get(&client_id).map(|c| c.database_id))
+                        .unwrap_or(0)
+                }
+            }
         };
         if owner != 0 {
             let own = self
@@ -8635,10 +8701,13 @@ impl Dispatcher {
     /// `apikeylist` — keys of the caller, or of a named/any client with manage.
     fn api_key_list(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let requested = command.get("cldbid").map(|v| String::from_utf8_lossy(v).into_owned());
-        let own = self
-            .world
-            .with_state(|state| state.clients.get(&client_id).map(|c| c.database_id))
-            .unwrap_or(-1);
+        let own = if client_id == 0 {
+            self.query_account_database_id().unwrap_or(-1)
+        } else {
+            self.world
+                .with_state(|state| state.clients.get(&client_id).map(|c| c.database_id))
+                .unwrap_or(-1)
+        };
         let manage = self.permits(client_id, crate::perm::known::b_virtualserver_apikey_manage());
         let filter = match requested.as_deref() {
             Some("*") if manage => None,
