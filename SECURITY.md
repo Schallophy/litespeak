@@ -29,8 +29,10 @@ Please include:
   consistent server.
 - Treat imported `ts3server.sqlitedb`, icons, avatars and channel files as
   untrusted input. Use a copy, never the only copy of a production database.
-- SSH host keys and WebQuery bootstrap keys are part of the state; protect them
-  like any other server credential.
+- The SSH host key is `ssh_host_rsa_key` next to the state (or
+  `LITESPEAK_SSH_KEY`); deleting it and restarting rotates it. WebQuery keys
+  are ordinary API keys managed with `apikeyadd`/`apikeydelete`; the bootstrap
+  key is minted when none exists. Protect both like any other credential.
 
 The server does not provide TLS for voice or file transfer. Put it behind a
 reverse proxy/VPN when the network is not trusted.
