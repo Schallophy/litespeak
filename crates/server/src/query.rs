@@ -1125,6 +1125,24 @@ mod tests {
     }
 
     #[test]
+    fn a_logged_in_query_is_listed_as_a_query_client() {
+        let dispatcher = dispatcher();
+        let mut session = session();
+        session.attach_client(&dispatcher, "serveradmin");
+        let (reply, _) = dispatch("clientlist", &mut session, &dispatcher, &account());
+        assert!(
+            reply.contains("client_nickname=serveradmin client_type=1"),
+            "the query was not listed: {reply}"
+        );
+        session.detach_client();
+        let (reply, _) = dispatch("clientlist", &mut session, &dispatcher, &account());
+        assert!(
+            !reply.contains("client_nickname=serveradmin"),
+            "the query stayed listed after logout: {reply}"
+        );
+    }
+
+    #[test]
     fn an_empty_configured_password_disables_login() {
         let dispatcher = dispatcher();
         let mut session = session();
