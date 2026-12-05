@@ -1,0 +1,155 @@
+# LiteSpeak server TODO
+
+Status: **not publish-ready.** The server is usable for controlled testing
+against the official desktop client and ServerQuery, but the protocol parity,
+security, packaging and operational work below is still open. Last full suite:
+715 passed / 0 failed, clippy clean (commit `a004a2e`).
+
+## P0 — required before any public deployment
+
+### Verification
+
+- [ ] Re-run the official TeamSpeak 3.6.2 desktop client by hand after the
+      join reorder (landing `channellist` before the enter view, full tree after
+      it) and the removal of the join-time `notifyserverupdated`.
+- [ ] One matrix run with the official client on macOS/Windows/Linux: connect,
+      move channels, create/edit/delete a channel, file transfer, disconnect,
+      reconnect with the same identity.
+- [ ] Verify the two ServerQuery transports (raw 10011, SSH 10022) and WebQuery
+      against a clean server with no imported database, and again after
+      importing a stock `ts3server.sqlitedb`.
+- [ ] Run with an official `ts3server.ini` and a copied `files/` tree, then
+      verify channel files and icons survive a restart.
+
+### Security and operations
+
+- [ ] Query login must stay disabled unless a password is configured; document
+      this as the safe default. Never expose 10011/10022/10080 on the open
+      internet without an allowlist.
+- [ ] Audit all listeners and ports (voice, file transfer, raw/SSH/HTTP query)
+      for bind address, firewall guidance and default exposure.
+- [ ] Decide and document how SSH host keys and WebQuery bootstrap keys are
+      persisted, rotated and revoked.
+- [ ] Audit file-transfer path handling, quotas, upload permissions and
+      symlink/escape cases; add tests for traversal and oversized files.
+- [ ] Define server-side rate limits/anti-flood for voice, query and file
+      transfer, and verify them under load.
+- [ ] Run a dependency license/security audit and keep `NOTICE` current.
+- [ ] Add a security policy and a responsible-disclosure route.
+
+### Data lifecycle
+
+- [ ] Decide the supported production backend. Runtime state is this server's
+      JSON snapshot; the official SQLite database is read for migration and
+      written on export. Document backup, restore and rollback explicitly.
+- [ ] Verify atomic snapshot writes, file permissions and crash recovery after
+      a kill during a save.
+- [ ] Test migration from a real official database with a large channel/client
+      history, then export and reopen that database with a stock server.
+- [ ] Define retention/rotation for logs and backups; verify disk-full behavior.
+
+### Packaging and release
+
+- [ ] The release workflow currently ships the Android app, not the server.
+      Decide the server distribution targets (source, Linux/macOS/Windows
+      binaries, container, package) and add a release job for them.
+- [ ] Add install/upgrade/rollback docs and an example `ts3server.ini`.
+- [ ] Add a changelog and a server versioning policy. Workspace
+      `publish = false`; do not publish crates until the server API and state
+      format are stable.
+- [ ] Run a long soak (multiple days) with reconnects, temporary channels,
+      query sessions and file transfers; watch RSS, file descriptors, timers and
+      log growth.
+- [ ] Add CI coverage for the server's live tests on all supported OSes and a
+      smoke job that starts the release binary and speaks to it.
+
+## P1 — known protocol/behaviour differences
+
+### Notifications and client bookkeeping
+
+- [ ] `serveredit`: a stock 3.13.9 sends only `notifyserveredited` with the
+      invoker and `reasonid=10`. This server additionally puts
+      `virtualserver_name`, welcome message and codec encryption mode in that
+      packet so a client that does not refetch still updates. Either make the
+      client refetch after the minimal notification or document the extra
+      fields as an accepted superset.
+- [ ] Confirm whether the first-client operator overlay is the desired
+      product behaviour. A stock server has no per-client overlay; this server
+      adds the Admin Server Query verbs to the first voice client so a fresh
+      server is administrable without a privilege-key flow.
+
+### Query/client data
+
+- [ ] `customset` / `custominfo` / `customsearch` / `customdelete` only model
+      the `description` field. Implement arbitrary `ident`/`value` custom
+      fields and persist them (the official schema has `custom_fields`).
+- [ ] `permfind` without arguments: a stock server answers `parameter not
+      found`; verify and match the required argument/semantics.
+- [ ] `logview`: fields match (`last_pos`, `file_size`, one `l` per line) but
+      the line text/time format differs from a stock server.
+- [ ] `ftgetfilelist`/`ftgetfileinfo` success shape has not been compared; the
+      current probes only exercised the parameter-error path.
+- [ ] Compare `clientdbinfo`, `custominfo` with real data, `banlist` with
+      multiple ban kinds (IP/UID/nickname), `tokenlist`/`privilegekeylist` with
+      channel-group and server-group tokens, `apikeylist`/`queryloginlist` with
+      several rows, and `complaintlist` if it is in scope.
+- [ ] `clientinfo`: `client_totalconnections` is fixed at 1;
+      `client_created`/`client_lastconnected` use the current connection;
+      `client_base64HashClientUID` is empty; monthly/total byte counters are
+      not accumulated after disconnect.
+- [ ] `channellist` flags `-uid`, `-phonetic`, `-banner` and any others a stock
+      3.13.9 supports are not implemented/verified.
+- [ ] `seconds_empty` starts at the first sweep/query after a restart for
+      channels that were already empty; confirm this is acceptable or persist
+      the last-empty clock.
+- [ ] Check `serverlist -short`/`-uid` across multiple virtual servers and while
+      one is stopped.
+- [ ] Check `serverinfo` `connection_*` values against a voice client with real
+      traffic; the field set/order now match, the numbers are server-measured.
+
+### Protocol areas not yet audited end to end
+
+- [ ] Voice: encryption modes, codec negotiation, whisper, priority speaker,
+      forced silence, packet-loss behavior and relay edge cases.
+- [ ] File transfer: success lists, per-client quotas, icon/avatar storage,
+      password-protected channels, resume/cancel behavior.
+- [ ] Privilege keys: creation/redeem/delete, channel-group tokens, one-use and
+      unlimited keys, recovery-key bootstrap.
+- [ ] myTeamSpeak: avatars, badges, signed badges, integrations and account
+      state on the server side.
+- [ ] Licensing: unlicensed slot limits, licence chain handling and the exact
+      refusal/error surface.
+- [ ] Anti-flood, query flood and per-IP connection caps under parallel load.
+- [ ] IPv6 and dual-stack binding, binding list and advertised addresses.
+- [ ] SSH query PTY/non-PTY behavior and WebQuery error/JSON shapes beyond the
+      currently tested paths.
+- [ ] Persistence: JSON snapshot compatibility across versions, temp
+      channel/semi-permanent semantics across restart, and import/export edge
+      cases.
+
+## P2 — product/completeness
+
+- [ ] Decide whether the server should keep a live official SQLite database
+      instead of migrating to JSON, or document JSON as the supported format.
+- [ ] Multi-server UX: create/start/stop/delete over query, per-server ports,
+      and the default landing server.
+- [ ] Admin recovery story: first-client promotion, bootstrap privilege key,
+      how to remove/reset the last admin.
+- [ ] Metrics/health endpoint (optional) with no secrets in logs.
+- [ ] Localization/error-text audit against the official client's expected
+      messages.
+- [ ] Fuzz the command parser, snapshot decoder and file path code.
+- [ ] Add a conformance test that starts a stock 3.13.9 and this server and
+      diffs the reply field sets automatically for a fixed list of commands.
+
+## Definition of publish-ready
+
+- [ ] No open P0 items.
+- [ ] Official desktop client smoke test passed on all supported OSes.
+- [ ] Server release artifacts, install docs, changelog, security policy and
+      dependency audit are in place.
+- [ ] A clean deployment can be backed up, restored and migrated from/to a
+      stock database without hand-editing files.
+- [ ] A multi-day soak has no leaks, crashes or unbounded growth.
+- [ ] The remaining P1 differences are either fixed or explicitly documented as
+      accepted behaviour.
