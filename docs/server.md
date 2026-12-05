@@ -1180,3 +1180,25 @@ only knows one server can still read a file this one wrote; the others live in
 The live tests run the real `litespeak-core` client against the server. A mock
 would encode the same assumptions as the server and agree with it; the real
 client is what has to be convinced.
+
+## Known limitations
+
+These are deliberate or still-open rather than hidden failures; the release gate
+in [TODO.md](../TODO.md) tracks the work.
+
+- `client_base64HashClientUID` is sent empty. Its algorithm/source is not
+  modelled; clients that only display it are unaffected.
+- The join uses one full `channellist` before the enter view, not the stock
+  3.13.9 landing-list-plus-full-tree order. The official 3.6.2 client answers
+  the second list with `invalid channelID`.
+- `serveredit` puts the edited name/welcome/encryption fields in
+  `notifyserveredited` (as optional fields) so our client updates without a
+  refetch; a stock server sends only the invoker and reason.
+- The first voice client on a fresh server receives the Admin Server Query
+  verbs as a row overlay; the Server Admin group itself is the stock table.
+- Voice, file-transfer edge cases, myTeamSpeak avatars/badges/integrations and
+  licence accounting have live smoke coverage but not an exhaustive official
+  conformance matrix.
+- With `--config`, the official SQLite database is the live state. After three
+  consecutive save failures the process stops rather than serving edits it
+  cannot persist; kill-during-export and disk-full are still tested manually.
