@@ -382,6 +382,7 @@ async fn run_shell(
     // SSH authenticated before the shell opened, so there is no `login` step
     // left; `use`, `whoami` and every write already see the query account.
     session.mark_logged_in();
+    session.attach_client(&dispatcher, &account.name);
 
     if write(&handle, channel, GREETING).await.is_err() {
         return;
