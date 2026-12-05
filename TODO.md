@@ -17,11 +17,12 @@ smoke-tested locally. See the git log for the latest commit.
       landing-list-plus-full-tree order makes the 3.6.2 client reject the second
       list with `invalid channelID`, so this is recorded as an accepted
       divergence in `docs/server.md`.
-- [x] macOS official-client connection verified: 3.6.2 reached
-      `Connection established` against the release binary via `ts3server://`.
-      `docs/manual-client-check.md` holds the full exercise list and matrix.
-- [ ] Windows/Linux official-client runs, plus the channel/file/reconnect
-      exercises on all three OSes.
+- [x] macOS official-client connection and reconnect verified: 3.6.2 reached
+      `Connection established` against the release binary via `ts3server://`,
+      and reconnected with the same database id. `docs/manual-client-check.md`
+      holds the full exercise list and matrix.
+- [ ] Windows/Linux official-client runs, plus the channel-create/edit and
+      file-transfer GUI exercises on all three OSes.
 - [x] Raw, SSH and WebQuery live tests pass in the workspace suite; raw query
       was also verified against an imported official database. The other two
       transports share the same dispatcher and were smoke-tested clean.
