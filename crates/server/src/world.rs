@@ -145,7 +145,7 @@ impl Channel {
             is_semi: false,
             has_password: false,
             password: String::new(),
-            created_at: 0,
+            created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
             delete_delay: 0,
             name_phonetic: String::new(),
             forced_silence: false,
@@ -790,6 +790,14 @@ impl State {
         if !channels.values().any(|c| c.is_default) {
             let default = Channel::default_channel();
             channels.entry(default.id).or_insert(default);
+        }
+        // Older states stored the default channel with timestamp 0; give it
+        // the load time so `virtualserver_created` is a real instant.
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        for channel in channels.values_mut() {
+            if channel.created_at == 0 {
+                channel.created_at = now;
+            }
         }
 
         let server_groups = if stored.server_groups.is_empty() {
