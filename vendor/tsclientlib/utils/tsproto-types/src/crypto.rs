@@ -179,9 +179,20 @@ impl EccKeyPubP256 {
 				{
 					let field_size = elliptic_curve::FieldBytesSize::<p256::NistP256>::to_usize();
 					let to_coord = |src: &BigInt| -> Result<elliptic_curve::FieldBytes<p256::NistP256>> {
+						// Local change (litespeak): DER prefixes a positive coordinate
+						// whose high bit is set with a 0x00 byte, so a 32-byte
+						// coordinate can arrive as 33 bytes. A short coordinate is
+						// left-padded instead of being rejected. Without this a
+						// randomly generated key sometimes failed `from_ts`, and
+						// `Stored::identity_key` then silently made a new identity
+						// on every restart.
 						let (sign, mut bytes) = src.to_bytes_le();
 						if sign == Sign::Minus {
 							return Err(Error::ParsePublicKeyFailed);
+						}
+						bytes.reverse();
+						if bytes.len() > field_size && bytes.first() == Some(&0) {
+							bytes.remove(0);
 						}
 						if bytes.len() > field_size {
 							return Err(Error::WrongPublicKeyLength {
@@ -189,11 +200,9 @@ impl EccKeyPubP256 {
 								got: bytes.len(),
 							});
 						}
-						// Pad if most significant bytes are zero
-						bytes.resize(field_size, 0);
-						// Convert to big-endian
-						bytes.reverse();
-						Ok(*GenericArray::from_slice(&bytes))
+						let mut padded = vec![0; field_size - bytes.len()];
+						padded.extend(bytes);
+						Ok(*GenericArray::from_slice(&padded))
 					};
 					let x_coord = to_coord(x)?;
 					let y_coord = to_coord(y)?;
@@ -318,16 +327,23 @@ impl EccKeyPrivP256 {
 	///
 	/// This is just the `BigNum` of the private key.
 	pub fn from_short(data: &[u8]) -> Result<Self> {
-		// TODO !! p256::SecretKey::from_bytes panics when the data is not 32 long !!
-		// maybe create a pull request for that because das not good?!
-		if data.len() != 32 {
-			Err(Error::NoShortKey)
-		} else {
-			Ok(Self(
-				p256::SecretKey::from_bytes(p256::FieldBytes::from_slice(data))
-					.map_err(|_| Error::NoShortKey)?,
-			))
+		// Local change (litespeak): DER may prefix a 32-byte scalar with 0x00
+		// when its high bit is set, and may omit leading zero bytes entirely.
+		// Normalize either shape to the 32 bytes p256 expects.
+		let field_size = elliptic_curve::FieldBytesSize::<p256::NistP256>::to_usize();
+		let mut data = data;
+		if data.len() > field_size && data.first() == Some(&0) {
+			data = &data[1..];
 		}
+		if data.len() > field_size {
+			return Err(Error::NoShortKey);
+		}
+		let mut normalized = vec![0; field_size - data.len()];
+		normalized.extend(data);
+		Ok(Self(
+			p256::SecretKey::from_bytes(p256::FieldBytes::from_slice(&normalized))
+				.map_err(|_| Error::NoShortKey)?,
+		))
 	}
 
 	/// The shortest format of a private key.
