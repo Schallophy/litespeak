@@ -10,9 +10,13 @@ smoke-tested locally. See the git log for the latest commit.
 
 ### Verification
 
-- [ ] Re-run the official TeamSpeak 3.6.2 desktop client by hand after the
-      join reorder (landing `channellist` before the enter view, full tree after
-      it) and the removal of the join-time `notifyserverupdated`.
+- [x] Official TeamSpeak 3.6.2 desktop client reached `Connection established`
+      against the release binary via a `ts3server://` URL. The join-time
+      `notifyserverupdated` is gone.
+- [x] Join uses one full `channellist` before the enter view. A stock 3.13.9's
+      landing-list-plus-full-tree order makes the 3.6.2 client reject the second
+      list with `invalid channelID`, so this is recorded as an accepted
+      divergence in `docs/server.md`.
 - [ ] One matrix run with the official client on macOS/Windows/Linux: connect,
       move channels, create/edit/delete a channel, file transfer, disconnect,
       reconnect with the same identity.
