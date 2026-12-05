@@ -116,8 +116,9 @@ smoke-tested locally. See the git log for the latest commit.
       stored client database id; the official import test round-trips it.
 - [x] `permfind` requires `permid`/`permsid`, uses the stock type map and is
       nameless for a query; an empty request is 1539.
-- [ ] `logview`: fields match (`last_pos`, `file_size`, one `l` per line) but
-      the line text/time format differs from a stock server.
+- [x] `logview` uses the stock line shape
+      (`YYYY-MM-DD HH:MM:SS.micro|INFO    |VirtualServerCategory|server  |text`)
+      and the query form is nameless with one `l` per line.
 - [x] `ftgetfilelist`/`ftgetfileinfo` require `cpw`, answer an empty
       directory with `ok`, and use the stock query row shape (verified with
       a real file).
