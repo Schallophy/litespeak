@@ -363,8 +363,8 @@ fn the_file_replies_parse() {
     let transfers = litespeak_server::transfer::Transfers::new(30033, dir.clone());
     let d = Dispatcher::with_files(world, ServerConfig::default(), dir, transfers);
 
-    check(&d, "ftgetfilelist cid=1 path=/", None);
-    check(&d, "ftgetfileinfo cid=1 name=/a.txt", None);
+    check(&d, "ftgetfilelist cid=1 cpw= path=/", None);
+    check(&d, "ftgetfileinfo cid=1 cpw= name=/a.txt", None);
 }
 
 /// A chat line is echoed to the sender and reaches the channel.
