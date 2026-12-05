@@ -64,7 +64,15 @@ impl PacketCodec {
 				let c_id = packet.header().client_id().unwrap();
 				// Accept any client id for the first few acks
 				let is_first_ack = gen_id == 0 && id <= 3 && p_type == PacketType::Ack;
-				if c_id != params.c_id && !is_first_ack {
+				// Local change (litespeak): a stock TeamSpeak 3.6.2 client keeps
+				// stamping client id 0 after `initserver` assigned it id 1, so
+				// its acks for the first server packets (the fragments of
+				// `notifycliententerview`) were rejected as wrong-client-id and
+				// the server retransmitted until the connection timed out. 0 is
+				// the unassigned value; a wrong *non-zero* id is still refused,
+				// which is what stops one client from impersonating another.
+				let unassigned = c_id == 0;
+				if c_id != params.c_id && !is_first_ack && !unassigned {
 					con.stream_items.push_back(StreamItem::Error(Error::WrongClientId(c_id)));
 					return Ok(());
 				}
@@ -265,6 +273,18 @@ impl PacketCodec {
 		let r_queue = &mut con.codec.receive_queue[cmd_i];
 		let frag_queue = &mut con.codec.fragmented_queue[cmd_i];
 		let in_ids = &mut con.codec.incoming_p_ids[type_i];
+		// Local change (litespeak): a server window starting at 0 must still
+		// accept tsproto's own client, whose first command is id 1. Treat that
+		// one packet as the in-order start instead of queueing it behind a
+		// packet that will never arrive.
+		if p_type == PacketType::Command
+			&& in_ids.packet_id == 0
+			&& id == 1
+			&& r_queue.is_empty()
+			&& frag_queue.is_none()
+		{
+			*in_ids = PartialPacketId { generation_id: 0, packet_id: 1 };
+		}
 		let cur_next = in_ids.packet_id;
 		if cur_next == id {
 			// In order
@@ -382,14 +402,23 @@ impl PacketCodec {
 			&& p_id.generation_id == 0
 			&& p_id.packet_id == 0;
 
+		// Local change (litespeak): a voice packet may ask to go unencrypted
+		// by carrying the UNENCRYPTED flag. The server sets it when a channel's
+		// codec encryption policy says plaintext. Upstream decided encryption
+		// only from the connection-wide `voice_encryption`, so it encrypted
+		// such a packet anyway and the policy never reached the wire.
+		let requested_unencrypted =
+			p_type.is_voice() && packet.header().flags().contains(Flags::UNENCRYPTED);
+
 		// Get values from parameters
 		let should_encrypt;
 		let c_id;
 		if let Some(params) = con.params.as_mut() {
-			should_encrypt = algs::should_encrypt(p_type, params.voice_encryption);
+			should_encrypt =
+				algs::should_encrypt(p_type, params.voice_encryption) && !requested_unencrypted;
 			c_id = params.c_id;
 		} else {
-			should_encrypt = algs::should_encrypt(p_type, false);
+			should_encrypt = algs::should_encrypt(p_type, false) && !requested_unencrypted;
 			if should_encrypt {
 				fake_encrypt = true;
 			}
@@ -457,5 +486,97 @@ impl PacketCodec {
 			})
 			.collect::<Result<Vec<_>>>()?;
 		Ok(packets)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use std::io;
+	use std::net::SocketAddr;
+	use std::task::{Context, Poll};
+
+	use futures::task::noop_waker;
+	use tokio::io::ReadBuf;
+	use tsproto_packets::packets::{Direction, OutAck, PacketType};
+	use tsproto_types::crypto::EccKeyPrivP256;
+
+	use super::PacketCodec;
+	use crate::connection::{ConnectedParams, Connection, Socket, StreamItem};
+	use crate::Error;
+
+	struct DummySocket;
+
+	impl Socket for DummySocket {
+		fn poll_recv_from(
+			&self, _cx: &mut Context, _buf: &mut ReadBuf,
+		) -> Poll<io::Result<SocketAddr>> {
+			Poll::Pending
+		}
+
+		fn poll_send_to(
+			&self, _cx: &mut Context, _buf: &[u8], _target: SocketAddr,
+		) -> Poll<io::Result<usize>> {
+			Poll::Pending
+		}
+
+		fn local_addr(&self) -> io::Result<SocketAddr> { Ok("127.0.0.1:1".parse().unwrap()) }
+	}
+
+	fn runtime() -> tokio::runtime::Runtime {
+		tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap()
+	}
+
+	/// A server connection that has already assigned client id 1.
+	fn server() -> Connection {
+		let mut con =
+			Connection::new(false, "127.0.0.1:1".parse().unwrap(), Box::new(DummySocket));
+		let mut params = ConnectedParams::new(
+			EccKeyPrivP256::create().to_pub(),
+			vec![0; 20],
+			[0; 8],
+		);
+		params.c_id = 1;
+		con.params = Some(params);
+		con
+	}
+
+	/// Feed an ack for server packet 4 with header packet id 5, past the
+	/// first-ack grace window.
+	fn ack(con: &mut Connection, client_id: u16) {
+		let waker = noop_waker();
+		let mut cx = Context::from_waker(&waker);
+		let mut packet = OutAck::new(Direction::C2S, PacketType::Command, 4);
+		packet.packet_id(5);
+		packet.client_id(client_id);
+		PacketCodec::handle_udp_packet(con, &mut cx, packet.into_vec()).unwrap();
+	}
+
+	fn wrong_client_id(con: &Connection) -> Option<u16> {
+		con.stream_items.iter().find_map(|item| match item {
+			StreamItem::Error(Error::WrongClientId(id)) => Some(*id),
+			_ => None,
+		})
+	}
+
+	/// A stock 3.6.2 client keeps client id 0 for a while after `initserver`.
+	/// An ack outside the first-ack grace must still be accepted, and a wrong
+	/// non-zero id must still be refused.
+	#[test]
+	fn an_unassigned_client_id_is_accepted() {
+		// `Connection::new` creates the resender's tokio timers.
+		let rt = runtime();
+		let _guard = rt.enter();
+		let mut con = server();
+		ack(&mut con, 0);
+		assert_eq!(wrong_client_id(&con), None);
+	}
+
+	#[test]
+	fn a_mismatched_non_zero_client_id_is_still_rejected() {
+		let rt = runtime();
+		let _guard = rt.enter();
+		let mut con = server();
+		ack(&mut con, 2);
+		assert_eq!(wrong_client_id(&con), Some(2));
 	}
 }
