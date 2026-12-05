@@ -412,3 +412,63 @@ jobs:
           path: shells/android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           compression-level: 0
+
+  server-smoke:
+    name: server smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.1"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: server-smoke
+
+      - name: Build the server
+        run: cargo build -p litespeak-server --bin litespeak-server
+
+      - name: Start it and speak ServerQuery
+        run: |
+          state="$RUNNER_TEMP/litespeak-state.json"
+          log="$RUNNER_TEMP/litespeak-server.log"
+          LITESPEAK_SERVER_STATE="$state" \
+          LITESPEAK_QUERY_PORT=10011 \
+          LITESPEAK_QUERY_PASSWORD=smoke \
+          LITESPEAK_FT_PORT=0 \
+          LITESPEAK_HTTP_PORT=off \
+          LITESPEAK_SSH_PORT=off \
+            ./target/debug/litespeak-server 127.0.0.1:29487 >"$log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/litespeak.pid"
+
+          python3 - <<'PY'
+          import socket, time
+          deadline = time.time() + 15
+          while True:
+              try:
+                  s = socket.create_connection(("127.0.0.1", 10011), timeout=2)
+                  break
+              except OSError:
+                  if time.time() > deadline:
+                      raise
+                  time.sleep(0.2)
+          s.sendall(b"login serveradmin smoke\nuse sid=1\nserverinfo\nwhoami\nquit\n")
+          data = b""
+          while True:
+              chunk = s.recv(65536)
+              if not chunk:
+                  break
+              data += chunk
+          text = data.decode(errors="replace")
+          assert "virtualserver_name=" in text, text
+          assert "client_login_name=serveradmin" in text, text
+          assert text.count("error id=0 msg=ok") >= 3, text
+          print("server smoke ok")
+          PY
+          kill "$(cat "$RUNNER_TEMP/litespeak.pid")"
+
+      - name: Show the server log on failure
+        if: failure()
+        run: cat "$RUNNER_TEMP/litespeak-server.log" || true

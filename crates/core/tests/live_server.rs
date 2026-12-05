@@ -6,8 +6,10 @@
 //! the newer list options exist on the server in front of you. The byte-level
 //! tests pin what is sent; only a server can say whether it is understood.
 //!
-//! There is no round-trip check: `serversnapshotdeploy` is a ServerQuery command
-//! and a client connection is refused with `invalid client type`.
+//! The deploy half is not exercised here: `serversnapshotdeploy` is a
+//! ServerQuery command and a client connection is refused with `invalid client
+//! type`. The round trip lives in `crates/server/tests/query_live.rs`, over the
+//! transport that can actually run it.
 //!
 //! ## Keep the fixture small
 //!
@@ -61,7 +63,11 @@ fn connect() -> Option<Handle> {
         channel_password: None,
         myts: None,
         version_profile: Default::default(),
-        privilege_key: String::new(),
+        // A snapshot is an administrative command: an anonymous client is
+        // refused it (verified against a real 3.13.9, which answers
+        // `missing_permission b_virtualserver_snapshot_create`). Redeem the
+        // bootstrap key so the probe is an admin, as the other write suites do.
+        privilege_key: std::env::var("LITESPEAK_TEST_TOKEN").unwrap_or_default(),
         start_muted: true,
     })
     .expect("connect");

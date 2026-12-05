@@ -250,6 +250,7 @@ pub fn parse(name: &str, args: &str) -> Result<Command, String> {
         }),
 
         "server_edit" => Ok(Command::ServerEdit {
+            server_id: json.get("serverId").and_then(Value::as_i64),
             name: optional_str(&json, "name"),
             welcome_message: optional_str(&json, "welcomeMessage"),
             max_clients: json

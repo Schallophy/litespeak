@@ -38,6 +38,7 @@ Linux   ── liblitespeak.so    ──┘
 | `crates/c` | The C ABI. `cdylib` + `staticlib`, one opaque handle, JSON everywhere except audio. |
 | `crates/jni` | The Android shim. `JNI_OnLoad`, `android_logger`, `ndk-context` for DNS, `HashMap[]` events. |
 | `crates/cli` | Smoke binary that links the core directly, with no FFI in between. |
+| `crates/server` | A TeamSpeak 3 **server** in Rust: handshake, world state, permissions, bans, persistence, channel files, ServerQuery and voice relay, reusing `tsproto` without `tsclientlib`. Run it with `cargo run -p litespeak-server`. |
 | `crates/account-demo` | Local web page for trying the account side by hand: log in, read bookmarks, back up. Links the core exactly as a shell does. |
 | `crates/web-demo` | Local web page for trying the session window's layout against a real server. The content of the window, not its chrome — see below. |
 | `vendor/tsclientlib` | Upstream `tsclientlib`/`tsproto`, vendored so the handshake IV can be made variable — see [its VENDORING.md](vendor/tsclientlib/VENDORING.md). Four marked hunks; the rest is upstream verbatim. |
@@ -46,7 +47,13 @@ Linux   ── liblitespeak.so    ──┘
 | `docs/events.md` | Event names and fields — the cross-language contract. |
 | `docs/identity.md` | The `counterVkey` identity string: format, obfuscation, DER, UID, golden value. |
 | `docs/myteamspeak.md` | myTeamSpeak account side: key chain, sync items and what may be written. |
+| `docs/server.md` | The Rust server: handshake order, the licence chain, the world, reply shapes, permissions, persistence, ServerQuery, files, and what is deliberately out of scope. |
 | `docs/testing.md` | How this is tested, and the traps that made passing tests verify nothing. |
+| [`TODO.md`](TODO.md) | What is still missing before the server is safe to publish. |
+| [`docs/install-server.md`](docs/install-server.md) | Build, run, back up and migrate the Rust server. |
+| [`docs/manual-client-check.md`](docs/manual-client-check.md) | Release-gate checklist for the official 3.6.2 client and the pass matrix. |
+| [`SECURITY.md`](SECURITY.md) | Reporting a vulnerability and safe deployment defaults. |
+| [`CHANGELOG.md`](CHANGELOG.md) | User-visible changes, including the server's unreleased state. |
 | `tools/` | Build and smoke-test scripts, and `live-server-clean.py` for the live-test server. |
 
 ## Design in one paragraph
