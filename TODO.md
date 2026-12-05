@@ -3,7 +3,7 @@
 Status: **not publish-ready.** The server is usable for controlled testing
 against the official desktop client and ServerQuery, but the protocol parity,
 security, packaging and operational work below is still open. Last full suite:
-728 passed / 0 failed, clippy clean; the release-profile binary was built,
+731 passed / 0 failed, clippy clean; the release-profile binary was built,
 smoke-tested locally, and the official 3.6.2 client connected and reconnected
 on macOS. The GitHub CI test matrix (Linux, macOS, Windows) passes. Built-in
 JSONL soak metrics and the multi-platform server release matrix are in place. See the git log for the latest commit.
@@ -96,7 +96,9 @@ JSONL soak metrics and the multi-platform server release matrix are in place. Se
 
 - [x] Added `.github/workflows/server-release.yml` for Linux x86_64/arm64,
       macOS x86_64/arm64 and Windows x86_64; it builds and smoke-starts native
-      targets, then attaches the binaries to a `server-v*` tag.
+      targets, then attaches the binaries to a `server-v*` tag. Release notes
+      come from the matching `CHANGELOG.md` section; a missing section fails
+      the job.
       It has not yet been run on a real tag.
 - [x] Added `docs/install-server.md` (build, run, backup/restore, migration,
       systemd, security) and `CHANGELOG.md`.

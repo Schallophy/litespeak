@@ -410,7 +410,12 @@ pub fn admit(
     let (server_groups, channel_group) = state
         .database
         .get(&request.uid)
-        .map(|row| (row.server_groups.clone(), row.channel_group))
+        .map(|row| {
+            (
+                row.server_groups.clone(),
+                state.effective_channel_group(row.channel_group),
+            )
+        })
         .unwrap_or((
             vec![state.settings.default_server_group],
             state.settings.default_channel_group,
@@ -613,6 +618,25 @@ mod tests {
             row.permissions.iter().any(|(id, _, _, _)| *id == permid),
             "the operator overlay was not written to the client row"
         );
+    }
+
+    /// An imported row can have channel group 0: the official database leaves
+    /// the default channel's group implicit. The client still expects the
+    /// server's default channel group, or it draws its placeholders.
+    #[test]
+    fn a_zero_channel_group_uses_the_default_channel_group() {
+        let mut state = state_with_admin();
+        state.settings.default_channel_group = 202;
+        state
+            .database
+            .get_mut("existing-admin")
+            .expect("the fixture row")
+            .channel_group = 0;
+
+        let mut req = request("existing-admin");
+        req.uid = "existing-admin".into();
+        let admitted = admit(&mut state, &req, |_| false).expect("the admin joins");
+        assert_eq!(admitted.channel_group, 202);
     }
 
     /// Only one administrator per process is chosen. Otherwise every Server

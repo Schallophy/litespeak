@@ -1605,9 +1605,9 @@ impl Dispatcher {
                     acc
                 });
             let threshold = state.settings.min_clients_in_channel_before_forced_silence;
-            let channels = state
-                .channels
-                .values()
+            let channels = State::ordered_channel_ids(&state.channels)
+                .into_iter()
+                .filter_map(|id| state.channels.get(&id))
                 // A private channel is hidden from a viewer that is not in it.
                 // The query (client 0) is not in any channel and sees all of
                 // them, which is what an operator needs.
@@ -3182,16 +3182,13 @@ impl Dispatcher {
                 state.settings.channel_temp_delete_delay_default
             });
             let id = state.next_channel_id();
-            // An explicit `channel_order` places the channel; without one it
-            // goes after its siblings, which is what a create with no order
-            // means.
+            // An explicit `channel_order` names the previous sibling; without
+            // one the channel goes after the last sibling, which is the id the
+            // official server writes as the new `channel_order`.
             let order = requested_order.unwrap_or_else(|| {
-                state
-                    .channels
-                    .values()
-                    .filter(|c| c.parent == parent)
-                    .map(|c| c.order + 1)
-                    .max()
+                State::ordered_sibling_ids(&state.channels, parent)
+                    .last()
+                    .copied()
                     .unwrap_or(0)
             });
             let channel = Channel {
