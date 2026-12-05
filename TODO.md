@@ -3,8 +3,8 @@
 Status: **not publish-ready.** The server is usable for controlled testing
 against the official desktop client and ServerQuery, but the protocol parity,
 security, packaging and operational work below is still open. Last full suite:
-716 passed / 0 failed, clippy clean (commit `1153cd5`; see the git log
-for the latest).
+716 passed / 0 failed, clippy clean; the release-profile binary was built and
+smoke-tested locally. See the git log for the latest commit.
 
 ## P0 — required before any public deployment
 
@@ -24,18 +24,21 @@ for the latest).
 
 ### Security and operations
 
-- [ ] Query login must stay disabled unless a password is configured; document
-      this as the safe default. Never expose 10011/10022/10080 on the open
-      internet without an allowlist.
+- [x] Query login stays disabled unless a password is configured; a unit test
+      covers it. `SECURITY.md` and the install guide warn against exposing
+      10011/10022/10080 without an allowlist.
 - [ ] Audit all listeners and ports (voice, file transfer, raw/SSH/HTTP query)
-      for bind address, firewall guidance and default exposure.
+      for bind address, firewall guidance and default exposure. The install
+      guide documents the ports; the bind-address audit is still open.
 - [ ] Decide and document how SSH host keys and WebQuery bootstrap keys are
-      persisted, rotated and revoked.
+      persisted, rotated and revoked. The implementation persists/generates
+      them; rotation/revocation is not documented yet.
 - [x] Channel file paths reject `..` segments, absolute paths and symlinks in
       the path or any ancestor; listings skip symlinks. A Unix test covers an
       external symlink. Quota/permission/oversized-file tests still open.
 - [ ] Define server-side rate limits/anti-flood for voice, query and file
-      transfer, and verify them under load.
+      transfer, and verify them under load. Client command antiflood, query
+      flood and the per-IP query cap exist; load verification is open.
 - [x] Dependency license audit: `cargo tree -p litespeak-server` resolves to
       permissive licenses only (MIT/Apache-2.0/BSD/ISC; one dual
       Apache-2.0-or-GPL-2.0 crate chosen as Apache). No missing license
@@ -57,7 +60,8 @@ for the latest).
       the release target; the official-SQLite export path still needs the same
       review.
 - [ ] Test migration from a real official database with a large channel/client
-      history, then export and reopen that database with a stock server.
+      history, then export and reopen that database with a stock server. Small
+      fixtures and the export round-trip tests pass; scale is untested.
 - [x] Documented log rotation (stderr/journald or the supervisor's rotation)
       and the backup set in `docs/install-server.md`.
 - [ ] Verify disk-full behavior and backup retention policy on the release
@@ -85,16 +89,14 @@ for the latest).
 
 ### Notifications and client bookkeeping
 
-- [ ] `serveredit`: a stock 3.13.9 sends only `notifyserveredited` with the
-      invoker and `reasonid=10`. This server additionally puts
-      `virtualserver_name`, welcome message and codec encryption mode in that
-      packet so a client that does not refetch still updates. Either make the
-      client refetch after the minimal notification or document the extra
-      fields as an accepted superset.
-- [ ] Confirm whether the first-client operator overlay is the desired
-      product behaviour. A stock server has no per-client overlay; this server
-      adds the Admin Server Query verbs to the first voice client so a fresh
-      server is administrable without a privilege-key flow.
+- [x] `serveredit` sends only `notifyserveredited` (no second
+      `notifyserverupdated`); its declared value fields are an accepted
+      superset over the stock invoker/reason packet so our own client updates
+      without a refetch. Documented as a deliberate superset.
+- [x] First-client operator overlay is accepted product behaviour: a fresh
+      server has no separate query logins for the voice operator, so the first
+      client gets the Admin Server Query verbs on its own row. The group table
+      itself stays the stock 211 table.
 
 ### Query/client data
 
