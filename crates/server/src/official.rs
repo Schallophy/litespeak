@@ -320,6 +320,7 @@ fn read_server(
     stored.channels = channels;
 
     stored.clients = read_clients(connection, sid, &server_map, &channel_map)?;
+    stored.custom_fields = read_custom_fields(connection, sid)?;
     stored.query_logins = read_query_logins(connection, sid)?;
     stored.next_database_id = stored
         .clients
@@ -1327,6 +1328,32 @@ struct MessageExtras {
     from_uid: String,
 }
 
+fn read_custom_fields(
+    connection: &Connection,
+    sid: i64,
+) -> Result<std::collections::BTreeMap<i64, std::collections::BTreeMap<String, String>>, rusqlite::Error>
+{
+    let mut statement = connection.prepare(
+        "select client_id, ident, value from custom_fields where server_id = ?1",
+    )?;
+    let rows = statement.query_map([sid], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+        ))
+    })?;
+    let mut fields = std::collections::BTreeMap::new();
+    for row in rows {
+        let (client, ident, value) = row?;
+        fields
+            .entry(client)
+            .or_insert_with(std::collections::BTreeMap::new)
+            .insert(ident, value);
+    }
+    Ok(fields)
+}
+
 fn read_client_extras(
     tx: &rusqlite::Transaction<'_>,
     sid: i64,
@@ -1474,6 +1501,7 @@ fn write_server(
         "complains",
         "temporary_passwords",
         "api_keys",
+        "custom_fields",
     ] {
         tx.execute(&format!("delete from {table} where server_id = ?1"), [sid])?;
     }
@@ -1545,6 +1573,7 @@ fn write_server(
         &client_extras,
         &server.query_logins,
     )?;
+    write_custom_fields(tx, sid, server)?;
 
     for token in &server.tokens {
         let (group, channel_group) = if token.token_type == 1 {
@@ -2127,6 +2156,23 @@ fn export_channel_group_map(server: &Stored) -> HashMap<u64, u64> {
         map.insert(group.id, id);
     }
     map
+}
+
+fn write_custom_fields(
+    tx: &rusqlite::Transaction<'_>,
+    sid: i64,
+    server: &Stored,
+) -> Result<(), rusqlite::Error> {
+    for (client, fields) in &server.custom_fields {
+        for (ident, value) in fields {
+            tx.execute(
+                "insert or replace into custom_fields (server_id, client_id, ident, value) \
+                 values (?1, ?2, ?3, ?4)",
+                rusqlite::params![sid, client, ident, value],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn write_server_groups(
