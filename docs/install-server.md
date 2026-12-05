@@ -1,0 +1,106 @@
+# Running the Rust server
+
+This is the server-side crate (`litespeak-server`). It speaks the TeamSpeak 3
+protocol to a stock desktop client and exposes the stock ServerQuery ports. It
+is usable for controlled testing; it is **not yet declared production-ready**.
+See [TODO.md](../TODO.md).
+
+## Build
+
+```sh
+cargo build --release -p litespeak-server --bin litespeak-server
+```
+
+The binary is `target/release/litespeak-server` (`.exe` on Windows). It has no
+platform runtime dependency beyond the bundled SQLite build.
+
+## Start
+
+With no configuration file:
+
+```sh
+LITESPEAK_QUERY_PASSWORD='choose-a-password' \
+./target/release/litespeak-server 0.0.0.0:9987
+```
+
+With a copied stock configuration and database:
+
+```sh
+cp /path/to/ts3server.ini .
+cp /path/to/ts3server.sqlitedb .
+LITESPEAK_QUERY_PASSWORD='choose-a-password' \
+./target/release/litespeak-server --config ts3server.ini 0.0.0.0:9987
+```
+
+The first start with `--config` imports the official SQLite database and writes
+`litespeak-server.json` next to the ini. Keep the original database untouched
+until the import has been verified.
+
+Useful environment variables:
+
+| Variable | Meaning |
+|---|---|
+| `LITESPEAK_SERVER_STATE` | JSON state path. Default: config directory or `litespeak-server.json`. |
+| `LITESPEAK_QUERY_PASSWORD` | Enables raw/SSH query login. Unset means login disabled. |
+| `LITESPEAK_QUERY_PORT` | Raw ServerQuery port (default 10011; `0` picks one). |
+| `LITESPEAK_HTTP_PORT` | WebQuery port (default 10080; `off` disables). |
+| `LITESPEAK_SSH_PORT` | SSH query port (default 10022; `off` disables). |
+| `LITESPEAK_FT_PORT` | File-transfer port (default 30033; `0` picks one). |
+| `LITESPEAK_FILES_DIR` | File tree; defaults to the ini's directory or `files/`. |
+| `LITESPEAK_LICENSE_FILE` | Optional `licensekey.dat`; an unlicensed server caps slots at 32. |
+
+Ports can also come from the stock `ts3server.ini`; environment variables win.
+
+## Back up and restore
+
+Stop the server, then copy:
+
+- the JSON state (`litespeak-server.json` or `LITESPEAK_SERVER_STATE`),
+- the `files/` tree (channel files, icons, avatars),
+- the original `ts3server.sqlitedb` if you still export to it.
+
+Restoring only the JSON file without the file tree leaves file transfer entries
+pointing at missing files. Restoring only the file tree without JSON loses
+channels and identities. Keep them as one backup unit.
+
+## systemd example
+
+```ini
+[Unit]
+Description=LiteSpeak TeamSpeak server
+After=network-online.target
+
+[Service]
+User=litespeak
+WorkingDirectory=/srv/litespeak
+Environment=LITESPEAK_SERVER_STATE=/srv/litespeak/state.json
+Environment=LITESPEAK_QUERY_PASSWORD=change-me
+ExecStart=/usr/local/bin/litespeak-server 0.0.0.0:9987
+Restart=on-failure
+RestartSec=2
+# The server writes its state and files here.
+ReadWritePaths=/srv/litespeak
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+## Migration from a stock server
+
+1. Stop the stock server.
+2. Copy `ts3server.sqlitedb` and `files/` into a separate directory.
+3. Keep a read-only copy of the database.
+4. Start this server with `--config` and the copied ini.
+5. Connect with the stock client, then with `serveradmin` on 10011.
+6. Verify channels, groups, files and bans.
+7. Export/round-trip the database before switching a production deployment.
+
+The official server and this server must not run against the same ports or
+database at the same time.
+
+## Security
+
+Read [SECURITY.md](../SECURITY.md). Do not expose the query or file-transfer
+ports to the internet without an allowlist and a firewall.
