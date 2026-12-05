@@ -112,30 +112,7 @@ jobs:
           LITESPEAK_SSH_PORT=off \
             "$bin" 127.0.0.1:29487 >"$log" 2>&1 &
           pid=$!
-          python - <<'PY'
-          import socket, time
-          deadline = time.time() + 20
-          while True:
-              try:
-                  sock = socket.create_connection(("127.0.0.1", 10034), timeout=2)
-                  break
-              except OSError:
-                  if time.time() > deadline:
-                      raise
-                  time.sleep(0.2)
-          sock.sendall(b"login serveradmin smoke\nuse sid=1\nserverinfo\nwhoami\nquit\n")
-          data = b""
-          while True:
-              chunk = sock.recv(65536)
-              if not chunk:
-                  break
-              data += chunk
-          text = data.decode(errors="replace")
-          assert "virtualserver_name=" in text, text
-          assert "client_login_name=serveradmin" in text, text
-          assert text.count("error id=0 msg=ok") >= 3, text
-          print("server smoke ok")
-          PY
+          python "$GITHUB_WORKSPACE/tools/server-smoke-query.py" 10034 smoke
           kill "$pid"
 
       - name: Show the smoke log on failure
