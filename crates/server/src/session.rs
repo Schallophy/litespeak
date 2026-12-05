@@ -528,6 +528,78 @@ pub async fn serve_with_files(
                         // terminating `channellistfinished` comes after the
                         // client's own enter view, because that handler asserts
                         // the client's book row exists.
+                        // A stock 3.13.9 sends the landing channel as a
+                        // one-row `channellist` before the enter view; it is
+                        // what gives the client somewhere to put the newcomer.
+                        // The full tree follows after the enter view.
+                        if !has_token("list=0") {
+                            let landing = world.with_state(|state| {
+                                let channel = state.channels.get(&client.channel)?.clone();
+                                let clients = state
+                                    .clients
+                                    .values()
+                                    .filter(|c| c.channel == channel.id)
+                                    .count() as u32;
+                                Some((channel, clients))
+                            });
+                            if let Some((channel, clients)) = landing {
+                                let mut cmd = new_command("channellist");
+                                crate::commands::write_channel_list_part(
+                                    &mut cmd,
+                                    &channel,
+                                    clients,
+                                    mode,
+                                );
+                                let packet = cmd.into_packet();
+                                log_outgoing(&packet);
+                                connection.send_packet(packet)?;
+                            }
+                        }
+
+                        let invoker = (admission.nickname.clone(), client.uid.clone());
+                        let landing = world.with_state(|state| {
+                            state.channels.get(&client.channel).cloned()
+                        });
+                        let late_landing = std::env::var("LITESPEAK_EXPERIMENT")
+                            .unwrap_or_default()
+                            .split(',')
+                            .any(|part| part.trim() == "landing=late");
+                        // No `notifychannelcreated` here. Every channel the
+                        // client knows comes from the single `channellist`
+                        // above; announcing one again re-adds its cid and the
+                        // client answers `invalid channelID` (0x300).
+
+                        // A client that joined while another was mid-handshake
+                        // missed that one's announcement, because broadcasts only
+                        // reach registered sessions. Replaying the current
+                        // members closes that window; the client ignores a
+                        // duplicate it already has.
+                        let skip_enter = std::env::var("LITESPEAK_EXPERIMENT")
+                            .unwrap_or_default()
+                            .split(',')
+                            .any(|part| part.trim() == "enter=0");
+                        for other in world.others(client_id) {
+                            if skip_enter {
+                                continue;
+                            }
+                            log_outgoing(&enter_packet(&other, "", ""));
+                            connection.send_packet(enter_packet(&other, "", ""))?;
+                        }
+
+                        // Announce the newcomer: the others need to hear about it,
+                        // and it needs its own `notifycliententerview` to fill its
+                        // book. Sent directly as well as broadcast: the broadcast
+                        // reaches this peer through the session channel, but the
+                        // command loop has not started polling it yet, and under
+                        // load that queued packet can be missed. Sending it on the
+                        // connection that is already being driven here makes the
+                        // newcomer's own row unconditional. The client ignores a
+                        // duplicate it already has.
+                        if !skip_enter && !early_enter {
+                            log_outgoing(&enter.clone());
+                            connection.send_packet(enter.clone())?;
+                            world.broadcast(Some(client_id), &enter);
+                        }
                         if !has_token("list=0") {
                             let channels = world.with_state(|state| {
                                 state
@@ -599,50 +671,6 @@ pub async fn serve_with_files(
                             connection.send_packet(list)?;
                         }
 
-                        let invoker = (admission.nickname.clone(), client.uid.clone());
-                        let landing = world.with_state(|state| {
-                            state.channels.get(&client.channel).cloned()
-                        });
-                        let late_landing = std::env::var("LITESPEAK_EXPERIMENT")
-                            .unwrap_or_default()
-                            .split(',')
-                            .any(|part| part.trim() == "landing=late");
-                        // No `notifychannelcreated` here. Every channel the
-                        // client knows comes from the single `channellist`
-                        // above; announcing one again re-adds its cid and the
-                        // client answers `invalid channelID` (0x300).
-
-                        // A client that joined while another was mid-handshake
-                        // missed that one's announcement, because broadcasts only
-                        // reach registered sessions. Replaying the current
-                        // members closes that window; the client ignores a
-                        // duplicate it already has.
-                        let skip_enter = std::env::var("LITESPEAK_EXPERIMENT")
-                            .unwrap_or_default()
-                            .split(',')
-                            .any(|part| part.trim() == "enter=0");
-                        for other in world.others(client_id) {
-                            if skip_enter {
-                                continue;
-                            }
-                            log_outgoing(&enter_packet(&other, "", ""));
-                            connection.send_packet(enter_packet(&other, "", ""))?;
-                        }
-
-                        // Announce the newcomer: the others need to hear about it,
-                        // and it needs its own `notifycliententerview` to fill its
-                        // book. Sent directly as well as broadcast: the broadcast
-                        // reaches this peer through the session channel, but the
-                        // command loop has not started polling it yet, and under
-                        // load that queued packet can be missed. Sending it on the
-                        // connection that is already being driven here makes the
-                        // newcomer's own row unconditional. The client ignores a
-                        // duplicate it already has.
-                        if !skip_enter && !early_enter {
-                            log_outgoing(&enter.clone());
-                            connection.send_packet(enter.clone())?;
-                            world.broadcast(Some(client_id), &enter);
-                        }
                         // `channellistfinished` only after the client has its
                         // own book row: the stock handler asserts the row
                         // exists, and the enter view above creates it. By then
