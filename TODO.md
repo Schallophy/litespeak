@@ -126,10 +126,13 @@ smoke-tested locally. See the git log for the latest commit.
 - [x] `ftgetfilelist`/`ftgetfileinfo` require `cpw`, answer an empty
       directory with `ok`, and use the stock query row shape (verified with
       a real file).
-- [ ] Compare `clientdbinfo`, `custominfo` with real data, `banlist` with
-      multiple ban kinds (IP/UID/nickname), `tokenlist`/`privilegekeylist` with
-      channel-group and server-group tokens, `apikeylist`/`queryloginlist` with
-      several rows, and `complaintlist` if it is in scope.
+- [x] `clientdbinfo`/`clientdbfind` use the stock row shape/order and read
+      offline database rows, not only live clients (verified with a voice
+      client against a live 3.13.9).
+- [x] `custominfo` with a real custom field matches; `banlist` for an IP ban,
+      `tokenlist` for a server-group token and `apikeylist` with one key match.
+- [ ] Still compare `banlist` UID/nickname bans, channel-group tokens, and
+      multiple apikey/querylogin rows.
 - [x] `clientinfo`: `client_created`, `client_lastconnected` and
       `client_totalconnections` now come from the client's database row.
 - [ ] `clientinfo`: `client_base64HashClientUID` is still empty; monthly/total
