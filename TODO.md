@@ -221,9 +221,9 @@ These cannot be completed from this checkout alone:
       channel-create/edit and file-transfer exercises on all three OSes.
 - [ ] Signing/notarizing the macOS release, or an explicit decision to ship
       unsigned binaries. This needs Apple Developer credentials.
-- [x] Ran `server-release.yml` by `workflow_dispatch` on `main`: all five
-      native targets built, smoke-started and packaged. The tag publish path
-      still has to run once.
+- [x] Ran `server-release.yml` by `workflow_dispatch` on `main`, then on the
+      `server-v0.1.0-alpha.1` tag: all five native targets built, smoke-started,
+      packaged and published with `SHA256SUMS` as a GitHub pre-release.
 - [ ] A multi-day soak and a real disk-full/crash-during-export test on the
       target filesystem. The short soak and the read-only/fail-stop probe
       cover the code paths but not elapsed time or every filesystem.
