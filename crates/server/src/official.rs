@@ -42,10 +42,12 @@ use crate::world::{default_channel_groups, default_server_groups};
 pub struct OfficialConfig {
     /// `default_voice_port` / `voice_port`.
     pub voice_port: Option<u16>,
-    /// `query_port`.
+    /// `query_port` / `query_ip`.
     pub query_port: Option<u16>,
-    /// `filetransfer_port`.
+    pub query_ip: Option<String>,
+    /// `filetransfer_port` / `filetransfer_ip`.
     pub ft_port: Option<u16>,
+    pub ft_ip: Option<String>,
     /// `query_http_port` / `query_http_ip`.
     pub query_http_port: Option<u16>,
     pub query_http_ip: Option<String>,
@@ -87,7 +89,9 @@ pub fn read_ini(path: &Path) -> std::io::Result<OfficialConfig> {
         match key {
             "default_voice_port" | "voice_port" => config.voice_port = port(),
             "query_port" => config.query_port = port(),
+            "query_ip" => config.query_ip = Some(value.to_string()),
             "filetransfer_port" => config.ft_port = port(),
+            "filetransfer_ip" => config.ft_ip = Some(value.to_string()),
             "query_http_port" => config.query_http_port = port(),
             "query_http_ip" => config.query_http_ip = Some(value.to_string()),
             "query_ssh_port" => config.query_ssh_port = port(),
