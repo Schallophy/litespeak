@@ -2298,13 +2298,15 @@ impl Dispatcher {
         );
         cmd.arg("virtualserver_hostmessage", &settings.hostmessage);
         cmd.arg("virtualserver_hostmessage_mode", settings.hostmessage_mode);
-        cmd.arg(
-            "virtualserver_filebase",
-            self.files_dir
-                .join(format!("virtualserver_{}", self.server_id))
-                .display()
-                .to_string(),
-        );
+        // The official snapshot keeps a forward-slash base on every host. A
+        // native Windows path would reach the wire as `files\\virtualserver_1`
+        // and differ from the Unix reply for no client-visible reason.
+        let filebase = self
+            .files_dir
+            .join(format!("virtualserver_{}", self.server_id))
+            .to_string_lossy()
+            .replace('\\', "/");
+        cmd.arg("virtualserver_filebase", &filebase);
         cmd.arg(
             "virtualserver_default_server_group",
             settings.default_server_group,
