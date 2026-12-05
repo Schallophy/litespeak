@@ -76,6 +76,17 @@ async fn main() -> std::io::Result<()> {
                     ),
                 ));
             }
+            // A read-only database accepts the load but rejects every save;
+            // continuing would serve edits the next restart loses.
+            litespeak_server::store::check_writable(database).map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!(
+                        "official database {} is not writable: {error}",
+                        database.display()
+                    ),
+                )
+            })?;
             log::info!("using official database {} as the live state", database.display());
             Arc::new(Store::official(database.clone(), &state_path))
         }
