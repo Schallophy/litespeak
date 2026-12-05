@@ -20,7 +20,7 @@
 //! else is answered with `command not found` rather than silence, so a shell
 //! shows an error instead of a spinner.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use tsproto_packets::commands::{CommandItem, CommandParser};
@@ -8999,6 +8999,69 @@ pub fn join(
     (client, packet)
 }
 
+/// Deletes temporary channels that have been empty past their delete delay.
+///
+/// A semi-permanent channel survives being empty until the server restarts; a
+/// temporary one is removed after `channel_delete_delay` seconds (the server's
+/// `virtualserver_channel_temp_delete_delay_default` when it named none). A
+/// channel with children is left alone: deleting it would orphan them.
+///
+/// The binary calls this once a second. The world lock serialises sweeps, so a
+/// second caller is harmless.
+pub fn sweep_temp_channels(world: &World) {
+    let deletions = world.with_state(|state| {
+        let now = std::time::Instant::now();
+        let occupied: BTreeSet<u64> = state.clients.values().map(|c| c.channel).collect();
+        let parents: BTreeSet<u64> = state
+            .channels
+            .values()
+            .map(|c| c.parent)
+            .filter(|p| *p != 0)
+            .collect();
+        let candidates: Vec<u64> = state
+            .channels
+            .values()
+            .filter(|c| !c.is_permanent && !c.is_semi)
+            .map(|c| c.id)
+            .collect();
+
+        let mut remove = Vec::new();
+        for id in candidates {
+            if occupied.contains(&id) || parents.contains(&id) {
+                state.temp_empty_since.remove(&id);
+                continue;
+            }
+            let delay = state
+                .channels
+                .get(&id)
+                .map(|c| u64::from(c.delete_delay))
+                .unwrap_or(0);
+            let since = *state.temp_empty_since.entry(id).or_insert(now);
+            if now.saturating_duration_since(since) >= std::time::Duration::from_secs(delay) {
+                remove.push(id);
+            }
+        }
+
+        let mut out = Vec::new();
+        for id in remove {
+            if let Some(channel) = state.channels.remove(&id) {
+                state.temp_empty_since.remove(&id);
+                let mut cmd = new_command("notifychanneldeleted");
+                cmd.arg("cid", channel.id);
+                cmd.arg("invokerid", 0);
+                cmd.arg("invokername", "");
+                cmd.arg("invokeruid", "");
+                cmd.arg("reasonid", 0);
+                out.push((channel.id, cmd.into_packet()));
+            }
+        }
+        out
+    });
+    for (id, packet) in deletions {
+        world.broadcast_event(None, &packet, EventCategory::Channel(id));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10282,6 +10345,51 @@ mod tests {
     /// A temporary channel with no explicit delay inherits the server default;
     /// a permanent or semi-permanent one does not. With neither lifetime flag
     /// a create is temporary, which is what a "name only" create sends.
+    /// A temporary channel is deleted once it has been empty for its delay; a
+    /// semi-permanent one survives being empty.
+    #[test]
+    fn temporary_channels_are_reaped_and_semi_ones_are_not() {
+        let world = World::new();
+        world.with_state(|state| {
+            let base = state.channels.get(&1).expect("default").clone();
+            let mut empty = base.clone();
+            empty.id = 2;
+            empty.name = "Temp".into();
+            empty.is_default = false;
+            empty.is_permanent = false;
+            empty.is_semi = false;
+            empty.delete_delay = 0;
+            state.channels.insert(2, empty);
+
+            let mut semi = base.clone();
+            semi.id = 3;
+            semi.name = "Semi".into();
+            semi.is_default = false;
+            semi.is_permanent = false;
+            semi.is_semi = true;
+            state.channels.insert(3, semi);
+
+            let mut occupied = base.clone();
+            occupied.id = 4;
+            occupied.name = "Occupied".into();
+            occupied.is_default = false;
+            occupied.is_permanent = false;
+            occupied.is_semi = false;
+            state.channels.insert(4, occupied);
+            state.add_client("u".into(), "u".into(), String::new(), String::new());
+            let id = state.clients.keys().next().copied().expect("client");
+            state.clients.get_mut(&id).expect("client").channel = 4;
+        });
+
+        sweep_temp_channels(&world);
+        world.with_state(|state| {
+            assert!(!state.channels.contains_key(&2), "an empty temporary channel survived");
+            assert!(state.channels.contains_key(&3), "a semi-permanent channel was deleted");
+            assert!(state.channels.contains_key(&4), "an occupied temporary channel was deleted");
+            assert!(!state.temp_empty_since.contains_key(&4), "an occupied channel kept its empty clock");
+        });
+    }
+
     #[test]
     fn a_temporary_channel_inherits_the_delete_delay_default() {
         let world = World::new();

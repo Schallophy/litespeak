@@ -727,6 +727,10 @@ pub struct State {
     /// API keys created with `apikeyadd`.
     pub api_keys: Vec<crate::store::StoredApiKey>,
     pub next_api_key_id: u64,
+    /// When a temporary channel was first seen without clients, so the sweep
+    /// can apply `channel_delete_delay`. Runtime only: a restart deletes every
+    /// non-permanent channel anyway.
+    pub temp_empty_since: BTreeMap<u64, std::time::Instant>,
 }
 
 impl State {
@@ -836,6 +840,7 @@ impl State {
             query_logins: stored.query_logins.clone(),
             api_keys: stored.api_keys.clone(),
             next_api_key_id: stored.next_api_key_id.max(1),
+            temp_empty_since: BTreeMap::new(),
         }
     }
 
@@ -1356,7 +1361,15 @@ impl State {
     /// The database rows are, which is what keeps a client's groups.
     pub fn to_stored(&self, template: &Stored) -> Stored {
         let mut stored = template.clone();
-        stored.channels = self.channels.values().map(StoredChannel::from).collect();
+        // Semi-permanent channels exist until the server restarts and temporary
+        // ones are deleted when empty, so only permanent channels belong in a
+        // saved database.
+        stored.channels = self
+            .channels
+            .values()
+            .filter(|c| c.is_permanent)
+            .map(StoredChannel::from)
+            .collect();
         stored.server_groups = self.server_groups.iter().map(StoredGroup::from).collect();
         stored.channel_groups = self.channel_groups.iter().map(StoredGroup::from).collect();
         stored.clients = self.database.values().cloned().collect();
@@ -1422,7 +1435,7 @@ impl State {
             self.max_clients,
             config.port
         ));
-        for channel in self.channels.values() {
+        for channel in self.channels.values().filter(|c| c.is_permanent) {
             out.push_str(&format!(
                 "|channel_name={} channel_order={} cid={} cpid={} channel_codec={} channel_codec_quality={} channel_flag_permanent={}",
                 escape(&channel.name),
