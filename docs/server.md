@@ -1027,6 +1027,16 @@ Connect with it as `client_default_token` and that client becomes an admin. The
 key is unlimited-use until it is deleted with `privilegedelete`, because it is
 the operator's recovery path, not a guest invite.
 
+## Nickname collisions
+
+A nickname is unique among live connections. A join that asks for one already
+in use is refused with `client_nickname_inuse` (0x0201); the desktop client
+retries as `name1`, `name2`, ... and uses `name` again once it is free. This
+also applies when the same account (uid) connects from a second machine: the
+new connection is a clone, not a reconnect, so the older connection stays
+online. `i_client_max_clones_uid` caps how many extra connections a uid may
+hold (0 means no limit here, matching the stock Guest value).
+
 ## Verified against a real client
 
 The repository's own `live_commands`, `live_server`, `live_delete` and
