@@ -3,7 +3,7 @@
 Status: **not publish-ready.** The server is usable for controlled testing
 against the official desktop client and ServerQuery, but the protocol parity,
 security, packaging and operational work below is still open. Last full suite:
-744 passed / 0 failed, clippy clean; the release-profile binary was built,
+745 passed / 0 failed, clippy clean; the release-profile binary was built,
 smoke-tested locally, and the official 3.6.2 client connected and reconnected
 on macOS. The GitHub CI test matrix (Linux, macOS, Windows) passes. Built-in
 JSONL soak metrics and the multi-platform server release matrix are in place. See the git log for the latest commit.
@@ -107,7 +107,7 @@ JSONL soak metrics and the multi-platform server release matrix are in place. Se
       `docs/install-server.md`.
 - [ ] Add macOS universal binaries, Windows arm64 and signing/notarization
       when the required runners/credentials are available.
-- [x] Version policy recorded: package `0.1.10` pre-1.0, plain patch/minor
+- [x] Version policy recorded: package `0.1.11` pre-1.0, plain patch/minor
       releases by default, protocol version
       reports stock 3.13.9 by default and `LITESPEAK_SERVER_VERSION` can brand
       it, state `format=1`, back up before upgrades. Workspace

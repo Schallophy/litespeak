@@ -1,5 +1,13 @@
 # Changelog
 
+## server-v0.1.11 — 2026-12-06
+
+- A retransmitted `Init4` no longer ends the connection. When a client retries
+  its `Init4` after the session that issued the puzzle ended, the new session
+  answered `the client sent 4 when it should have sent Init2 first` and
+  dropped the connection, and the client retried into the same wall. The
+  session now sends a fresh `Init3`, and the client solves it and continues.
+
 ## server-v0.1.10 — 2026-12-06
 
 - A voice client asking for `permissionlist` is answered with the client's own
