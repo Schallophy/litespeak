@@ -1,5 +1,13 @@
 # Changelog
 
+## server-v0.1.4 — 2026-12-06
+
+- The join pushes the channel tree in the official linked-list order. The
+  desktop client builds its tree from the *row order* of the join's
+  `channellist`, so sending the rows in id order while carrying the correct
+  `channel_order` values made the official 3.6.2 client render a reversed
+  tree. The ServerQuery path was already correct.
+
 ## server-v0.1.3 — 2026-12-06
 
 - The server now suffixes a second connection from the same account itself:

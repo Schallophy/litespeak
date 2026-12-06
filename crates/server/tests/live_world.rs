@@ -108,6 +108,76 @@ async fn the_client_sees_the_channel_tree() {
     );
 }
 
+/// The join pushes the channel tree in the official linked-list order.
+///
+/// The desktop client builds its tree from the *row order* of the join's
+/// `channellist`, not from `channel_order` alone. Sending the rows in id
+/// order while carrying the correct `channel_order` values made the official
+/// 3.6.2 client render a reversed tree. The ServerQuery path was already
+/// correct; this is the join path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_join_pushes_the_channel_tree_in_the_official_order() {
+    let _ = env_logger::builder().is_test(true).try_init();
+
+    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
+    let addr = socket.local_addr().expect("local addr");
+    let world = World::new();
+    // A chain like the official database's: each channel's `order` is the id
+    // of the previous sibling, so the ids are not in tree order.
+    world.with_state(|state| {
+        let default = state.default_channel();
+        for (id, name, order) in [
+            (65_u64, "Bikini Bottom", 0_u64),
+            (53, "Patrick Star", 65),
+            (1, "SpongeBob", 53),
+            (29, "Squidwar", 1),
+            (30, "Sandy", 29),
+        ] {
+            let mut channel = litespeak_server::world::Channel::default_channel();
+            channel.id = id;
+            channel.name = name.into();
+            channel.parent = 0;
+            channel.order = order;
+            channel.is_default = id == default;
+            state.channels.insert(id, channel);
+        }
+        state.next_channel_id = 66;
+    });
+    let config = ServerConfig::default();
+    let udp = socket.clone();
+    let world_for_task = world.clone();
+    tokio::spawn(async move {
+        let _ = litespeak_server::socket::dispatch(udp, |peer, incoming, _finished| {
+            let udp = socket.clone();
+            let world = world_for_task.clone();
+            let config = config.clone();
+            tokio::spawn(async move {
+                let _ = litespeak_server::session::serve(udp, peer, addr, incoming, world, config)
+                    .await;
+            });
+        })
+        .await;
+    });
+
+    let (_handle, snapshot) =
+        connect_until(addr, "probe", |s| s.connected && s.channels.len() >= 5).await;
+
+    // The display order is the tree the client builds from the rows.
+    let tree: Vec<i64> = snapshot.channel_tree.iter().map(|node| node.id).collect();
+    assert_eq!(
+        tree,
+        vec![65, 53, 1, 29, 30],
+        "the join pushed the channels in id order, not the official order"
+    );
+    // The book itself keeps its own order; only the tree follows the server.
+    let names: Vec<&str> = snapshot.channels.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec!["SpongeBob", "Squidwar", "Sandy", "Patrick Star", "Bikini Bottom"],
+        "the client's own channel list is not sorted by id"
+    );
+}
+
 /// The server info reaches the client, with the fields it declares.
 ///
 /// `serverinfo` is a nameless reply with 73 required attributes. One missing or
