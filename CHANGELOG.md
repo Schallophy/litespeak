@@ -1,5 +1,13 @@
 # Changelog
 
+## server-v0.1.8 — 2026-12-06
+
+- Moving into the channel a client is already in is refused with
+  `channel_already_in` (0x0302), the way a stock server refuses it. The
+  desktop and TS6 clients send that move when they are told to enter the
+  channel they are in, and the acceptance made them report "already member of
+  channel".
+
 ## server-v0.1.7 — 2026-12-06
 
 - A reconnecting client keeps the nickname the server gave it. The server

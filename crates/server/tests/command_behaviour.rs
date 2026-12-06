@@ -225,6 +225,18 @@ fn state_changing_commands_have_an_effect() {
             );
             other
         });
+        // The peer starts in the default channel, and a move into the channel
+        // a client is already in is refused with `channel_already_in`. Put it
+        // somewhere else first, so the move is a real one.
+        world.with_state(|state| {
+            let cid = state.next_channel_id();
+            let mut channel = litespeak_server::world::Channel::default_channel();
+            channel.id = cid;
+            channel.name = "Elsewhere".into();
+            channel.is_default = false;
+            state.channels.insert(cid, channel);
+            state.clients.get_mut(&other).expect("the peer").channel = cid;
+        });
         assert_ok_with(
             &run(&d, id, &format!("clientmove clid={other} cid=1")),
             "notifyclientmoved",
@@ -1182,12 +1194,21 @@ fn a_normal_client_can_create_temporary_and_semi_but_not_permanent() {
     // The stock client names its own `clid` when it joins a channel. That must
     // not need `i_client_move_power`, which Normal does not hold: only moving
     // *someone else* does.
+    //
+    // The create moved the creator into the new channel, so it has to leave
+    // first: a move into the channel a client is already in is refused with
+    // `channel_already_in`, the way a stock server refuses it.
     let cid: u64 = temporary
         .split("cid=")
         .nth(1)
         .and_then(|rest| rest.split_whitespace().next())
         .and_then(|value| value.parse().ok())
         .unwrap_or_else(|| panic!("no created channel id: {temporary}"));
+    let back = run(&d, normal, "clientmove clid=0 cid=1");
+    assert!(
+        back.contains("notifyclientmoved"),
+        "clid=0 was not treated as the caller: {back}"
+    );
     let moved = run(
         &d,
         normal,
@@ -1196,12 +1217,6 @@ fn a_normal_client_can_create_temporary_and_semi_but_not_permanent() {
     assert!(
         moved.contains("notifyclientmoved"),
         "the client could not move itself: {moved}"
-    );
-    // The stock client also uses `clid=0` for itself.
-    let moved_zero = run(&d, normal, "clientmove clid=0 cid=1");
-    assert!(
-        moved_zero.contains("notifyclientmoved"),
-        "clid=0 was not treated as the caller: {moved_zero}"
     );
     let blocked = run(
         &d,
