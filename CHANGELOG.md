@@ -1,5 +1,14 @@
 # Changelog
 
+## server-v0.1.3 — 2026-12-06
+
+- The server now suffixes a second connection from the same account itself:
+  `name`, `name1`, `name2`, ... The older machine stays online instead of being
+  kicked, and the Windows desktop client no longer shows
+  `nickname already in use`. The first free base name is reused once it is
+  available. A different uid asking for a taken name is still refused so the
+  client can choose.
+
 ## server-v0.1.2 — 2026-12-06
 
 - The same account on a second machine no longer kicks the first connection.

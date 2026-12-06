@@ -257,9 +257,10 @@ async fn a_client_with_a_taken_nickname_reconnects_under_another() {
 
 /// Two machines signed in as the same account must coexist.
 ///
-/// The server refuses the duplicate nickname; the client retries as
-/// `name1`, `name2`, ... The first connection must stay online, unlike the
-/// older behaviour where the second join replaced it.
+/// The server admits the clone as `name1` and leaves the first connection
+/// online, unlike the older behaviour where the second join replaced it. The
+/// assigned nickname comes back in `initserver`, so the client does not need
+/// to retry for the same identity.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_clients_with_the_same_identity_get_suffixed_names() {
     let _ = env_logger::builder().is_test(true).try_init();

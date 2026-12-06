@@ -267,24 +267,33 @@ pub fn admit(
 
     // The nickname has to be unique among *live* connections. Two clients may
     // share a uid (the same account on two machines), but not a name: the
-    // member list would be ambiguous. Refusing here is also what a stock
-    // server does; the client retries with `name1`, `name2`, ... and uses the
-    // unsuffixed name again once it is free. Replacing the older connection
-    // would silently kick the other machine, which is not a reconnect.
-    if state
+    // member list would be ambiguous. A stock server suffixes the *same
+    // identity's* duplicate (`name1`, `name2`, ...) and uses the unsuffixed
+    // name again once it is free; replacing the older connection would
+    // silently kick the other machine, which is not a reconnect. A different
+    // uid asking for the same name is refused so the client can choose.
+    let same_uid_has_name = state
         .clients
         .values()
-        .any(|c| c.nickname.eq_ignore_ascii_case(&request.nickname))
-    {
+        .any(|c| c.uid == request.uid && c.nickname.eq_ignore_ascii_case(&request.nickname));
+    let taken_by_other = state
+        .clients
+        .values()
+        .any(|c| c.uid != request.uid && c.nickname.eq_ignore_ascii_case(&request.nickname));
+    let assigned_nickname = if taken_by_other {
         return Err(Refused(error::NICKNAME_IN_USE));
-    }
+    } else if same_uid_has_name {
+        free_suffixed_nickname(&state.clients, &request.nickname)
+    } else {
+        request.nickname.clone()
+    };
 
     // The database row: reused by uid, so groups and the database id survive a
     // reconnect.
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     let database_id = match state.database.get_mut(&request.uid) {
         Some(existing) => {
-            existing.nickname = request.nickname.clone();
+            existing.nickname = assigned_nickname.clone();
             existing.last_connected = now;
             existing.total_connections += 1;
             if !request.description.is_empty() {
@@ -300,7 +309,7 @@ pub fn admit(
                 crate::store::StoredClient {
                     database_id,
                     uid: request.uid.clone(),
-                    nickname: request.nickname.clone(),
+                    nickname: assigned_nickname.clone(),
                     description: request.description.clone(),
                     icon_id: 0,
                     name_phonetic: String::new(),
@@ -410,11 +419,34 @@ pub fn admit(
         channel,
         server_groups,
         channel_group,
-        nickname: request.nickname.clone(),
+        nickname: assigned_nickname,
         redeemed_token: redeemed,
         became_admin,
         became_operator,
     })
+}
+
+/// The first free `base`, `base1`, `base2`, ... among live clients.
+fn free_suffixed_nickname(
+    clients: &std::collections::BTreeMap<u16, crate::world::Client>,
+    base: &str,
+) -> String {
+    let used = |name: &str| {
+        clients
+            .values()
+            .any(|client| client.nickname.eq_ignore_ascii_case(name))
+    };
+    if !used(base) {
+        return base.to_string();
+    }
+    for suffix in 1..=u32::MAX {
+        let candidate = format!("{base}{suffix}");
+        if !used(&candidate) {
+            return candidate;
+        }
+    }
+    // Practically unreachable, but a duplicate is better than a panic.
+    format!("{base}{}", time::OffsetDateTime::now_utc().unix_timestamp())
 }
 
 /// Redeems one privilege key for the client with `uid`.
@@ -691,7 +723,7 @@ mod tests {
     /// server refuses the duplicate name and lets the client retry as
     /// `name1`, rather than dropping the first connection.
     #[test]
-    fn a_second_connection_with_the_same_uid_and_nickname_is_refused() {
+    fn a_second_connection_with_the_same_uid_gets_a_suffix() {
         let mut state = state();
         let mut req = request("probe");
         req.uid = "uid".into();
@@ -703,10 +735,65 @@ mod tests {
             String::new(),
         );
 
-        assert_eq!(
-            admit(&mut state, &req, |_| false),
-            Err(Refused(error::NICKNAME_IN_USE))
+        let second = admit(&mut state, &req, |_| false).expect("the clone joins");
+        assert_eq!(second.nickname, "probe1");
+    }
+
+    /// The suffix skips names other users already hold.
+    #[test]
+    fn a_suffix_skips_a_taken_name() {
+        let mut state = state();
+        let mut req = request("probe");
+        req.uid = "uid".into();
+        admit(&mut state, &req, |_| false).expect("first");
+        state.add_client(
+            "uid".into(),
+            "probe".into(),
+            String::new(),
+            String::new(),
         );
+        state.add_client(
+            "other".into(),
+            "probe1".into(),
+            String::new(),
+            String::new(),
+        );
+
+        let second = admit(&mut state, &req, |_| false).expect("the clone joins");
+        assert_eq!(second.nickname, "probe2");
+    }
+
+    /// Once the base name is free, the next connection gets it again; the
+    /// suffix is not a permanently increasing counter.
+    #[test]
+    fn a_free_base_name_is_reused() {
+        let mut state = state();
+        let mut req = request("probe");
+        req.uid = "uid".into();
+        admit(&mut state, &req, |_| false).expect("first");
+        let (base_id, _) = state.add_client(
+            "uid".into(),
+            "probe".into(),
+            String::new(),
+            String::new(),
+        );
+        let (clone_id, _) = state.add_client(
+            "uid".into(),
+            "probe1".into(),
+            String::new(),
+            String::new(),
+        );
+        state.clients.remove(&base_id);
+        state.clients.remove(&clone_id);
+        state.add_client(
+            "other".into(),
+            "probe2".into(),
+            String::new(),
+            String::new(),
+        );
+
+        let second = admit(&mut state, &req, |_| false).expect("the clone joins");
+        assert_eq!(second.nickname, "probe");
     }
 
     #[test]
