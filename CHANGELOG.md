@@ -2,7 +2,7 @@
 
 ## server-v0.1.12 — 2026-12-06
 
-- A TeamSpeak 6 client can complete the handshake and stay connected. Two
+- A TeamSpeak 6 client can complete the handshake and stay connected. Three
   separate defects dropped it 30 s after it started:
   - The RSA puzzle modulus was an even number about half the time. A TS6 client
     refuses an even modulus (`Error solving puzzle 16`), never answers `Init4`,
@@ -13,6 +13,11 @@
     notification before `channellist` has moved it to "establishing", answers
     `not connected`, stops acknowledging and times out. The enter view now
     follows the landing `channellist`, in the order a stock 3.13.9 uses.
+  - The client's `client_meta_data` blob (its account token) was stored as the
+    `client_description` and sent back under that name. The blob is too large
+    for the description field, so the client answered `invalid parameter size`
+    (0x0605) and dropped the connection. The two are now separate fields, and
+    the metadata blob is only sent on the client's own connection.
 - tsproto's own `tracing` events (packet resends, receive-window rejections)
   now reach the log, so `RUST_LOG=tsproto=trace` shows a stuck packet instead of
   a silent timeout.

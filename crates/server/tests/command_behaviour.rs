@@ -1048,6 +1048,55 @@ fn a_client_update_only_announces_a_changed_nickname() {
     assert!(renamed.contains("client_nickname=Renamed"), "{renamed}");
 }
 
+/// A TeamSpeak 6 client's `client_meta_data` is metadata, not a description.
+///
+/// The blob is a few hundred bytes and carries the account token. Storing it as
+/// the description made every join announce it as `client_description`, which
+/// exceeds that field's size limit: the client answered `invalid parameter
+/// size` (0x0605) and dropped the connection right after `clientupdate`.
+#[test]
+fn client_meta_data_is_kept_out_of_the_description() {
+    let (world, d, id, _) = seeded();
+    let blob = format!(
+        "{{\"myts_token\":\"{}\"}}",
+        "Q2xvcmVzdFJlc3RlZA".repeat(18)
+    );
+    let reply = run(&d, id, &format!("clientupdate client_meta_data={blob}"));
+    assert!(reply.contains("notifyclientupdated"), "{reply}");
+    assert!(
+        !reply.contains("client_description="),
+        "the metadata blob leaked into the description: {reply}"
+    );
+
+    let (stored_meta, stored_description) = world.with_state(|state| {
+        (
+            state.clients[&id].meta_data.clone(),
+            state.clients[&id].description.clone(),
+        )
+    });
+    assert_eq!(stored_meta, blob, "the metadata blob was not stored");
+    assert!(
+        stored_description.is_empty(),
+        "the metadata blob was stored as a description: {stored_description:?}"
+    );
+
+    // The enter view carries it back under `client_meta_data`, its own field.
+    let enter = world.with_state(|state| {
+        String::from_utf8_lossy(
+            litespeak_server::commands::client_enter_view(&state.clients[&id]).content(),
+        )
+        .into_owned()
+    });
+    assert!(
+        enter.contains(&format!("client_meta_data={blob}")),
+        "the metadata blob is missing from the enter view: {enter}"
+    );
+    assert!(
+        !enter.contains("client_description="),
+        "the metadata blob leaked into the description: {enter}"
+    );
+}
+
 /// A rename to a nickname another live client holds is refused, not announced.
 ///
 /// Announcing it would make the member list ambiguous and the other client's

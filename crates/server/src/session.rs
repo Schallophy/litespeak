@@ -313,6 +313,7 @@ pub async fn serve_with_files(
                             client.is_away = request.away;
                             client.away_message = request.away_message.clone();
                             client.description = request.description.clone();
+                            client.meta_data = request.meta_data.clone();
                             client.signed_badges =
                                 request.signed_badges.clone().unwrap_or_default();
                             // The address is only known here. `banclient`
@@ -328,6 +329,7 @@ pub async fn serve_with_files(
                                 client,
                                 request.myteamspeak_id.as_deref().unwrap_or(""),
                                 request.signed_badges.as_deref().unwrap_or(""),
+                                true,
                             );
                             let client = client.clone();
                             (client, enter)
@@ -642,8 +644,9 @@ pub async fn serve_with_files(
                             if skip_enter {
                                 continue;
                             }
-                            log_outgoing(&enter_packet(&other, "", ""));
-                            connection.send_packet(enter_packet(&other, "", ""))?;
+                            let other_enter = enter_packet(&other, "", "", false);
+                            log_outgoing(&other_enter);
+                            connection.send_packet(other_enter)?;
                         }
 
                         // Announce the newcomer: the others need to hear about it,
@@ -658,7 +661,16 @@ pub async fn serve_with_files(
                         if !skip_enter {
                             log_outgoing(&enter.clone());
                             connection.send_packet(enter.clone())?;
-                            world.broadcast(Some(client_id), &enter);
+                            // The others get the enter view without the client's
+                            // metadata blob; the TS6 account token stays on the
+                            // client's own connection.
+                            let public_enter = enter_packet(
+                                &client,
+                                request.myteamspeak_id.as_deref().unwrap_or(""),
+                                request.signed_badges.as_deref().unwrap_or(""),
+                                false,
+                            );
+                            world.broadcast(Some(client_id), &public_enter);
                         }
                         // The rest of the tree, in batches, after the client's
                         // own enter view. A stock 3.13.9 sends the landing
@@ -932,7 +944,12 @@ fn channel_list_packet(
     cmd.into_packet()
 }
 
-fn enter_packet(client: &crate::world::Client, myts_id: &str, signed_badges: &str) -> OutPacket {
+fn enter_packet(
+    client: &crate::world::Client,
+    myts_id: &str,
+    signed_badges: &str,
+    include_meta: bool,
+) -> OutPacket {
     // `notifycliententerview` in the order a stock 3.13.9 sends it. The 3.6.2
     // client parses these positionally, and the declaration order used by
     // `client_enter_view` is a different one, so rebuild the body against the
@@ -973,7 +990,15 @@ fn enter_packet(client: &crate::world::Client, myts_id: &str, signed_badges: &st
         "client_channel_group_inherited_channel_id",
         "client_badges",
     ];
-    let packet = crate::commands::client_enter_view(client);
+    // The metadata blob travels only on the client's own enter view: a TS6
+    // token must not be pushed to every other member.
+    let packet = if include_meta {
+        crate::commands::client_enter_view(client)
+    } else {
+        let mut public = client.clone();
+        public.meta_data.clear();
+        crate::commands::client_enter_view(&public)
+    };
     let text = String::from_utf8_lossy(packet.content()).into_owned();
     let mut tokens: Vec<&str> = text.split(' ').filter(|t| !t.is_empty()).collect();
     let command = tokens.remove(0);
@@ -1845,7 +1870,7 @@ fn initserver(
     cmd.arg("client_default_channel", "");
     cmd.arg("client_default_channel_password", "");
     cmd.arg("client_server_password", "");
-    cmd.arg("client_meta_data", "");
+    cmd.arg("client_meta_data", &client.meta_data);
     cmd.arg("client_version_sign", &version_sign);
     cmd.arg("client_security_hash", &security_hash);
     cmd.arg("client_key_offset", key_offset);
@@ -1887,7 +1912,7 @@ mod tests {
                 "3.6.3".into(),
                 "Windows".into(),
             );
-            enter_packet(&state.clients[&id], "", "")
+            enter_packet(&state.clients[&id], "", "", false)
         });
         let body = String::from_utf8_lossy(packet.content()).into_owned();
         assert!(
@@ -1922,7 +1947,7 @@ mod tests {
                 "3.6.3".into(),
                 "Windows".into(),
             );
-            enter_packet(&state.clients[&id], "abc=", "1,2,3")
+            enter_packet(&state.clients[&id], "abc=", "1,2,3", false)
         });
         let body = String::from_utf8_lossy(packet.content()).into_owned();
         assert!(
