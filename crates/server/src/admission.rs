@@ -72,6 +72,10 @@ pub struct Request {
     pub away: bool,
     pub away_message: String,
     pub description: String,
+    /// The client's opaque metadata blob (`client_meta_data`). Separate from
+    /// `description`: a TeamSpeak 6 client puts its account token here, and it
+    /// has to go back out under that name, not as a description.
+    pub meta_data: String,
     /// `client_key_offset`, the identity level the client's key has.
     pub key_offset: u64,
     /// The myTeamSpeak id, when the client is signed in.
@@ -121,7 +125,7 @@ impl Request {
                 b"client_output_hardware" => request.output_hardware = flag(),
                 b"client_away" => request.away = flag(),
                 b"client_away_message" => request.away_message = text().unwrap_or_default(),
-                b"client_meta_data" => request.description = text().unwrap_or_default(),
+                b"client_meta_data" => request.meta_data = text().unwrap_or_default(),
                 b"client_key_offset" => {
                     request.key_offset = text().and_then(|v| v.parse().ok()).unwrap_or(0)
                 }

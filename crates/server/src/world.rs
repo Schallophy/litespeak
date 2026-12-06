@@ -252,6 +252,13 @@ pub struct Client {
     pub channel_group: u64,
     pub server_groups: Vec<u64>,
     pub description: String,
+    /// The client's opaque metadata blob (`client_meta_data`).
+    ///
+    /// A TeamSpeak 6 client puts its account token here; it is *not* a
+    /// description and must travel back under the same name. Echoing it as
+    /// `client_description` fails that field's size check (`invalid parameter
+    /// size`, 0x0605) and the client drops the connection.
+    pub meta_data: String,
     pub country: String,
     pub badges: String,
     pub signed_badges: String,
@@ -320,6 +327,7 @@ impl Client {
             channel_group: GUEST_CHANNEL_GROUP,
             server_groups: vec![GUEST_SERVER_GROUP],
             description: String::new(),
+            meta_data: String::new(),
             country: String::new(),
             badges: String::new(),
             signed_badges: String::new(),
