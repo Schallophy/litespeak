@@ -1,51 +1,11 @@
-## server-v0.1.0-alpha.5 — 2026-12-06
-
-- Preserve the official linked-list channel order. `channel_order` points at
-  the previous sibling, not a sort index; import/export used to rebuild the
-  chain from id order, which silently reordered a Docker server's channels.
-  `channellist` now sends the tree in that order, and new channels are placed
-  after the last sibling.
-- Report the effective default channel group when a migrated client row has
-  group 0. The Windows desktop client showed
-  `%%CLIENT_CHANNEL_GROUP_ICON%%`/`%%CLIENT_CHANNEL_GROUP_NAME%%` because that
-  field was 0; macOS happened to fall back.
-- GitHub release notes now come from the matching `CHANGELOG.md` section. A
-  missing section fails the release job instead of publishing empty notes.
-
-## server-v0.1.0-alpha.4 — 2026-12-06
-
-- Fix a latent identity round-trip bug in the vendored crypto parser: a DER
-  coordinate or scalar with its high bit set can be 33 bytes, which was
-  rejected. A fresh random identity could therefore fail to load after a
-  restart, and the server silently generated a new UID. The parser now
-  normalizes both shapes, with a 128-key round-trip test.
-
-## server-v0.1.0-alpha.3 — 2026-12-06
-
-- `LITESPEAK_SERVER_VERSION` lets a deployment report a project version in
-  `virtualserver_version` and the ServerQuery `version` verb, for example
-  `0.1.0-alpha.3 [Build: <unix>]`. The default remains the stock
-  `3.13.9 [Build: 1794240694]`; a stock 3.6.2 desktop client connected and
-  reached `Connection established` with the branded string.
-- Server release assets now contain only the platform binaries. LICENSE,
-  NOTICE and SHA256SUMS are no longer attached.
-
-## server-v0.1.0-alpha.2 — 2026-12-06
-
-Migration fix. Server Admin accounts in an imported official database were
-refused instance-level verbs such as `permissionlist` (official permission
-0x5), because the fresh-server promotion path only ran when no admin existed.
-The first Server Admin to join each run now receives the same per-client
-Admin Server Query overlay; a guest cannot claim it. Alpha.1 remains
-available.
-
 # Changelog
 
-## server-v0.1.0-alpha.1 — 2026-12-06
+## server-v0.1.1 — 2026-12-06
 
-Server-only alpha. Usable for controlled testing, not a stable release; see
-[TODO.md](TODO.md) for the remaining P0/P1 work. Binaries are unsigned and
-published with `SHA256SUMS`.
+First plain-versioned server release. This entry consolidates the earlier
+`0.1.0-alpha.1` through `0.1.0-alpha.5` releases; those tags remain for
+history, but there is no separate alpha changelog any more. Binaries are
+unsigned; release assets contain only the platform binaries.
 
 ### Added
 
@@ -59,14 +19,21 @@ published with `SHA256SUMS`.
   `channelinfo`, `banlist`, `tokenlist`, `apikeylist`, `permfind`,
   file-list/file-info and the edit notifications.
 - Persistent `serveradmin` query identity, measured connection counters, channel
-  empty-time tracking, arbitrary client custom fields and atomic JSON saves.
-- Symlink/traversal guards for the channel file tree.
-- Optional JSONL soak metrics (`LITESPEAK_METRICS`) with bounded rotation:
-  process RSS/fd/threads on Linux, state/database/WAL sizes, save failures and
-  per-server clients/channels/uptime/file-transfer bytes.
+  empty-time tracking, arbitrary client custom fields, client traffic totals
+  and atomic JSON saves.
+- Symlink/traversal guards for the channel file tree, atomic unique-temp saves
+  with fsync, read-only database refusal at startup and fail-stop after
+  repeated save failures.
+- Optional JSONL soak metrics (`LITESPEAK_METRICS`): process RSS/fd/threads on
+  Linux, state/database/WAL sizes, save failures and per-server
+  clients/channels/uptime/file-transfer bytes, with bounded rotation.
+- `LITESPEAK_SERVER_VERSION` for the version shown in `virtualserver_version`
+  and the ServerQuery `version` verb. The default remains the stock
+  `3.13.9 [Build: 1794240694]`; a branded string was verified with the official
+  3.6.2 desktop client.
 - Server release workflow for Linux x86_64/arm64, macOS x86_64/arm64 and
-  Windows x86_64. Each target is smoke-started and queried before packaging;
-  binaries and `SHA256SUMS` attach to a `server-v*` tag.
+  Windows x86_64. Every target is built natively and smoke-started before
+  packaging.
 
 ### Changed
 
@@ -76,17 +43,40 @@ published with `SHA256SUMS`.
 - The join sends one full `channellist` before the enter view. The stock
   landing-list-plus-full-tree order made the official 3.6.2 client reject the
   second list with `invalid channelID`, so this divergence is deliberate.
-- Permission-group tables transcribed from a live 3.13.9, including
-  Grant-Powers; the first voice client gets a per-row operator overlay because
-  this server has no separate privilege-key/query login flow.
+- Permission-group tables are transcribed from a live 3.13.9, including
+  Grant-Powers. The first client on an empty server, or the first Server Admin
+  to join a migrated database in a run, gets a per-row operator overlay; the
+  Server Admin group itself stays the stock table.
+- Channel order follows the official linked list: `channel_order` is the id of
+  the previous sibling, not a sort index. `channellist` sends the tree in that
+  order, and import/export preserve it across restarts.
+- A migrated client row with channel group 0 reports the server's default
+  channel group instead, so the Windows desktop client no longer draws
+  `%%CLIENT_CHANNEL_GROUP_ICON%%`/`%%CLIENT_CHANNEL_GROUP_NAME%%`.
+- Server release assets contain only the platform binaries. LICENSE, NOTICE
+  and SHA256SUMS are not attached. Release notes come from this changelog, and
+  a missing section fails the publish job.
+
+### Fixed
+
+- Imported Server Admin accounts were refused instance-level verbs such as
+  `permissionlist` (official permission 0x5). The first Server Admin to join
+  each run now receives the Admin Server Query overlay; a guest cannot claim it.
+- A DER coordinate or scalar with its high bit set could be 33 bytes and was
+  rejected by the vendored crypto parser. A random identity could then fail to
+  load after a restart and the server silently generated a new UID. Both DER
+  shapes are normalized now, with a 128-key round-trip test.
+- Exporting an official database rebuilt `channel_order` from id order, which
+  silently reordered a Docker server's channels on the first save.
+- Windows official clients showed channel-group placeholders because the
+  migrated row reported group 0; macOS happened to fall back.
 
 ### Accepted differences
 
 - `client_base64HashClientUID` is sent empty.
 - `notifyserveredited` also carries the edited values as a superset.
-- The first client on an empty server, or the first Server Admin to join an
-  imported database in a run, gets a per-row operator permission overlay; the
-  Server Admin group table itself stays stock.
+- The operator overlay is stored per client; the Server Admin group table
+  itself stays stock.
 - The join packet order is the single full `channellist` described above.
 
 The remaining deployment, official-client-on-Windows/Linux, multi-day soak and

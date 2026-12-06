@@ -107,7 +107,8 @@ JSONL soak metrics and the multi-platform server release matrix are in place. Se
       `docs/install-server.md`.
 - [ ] Add macOS universal binaries, Windows arm64 and signing/notarization
       when the required runners/credentials are available.
-- [x] Version policy recorded: package `0.1.0` pre-1.0, protocol version
+- [x] Version policy recorded: package `0.1.1` pre-1.0, plain patch/minor
+      releases by default, protocol version
       reports stock 3.13.9 by default and `LITESPEAK_SERVER_VERSION` can brand
       it, state `format=1`, back up before upgrades. Workspace
       `publish = false` until the API/state format are stable.
@@ -226,10 +227,9 @@ These cannot be completed from this checkout alone:
 - [ ] Signing/notarizing the macOS release, or an explicit decision to ship
       unsigned binaries. This needs Apple Developer credentials.
 - [x] Ran `server-release.yml` by `workflow_dispatch` on `main`, then on the
-      `server-v0.1.0-alpha.1`/`server-v0.1.0-alpha.2` tags: all five native
-      targets built, smoke-started, packaged and published as GitHub
-      pre-releases. A later release drops the LICENSE/NOTICE/SHA256SUMS
-      attachments.
+      alpha tags and the plain `server-v0.1.1` tag: all five native targets
+      built, smoke-started, packaged and published. Release assets are binaries
+      only, and the release body comes from `CHANGELOG.md`.
 - [ ] A multi-day soak and a real disk-full/crash-during-export test on the
       target filesystem. The short soak and the read-only/fail-stop probe
       cover the code paths but not elapsed time or every filesystem.
