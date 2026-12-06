@@ -55,7 +55,7 @@ Useful environment variables:
 | `LITESPEAK_METRICS` | Optional JSONL metrics path; unset means no sampling. |
 | `LITESPEAK_METRICS_INTERVAL` | Seconds between metric samples (default 60, minimum 5). |
 | `LITESPEAK_METRICS_MAX_BYTES` | Rotate the metrics file at this size (default 10 MiB; `0` disables). Keeps one `.1` backup. |
-| `LITESPEAK_SERVER_VERSION` | Version text sent to clients, e.g. `0.1.12 [Build: 1796500000]`. Default: the stock `3.13.9 [Build: 1794240694]`. Keep the `x.y.z [Build: N]` shape. |
+| `LITESPEAK_SERVER_VERSION` | Version text sent to clients, e.g. `0.1.13 [Build: 1796500000]`. Default: the stock `3.13.9 [Build: 1794240694]`. Keep the `x.y.z [Build: N]` shape. |
 
 Ports can also come from the stock `ts3server.ini`; environment variables win.
 
@@ -95,7 +95,7 @@ or the supervisor's own rotation. The server does not keep a fixed-size log file
 ## Release targets
 
 Server releases use the `server-v*` tag prefix (for example
-`server-v0.1.12`), which is separate from the Android app's `v*` tags.
+`server-v0.1.13`), which is separate from the Android app's `v*` tags.
 
 
 Server releases build Linux x86_64/arm64, macOS x86_64/arm64 and Windows
@@ -105,7 +105,7 @@ downloaded binary.
 
 ## Versioning
 
-The package version is `0.1.12` and the server is still pre-1.0. By default the
+The package version is `0.1.13` and the server is still pre-1.0. By default the
 protocol `version` verb and `virtualserver_version` report the stock 3.13.9
 identity so clients compare it as they would with an official server; the
 package version is separate. Set `LITESPEAK_SERVER_VERSION` to send a project
