@@ -1029,13 +1029,14 @@ the operator's recovery path, not a guest invite.
 
 ## Nickname collisions
 
-A nickname is unique among live connections. A join that asks for one already
-in use is refused with `client_nickname_inuse` (0x0201); the desktop client
-retries as `name1`, `name2`, ... and uses `name` again once it is free. This
-also applies when the same account (uid) connects from a second machine: the
-new connection is a clone, not a reconnect, so the older connection stays
-online. `i_client_max_clones_uid` caps how many extra connections a uid may
-hold (0 means no limit here, matching the stock Guest value).
+A nickname is unique among live connections. When the same account (uid)
+connects from a second machine, the server admits the clone as the first free
+suffix: `name`, `name1`, `name2`, ... The older connection stays online, and
+`name` is used again once it is free. A different uid asking for a taken name
+is refused with `client_nickname_inuse` (0x0201), which is the case the
+desktop client retries itself. `i_client_max_clones_uid` caps how many extra
+connections a uid may hold (0 means no limit here, matching the stock Guest
+value).
 
 ## Verified against a real client
 
