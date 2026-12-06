@@ -340,7 +340,7 @@ impl Dispatcher {
         // bypasses the check — a query connection has already logged in.
         let result = if client_id != 0 {
             // The command's own permission, when it has one.
-            if let Some(permid) = self.required_permission(&command) {
+            if let Some(permid) = self.required_permission(client_id, &command) {
                 let allowed = self
                     .world
                     .with_state(|state| state.client_allows(client_id, permid));
@@ -1092,7 +1092,7 @@ impl Dispatcher {
         false
     }
 
-    fn required_permission(&self, command: &Command) -> Option<u32> {
+    fn required_permission(&self, client_id: u16, command: &Command) -> Option<u32> {
         use crate::perm::known;
         Some(match command.name {
             // ---- Channel creation and editing ----
@@ -1187,7 +1187,28 @@ impl Dispatcher {
             // `b_serverinstance_info_view` (`probe_guest_reads.rs` records both).
             b"hostinfo" => known::b_serverinstance_info_view(),
             b"instanceinfo" => known::b_serverinstance_info_view(),
-            b"permissionlist" => known::b_serverinstance_permission_list(),
+            // `permissionlist` is a ServerQuery verb, and
+            // `b_serverinstance_permission_list` is the right that gates it.
+            // A voice client asking for it is answered with the client's own
+            // permission table (`notifypermissionlist`) instead — the handler
+            // below already does that, and a stock server sends it. Refusing
+            // the request left the official client showing "invalid
+            // permission 0x5" on every connect. The check itself only runs
+            // for a voice client, so the ServerQuery path is unaffected.
+            // `permissionlist` is a ServerQuery verb, and
+            // `b_serverinstance_permission_list` is the right that gates it.
+            // A voice client asking for it is answered with the client's own
+            // permission table (`notifypermissionlist`) instead — the handler
+            // below already does that, and a stock server sends it. Refusing
+            // the request left the official client showing "invalid
+            // permission 0x5" on every connect.
+            b"permissionlist" => {
+                if client_id == 0 {
+                    known::b_serverinstance_permission_list()
+                } else {
+                    return None;
+                }
+            }
             b"permidgetbyname" | b"permidbyname" => known::b_serverinstance_permission_find(),
             b"permfind" => known::b_virtualserver_permission_find(),
             b"serverrequestconnectioninfo" | b"getconnectioninfo" => {

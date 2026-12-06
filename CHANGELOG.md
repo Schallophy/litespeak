@@ -1,5 +1,14 @@
 # Changelog
 
+## server-v0.1.10 — 2026-12-06
+
+- A voice client asking for `permissionlist` is answered with the client's own
+  permission table instead of being refused. The instance permission
+  (`b_serverinstance_permission_list`, official id 5) gates the ServerQuery
+  form of the command; a stock server sends the client table to a voice client.
+  Refusing it left the official client showing "invalid permission 0x5" on
+  every connect.
+
 ## server-v0.1.9 — 2026-12-06
 
 - A channel switch is broadcast once instead of twice. The move was sent for

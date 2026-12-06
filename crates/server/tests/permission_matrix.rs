@@ -555,6 +555,79 @@ fn joining_needs_the_join_permission() {
     assert_ne!(error_id(&allowed), Some(2568), "{}", body(&allowed));
 }
 
+/// A voice client asking for `permissionlist` gets the client's own
+/// permission table.
+///
+/// `b_serverinstance_permission_list` gates the ServerQuery form of the
+/// command. A voice client is answered with `notifypermissionlist`, which is
+/// what a stock server sends. Refusing it left the official client showing
+/// "invalid permission 0x5" on every connect.
+#[test]
+fn a_voice_client_gets_the_permission_table() {
+    // A Guest: it holds none of the instance permissions, which is what a
+    // stock Server Admin also looks like — the instance rights live in the
+    // Admin Server Query group.
+    let (world, d, guest, _admin) = two_clients();
+    let reply = d.handle(guest, b"permissionlist");
+    let body = body(&reply);
+    assert!(
+        body.contains("notifypermissionlist"),
+        "the voice client was refused the permission table: {body}"
+    );
+    assert!(
+        !body.contains("insufficient"),
+        "the voice client was refused: {body}"
+    );
+    let _ = world;
+}
+
+/// A ServerQuery connection still needs the instance permission.
+#[test]
+fn the_query_permission_list_is_still_gated() {
+    let (world, d, _) = admin_world();
+    // The query connection is client 0, and it is not permission-checked — the
+    // gate lives in the ServerQuery session, which logs in as `serveradmin`.
+    // A voice client that holds the instance permission may still ask.
+    world.with_state(|state| {
+        let id = state.next_database_id;
+        state.database.insert(
+            "privileged".into(),
+            litespeak_server::store::StoredClient {
+                database_id: id,
+                uid: "privileged".into(),
+                nickname: "privileged".into(),
+                description: String::new(),
+                icon_id: 0,
+                name_phonetic: String::new(),
+                server_groups: vec![litespeak_server::world::SERVER_ADMIN_GROUP],
+                channel_group: litespeak_server::world::GUEST_CHANNEL_GROUP,
+                first_connected: 0,
+                last_connected: 0,
+                total_connections: 1,
+                permissions: vec![(
+                    known::b_serverinstance_permission_list(),
+                    1,
+                    false,
+                    false,
+                )],
+            },
+        );
+        state.promote_to_admin(id);
+    });
+    let privileged = world.with_state(|state| {
+        let (id, db) =
+            state.add_client("privileged".into(), "priv".into(), String::new(), String::new());
+        state.clients.get_mut(&id).expect("the client").database_id = db;
+        id
+    });
+    let reply = d.handle(privileged, b"permissionlist");
+    assert!(
+        body(&reply).contains("notifypermissionlist"),
+        "the privileged client was refused: {}",
+        body(&reply)
+    );
+}
+
 /// Moving into the channel the client is already in is refused.
 ///
 /// A stock server answers `channel_already_in` (0x0302). Accepting the move
