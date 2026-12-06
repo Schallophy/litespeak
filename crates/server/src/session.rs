@@ -439,18 +439,37 @@ pub async fn serve_with_files(
                                             let content =
                                                 command.data().packet().content().to_vec();
                                             let (name, _) = CommandParser::new(&content);
-                                            // Only the server-variable request
-                                            // is safe to answer before the
-                                            // tree: other replies (channel
+                                            // Only these are safe to answer
+                                            // before the tree: their replies
+                                            // reference no channel, so the
+                                            // client can take them even though
+                                            // it has not learned the tree yet.
+                                            // Other replies (channel
                                             // notifications) reference a
                                             // channel the client has not
-                                            // learned yet. Those commands are
+                                            // learned yet; those commands are
                                             // left unanswered for the normal
                                             // loop to handle after the join.
+                                            //
+                                            // `updatemytsdata` is here because
+                                            // a TS6 client sends it right
+                                            // after `initserver` and waits for
+                                            // its reply before it moves on.
+                                            // Deferring it meant the server
+                                            // pushed the whole tree first,
+                                            // the client saw a notification
+                                            // before the reply it was
+                                            // waiting for, stopped
+                                            // acknowledging, and the
+                                            // session timed out 30 seconds
+                                            // later.
                                             if matches!(
                                                 name,
                                                 b"servergetvariables"
                                                     | b"servervariables"
+                                                    | b"updatemytsdata"
+                                                    | b"clientupdate"
+                                                    | b"connectioninfoautoupdate"
                                             ) {
                                                 for packet in
                                                     dispatcher.handle(0, &content)
