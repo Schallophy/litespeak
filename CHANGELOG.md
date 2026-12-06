@@ -1,5 +1,14 @@
 # Changelog
 
+## server-v0.1.6 — 2026-12-06
+
+- The guest-permission test checked the wrong thing. A stock Guest holds
+  `b_channel_create_temporary`, so a guest may make a temporary channel; the
+  test only passed because the create was deferred and the assertion looked at
+  the client's snapshot before the notification arrived. It now checks an
+  action a guest really may not do — deleting a permanent channel — so it does
+  not depend on packet timing.
+
 ## server-v0.1.5 — 2026-12-06
 
 - The join now sends the channel tree the way a stock 3.13.9 does: the landing

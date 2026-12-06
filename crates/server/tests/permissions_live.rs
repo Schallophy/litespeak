@@ -92,12 +92,18 @@ async fn the_first_client_may_create_a_channel() {
     panic!("the admin's channel never appeared");
 }
 
-/// The second client is a guest, so its create is refused.
+/// The second client is a guest, so an action a guest may not do is refused.
 ///
 /// This is the check that the permission table is actually consulted. Without
 /// it every client is an administrator and the whole model is decoration.
+///
+/// The action is *deleting* the default channel, not creating one: a stock
+/// Guest holds `b_channel_create_temporary`, so a guest may make a temporary
+/// channel, and a test that expected that to be refused was testing the wrong
+/// thing. Deleting a permanent channel needs `b_channel_delete_permanent`,
+/// which the Guest group does not have.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_guest_may_not_create_a_channel() {
+async fn a_guest_may_not_delete_a_permanent_channel() {
     let _ = env_logger::builder().is_test(true).try_init();
     let address = spawn_server().await;
 
@@ -107,8 +113,10 @@ async fn a_guest_may_not_create_a_channel() {
     let guest = connect(address, "guest");
     wait_connected(&guest);
 
+    // The default channel is permanent, so deleting it needs the delete
+    // permission the Guest group does not hold.
     guest.send(
-        litespeak_core::command::parse("channel_create", r#"{"name":"Made by guest"}"#)
+        litespeak_core::command::parse("channel_delete", r#"{"channelId":1}"#)
             .expect("a valid command"),
     );
 
@@ -128,14 +136,6 @@ async fn a_guest_may_not_create_a_channel() {
                 );
                 return;
             }
-        }
-        if guest
-            .snapshot()
-            .channels
-            .iter()
-            .any(|c| c.name == "Made by guest")
-        {
-            panic!("the guest's channel was created");
         }
         std::thread::sleep(Duration::from_millis(50));
     }
