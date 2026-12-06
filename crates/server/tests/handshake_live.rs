@@ -255,6 +255,71 @@ async fn a_client_with_a_taken_nickname_reconnects_under_another() {
     panic!("a client whose nickname was taken never reconnected under another");
 }
 
+/// Two machines signed in as the same account must coexist.
+///
+/// The server refuses the duplicate nickname; the client retries as
+/// `name1`, `name2`, ... The first connection must stay online, unlike the
+/// older behaviour where the second join replaced it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_clients_with_the_same_identity_get_suffixed_names() {
+    let _ = env_logger::builder().is_test(true).try_init();
+    let addr = spawn_server().await;
+    let identity = litespeak_core::identity_to_ts_str(&litespeak_core::Identity::create());
+
+    let first = litespeak_core::Handle::create(litespeak_core::ConnectParams {
+        address: addr.to_string(),
+        identity: identity.clone(),
+        nickname: "holder".to_string(),
+        ..Default::default()
+    })
+    .expect("the first client starts");
+    wait_connected(&first).await;
+
+    let second = litespeak_core::Handle::create(litespeak_core::ConnectParams {
+        address: addr.to_string(),
+        identity,
+        nickname: "holder".to_string(),
+        ..Default::default()
+    })
+    .expect("the second client starts");
+    wait_connected(&second).await;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
+        for _ in first.drain_events() {}
+        for _ in second.drain_events() {}
+        let first_snapshot = first.snapshot();
+        let second_snapshot = second.snapshot();
+        let second_own = second_snapshot
+            .users
+            .iter()
+            .find(|u| Some(u.id) == second_snapshot.own_client_id)
+            .map(|u| u.nickname.clone());
+        let both_visible = first_snapshot
+            .users
+            .iter()
+            .any(|u| u.nickname == "holder")
+            && first_snapshot
+                .users
+                .iter()
+                .any(|u| u.nickname != "holder");
+        if first.is_connected()
+            && second.is_connected()
+            && both_visible
+            && second_own.as_deref().is_some_and(|name| name != "holder")
+        {
+            assert_eq!(
+                second_own.as_deref(),
+                Some("holder1"),
+                "the second connection should take the first free suffix"
+            );
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the two same-identity connections did not both stay online");
+}
+
 /// Drives a handle until it reports connected.
 async fn wait_connected(handle: &litespeak_core::Handle) {
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
