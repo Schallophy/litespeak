@@ -516,8 +516,31 @@ pub async fn serve_with_files(
                         // terminating `channellistfinished` comes after the
                         // client's own enter view, because that handler asserts
                         // the client's book row exists.
+                        let mut rest_of_tree: Vec<(crate::world::Channel, u32)> =
+                            Vec::new();
                         if !has_token("list=0") {
-                            let list = join_channel_list(&world, mode);
+                            // The landing packet carries the default channel
+                            // alone; the rest of the tree follows the client's
+                            // own enter view. A stock server sends exactly
+                            // this, and the desktop client renders the tree in
+                            // the order the rows arrive across the packets.
+                            let rows = ordered_channels(&world);
+                            let landing = match rows.iter().position(|(channel, _)| {
+                                channel.is_default
+                            }) {
+                                Some(index) => vec![rows[index].clone()],
+                                None => rows.first().cloned().into_iter().collect(),
+                            };
+                            rest_of_tree = rows
+                                .iter()
+                                .filter(|(channel, _)| {
+                                    !landing.iter().any(|(landed, _)| {
+                                        landed.id == channel.id
+                                    })
+                                })
+                                .cloned()
+                                .collect();
+                            let list = channel_list_packet(&landing, mode);
                             let list = if let Some(value) = std::env::var(
                                 "LITESPEAK_EXPERIMENT",
                             )
@@ -604,6 +627,22 @@ pub async fn serve_with_files(
                             log_outgoing(&enter.clone());
                             connection.send_packet(enter.clone())?;
                             world.broadcast(Some(client_id), &enter);
+                        }
+                        // The rest of the tree, in batches, after the client's
+                        // own enter view. A stock 3.13.9 sends the landing
+                        // channel alone, then the enter view, then the tree in
+                        // batches of four rows. The desktop client renders the
+                        // tree in the order the rows arrive across the packets,
+                        // and it rejects a channel id it already has, so the
+                        // landing channel is not repeated here.
+                        for batch in rest_of_tree.chunks(CHANNEL_LIST_BATCH) {
+                            let list = channel_list_packet(batch, mode);
+                            log_outgoing(&list);
+                            log::debug!(
+                                "S2C channellist body {}",
+                                String::from_utf8_lossy(list.content())
+                            );
+                            connection.send_packet(list)?;
                         }
                         // `channellistfinished` only after the client has its
                         // own book row: the stock handler asserts the row
@@ -813,15 +852,18 @@ impl JoinExperiment {
     }
 }
 
-/// The join's `channellist`: every channel in the official linked-list order.
+/// How many rows one `channellist` packet carries after the landing packet.
 ///
-/// The rows go in `channel_order` chain order, not id order. The desktop
-/// client builds its channel tree from the *row order* of this packet, so
-/// sending the rows in id order while carrying the correct `channel_order`
-/// values made the official 3.6.2 client render a reversed tree. The
-/// ServerQuery path uses the same helper.
-fn join_channel_list(world: &World, mode: u32) -> OutPacket {
-    let channels = world.with_state(|state| {
+/// A stock 3.13.9 sends the tree in batches of this size.
+const CHANNEL_LIST_BATCH: usize = 4;
+
+/// The channels of a `channellist` packet, in the official linked-list order.
+///
+/// `channel_order` is the id of the previous sibling, not a sort index, so the
+/// tree order is the chain: first the channel with `order=0`, then the one
+/// whose `order` names it, and so on.
+fn ordered_channels(world: &World) -> Vec<(crate::world::Channel, u32)> {
+    world.with_state(|state| {
         crate::world::State::ordered_channel_ids(&state.channels)
             .into_iter()
             .filter_map(|id| state.channels.get(&id))
@@ -834,9 +876,22 @@ fn join_channel_list(world: &World, mode: u32) -> OutPacket {
                 (channel.clone(), occupants)
             })
             .collect::<Vec<_>>()
-    });
+    })
+}
+
+/// A `channellist` packet holding the given rows.
+///
+/// A stock server splits the tree over several packets — the default channel
+/// alone first, then the rest in batches — and the desktop client renders the
+/// tree in the order the rows arrive across those packets. One packet with
+/// every row renders the same tree, but the split is what the official client
+/// expects, and the landing packet has to be the default channel alone.
+fn channel_list_packet(
+    rows: &[(crate::world::Channel, u32)],
+    mode: u32,
+) -> OutPacket {
     let mut cmd = new_command("channellist");
-    for (i, (channel, clients)) in channels.iter().enumerate() {
+    for (i, (channel, clients)) in rows.iter().enumerate() {
         if i > 0 {
             cmd.start_new_part();
         }

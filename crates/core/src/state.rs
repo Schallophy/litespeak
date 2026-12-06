@@ -274,6 +274,10 @@ pub struct ChannelEntry {
     pub parent_id: i64,
     pub name: String,
     pub order: i64,
+    /// The server's `channel_unique_identifier`.
+    ///
+    /// The desktop client keys its channel tree by this id.
+    pub unique_identifier: String,
     pub has_password: bool,
     pub is_default: bool,
     pub topic: String,
@@ -630,6 +634,7 @@ impl Snapshot {
                     parent_id: channel.parent.0 as i64,
                     name: channel.name.clone(),
                     order: channel.order.0 as i64,
+                    unique_identifier: channel.guid.clone().unwrap_or_default(),
                     has_password: channel.has_password.unwrap_or(false),
                     is_default: channel.is_default.unwrap_or(false),
                     topic: channel.topic.clone().unwrap_or_default(),
@@ -1713,8 +1718,9 @@ mod tests {
     /// until it is either handled or listed as identity.
     #[test]
     fn every_mutable_channel_field_is_reported() {
-        // Fields that cannot change while the channel exists: `id` identifies it.
-        const IDENTITY: &[&str] = &["id", "name"];
+        // Fields that cannot change while the channel exists: `id` identifies
+        // it, and `unique_identifier` is the server's own id for it.
+        const IDENTITY: &[&str] = &["id", "name", "unique_identifier"];
 
         let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/state.rs"))
             .expect("read state.rs");

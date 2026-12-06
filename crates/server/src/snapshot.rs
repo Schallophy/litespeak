@@ -509,6 +509,7 @@ pub fn deploy(
             created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
             delete_delay: get(&row, "channel_delete_delay").and_then(|v| v.parse().ok()).unwrap_or(0),
             name_phonetic: get(&row, "channel_name_phonetic").map(unescape).unwrap_or_default(),
+            unique_identifier: get(&row, "channel_unique_identifier").map(unescape).unwrap_or_default(),
             forced_silence: false,
         };
         if channel.is_default || default_channel == Some(id) {
