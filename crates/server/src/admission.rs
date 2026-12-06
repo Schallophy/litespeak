@@ -156,10 +156,7 @@ pub struct Admission {
     pub nickname: String,
     /// The token that was redeemed, if any, so the caller can drop it.
     pub redeemed_token: Option<String>,
-    /// A connection of the same identity this join replaced, so the caller can
-    /// drop its session. A reconnect changes the UDP source port, so the old
-    /// peer is still registered under the same name.
-    pub replaced: Option<u16>,
+
     /// This join claimed the empty server and made the client Server Admin.
     pub became_admin: bool,
     /// This join also received the Admin Server Query operator overlay.
@@ -269,24 +266,11 @@ pub fn admit(
     }
 
     // The nickname has to be unique among *live* connections. Two clients may
-    // share a uid (the same identity on two machines), but not a name: the
-    // member list would be ambiguous.
-    //
-    // A reconnect is the exception: the same identity asking for the same
-    // nickname it already holds is the old connection coming back — its UDP
-    // source port changed, so the server sees a new peer while the old session
-    // is still registered. Refusing it would lock the client out of its own
-    // name until the old session times out.
-    let mut replaced = None;
-    if let Some(stale) = state
-        .clients
-        .values()
-        .find(|c| c.uid == request.uid && c.nickname.eq_ignore_ascii_case(&request.nickname))
-    {
-        let stale = stale.id;
-        state.clients.remove(&stale);
-        replaced = Some(stale);
-    }
+    // share a uid (the same account on two machines), but not a name: the
+    // member list would be ambiguous. Refusing here is also what a stock
+    // server does; the client retries with `name1`, `name2`, ... and uses the
+    // unsuffixed name again once it is free. Replacing the older connection
+    // would silently kick the other machine, which is not a reconnect.
     if state
         .clients
         .values()
@@ -428,7 +412,6 @@ pub fn admit(
         channel_group,
         nickname: request.nickname.clone(),
         redeemed_token: redeemed,
-        replaced,
         became_admin,
         became_operator,
     })
@@ -700,6 +683,28 @@ mod tests {
         second.uid = "b".into();
         assert_eq!(
             admit(&mut state, &second, |_| false),
+            Err(Refused(error::NICKNAME_IN_USE))
+        );
+    }
+
+    /// The same account on a second machine is a clone, not a reconnect: the
+    /// server refuses the duplicate name and lets the client retry as
+    /// `name1`, rather than dropping the first connection.
+    #[test]
+    fn a_second_connection_with_the_same_uid_and_nickname_is_refused() {
+        let mut state = state();
+        let mut req = request("probe");
+        req.uid = "uid".into();
+        admit(&mut state, &req, |_| false).expect("first");
+        state.add_client(
+            "uid".into(),
+            "probe".into(),
+            String::new(),
+            String::new(),
+        );
+
+        assert_eq!(
+            admit(&mut state, &req, |_| false),
             Err(Refused(error::NICKNAME_IN_USE))
         );
     }
