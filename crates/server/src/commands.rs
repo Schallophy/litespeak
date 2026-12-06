@@ -3027,10 +3027,15 @@ impl Dispatcher {
             ),
         );
         // A move concerns both channels: the one left and the one entered.
+        //
+        // It is sent once. Sending it per channel reaches a voice client
+        // twice, because a voice client subscribes to nothing and therefore
+        // receives every channel event — and a client that applies the same
+        // move twice answers "already member of channel" and drops the
+        // connection. That is how one person's channel switch could disconnect
+        // everyone else on the server.
         self.world
             .broadcast_event(Some(client_id), &packet, EventCategory::Channel(target));
-        self.world
-            .broadcast_event(Some(client_id), &packet, EventCategory::Channel(from));
         0
     }
 
