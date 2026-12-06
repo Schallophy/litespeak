@@ -200,9 +200,17 @@ impl Handshake {
     /// anything above ten million.
     pub fn answer_init2(&mut self) -> OutPacket {
         // A 512-bit modulus with its top bit set, and a random base below it.
+        //
+        // The low bit must be set: an RSA modulus is odd, and a TeamSpeak 6
+        // client rejects an even one while solving the puzzle — its log says
+        // `Error solving puzzle 16` and it never sends `Init4`, so the server
+        // retransmits `Init3` until the 30 s timeout. A stock 3.13.9 always
+        // sends the same odd 512-bit modulus; ours is fresh per handshake, so
+        // the low bit has to be forced instead of relying on the random fill.
         let mut n = [0u8; 64];
         rand::rng().fill(&mut n);
         n[0] |= 0x80;
+        n[63] |= 0x01;
         let mut x = [0u8; 64];
         rand::rng().fill(&mut x);
         x[0] &= 0x7f;
@@ -475,6 +483,14 @@ mod tests {
         assert!(
             puzzle.n[0] & 0x80 != 0,
             "the modulus must have its top bit set"
+        );
+        // The modulus must be odd. A TeamSpeak 6 client refuses an even one
+        // with `Error solving puzzle 16` and never answers `Init4`, which is
+        // the 30 s "Packet was not acked" disconnect.
+        assert_eq!(
+            puzzle.n[63] & 0x01,
+            1,
+            "the modulus must be odd"
         );
     }
 
