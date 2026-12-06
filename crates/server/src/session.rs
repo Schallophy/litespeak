@@ -402,19 +402,16 @@ pub async fn serve_with_files(
                                 params.c_id = client_id;
                             }
                         }
-                        // Our own client marks the transport connected at
-                        // `initserver` and lets a shell run commands from that
-                        // moment; the stock client refuses book notifications
-                        // until `channellist` has moved it to "establishing".
-                        // Only the non-stock path gets the enter view this
-                        // early, so a shell's first command is not dropped
-                        // while the join push waits.
-                        let early_enter = !client.version.starts_with("3.6");
-                        if early_enter {
-                            log_outgoing(&enter.clone());
-                            connection.send_packet(enter.clone())?;
-                            world.broadcast(Some(client_id), &enter);
-                        }
+                        // The enter view is not sent here. A client refuses a
+                        // book notification until `channellist` has moved it
+                        // from "connected" to "establishing", and the landing
+                        // `channellist` below is the only thing that does that.
+                        // A TeamSpeak 6 client answered `not connected` (0x0702)
+                        // when the enter view came first, stopped acknowledging
+                        // and timed out 30 s later. The official order is
+                        // `initserver`, landing `channellist`, enter view, rest
+                        // of the tree, `channellistfinished`.
+                        //
                         // The handshake is over, so the resender moves to its
                         // connected state. Leaving it in `Connecting` keeps the
                         // 5-second timeout instead of the 30-second one, and
@@ -658,7 +655,7 @@ pub async fn serve_with_files(
                         // connection that is already being driven here makes the
                         // newcomer's own row unconditional. The client ignores a
                         // duplicate it already has.
-                        if !skip_enter && !early_enter {
+                        if !skip_enter {
                             log_outgoing(&enter.clone());
                             connection.send_packet(enter.clone())?;
                             world.broadcast(Some(client_id), &enter);
