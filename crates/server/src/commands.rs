@@ -2560,6 +2560,9 @@ impl Dispatcher {
         let mut out = Vec::new();
         self.channel_group_list(false, &mut out);
         self.server_group_list(false, &mut out);
+        for p in &out {
+            log::warn!("DEBUG group list packet len={}", p.content().len());
+        }
 
         // The client's effective permission values, in the official numbering.
         let rows = self.world.with_state(|state| {
@@ -2586,7 +2589,9 @@ impl Dispatcher {
                 cmd.arg("permid", wire);
                 cmd.arg("permvalue", value);
             }
-            out.push(cmd.into_packet());
+            let p = cmd.into_packet();
+            log::warn!("DEBUG perms packet len={} rows={}", p.content().len(), rows.len());
+            out.push(p);
         }
         out
     }
@@ -2684,14 +2689,31 @@ impl Dispatcher {
             // A rename to a name another live client holds would make the
             // member list ambiguous, and the other client's own book update
             // would fail on the duplicate.
+            //
+            // The database counts too. A name that is only stored is still
+            // that client's name, and it comes back when they reconnect; a
+            // rename onto it now would collide with the stored row. Ignoring
+            // the stored names let a client rename itself to `name1`, find
+            // that taken on the next attempt, and rename itself to `name11` —
+            // the suffix grew on every attempt.
             if let Some(nickname) = nickname.as_ref() {
-                if !nickname.is_empty()
-                    && state
+                if !nickname.is_empty() {
+                    let own_uid = state
+                        .clients
+                        .get(&client_id)
+                        .map(|client| client.uid.clone())
+                        .unwrap_or_default();
+                    let taken = state
                         .clients
                         .values()
-                        .any(|c| c.id != client_id && c.nickname.eq_ignore_ascii_case(nickname))
-                {
-                    return Err(crate::admission::error::NICKNAME_IN_USE);
+                        .any(|c| {
+                            c.id != client_id && c.nickname.eq_ignore_ascii_case(nickname)
+                        }) || state.database.values().any(|row| {
+                            row.uid != own_uid && row.nickname.eq_ignore_ascii_case(nickname)
+                        });
+                    if taken {
+                        return Err(crate::admission::error::NICKNAME_IN_USE);
+                    }
                 }
             }
             let Some(client) = state.clients.get_mut(&client_id) else {

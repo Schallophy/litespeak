@@ -267,25 +267,45 @@ pub fn admit(
 
     // The nickname has to be unique among *live* connections. Two clients may
     // share a uid (the same account on two machines), but not a name: the
-    // member list would be ambiguous. A stock server suffixes the *same
-    // identity's* duplicate (`name1`, `name2`, ...) and uses the unsuffixed
-    // name again once it is free; replacing the older connection would
-    // silently kick the other machine, which is not a reconnect. A different
-    // uid asking for the same name is refused so the client can choose.
-    let same_uid_has_name = state
-        .clients
-        .values()
-        .any(|c| c.uid == request.uid && c.nickname.eq_ignore_ascii_case(&request.nickname));
+    // member list would be ambiguous. A different uid asking for the same
+    // name is refused so the client can choose.
+    //
+    // The same uid is two different things, and telling them apart is what
+    // keeps the suffix from growing. A client that comes back with the name
+    // it already held *and* whose old connection is still registered is a
+    // clone — the same account on a second machine — and it gets the next
+    // suffix: `name`, `name1`, `name2`, ...
+    //
+    // But a client that comes back with a name the server gave it earlier,
+    // while no connection of its own holds that name, is a *reconnect*: the
+    // same connection, whose UDP port changed. It keeps the name it was
+    // given. Suffixing it is what produced `name1`, `name11`, `name111` — the
+    // client was handed `name1`, connected again with it, was handed `name11`,
+    // and so on until the name stopped being usable.
+    let own_connection_with_this_name = state.clients.values().any(|c| {
+        c.uid == request.uid && c.nickname.eq_ignore_ascii_case(&request.nickname)
+    });
+    let own_stored_name = state
+        .database
+        .get(&request.uid)
+        .map(|row| row.nickname.eq_ignore_ascii_case(&request.nickname))
+        .unwrap_or(false);
     let taken_by_other = state
         .clients
         .values()
         .any(|c| c.uid != request.uid && c.nickname.eq_ignore_ascii_case(&request.nickname));
     let assigned_nickname = if taken_by_other {
         return Err(Refused(error::NICKNAME_IN_USE));
-    } else if same_uid_has_name {
-        free_suffixed_nickname(&state.clients, &request.nickname)
-    } else {
+    } else if own_stored_name && !own_connection_with_this_name {
+        // A reconnect: the name is already this client's own.
         request.nickname.clone()
+    } else {
+        free_suffixed_nickname(
+            &state.clients,
+            &state.database,
+            &request.uid,
+            &request.nickname,
+        )
     };
 
     // The database row: reused by uid, so groups and the database id survive a
@@ -427,14 +447,27 @@ pub fn admit(
 }
 
 /// The first free `base`, `base1`, `base2`, ... among live clients.
+///
+/// The database counts too. A nickname that is only in the database is still
+/// that client's name: it comes back when they reconnect, and a client that
+/// picks it now would then collide with the stored row. Ignoring the stored
+/// names let a reconnecting client be handed `name1` while `name1` was its own
+/// stored name, and the client would then rename itself to `name11`, and then
+/// to `name111` — the suffix grew on every attempt.
 fn free_suffixed_nickname(
     clients: &std::collections::BTreeMap<u16, crate::world::Client>,
+    database: &std::collections::BTreeMap<String, crate::store::StoredClient>,
+    own_uid: &str,
     base: &str,
 ) -> String {
     let used = |name: &str| {
         clients
             .values()
             .any(|client| client.nickname.eq_ignore_ascii_case(name))
+            || database
+                .values()
+                .filter(|row| row.uid != own_uid)
+                .any(|row| row.nickname.eq_ignore_ascii_case(name))
     };
     if !used(base) {
         return base.to_string();
@@ -652,6 +685,127 @@ mod tests {
         req.uid = "existing-admin".into();
         let admitted = admit(&mut state, &req, |_| false).expect("the admin joins");
         assert_eq!(admitted.channel_group, 202);
+    }
+
+    /// A nickname that is only in the database still counts as taken.
+    ///
+    /// It comes back when that client reconnects, and a client that picked it
+    /// now would collide with the stored row. Ignoring the stored names let a
+    /// reconnecting client be handed `name1` while `name1` was its own stored
+    /// name, and the client would then rename itself to `name11`, then to
+    /// `name111` — the suffix grew on every attempt.
+    #[test]
+    fn a_stored_nickname_is_not_handed_out_again() {
+        let mut state = state();
+        state.database.insert(
+            "other".into(),
+            crate::store::StoredClient {
+                database_id: 7,
+                uid: "other".into(),
+                nickname: "probe1".into(),
+                description: String::new(),
+                icon_id: 0,
+                name_phonetic: String::new(),
+                server_groups: vec![crate::world::GUEST_SERVER_GROUP],
+                channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                first_connected: 0,
+                last_connected: 0,
+                total_connections: 1,
+                permissions: Vec::new(),
+            },
+        );
+
+        let mut req = request("probe");
+        req.uid = "uid".into();
+        state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+
+        let admitted = admit(&mut state, &req, |_| false).expect("the clone joins");
+        assert_eq!(
+            admitted.nickname, "probe2",
+            "the clone took a name the database already holds"
+        );
+    }
+
+    /// The same account on a second machine gets the next suffix, the way a
+    /// stock server does. The client's own stored row does not block the name:
+    /// the second machine is a clone, not the first one.
+    #[test]
+    fn a_clone_gets_the_next_suffix() {
+        let mut state = state();
+        let mut req = request("probe");
+        req.uid = "uid".into();
+        admit(&mut state, &req, |_| false).expect("first");
+        state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+
+        let second = admit(&mut state, &req, |_| false).expect("the clone joins");
+        assert_eq!(second.nickname, "probe1");
+    }
+
+    /// The whole sequence a stock server produces.
+    ///
+    /// The first client gets `probe`. A clone of the same account gets
+    /// `probe1`. The clone leaves. The first client reconnects with the name
+    /// it was given, and keeps it — no `probe11`, no `probe111`.
+    #[test]
+    fn the_nickname_sequence_matches_a_stock_server() {
+        let mut state = state();
+        let mut req = request("probe");
+        req.uid = "uid".into();
+        let first = admit(&mut state, &req, |_| false).expect("first");
+        assert_eq!(first.nickname, "probe");
+        let (first_id, _) =
+            state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+
+        // The clone asks for the same name and is given the next suffix.
+        let clone = admit(&mut state, &req, |_| false).expect("the clone");
+        assert_eq!(clone.nickname, "probe1");
+        let (clone_id, _) =
+            state.add_client("uid".into(), "probe1".into(), String::new(), String::new());
+        // The clone's row now holds `probe1`.
+        state
+            .database
+            .get_mut("uid")
+            .expect("the row")
+            .nickname = "probe1".into();
+
+        // The clone leaves; the client returns with the name it was given.
+        state.clients.remove(&clone_id);
+        state.clients.remove(&first_id);
+        let mut back = request("probe1");
+        back.uid = "uid".into();
+        let again = admit(&mut state, &back, |_| false).expect("the return");
+        assert_eq!(again.nickname, "probe1", "the return was suffixed again");
+    }
+
+    /// A reconnect keeps the name the server gave it earlier.
+    ///
+    /// The client was handed `probe1` when a clone took `probe`. Its old
+    /// connection is gone now (it timed out), so no live client holds
+    /// `probe1` — but the client's own stored row says `probe1`, and that is
+    /// its name. Suffixing it is what produced `name1`, `name11`, `name111`:
+    /// each reconnect moved the name one suffix further.
+    #[test]
+    fn a_reconnect_keeps_the_name_it_was_given() {
+        let mut state = state();
+        let mut req = request("probe");
+        req.uid = "uid".into();
+        admit(&mut state, &req, |_| false).expect("first");
+
+        // The client was given `probe1` by an earlier clone, and its stored row
+        // now says so. Its old connection has gone.
+        state
+            .database
+            .get_mut("uid")
+            .expect("the row")
+            .nickname = "probe1".into();
+
+        let mut req = request("probe1");
+        req.uid = "uid".into();
+        let admitted = admit(&mut state, &req, |_| false).expect("the client returns");
+        assert_eq!(
+            admitted.nickname, "probe1",
+            "the reconnect was pushed off its own name"
+        );
     }
 
     /// Only one administrator per process is chosen. Otherwise every Server

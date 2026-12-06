@@ -1043,14 +1043,19 @@ a made-up one makes it order the tree by its own rules.
 
 ## Nickname collisions
 
-A nickname is unique among live connections. When the same account (uid)
-connects from a second machine, the server admits the clone as the first free
-suffix: `name`, `name1`, `name2`, ... The older connection stays online, and
-`name` is used again once it is free. A different uid asking for a taken name
-is refused with `client_nickname_inuse` (0x0201), which is the case the
-desktop client retries itself. `i_client_max_clones_uid` caps how many extra
-connections a uid may hold (0 means no limit here, matching the stock Guest
-value).
+A nickname is unique among live connections. The same account (uid) on a
+second machine is a *clone*: the server admits it as the first free suffix —
+`name`, `name1`, `name2`, ... — and the older connection stays online. A
+client that comes back with the name it was given is a *reconnect* and keeps
+it; suffixing that too is what grows a name from `name1` to `name11` to
+`name111`.
+
+A name that is only in the database counts as taken. It comes back when that
+client reconnects, and a rename onto it now would collide with the stored
+row. A different uid asking for a taken name is refused with
+`client_nickname_inuse` (0x0201), which is the case the desktop client
+retries itself. `i_client_max_clones_uid` caps how many extra connections a
+uid may hold (0 means no limit here, matching the stock Guest value).
 
 ## Verified against a real client
 
