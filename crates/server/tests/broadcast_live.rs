@@ -221,3 +221,110 @@ async fn a_server_edit_reaches_the_other_client() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
+
+/// A channel switch reaches the other clients exactly once.
+///
+/// The move is broadcast for the channel left and the channel entered. A voice
+/// client subscribes to nothing, so it receives *every* channel event — and
+/// the same move arriving twice made the official client apply it twice and
+/// answer "already member of channel", which dropped the connection. One
+/// person's channel switch could disconnect everyone else on the server.
+///
+/// The count is taken from the packets the peer receives, not from a client's
+/// reaction: our own client tolerates the duplicate, the official one does not.
+#[test]
+fn a_channel_switch_is_broadcast_once() {
+    use litespeak_server::commands::Dispatcher;
+    use litespeak_server::world::World;
+
+    let world = World::new();
+    let (mover, mover_db) = world.with_state(|state| {
+        let (id, db) =
+            state.add_client("mover".into(), "mover".into(), String::new(), String::new());
+        state.database.insert(
+            "mover".into(),
+            litespeak_server::store::StoredClient {
+                database_id: db,
+                uid: "mover".into(),
+                nickname: "mover".into(),
+                description: String::new(),
+                icon_id: 0,
+                name_phonetic: String::new(),
+                server_groups: vec![litespeak_server::world::GUEST_SERVER_GROUP],
+                channel_group: litespeak_server::world::GUEST_CHANNEL_GROUP,
+                first_connected: 0,
+                last_connected: 0,
+                total_connections: 1,
+                permissions: Vec::new(),
+            },
+        );
+        state.promote_to_admin(db);
+        (id, db)
+    });
+    let watcher = world.with_state(|state| {
+        let (id, db) =
+            state.add_client("watcher".into(), "watcher".into(), String::new(), String::new());
+        state.database.insert(
+            "watcher".into(),
+            litespeak_server::store::StoredClient {
+                database_id: db,
+                uid: "watcher".into(),
+                nickname: "watcher".into(),
+                description: String::new(),
+                icon_id: 0,
+                name_phonetic: String::new(),
+                server_groups: vec![litespeak_server::world::GUEST_SERVER_GROUP],
+                channel_group: litespeak_server::world::GUEST_CHANNEL_GROUP,
+                first_connected: 0,
+                last_connected: 0,
+                total_connections: 1,
+                permissions: Vec::new(),
+            },
+        );
+        id
+    });
+    let _ = mover_db;
+
+    // A voice client subscribes to nothing, so it receives every channel
+    // event. That is the peer the duplicate reached.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    world.register(watcher, tx);
+
+    let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+
+    // A second channel, and a client that moves into it.
+    world.with_state(|state| {
+        let id = state.next_channel_id();
+        let mut channel = litespeak_server::world::Channel::default_channel();
+        channel.id = id;
+        channel.name = "Elsewhere".into();
+        channel.is_default = false;
+        state.channels.insert(id, channel);
+    });
+    let target = world.with_state(|state| {
+        state
+            .channels
+            .values()
+            .find(|c| c.name == "Elsewhere")
+            .expect("the channel exists")
+            .id
+    });
+
+    dispatcher.handle(
+        mover,
+        format!("clientmove clid={mover} cid={target}").as_bytes(),
+    );
+
+    let mut moves = 0;
+    while let Ok(packet) = rx.try_recv() {
+        let body = String::from_utf8_lossy(packet.content()).into_owned();
+        if body.starts_with("notifyclientmoved") {
+            moves += 1;
+        }
+    }
+    assert_eq!(
+        moves, 1,
+        "the channel switch was broadcast {moves} times; the official client \
+         applies it twice and answers \"already member of channel\""
+    );
+}

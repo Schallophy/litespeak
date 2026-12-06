@@ -1,5 +1,13 @@
 # Changelog
 
+## server-v0.1.9 — 2026-12-06
+
+- A channel switch is broadcast once instead of twice. The move was sent for
+  the channel left and the channel entered, and a voice client subscribes to
+  nothing, so it received both copies. The official client applies the second
+  one, answers "already member of channel" and drops the connection — so one
+  person's channel switch could disconnect everyone else on the server.
+
 ## server-v0.1.8 — 2026-12-06
 
 - Moving into the channel a client is already in is refused with
