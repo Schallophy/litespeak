@@ -107,7 +107,7 @@ JSONL soak metrics and the multi-platform server release matrix are in place. Se
       `docs/install-server.md`.
 - [ ] Add macOS universal binaries, Windows arm64 and signing/notarization
       when the required runners/credentials are available.
-- [x] Version policy recorded: package `0.1.12` pre-1.0, plain patch/minor
+- [x] Version policy recorded: package `0.1.13` pre-1.0, plain patch/minor
       releases by default, protocol version
       reports stock 3.13.9 by default and `LITESPEAK_SERVER_VERSION` can brand
       it, state `format=1`, back up before upgrades. Workspace

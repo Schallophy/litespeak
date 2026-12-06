@@ -1,5 +1,15 @@
 # Changelog
 
+## server-v0.1.13 — 2026-12-07
+
+- A command the desktop client sends during the join is answered as that client,
+  not as client 0. The stock client sends `clientupdate` right after
+  `initserver`; the server holds the first post-init command for up to 100 ms,
+  and answering it as the unassigned query identity returned
+  `client_invalid_id` (0x0200), which the official client shows as
+  "invalid clientID". File-transfer commands in the same window now use the
+  client's id too.
+
 ## server-v0.1.12 — 2026-12-06
 
 - A TeamSpeak 6 client can complete the handshake and stay connected. Three
