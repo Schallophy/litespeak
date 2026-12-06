@@ -1097,6 +1097,59 @@ fn client_meta_data_is_kept_out_of_the_description() {
     );
 }
 
+/// A TeamSpeak 6 client uploads its badges with `updatemytsdata`.
+///
+/// The signed blob is not a list; a stock 3.13.9 extracts the badge UUIDs from
+/// it and reports both `client_signed_badges` and `client_badges=badges=…`.
+/// Sending only `ok` (the old behaviour) left the client with no badges.
+#[test]
+fn myts_badge_upload_is_reported_in_the_official_shape() {
+    let (world, d, id, _) = seeded();
+    let one = "ceee2445-4fbf-4f06-9421-286f0f4e875a";
+    let two = "0005232e-538e-4cb2-93b6-d7d83e873829";
+    let mut content = b"updatemytsdata myts_signed_badge=".to_vec();
+    // The real blob is binary; the UUIDs are ASCII runs inside it.
+    content.extend_from_slice(format!("\x00{one}\x01{two}\x02").as_bytes());
+    let _ = d.handle(id, &content);
+
+    let (badges, signed) = world.with_state(|state| {
+        (
+            state.clients[&id].badges.clone(),
+            state.clients[&id].signed_badges.clone(),
+        )
+    });
+    assert_eq!(signed, format!("{one},{two}"));
+    assert_eq!(badges, format!("badges={one},{two}"));
+
+    let enter = world.with_state(|state| {
+        String::from_utf8_lossy(
+            litespeak_server::commands::client_enter_view(&state.clients[&id]).content(),
+        )
+        .into_owned()
+    });
+    assert!(
+        enter.contains(&format!("client_badges=badges={one},{two}")),
+        "the enter view does not carry the badges: {enter}"
+    );
+    assert!(
+        enter.contains(&format!("client_signed_badges={one},{two}")),
+        "the enter view does not carry the signed badges: {enter}"
+    );
+
+    // The later announcement uses the same shape, so a second client learns
+    // about the badges without refetching.
+    let mut updates = Vec::new();
+    d.announce_badges(id, &mut updates);
+    let text = updates
+        .iter()
+        .map(|packet| String::from_utf8_lossy(packet.content()).into_owned())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    assert!(text.contains("notifyclientupdated"), "{text}");
+    assert!(text.contains(&format!("client_badges=badges={one},{two}")), "{text}");
+    assert!(text.contains(&format!("client_signed_badges={one},{two}")), "{text}");
+}
+
 /// A rename to a nickname another live client holds is refused, not announced.
 ///
 /// Announcing it would make the member list ambiguous and the other client's

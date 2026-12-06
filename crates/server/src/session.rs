@@ -294,7 +294,7 @@ pub async fn serve_with_files(
                         // accepted: nothing before `clientinit` identifies the
                         // client, and allocating early would burn ids on peers
                         // that never finish the handshake.
-                        let (client, enter) = world.with_state(|state| {
+                        let client = world.with_state(|state| {
                             let (id, _) = state.add_client(
                                 request.uid.clone(),
                                 admission.nickname.clone(),
@@ -325,14 +325,7 @@ pub async fn serve_with_files(
                             // check can read it.
                             state.refresh_talk_power();
                             let client = state.clients.get(&id).expect("just inserted");
-                            let enter = enter_packet(
-                                client,
-                                request.myteamspeak_id.as_deref().unwrap_or(""),
-                                request.signed_badges.as_deref().unwrap_or(""),
-                                true,
-                            );
-                            let client = client.clone();
-                            (client, enter)
+                            client.clone()
                         });
                         let client_id = client.id;
     let experiment = JoinExperiment::from_env();
@@ -543,6 +536,20 @@ pub async fn serve_with_files(
                             ))
                             .await;
                         }
+
+                        // The wait window may have carried the client's
+                        // myTeamSpeak badge upload. Rebuild the enter view from
+                        // the current client so the badges are on its first
+                        // row; the copy built before the wait has none.
+                        let client = world
+                            .with_state(|state| state.clients.get(&client_id).cloned())
+                            .unwrap_or(client);
+                        let enter = enter_packet(
+                            &client,
+                            request.myteamspeak_id.as_deref().unwrap_or(""),
+                            request.signed_badges.as_deref().unwrap_or(""),
+                            true,
+                        );
 
                         // A 3.13.9 sends the default channel to the client
                         // before its own enter view (captured from a live
@@ -1066,6 +1073,14 @@ fn enter_packet(
         body.push_str(myts_id);
     }
     body.push_str(" client_integrations client_myteamspeak_avatar client_signed_badges");
+    // Prefer the badges the client uploaded after `clientinit`: a TeamSpeak 6
+    // client sends none there and uploads them with `updatemytsdata` during the
+    // join instead.
+    let signed_badges = if client.signed_badges.is_empty() {
+        signed_badges
+    } else {
+        client.signed_badges.as_str()
+    };
     if !signed_badges.is_empty() {
         body.push('=');
         body.push_str(signed_badges);
@@ -1266,18 +1281,9 @@ async fn run_command_loop(
                     return Ok(());
                 }
 
-                if name == b"updatemytsdata" {
-                    // myTeamSpeak badge/certificate upload: acknowledge it and
-                    // keep the client's cached identity; the message surface
-                    // this server implements does not use the payload.
-                    let mut reply = new_command("error");
-                    reply.arg("id", 0);
-                    reply.arg("msg", "ok");
-                    let packet = reply.into_packet();
-                    log_outgoing(&packet);
-                    connection.send_packet(packet)?;
-                    continue;
-                }
+                // The dispatcher stores the badges an `updatemytsdata` upload
+                // carries; announce the new set once it has been applied.
+                let is_myts_update = name == b"updatemytsdata";
 
                 // Any command counts as activity for the idle check.
                 sync_connection_stats(world, client_id, connection);
@@ -1286,6 +1292,14 @@ async fn run_command_loop(
                 for packet in packets {
                     log_outgoing(&packet);
                     connection.send_packet(packet)?;
+                }
+                if is_myts_update {
+                    let mut updates = Vec::new();
+                    dispatcher.announce_badges(client_id, &mut updates);
+                    for packet in updates {
+                        log_outgoing(&packet);
+                        connection.send_packet(packet)?;
+                    }
                 }
             }
             StreamItem::Error(error) => {
