@@ -2581,9 +2581,6 @@ impl Dispatcher {
         let mut out = Vec::new();
         self.channel_group_list(false, &mut out);
         self.server_group_list(false, &mut out);
-        for p in &out {
-            log::warn!("DEBUG group list packet len={}", p.content().len());
-        }
 
         // The client's effective permission values, in the official numbering.
         let rows = self.world.with_state(|state| {
@@ -2611,7 +2608,6 @@ impl Dispatcher {
                 cmd.arg("permvalue", value);
             }
             let p = cmd.into_packet();
-            log::warn!("DEBUG perms packet len={} rows={}", p.content().len(), rows.len());
             out.push(p);
         }
         out
