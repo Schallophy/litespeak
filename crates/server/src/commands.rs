@@ -2620,6 +2620,11 @@ impl Dispatcher {
         let description = command
             .get("client_description")
             .map(|v| String::from_utf8_lossy(v).into_owned());
+        // `client_meta_data` is a separate opaque blob, not a description. A
+        // TeamSpeak 6 client rewrites it on connect; storing it as the
+        // description made the echoed `client_description` too large and the
+        // client dropped the connection with `invalid parameter size`.
+        let meta_data = Self::optional_text(command, "client_meta_data");
         let input_muted = command.flag("client_input_muted");
         let output_muted = command.flag("client_output_muted");
         let away = command.flag("client_away");
@@ -2745,6 +2750,9 @@ impl Dispatcher {
             }
             if let Some(description) = description {
                 client.description = description;
+            }
+            if let Some(meta_data) = meta_data {
+                client.meta_data = meta_data;
             }
             if let Some(v) = input_muted {
                 client.input_muted = v;
@@ -9874,7 +9882,7 @@ fn write_client_info_query_part(
     cmd.arg("client_input_hardware", bool_int(client.input_hardware));
     cmd.arg("client_output_hardware", bool_int(client.output_hardware));
     cmd.arg("client_default_channel", "");
-    cmd.arg("client_meta_data", "");
+    cmd.arg("client_meta_data", &client.meta_data);
     cmd.arg("client_is_recording", bool_int(client.is_recording));
     cmd.arg("client_version_sign", "");
     cmd.arg("client_security_hash", "");
@@ -10088,7 +10096,7 @@ fn write_client_info_part(
     );
     cmd.arg("client_input_hardware", bool_int(client.input_hardware));
     cmd.arg("client_output_hardware", bool_int(client.output_hardware));
-    cmd.arg("client_meta_data", "");
+    cmd.arg("client_meta_data", &client.meta_data);
     cmd.arg("client_is_recording", bool_int(client.is_recording));
     cmd.arg("client_channel_group_id", client.channel_group);
     cmd.arg("client_channel_group_inherited_channel_id", client.channel);
@@ -10233,7 +10241,7 @@ pub fn client_enter_view(client: &Client) -> OutPacket {
     );
     cmd.arg("client_input_hardware", bool_int(client.input_hardware));
     cmd.arg("client_output_hardware", bool_int(client.output_hardware));
-    cmd.arg("client_meta_data", "");
+    cmd.arg("client_meta_data", &client.meta_data);
     cmd.arg("client_is_recording", bool_int(client.is_recording));
     cmd.arg("client_channel_group_id", client.channel_group);
     cmd.arg("client_channel_group_inherited_channel_id", 0);
