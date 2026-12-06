@@ -40,6 +40,10 @@ sha2.workspace = true
 curve25519-dalek-ng = "4.1.1"
 time = "0.3"
 env_logger = "0.11"
+# `tracing`'s `log` feature makes tsproto's own `tracing` events (packet resends,
+# receive-window rejections) reach `env_logger`, so a stuck packet can be seen
+# with `RUST_LOG=tsproto=trace` instead of staying invisible.
+tracing = { version = "0.1", features = ["log"] }
 # The SSH ServerQuery listener. `ring` is the crypto backend already in the
 # graph through `ureq`; the default `aws-lc-rs` would add a second C/asm crypto
 # stack for the same job. `rsa` is what an `ssh_host_rsa_key` needs: the
