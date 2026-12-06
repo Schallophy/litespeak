@@ -175,11 +175,25 @@ where
             routes.remove(&peer);
         }
 
+        // Only an init packet can open a session. A peer whose session ended
+        // while it still believes it is connected keeps sending commands and
+        // pings; those cannot be decrypted (the keys went with the session) and
+        // would start a session that immediately fails with a wrong MAC for
+        // every datagram — a stale client could flood the log that way. Dropping
+        // them is correct: the client learns the session is gone from the server
+        // re-answering its next `Init0`.
+        let Some(data) = packet else {
+            continue;
+        };
+        if !data.starts_with(b"TS3INIT1") {
+            continue;
+        }
+
         let (tx, rx) = mpsc::unbounded_channel();
         let (finished_tx, finished_rx) = tokio::sync::watch::channel(false);
         // A send on this queue cannot fail before the receiver is moved into the
         // session: it exists right here.
-        let _ = tx.send(packet.expect("only taken when a route existed"));
+        let _ = tx.send(data);
         routes.insert(
             peer,
             Route {
@@ -222,7 +236,7 @@ mod tests {
             .await
         });
 
-        client.send_to(b"first", addr).await.expect("send");
+        client.send_to(b"TS3INIT1\x00", addr).await.expect("send");
         wait_for(|| spawns.lock().expect("lock").len() == 1).await;
         assert_eq!(
             spawns.lock().expect("lock")[0].0,
@@ -238,13 +252,47 @@ mod tests {
         // Give the dispatcher a moment to observe the change before the retry.
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
-        client.send_to(b"retry", addr).await.expect("send");
+        client.send_to(b"TS3INIT1\x01", addr).await.expect("send");
         wait_for(|| spawns.lock().expect("lock").len() == 2).await;
         assert_eq!(
             spawns.lock().expect("lock")[1].0,
             client_addr,
             "the retry started a session for the wrong peer"
         );
+
+        dispatch.abort();
+    }
+
+    /// A stale peer's command does not start a session.
+    ///
+    /// After a client reconnects from a new port it may keep sending commands
+    /// and pings on the old one. Their keys are gone with the old session, so
+    /// starting a session for them only produces a wrong-MAC error per datagram;
+    /// a broken client could flood the log. Only a fresh `Init0` may start one.
+    #[tokio::test]
+    async fn a_non_init_packet_does_not_start_a_session() {
+        let server = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
+        let addr = server.local_addr().expect("addr");
+        let client = UdpSocket::bind("127.0.0.1:0").await.expect("client");
+
+        let spawns = Arc::new(Mutex::new(Vec::<SocketAddr>::new()));
+        let recorded = spawns.clone();
+        let dispatch = tokio::spawn(async move {
+            dispatch(server, move |peer, _incoming, _finished| {
+                recorded.lock().expect("lock").push(peer);
+            })
+            .await
+        });
+
+        client.send_to(b"a stale command", addr).await.expect("send");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(
+            spawns.lock().expect("lock").is_empty(),
+            "a non-init packet started a session"
+        );
+
+        client.send_to(b"TS3INIT1\x00", addr).await.expect("send");
+        wait_for(|| spawns.lock().expect("lock").len() == 1).await;
 
         dispatch.abort();
     }
