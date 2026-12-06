@@ -21,6 +21,10 @@
 - tsproto's own `tracing` events (packet resends, receive-window rejections)
   now reach the log, so `RUST_LOG=tsproto=trace` shows a stuck packet instead of
   a silent timeout.
+- A peer whose session has ended no longer starts a new session for every packet
+  it still sends. A client that moved to a fresh UDP port kept its old one busy,
+  and each stale datagram produced a wrong-MAC error; only an `Init0` can open a
+  session now.
 
 ## server-v0.1.11 — 2026-12-06
 
