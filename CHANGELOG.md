@@ -1,5 +1,14 @@
 # Changelog
 
+## server-v0.1.14 — 2026-12-07
+
+- TeamSpeak 6 clients show their myTeamSpeak badges again. A TS6 client uploads
+  the signed badge blob with `updatemytsdata`; the server acknowledged it but
+  dropped the payload, so every row went out with empty `client_badges`. The
+  badge UUIDs are now extracted from the blob and reported as
+  `client_signed_badges=<uuid,list>` and `client_badges=badges=<uuid,list>`,
+  the shape a stock 3.13.9 uses, including on the client's join row.
+
 ## server-v0.1.13 — 2026-12-07
 
 - A command the desktop client sends during the join is answered as that client,
