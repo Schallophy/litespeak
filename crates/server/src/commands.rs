@@ -2846,6 +2846,24 @@ impl Dispatcher {
             command.get("clid")
         );
         let password = command.text("cpw");
+        // Moving into the channel the client is already in is refused the way a
+        // stock server refuses it: `channel_already_in` (0x0302). The desktop
+        // client and the TS6 client both send this when they are told to
+        // enter the channel they are in, and the refusal is what they report
+        // as "already member of channel". Our own client avoids sending it.
+        //
+        // The check comes before the permission checks: the move is refused
+        // either way, and the stock answer names the reason.
+        let already_there = self.world.with_state(|state| {
+            state
+                .clients
+                .get(&target_client)
+                .map(|client| client.channel == target)
+                .unwrap_or(false)
+        });
+        if already_there {
+            return ERROR_CHANNEL_ALREADY_IN;
+        }
         // Moving someone else is limited by their needed move power; moving
         // yourself is not gated at all.
         if target_client != client_id
@@ -9187,6 +9205,9 @@ pub const ERROR_CLIENT_INVALID_ID: u32 = 0x0200;
 pub const ERROR_CLIENT_IS_FLOODING: u32 = 0x020c;
 pub const ERROR_CLIENT_INVALID_TYPE: u32 = 0x0204;
 pub const ERROR_CHANNEL_INVALID_ID: u32 = 0x0300;
+/// `channel_already_in` — the client is already in the channel it asked to
+/// move to.
+pub const ERROR_CHANNEL_ALREADY_IN: u32 = 0x0302;
 pub const ERROR_CHANNEL_INVALID_PASSWORD: u32 = 0x030d;
 pub const ERROR_CHANNEL_MAX_CLIENTS: u32 = 0x0309;
 /// A channel that still has clients (or children) cannot be deleted without
@@ -9261,6 +9282,7 @@ fn error_packet(code: u32, return_code: &str) -> OutPacket {
             ERROR_CLIENT_INVALID_ID => "invalid clientID",
             ERROR_CLIENT_INVALID_TYPE => "invalid client type",
             ERROR_CHANNEL_INVALID_ID => "invalid channelID",
+            ERROR_CHANNEL_ALREADY_IN => "already member of channel",
             ERROR_CHANNEL_INVALID_PASSWORD => "invalid channel password",
             ERROR_CHANNEL_MAX_CLIENTS => "channel maxclient reached",
             ERROR_CHANNEL_NOT_EMPTY => "channel not empty",
