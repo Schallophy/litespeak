@@ -1,5 +1,22 @@
 # Changelog
 
+## server-v0.1.12 — 2026-12-06
+
+- A TeamSpeak 6 client can complete the handshake and stay connected. Two
+  separate defects dropped it 30 s after it started:
+  - The RSA puzzle modulus was an even number about half the time. A TS6 client
+    refuses an even modulus (`Error solving puzzle 16`), never answers `Init4`,
+    and the server retransmitted `Init3` until the ack timeout. The modulus is
+    now odd, as an RSA modulus must be.
+  - The join push sent `notifycliententerview` before any `channellist` to every
+    client whose version did not start with `3.6`. A TS6 client refuses a book
+    notification before `channellist` has moved it to "establishing", answers
+    `not connected`, stops acknowledging and times out. The enter view now
+    follows the landing `channellist`, in the order a stock 3.13.9 uses.
+- tsproto's own `tracing` events (packet resends, receive-window rejections)
+  now reach the log, so `RUST_LOG=tsproto=trace` shows a stuck packet instead of
+  a silent timeout.
+
 ## server-v0.1.11 — 2026-12-06
 
 - A retransmitted `Init4` no longer ends the connection. When a client retries
