@@ -517,33 +517,7 @@ pub async fn serve_with_files(
                         // client's own enter view, because that handler asserts
                         // the client's book row exists.
                         if !has_token("list=0") {
-                            let channels = world.with_state(|state| {
-                                state
-                                    .channels
-                                    .values()
-                                    .map(|channel| {
-                                        let occupants = state
-                                            .clients
-                                            .values()
-                                            .filter(|c| c.channel == channel.id)
-                                            .count() as u32;
-                                        (channel.clone(), occupants)
-                                    })
-                                    .collect::<Vec<_>>()
-                            });
-                            let mut cmd = new_command("channellist");
-                            for (i, (channel, clients)) in channels.iter().enumerate() {
-                                if i > 0 {
-                                    cmd.start_new_part();
-                                }
-                                crate::commands::write_channel_list_part(
-                                    &mut cmd,
-                                    channel,
-                                    *clients,
-                                    mode,
-                                );
-                            }
-                            let list = cmd.into_packet();
+                            let list = join_channel_list(&world, mode);
                             let list = if let Some(value) = std::env::var(
                                 "LITESPEAK_EXPERIMENT",
                             )
@@ -837,6 +811,38 @@ impl JoinExperiment {
         }
         experiment
     }
+}
+
+/// The join's `channellist`: every channel in the official linked-list order.
+///
+/// The rows go in `channel_order` chain order, not id order. The desktop
+/// client builds its channel tree from the *row order* of this packet, so
+/// sending the rows in id order while carrying the correct `channel_order`
+/// values made the official 3.6.2 client render a reversed tree. The
+/// ServerQuery path uses the same helper.
+fn join_channel_list(world: &World, mode: u32) -> OutPacket {
+    let channels = world.with_state(|state| {
+        crate::world::State::ordered_channel_ids(&state.channels)
+            .into_iter()
+            .filter_map(|id| state.channels.get(&id))
+            .map(|channel| {
+                let occupants = state
+                    .clients
+                    .values()
+                    .filter(|c| c.channel == channel.id)
+                    .count() as u32;
+                (channel.clone(), occupants)
+            })
+            .collect::<Vec<_>>()
+    });
+    let mut cmd = new_command("channellist");
+    for (i, (channel, clients)) in channels.iter().enumerate() {
+        if i > 0 {
+            cmd.start_new_part();
+        }
+        crate::commands::write_channel_list_part(&mut cmd, channel, *clients, mode);
+    }
+    cmd.into_packet()
 }
 
 fn enter_packet(client: &crate::world::Client, myts_id: &str, signed_badges: &str) -> OutPacket {
