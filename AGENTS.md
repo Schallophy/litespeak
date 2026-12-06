@@ -30,6 +30,17 @@ Repository-specific rules for agents working in `litespeak`.
 - Patch releases fix bugs only. New features or user-visible behaviour changes
   bump the minor version.
 
+## Build cache
+
+- Cargo never garbage-collects `target/`. Editing a crate changes the metadata
+  hash of every test binary that links it, so every run leaves a new executable
+  and its object files behind; a week of work can reach tens of gigabytes.
+- Run `tools/prune-target.py` after a heavy test session. It keeps artifacts
+  newer than `--days` (default 7), drops all incremental caches, and refuses to
+  run while `cargo` or `rustc` is active. `--dry-run` shows what it would
+  remove; `--days 0` is a full `cargo clean`.
+- Do not commit `target/`.
+
 ## Commits
 
 - Every commit subject uses Conventional Commits: `type(scope): subject`.
