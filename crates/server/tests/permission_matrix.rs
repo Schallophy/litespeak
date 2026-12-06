@@ -134,6 +134,24 @@ fn two_clients() -> (Arc<World>, Dispatcher, u16, u16) {
     (world, dispatcher, guest, admin)
 }
 
+/// Moves a live client into a second channel.
+///
+/// The default channel is where every client starts, and a move *into* the
+/// channel a client is already in is refused with `channel_already_in`. A test
+/// about the rules for entering another channel needs the client somewhere
+/// else first.
+fn put_in_second_channel(world: &Arc<World>, client: u16) {
+    world.with_state(|state| {
+        let id = state.next_channel_id();
+        let mut channel = litespeak_server::world::Channel::default_channel();
+        channel.id = id;
+        channel.name = "Second".into();
+        channel.is_default = false;
+        state.channels.insert(id, channel);
+        state.clients.get_mut(&client).expect("the client").channel = id;
+    });
+}
+
 fn body(packets: &[OutPacket]) -> String {
     packets
         .iter()
@@ -522,6 +540,7 @@ fn poking_needs_the_poke_permission() {
 #[test]
 fn joining_needs_the_join_permission() {
     let (world, d, id) = admin_world();
+    put_in_second_channel(&world, id);
     let refused = without_permission(&world, known::b_channel_join_permanent(), || {
         d.handle(id, b"clientmove cid=1")
     });
@@ -534,6 +553,24 @@ fn joining_needs_the_join_permission() {
 
     let allowed = d.handle(id, b"clientmove cid=1");
     assert_ne!(error_id(&allowed), Some(2568), "{}", body(&allowed));
+}
+
+/// Moving into the channel the client is already in is refused.
+///
+/// A stock server answers `channel_already_in` (0x0302). Accepting the move
+/// and announcing it made the client see itself entering a channel it was
+/// already in, and it reported "already member of channel".
+#[test]
+fn moving_into_the_current_channel_is_refused() {
+    let (_world, d, id) = admin_world();
+    // The client starts in the default channel.
+    let refused = d.handle(id, b"clientmove cid=1");
+    assert_eq!(
+        error_id(&refused),
+        Some(0x0302),
+        "the move into the current channel was accepted: {}",
+        body(&refused)
+    );
 }
 
 /// A channel password is not bypassable without
@@ -1101,6 +1138,7 @@ fn becoming_channel_commander_needs_its_permission() {
 #[test]
 fn sticky_pins_a_client_to_its_channel() {
     let (world, d, id) = admin_world();
+    put_in_second_channel(&world, id);
     // Setting the flag needs `b_client_is_sticky`.
     gate(
         &world,
@@ -2499,6 +2537,7 @@ fn a_channel_deeper_than_the_limit_is_refused() {
 #[test]
 fn joining_needs_the_join_power_against_the_channel_floor() {
     let (world, d, id) = admin_world();
+    put_in_second_channel(&world, id);
     world.with_state(|state| {
         state
             .channels
