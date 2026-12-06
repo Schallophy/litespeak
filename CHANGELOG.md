@@ -1,5 +1,13 @@
 # Changelog
 
+## server-v0.1.2 — 2026-12-06
+
+- The same account on a second machine no longer kicks the first connection.
+  A duplicate nickname is refused and the client retries as `name1`, `name2`,
+  ... (`name` again once it is free), which is the stock desktop-client
+  behaviour. The server no longer replaces a live connection just because the
+  uid and nickname match.
+
 ## server-v0.1.1 — 2026-12-06
 
 First plain-versioned server release. This entry consolidates the earlier
