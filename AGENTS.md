@@ -13,6 +13,15 @@ Repository-specific rules for agents working in `litespeak`.
   and attribution stay in the repository.
 - The server release tag prefix is `server-v*`; the Android app keeps `v*`.
 
+## History rewrites
+
+- A force-pushed history rewrite is still a push event and will start CI and
+  release workflows. Before pushing rewritten history, disable `CI`, `Release`
+  and `Server release`, push the rewritten refs, then re-enable them.
+- CI ignores documentation-only paths, so a rewrite whose only tree change is
+  `AGENTS.md`, `CHANGELOG.md`, `docs/` or the licence files does not start a
+  test run.
+
 ## Versioning
 
 - Use plain versions by default: `server-v0.1.1`, `server-v0.1.2`,

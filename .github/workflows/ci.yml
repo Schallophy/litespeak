@@ -24,7 +24,27 @@ name: CI
 on:
   push:
     branches: [main]
+    # A documentation-only push cannot change the compiled code. This also
+    # covers a history rewrite whose only tree change is AGENTS.md or docs.
+    paths-ignore:
+      - AGENTS.md
+      - CHANGELOG.md
+      - README.md
+      - SECURITY.md
+      - "docs/**"
+      - LICENSE-APACHE
+      - LICENSE-MIT
+      - NOTICE
   pull_request:
+    paths-ignore:
+      - AGENTS.md
+      - CHANGELOG.md
+      - README.md
+      - SECURITY.md
+      - "docs/**"
+      - LICENSE-APACHE
+      - LICENSE-MIT
+      - NOTICE
   workflow_dispatch:
 
 concurrency:
