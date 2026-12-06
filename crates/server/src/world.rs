@@ -112,6 +112,12 @@ pub struct Channel {
     pub delete_delay: u32,
     /// The phonetic spelling of the name, for screen readers.
     pub name_phonetic: String,
+    /// The official `channel_unique_identifier`, when the channel came from an
+    /// official database.
+    ///
+    /// The desktop client keys its channel tree by this id. A made-up one makes
+    /// the client order the tree by its own rules instead of the server's.
+    pub unique_identifier: String,
     /// Whether speech is muted because the channel holds more clients than
     /// `virtualserver_min_clients_in_channel_before_forced_silence` allows.
     ///
@@ -155,6 +161,7 @@ impl Channel {
             created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
             delete_delay: 0,
             name_phonetic: String::new(),
+            unique_identifier: String::new(),
             forced_silence: false,
         }
     }
@@ -1783,6 +1790,7 @@ impl State {
                 created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
                 delete_delay: 0,
                 name_phonetic: String::new(),
+                unique_identifier: String::new(),
                 forced_silence: false,
             };
             channels.insert(new_id, channel);

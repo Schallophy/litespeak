@@ -85,6 +85,14 @@ pub struct StoredChannel {
     /// what lets the existing file tree keep working on both sides.
     #[serde(default)]
     pub filepath: String,
+    /// The official `channel_unique_identifier`, when the channel came from a
+    /// database.
+    ///
+    /// The desktop client keys its channel tree by this id. A made-up one makes
+    /// the client order the tree by its own rules instead of the server's, so
+    /// an imported channel keeps the identifier the official server gave it.
+    #[serde(default)]
+    pub unique_identifier: String,
     /// `permid -> (value, negated, skip)`.
     #[serde(default)]
     pub permissions: Vec<(u32, i32, bool, bool)>,
@@ -128,6 +136,7 @@ impl From<&Channel> for StoredChannel {
             delete_delay: channel.delete_delay,
             name_phonetic: channel.name_phonetic.clone(),
             filepath: String::new(),
+            unique_identifier: channel.unique_identifier.clone(),
             permissions: channel
                 .permissions
                 .iter()
@@ -161,6 +170,7 @@ impl From<StoredChannel> for Channel {
             created_at: stored.created_at,
             delete_delay: stored.delete_delay,
             name_phonetic: stored.name_phonetic,
+            unique_identifier: stored.unique_identifier,
             forced_silence: false,
             permissions: stored
                 .permissions
@@ -795,6 +805,7 @@ mod tests {
             delete_delay: 0,
             name_phonetic: String::new(),
             filepath: String::new(),
+            unique_identifier: String::new(),
             permissions: Vec::new(),
         });
 
