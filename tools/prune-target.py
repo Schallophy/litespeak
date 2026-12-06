@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
-"""Drop build artifacts that have not been used recently.
+"""Keep `target/` from growing without bound.
 
-Cargo never garbage-collects `target/`. Every edit to a crate changes the
-metadata hash of the test binaries that link it, so an integration-test binary
-is written under a new name on each run and the old one stays behind. After a
-week of work that is tens of gigabytes of `.o` and executable files.
+Cargo never garbage-collects `target/`. Editing a crate changes the metadata
+hash of every test binary that links it, so each run leaves a new executable
+and object files behind; a week of work reached ~44 GB here.
 
-This keeps recent artifacts (so the next build is still incremental) and
-removes only things last modified more than `--days` ago. Cargo rebuilds what
-it actually needs; nothing here can produce a wrong binary.
+Deleting arbitrary old files is *not* safe: Cargo's fingerprints do not always
+notice that a build script's output disappeared, and the next build then fails
+on a missing generated file. This script therefore only does two things:
 
-Incremental caches are removed unconditionally: they are large, cheap to
-regenerate, and never shared between builds.
+* remove the `incremental` caches, which are cheap to regenerate and never
+  shared between builds;
+* when `target/` is above `--max-gb`, run `cargo clean` — the one operation
+  that discards artifacts and fingerprints together, so the tree stays
+  consistent.
 
 Usage:
-    tools/prune-target.py                 # older than 7 days
-    tools/prune-target.py --days 2        # older than 2 days
-    tools/prune-target.py --days 0        # same as `cargo clean` for target/
+    tools/prune-target.py                 # clean only if above 20 GiB
+    tools/prune-target.py --max-gb 15
+    tools/prune-target.py --clean         # always `cargo clean`
     tools/prune-target.py --dry-run
 """
 
@@ -26,7 +28,6 @@ import argparse
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 
@@ -49,11 +50,7 @@ def target_size(target: Path) -> int:
 
 
 def cargo_is_running() -> bool:
-    """Do not pull files out from under a build.
-
-    `pgrep` is available on macOS and Linux; on Windows the check is skipped
-    and the caller is expected not to run it mid-build.
-    """
+    """Do not pull files out from under a build."""
     for process in ("cargo", "rustc"):
         try:
             if subprocess.run(
@@ -63,8 +60,8 @@ def cargo_is_running() -> bool:
             ).returncode == 0:
                 return True
         except FileNotFoundError:
-            # Windows: no pgrep. The developer and the scheduled job can simply
-            # avoid running this during a build.
+            # Windows has no pgrep. The developer and the scheduled job can
+            # simply avoid running this during a build.
             return False
     return False
 
@@ -88,10 +85,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", default="target", help="target directory")
     parser.add_argument(
-        "--days",
+        "--max-gb",
         type=float,
-        default=7,
-        help="delete files last modified more than this many days ago",
+        default=20,
+        help="run `cargo clean` when the tree is larger than this",
+    )
+    parser.add_argument(
+        "--clean", action="store_true", help="run `cargo clean` unconditionally"
     )
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
@@ -107,58 +107,35 @@ def main() -> int:
         return 0
 
     before = target_size(target)
-    removed = 0
+    limit = int(args.max_gb * (1 << 30))
 
-    # Incremental caches are always safe to discard.
-    for root, dirs, _files in os.walk(target):
-        for name in list(dirs):
-            if name == "incremental":
-                path = Path(root) / name
-                size = target_size(path)
-                if not args.dry_run:
-                    remove(path)
-                print(f"incremental  {human_size(size):>10}  {path}")
-                removed += size
-                dirs.remove(name)
+    if args.clean or before > limit:
+        print(
+            f"{human_size(before)} is over {args.max_gb:g} GiB; cargo clean"
+            if not args.clean
+            else "cargo clean requested"
+        )
+        if not args.dry_run:
+            subprocess.run(
+                ["cargo", "clean", "--target-dir", str(target)], cwd=repo, check=True
+            )
+        after = 0
+    else:
+        # Incremental caches are always safe to discard.
+        removed = 0
+        for root, dirs, _files in os.walk(target):
+            for name in list(dirs):
+                if name == "incremental":
+                    path = Path(root) / name
+                    size = target_size(path)
+                    if not args.dry_run:
+                        remove(path)
+                    print(f"incremental  {human_size(size):>10}  {path}")
+                    removed += size
+                    dirs.remove(name)
+        after = target_size(target) if not args.dry_run else before - removed
 
-    # Everything else follows the age cutoff. `CACHEDIR.TAG` marks the tree for
-    # backup tools; leave it even if it is old.
-    for root, _dirs, files in os.walk(target):
-        for name in files:
-            if name == "CACHEDIR.TAG":
-                continue
-            path = Path(root) / name
-            try:
-                age = time.time() - os.lstat(path).st_mtime
-                size = os.lstat(path).st_size
-            except OSError:
-                continue
-            if age <= args.days * 86400:
-                continue
-            if not args.dry_run:
-                try:
-                    path.unlink()
-                except OSError as error:
-                    print(f"could not remove {path}: {error}", file=sys.stderr)
-                    continue
-            removed += size
-
-    # Prune directories left empty. Keep the target root itself.
-    if not args.dry_run:
-        for root, dirs, files in os.walk(target, topdown=False):
-            if Path(root) == target:
-                continue
-            if not dirs and not files:
-                try:
-                    os.rmdir(root)
-                except OSError:
-                    pass
-
-    after = target_size(target) if not args.dry_run else before - removed
-    print(
-        f"{human_size(before)} -> {human_size(after)} "
-        f"(removed {human_size(removed)} older than {args.days:g} day(s))"
-    )
+    print(f"{human_size(before)} -> {human_size(after)}")
     return 0
 
 
