@@ -1027,6 +1027,20 @@ Connect with it as `client_default_token` and that client becomes an admin. The
 key is unlimited-use until it is deleted with `privilegedelete`, because it is
 the operator's recovery path, not a guest invite.
 
+## The join's channel tree
+
+A stock 3.13.9 pushes the tree in three steps: the landing channel alone as one
+`channellist`, then the client's own `notifycliententerview`, then the rest of
+the tree in packets of four rows, then `channellistfinished`. The desktop
+client renders the tree in the order the rows arrive across those packets, so
+the split is part of the contract: one packet with every row makes the client
+show the tree reversed.
+
+The rows inside a packet follow `channel_order`, which is the id of the
+previous sibling rather than a sort index. An imported channel also keeps the
+official `channel_unique_identifier`: the client keys its tree by that id, and
+a made-up one makes it order the tree by its own rules.
+
 ## Nickname collisions
 
 A nickname is unique among live connections. When the same account (uid)

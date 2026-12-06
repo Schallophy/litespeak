@@ -169,6 +169,16 @@ async fn the_join_pushes_the_channel_tree_in_the_official_order() {
         vec![65, 53, 1, 29, 30],
         "the join pushed the channels in id order, not the official order"
     );
+    // The official identifier is what the desktop client keys its tree by.
+    let identifiers: Vec<&str> = snapshot
+        .channels
+        .iter()
+        .map(|c| c.unique_identifier.as_str())
+        .collect();
+    assert!(
+        identifiers.iter().all(|id| !id.is_empty()),
+        "a channel has no unique identifier: {identifiers:?}"
+    );
     // The book itself keeps its own order; only the tree follows the server.
     let names: Vec<&str> = snapshot.channels.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(

@@ -780,6 +780,7 @@ fn read_channels(
             delete_delay: 0,
             name_phonetic: String::new(),
             filepath: String::new(),
+            unique_identifier: String::new(),
             permissions: Vec::new(),
         };
         apply_channel_properties(&mut channel, &properties);
@@ -866,6 +867,11 @@ fn apply_channel_properties(channel: &mut StoredChannel, properties: &HashMap<St
     }
     if let Some(value) = get("channel_name_phonetic") {
         channel.name_phonetic = value.to_string();
+    }
+    // The desktop client keys its channel tree by this id. A made-up one makes
+    // the client order the tree by its own rules instead of the server's.
+    if let Some(value) = get("channel_unique_identifier") {
+        channel.unique_identifier = value.to_string();
     }
     if let Some(value) = get("channel_filepath") {
         channel.filepath = value.to_string();
@@ -2070,12 +2076,17 @@ fn write_channels(
         // properties belong to the official server. Keep them when they exist;
         // only a channel this server created needs a fresh identifier.
         if !channel_property_exists(tx, sid, id as i64, "channel_unique_identifier")? {
+            let identifier = if channel.unique_identifier.is_empty() {
+                channel_uuid(sid, id)
+            } else {
+                channel.unique_identifier.clone()
+            };
             set_channel_property(
                 tx,
                 sid,
                 id as i64,
                 "channel_unique_identifier",
-                &channel_uuid(sid, id),
+                &identifier,
             )?;
         }
         for &(permid, value, negated, skip) in &channel.permissions {

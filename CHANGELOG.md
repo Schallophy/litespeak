@@ -1,5 +1,16 @@
 # Changelog
 
+## server-v0.1.5 — 2026-12-06
+
+- The join now sends the channel tree the way a stock 3.13.9 does: the landing
+  channel alone before the client's enter view, then the rest of the tree in
+  batches of four rows after it, then `channellistfinished`. The official
+  desktop client renders the tree in the order the rows arrive across those
+  packets, so one packet with every row produced a reversed tree.
+- An imported channel keeps the official `channel_unique_identifier`. The
+  desktop client keys its channel tree by that id; a made-up one made the client
+  order the tree by its own rules.
+
 ## server-v0.1.4 — 2026-12-06
 
 - The join pushes the channel tree in the official linked-list order. The

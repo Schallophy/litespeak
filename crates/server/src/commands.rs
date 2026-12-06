@@ -3214,6 +3214,7 @@ impl Dispatcher {
                 created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
                 delete_delay,
                 name_phonetic,
+                unique_identifier: String::new(),
                 // Filled in by the reply, which knows the population and the
                 // server setting.
                 forced_silence: false,
@@ -9668,9 +9669,16 @@ pub(crate) fn write_channel_list_part(
         bool_int(crate::world::channel_is_unencrypted(channel, encryption_mode)),
     );
     cmd.arg("channel_delete_delay", channel.delete_delay);
+    // The official identifier, when the channel came from an official
+    // database. The desktop client keys its channel tree by this id; a made-up
+    // one makes the client order the tree by its own rules.
     cmd.arg(
         "channel_unique_identifier",
-        crate::snapshot::channel_uuid(channel.id),
+        if channel.unique_identifier.is_empty() {
+            crate::snapshot::channel_uuid(channel.id)
+        } else {
+            channel.unique_identifier.clone()
+        },
     );
     cmd.arg(
         "channel_flag_maxclients_unlimited",
@@ -9727,9 +9735,16 @@ fn write_channel_info_part(
     );
     cmd.arg("channel_security_salt", "");
     cmd.arg("channel_delete_delay", channel.delete_delay);
+    // The official identifier, when the channel came from an official
+    // database. The desktop client keys its channel tree by this id; a made-up
+    // one makes the client order the tree by its own rules.
     cmd.arg(
         "channel_unique_identifier",
-        crate::snapshot::channel_uuid(channel.id),
+        if channel.unique_identifier.is_empty() {
+            crate::snapshot::channel_uuid(channel.id)
+        } else {
+            channel.unique_identifier.clone()
+        },
     );
     cmd.arg(
         "channel_flag_maxclients_unlimited",
