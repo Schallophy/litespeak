@@ -20,7 +20,7 @@ exclude = ["vendor/tsclientlib"]
 # `cargo fmt -- --check` over our members only — see `tools/fmt.sh`.
 
 [workspace.package]
-version = "0.1.9"
+version = "0.1.10"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
