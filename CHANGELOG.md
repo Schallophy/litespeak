@@ -1,5 +1,23 @@
 # Changelog
 
+## server-v0.1.7 — 2026-12-06
+
+- A reconnecting client keeps the nickname the server gave it. The server
+  treated every same-account connection as a clone and suffixed it, so a
+  client that was given `name1` came back with `name1` and was handed
+  `name11`, then `name111` — the suffix grew on every attempt. A clone (the
+  same account on a second machine, while the first is still online) still
+  gets the next suffix.
+- A nickname that is only in the database counts as taken. It comes back when
+  that client reconnects, and a rename onto it now collides with the stored
+  row.
+- `updatemytsdata`, `clientupdate` and `connectioninfoautoupdate` are answered
+  before the channel tree instead of being deferred. A TS6 client sends
+  `updatemytsdata` right after `initserver` and waits for its reply; deferring
+  it made the server push the tree first, so the client saw a notification
+  before the reply it was waiting for, stopped acknowledging, and the session
+  timed out 30 seconds later.
+
 ## server-v0.1.6 — 2026-12-06
 
 - The guest-permission test checked the wrong thing. A stock Guest holds
