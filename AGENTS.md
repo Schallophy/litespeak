@@ -20,3 +20,27 @@ Repository-specific rules for agents working in `litespeak`.
   for a pre-release.
 - Patch releases fix bugs only. New features or user-visible behaviour changes
   bump the minor version.
+
+## Commits
+
+- Every commit subject uses Conventional Commits: `type(scope): subject`.
+  Allowed types: `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`,
+  `refactor`, `revert`, `style`, `test`.
+- Use a scope when it names the area: `server`, `core`, `query`, `voice`,
+  `files`, `android`, `swift`, `desktop`, `protocol`, `release`, `deps`, `ci`,
+  `docs`, `tests`. Omit the scope when no single area fits.
+- The subject is imperative, lowercase after the colon, has no trailing period
+  and stays within 72 characters. `fix(server): reject a read-only database`
+  is the shape; `Fixed the database` is not.
+- Put a blank line after the subject, then the body. Explain what changed and
+  why, wrap prose at about 72 characters, and keep trailers at the end.
+- Use `BREAKING CHANGE: <description>` for an incompatible change and
+  `Refs: #123` (or a commit or issue URL) to link context.
+- One commit is one logical change. Split unrelated work; do not mix
+  formatting churn with behaviour changes.
+- Merge commits also follow the format: `chore: merge <description>` or
+  `chore(merge): <description>`.
+- Do not add `Co-authored-by` trailers for AI tools or agents such as Copilot
+  or Claude. Only human co-authors belong in that trailer.
+- History is expected to be conventional. Keep it that way; do not land
+  commits that ignore this section.
