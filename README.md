@@ -1,11 +1,65 @@
 # LiteSpeak
 
-A lightweight TeamSpeak 3 client: an Android shell and a platform-neutral core
-in one checkout.
+A TeamSpeak 3 implementation in Rust: a **server** and a **client**, in one
+checkout.
 
-The core — protocol, connection, state, voice codec and file transfers — has no
-UI and no platform dependency, so the same session logic builds as one
-`.so`/`.dylib`/`.dll` per platform. `shells/android` is the first shell.
+The **server** (`crates/server`) speaks the TeamSpeak 3 protocol to the stock
+desktop client and to stock ServerQuery tools. It is written from the client's
+side of the protocol: the same engine the client uses, plus the half the engine
+does not have — what to say, and in what order. It can take over an official
+server's `ts3server.sqlitedb` and `files/` unchanged.
+
+The **client** is a platform-neutral core (`crates/core`) with shells on top:
+Android, a GPUI desktop app and a SwiftUI macOS app. The core holds the
+protocol stack, the connection, the state, the Opus codec and the file
+transfers, and has no UI and no platform dependency.
+
+```
+                          crates/core
+                    (client session, no UI)
+                             │
+Android ── liblitespeak_jni.so ──┤
+macOS   ── liblitespeak.dylib ──┼── tsclientlib + Opus
+Windows ── litespeak.dll      ──┤
+Linux   ── liblitespeak.so    ──┘
+
+              crates/server
+      (TeamSpeak 3 server: world,
+       permissions, voice, files)
+                 │
+                 └── tsproto (the protocol engine, shared)
+```
+
+The server and the client share `vendor/tsclientlib/tsproto`, so a change to
+the protocol shows up on both sides at once — and a mismatch between them is a
+test failure rather than a surprise in production. The server implements the
+half the engine does not have: what to say, and in what order.
+
+## The server
+
+| | |
+|---|---|
+| **Compatibility** | The official TeamSpeak 3 desktop client (3.6.2) connects, and the official ServerQuery verbs answer with the stock reply shapes. The join sequence, the channel tree and the permission table were checked against a live 3.13.9. |
+| **Migration** | Point it at a copy of the official `ts3server.ini`, `ts3server.sqlitedb` and `files/`. The official database stays the live state, so the official server can be started again on the same data. |
+| **Protocol** | Handshake, licence chain, join, channel tree, groups and permissions, bans and bans lists, privilege keys, channel files, voice relay, ServerQuery over raw TCP, SSH and HTTP. |
+| **Not yet** | Slot licensing, the TS6 protocol, and a production sign-off — see [TODO.md](TODO.md) for what is open. |
+
+```sh
+cargo build --release -p litespeak-server --bin litespeak-server
+
+# a fresh server
+LITESPEAK_QUERY_PASSWORD='choose-a-password'   ./target/release/litespeak-server 0.0.0.0:9987
+
+# an official server's data, migrated
+./target/release/litespeak-server --config /srv/teamspeak/ts3server.ini 0.0.0.0:9987
+```
+
+[docs/install-server.md](docs/install-server.md) has the ports, the backup and
+restore procedure, the systemd unit and the migration checklist.
+[docs/server.md](docs/server.md) has the protocol details and what is
+deliberately out of scope.
+
+## The client
 
 **Target: TeamSpeak 3.** TS6 is not a supported target. What has been checked:
 connecting, the state and the myTeamSpeak ID proof were exercised against an
@@ -20,43 +74,56 @@ One `.so` / `.dylib` / `.dll` per platform containing everything — the protoco
 stack (`tsclientlib`), the Opus codec, and this project's own session logic.
 Nothing else needs to be installed on the target machine.
 
-```
-Android ── liblitespeak_jni.so ──┐
-macOS   ── liblitespeak.dylib ──┼── crates/core ── tsclientlib + Opus
-Windows ── litespeak.dll      ──┤
-Linux   ── liblitespeak.so    ──┘
-```
-
 ## Layout
+
+### The server
 
 | Path | What it is |
 |---|---|
-| `shells/android` | The Android client: Compose UI in Kotlin over the JNI shim, plus the Gradle tasks that compile the core for arm64. |
-| `shells/desktop` | The GPUI desktop client: links `litespeak-core` directly, with its own design direction and a three-column session view. |
-| `shells/swiftui` | The SwiftUI macOS client: a SwiftPM executable over the `swift/` package, native split-view window, no Xcode project. |
+| `crates/server` | The TeamSpeak 3 server: handshake, world state, permissions, bans, persistence, channel files, ServerQuery and voice relay, reusing `tsproto` without `tsclientlib`. |
+| `docs/server.md` | The protocol: handshake order, the licence chain, the world, reply shapes, permissions, persistence, ServerQuery, files, and what is deliberately out of scope. |
+| [`docs/install-server.md`](docs/install-server.md) | Build, run, back up, migrate and run the server as a service. |
+| [`docs/manual-client-check.md`](docs/manual-client-check.md) | The release gate: what the official 3.6.2 client has to do before a release. |
+| [`TODO.md`](TODO.md) | What is still missing before the server is safe to publish. |
+
+### The client
+
+| Path | What it is |
+|---|---|
 | `crates/core` | Platform-neutral session: connection loop, snapshot, events, Opus, file transfers. Zero FFI, zero platform types. |
 | `crates/c` | The C ABI. `cdylib` + `staticlib`, one opaque handle, JSON everywhere except audio. |
 | `crates/jni` | The Android shim. `JNI_OnLoad`, `android_logger`, `ndk-context` for DNS, `HashMap[]` events. |
 | `crates/cli` | Smoke binary that links the core directly, with no FFI in between. |
-| `crates/server` | A TeamSpeak 3 **server** in Rust: handshake, world state, permissions, bans, persistence, channel files, ServerQuery and voice relay, reusing `tsproto` without `tsclientlib`. Run it with `cargo run -p litespeak-server`. |
+| `crates/music-bot` | A client that joins a server and plays a file into its channel, so the far end can be checked for audibility. |
+| `shells/android` | The Android client: Compose UI in Kotlin over the JNI shim, plus the Gradle tasks that compile the core for arm64. |
+| `shells/desktop` | The GPUI desktop client: links `litespeak-core` directly, with its own design direction and a three-column session view. |
+| `shells/swiftui` | The SwiftUI macOS client: a SwiftPM executable over the `swift/` package, native split-view window, no Xcode project. |
 | `crates/account-demo` | Local web page for trying the account side by hand: log in, read bookmarks, back up. Links the core exactly as a shell does. |
 | `crates/web-demo` | Local web page for trying the session window's layout against a real server. The content of the window, not its chrome — see below. |
-| `vendor/tsclientlib` | Upstream `tsclientlib`/`tsproto`, vendored so the handshake IV can be made variable — see [its VENDORING.md](vendor/tsclientlib/VENDORING.md). Four marked hunks; the rest is upstream verbatim. |
 | `include/litespeak.h` | The C contract, with the JSON shapes documented inline. |
 | `swift/` | SwiftPM package that wraps the dylib for SwiftUI. |
+
+### Shared
+
+| Path | What it is |
+|---|---|
+| `vendor/tsclientlib` | Upstream `tsclientlib`/`tsproto`, vendored so the handshake IV can be made variable — see [its VENDORING.md](vendor/tsclientlib/VENDORING.md). Every local change is marked `Local change (litespeak)` and listed there; the rest is upstream verbatim. |
 | `docs/events.md` | Event names and fields — the cross-language contract. |
 | `docs/identity.md` | The `counterVkey` identity string: format, obfuscation, DER, UID, golden value. |
 | `docs/myteamspeak.md` | myTeamSpeak account side: key chain, sync items and what may be written. |
-| `docs/server.md` | The Rust server: handshake order, the licence chain, the world, reply shapes, permissions, persistence, ServerQuery, files, and what is deliberately out of scope. |
 | `docs/testing.md` | How this is tested, and the traps that made passing tests verify nothing. |
-| [`TODO.md`](TODO.md) | What is still missing before the server is safe to publish. |
-| [`docs/install-server.md`](docs/install-server.md) | Build, run, back up and migrate the Rust server. |
-| [`docs/manual-client-check.md`](docs/manual-client-check.md) | Release-gate checklist for the official 3.6.2 client and the pass matrix. |
 | [`SECURITY.md`](SECURITY.md) | Reporting a vulnerability and safe deployment defaults. |
-| [`CHANGELOG.md`](CHANGELOG.md) | User-visible changes, including the server's unreleased state. |
-| `tools/` | Build and smoke-test scripts, and `live-server-clean.py` for the live-test server. |
+| [`CHANGELOG.md`](CHANGELOG.md) | User-visible changes. |
+| `tools/` | Build and smoke-test scripts. |
 
 ## Design in one paragraph
+
+The server answers with the stock reply shapes, field for field, because the
+client that has to work is not ours: the official desktop client and the
+official ServerQuery tools. Every divergence from the official server is a
+known, documented one, and the join sequence, the channel tree and the
+permission table were checked against a live 3.13.9 rather than against the
+documentation.
 
 The core exposes exactly one command entry point (`exec(name, args_json)`) and
 two pull-based reads (`snapshot_json`, `poll_events_json`). Adding a feature
@@ -119,6 +186,9 @@ knowing before writing a shell:
 cargo build --release                 # host platform: liblitespeak.{so,dylib} / litespeak.dll
 cargo test --workspace                # ABI tests, event contract test
 cargo run -p litespeak-cli -- host 20  # connect with no FFI, print events + snapshots
+
+cargo build --release -p litespeak-server   # the server binary
+cargo test -p litespeak-server -p litespeak-core   # the server's own suite
 
 cd shells/android
 ./gradlew :app:assembleDebug          # debug APK; compiles the JNI library with cargo-ndk
@@ -189,7 +259,7 @@ through `System.loadLibrary`.
 
 ## CI
 
-Six jobs, because the things that break here break in different places:
+Seven jobs, because the things that break here break in different places:
 
 | job | what it proves |
 |---|---|
@@ -199,6 +269,7 @@ Six jobs, because the things that break here break in different places:
 | `android` | the arm64 JNI `.so` cross-compiles and its exported functions equal what `crates/jni` declares |
 | `android-unit` | the JVM tests: the event table, the ABI number and the JNI symbol names against this checkout, plus the licence texts |
 | `android-apk` | `assembleDebug` compiles the core with cargo-ndk and the packaged `.so` is byte-identical to what Gradle built |
+| `server-smoke` | the server binary starts, answers a ServerQuery login, and reports its own name and state |
 
 `rust-toolchain.toml` pins the compiler (`1.97.1`), so a green CI run and a
 working laptop mean the same toolchain judged the code. There is no job that
@@ -268,6 +339,23 @@ The one piece of Android state the core does not own is the identity file:
 Kotlin reads `identity.ini`, passes it as `identity` and writes back whatever
 `litespeak_identity` reports. That is deliberate — the core never touches the
 filesystem for user data.
+
+## Releases
+
+The server ships on its own, from the `server-v*` tags:
+
+| platform | file |
+|---|---|
+| Linux x86_64 / arm64 | `litespeak-server-linux-<arch>` |
+| macOS x86_64 / arm64 | `litespeak-server-macos-<arch>` |
+| Windows x86_64 | `litespeak-server-windows-x86_64.exe` |
+
+Each release is built natively on its own runner and started before it is
+packaged, so a binary that cannot run is never published. The release notes
+are the matching section of [CHANGELOG.md](CHANGELOG.md).
+
+The client shells are released from the `v*` tags and through the Android app
+store.
 
 ## License
 
