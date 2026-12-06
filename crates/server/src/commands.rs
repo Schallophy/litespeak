@@ -1352,11 +1352,11 @@ impl Dispatcher {
             // packet". A real server answers with the named delta plus the
             // `error` packet the dispatcher appends.
             b"servervariables" | b"servergetvariables" => self.server_updated(out),
-            // The client uploads its myTeamSpeak badge/certificate here. The
-            // message surface this server implements does not use the payload,
-            // so it is acknowledged. Handled here as well as in the command
-            // loop because a join-time copy is replayed through the dispatcher.
-            b"updatemytsdata" => 0,
+            // The client uploads its myTeamSpeak badges and certificate here.
+            // The badge UUIDs are extracted from `myts_signed_badge` and sent
+            // back as `client_signed_badges` / `client_badges`; the certificate
+            // itself is not validated (see `update_myts_data`).
+            b"updatemytsdata" => self.update_myts_data(client_id, command),
             // The stock client asks for its connection statistics once a
             // minute. A stock server answers `ok`; `command not found` here
             // leaves the client's stats pane without data.
@@ -2852,6 +2852,70 @@ impl Dispatcher {
         out.push(packet.clone());
         self.world.broadcast(Some(client_id), &packet);
         0
+    }
+
+    /// Stores the badges a client uploaded with `updatemytsdata`.
+    ///
+    /// A TeamSpeak 6 client sends its signed badge blob here rather than in
+    /// `clientinit`. The blob carries the badge UUIDs; a stock 3.13.9 extracts
+    /// them and reports `client_signed_badges=<uuid,list>` and
+    /// `client_badges=badges=<uuid,list>`, which is what the client draws.
+    ///
+    /// The certificate that accompanies the blob is not verified. Verifying it
+    /// needs TeamSpeak's myTeamSpeak certificate chain, which this server does
+    /// not carry; the client only reaches this point after a verified
+    /// `authSign`, so the upload is at least tied to the account that signed in.
+    fn update_myts_data(&self, client_id: u16, command: &Command) -> u32 {
+        let mut saw_blob = false;
+        let mut ids: Vec<String> = Vec::new();
+        for (name, value) in &command.args {
+            if name != b"myts_signed_badge" {
+                continue;
+            }
+            saw_blob = true;
+            for id in myts_badge_ids(value) {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        // No blob means the client did not speak about badges; leave whatever
+        // was stored alone. An empty blob is a real "no badges".
+        if !saw_blob {
+            return 0;
+        }
+        let joined = ids.join(",");
+        self.world.with_state(|state| {
+            if let Some(client) = state.clients.get_mut(&client_id) {
+                client.signed_badges = joined.clone();
+                client.badges = format!("badges={joined}");
+            }
+        });
+        0
+    }
+
+    /// Tells every client that this client's badge set changed.
+    ///
+    /// The uploading client is told directly as well as broadcast; the
+    /// broadcast reaches it through the session channel, which may not be
+    /// polled yet when the upload arrives during the join.
+    pub fn announce_badges(&self, client_id: u16, out: &mut Vec<OutPacket>) {
+        let client = self
+            .world
+            .with_state(|state| state.clients.get(&client_id).cloned());
+        let Some(client) = client else {
+            return;
+        };
+        let mut cmd = new_command("notifyclientupdated");
+        cmd.arg("clid", client.id);
+        cmd.arg("invokerid", client.id);
+        cmd.arg("invokername", &client.nickname);
+        cmd.arg("invokeruid", &client.uid);
+        cmd.arg("client_badges", &client.badges);
+        cmd.arg("client_signed_badges", &client.signed_badges);
+        let packet = cmd.into_packet();
+        out.push(packet.clone());
+        self.world.broadcast(Some(client_id), &packet);
     }
 
     fn client_move(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
@@ -10403,6 +10467,38 @@ fn join_ids(ids: &[u64]) -> String {
         .map(|id| id.to_string())
         .collect::<Vec<_>>()
         .join(",")
+}
+
+/// The badge UUIDs inside a `myts_signed_badge` blob.
+///
+/// The blob is a structured binary payload, but every badge id in it is a
+/// 36-character UUID in ASCII. A stock server extracts exactly these; a
+/// TeamSpeak 6 client shows a badge when its UUID appears in
+/// `client_signed_badges`.
+fn myts_badge_ids(blob: &[u8]) -> Vec<String> {
+    fn is_uuid(bytes: &[u8]) -> bool {
+        const DASHES: [usize; 4] = [8, 13, 18, 23];
+        bytes.len() == 36
+            && DASHES.iter().all(|&i| bytes[i] == b'-')
+            && bytes.iter().enumerate().all(|(i, byte)| {
+                DASHES.contains(&i) || byte.is_ascii_hexdigit()
+            })
+    }
+
+    let mut ids = Vec::new();
+    let mut i = 0;
+    while i + 36 <= blob.len() {
+        if is_uuid(&blob[i..i + 36]) {
+            let id = String::from_utf8_lossy(&blob[i..i + 36]).into_owned();
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+            i += 36;
+        } else {
+            i += 1;
+        }
+    }
+    ids
 }
 
 /// Adds a client to the world and announces it.
