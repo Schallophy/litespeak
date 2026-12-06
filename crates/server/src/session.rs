@@ -486,8 +486,16 @@ pub async fn serve_with_files(
                                                     | b"clientupdate"
                                                     | b"connectioninfoautoupdate"
                                             ) {
+                                                // Answer as the joining client, not as
+                                                // client 0. Client 0 is the unassigned
+                                                // query identity; a stock client sends
+                                                // `clientupdate` right after
+                                                // `initserver`, and answering it as 0
+                                                // returned `client_invalid_id`
+                                                // (0x0200), which the desktop client
+                                                // shows as "invalid clientID".
                                                 for packet in
-                                                    dispatcher.handle(0, &content)
+                                                    dispatcher.handle(client_id, &content)
                                                 {
                                                     log_outgoing(&packet);
                                                     connection.send_packet(packet)?;
@@ -506,8 +514,10 @@ pub async fn serve_with_files(
                                                 // touch the channel book; run
                                                 // them now instead of delaying
                                                 // the transfer behind the wait.
+                                                // Still as the joining client: the
+                                                // handlers may read its identity.
                                                 for packet in
-                                                    dispatcher.handle(0, &content)
+                                                    dispatcher.handle(client_id, &content)
                                                 {
                                                     log_outgoing(&packet);
                                                     connection.send_packet(packet)?;
