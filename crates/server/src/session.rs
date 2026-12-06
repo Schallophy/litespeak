@@ -156,10 +156,26 @@ pub async fn serve_with_files(
                     connection.send_packet(handshake.answer_init2())?;
                 }
                 4 => {
-                    let result = handshake.answer_init4(init.data())?;
-                    client_key = Some(result.client_key);
-                    log_outgoing(&result.reply);
-                    connection.send_packet(result.reply)?;
+                    match handshake.answer_init4(init.data()) {
+                        Ok(result) => {
+                            client_key = Some(result.client_key);
+                            log_outgoing(&result.reply);
+                            connection.send_packet(result.reply)?;
+                        }
+                        // The client retransmitted `Init4` after the session
+                        // that issued its puzzle ended. A fresh `Init3` lets it
+                        // solve a new one; refusing the packet ended the
+                        // connection and the client retried into the same wall.
+                        Err(crate::handshake::HandshakeError::PuzzleMissing) => {
+                            log::debug!(
+                                "Init4 without a puzzle: sending a fresh Init3"
+                            );
+                            let init3 = handshake.answer_init2();
+                            log_outgoing(&init3);
+                            connection.send_packet(init3)?;
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
                 }
                 step => {
                     log::warn!("unexpected init step {step}");

@@ -72,6 +72,13 @@ const BETA_LEN: usize = 54;
 pub enum HandshakeError {
     #[error("the client sent {0} when it should have sent {1}")]
     UnexpectedStep(u8, &'static str),
+    /// The client sent `Init4` for a puzzle this session never issued.
+    ///
+    /// A retransmission that arrived after the session which sent `Init3`
+    /// ended. The caller answers with a fresh `Init3` instead of ending the
+    /// connection.
+    #[error("the client sent Init4 for a puzzle this session never issued")]
+    PuzzleMissing,
     #[error("the init packet could not be parsed: {0}")]
     Parse(#[source] tsproto_packets::Error),
     #[error("the RSA puzzle solution is wrong")]
@@ -233,10 +240,14 @@ impl Handshake {
         };
 
         // The puzzle the client solved has to be the one this server sent.
-        let puzzle = self
-            .puzzle
-            .take()
-            .ok_or(HandshakeError::UnexpectedStep(4, "Init2 first"))?;
+        //
+        // `None` here means the client retransmitted its `Init4` after the
+        // session that sent `Init3` had already ended — the socket routes a
+        // peer's datagrams to one session, and the client's retry arrives just
+        // after the old one finished. Refusing the packet dropped the
+        // connection; the caller sends a fresh `Init3` instead, and the client
+        // solves the new puzzle and continues. See `answer_init4`'s caller.
+        let puzzle = self.puzzle.take().ok_or(HandshakeError::PuzzleMissing)?;
         if **x != puzzle.x || **n != puzzle.n || *level != puzzle.level {
             return Err(HandshakeError::WrongPuzzle);
         }
@@ -424,7 +435,7 @@ fn parse_clientek(command: &[u8]) -> Result<([u8; 32], Vec<u8>), HandshakeError>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tsproto_packets::packets::{InS2CInitBuf, S2CInitData};
+    use tsproto_packets::packets::{InC2SInitBuf, InS2CInitBuf, S2CInitData};
 
     fn addr() -> SocketAddr {
         "127.0.0.1:9987".parse().expect("addr")
@@ -467,7 +478,44 @@ mod tests {
         );
     }
 
-    /// The IV is `alpha ‖ beta`, so its length follows `beta`.
+    /// `Init4` without a puzzle is a distinct error, not a wrong step.
+    ///
+    /// The client retransmits its `Init4` after the session that issued the
+    /// puzzle ended, so the new session never sent an `Init3`. The session
+    /// answers with a fresh `Init3`; before this, the packet was refused as
+    /// "should have sent Init2 first" and the connection ended, which the
+    /// client then retried into the same wall.
+    #[test]
+    fn init4_without_a_puzzle_reports_a_missing_puzzle() {
+        let mut handshake = Handshake::new(addr());
+        // A real `Init4` packet. `answer_init4` rejects a missing puzzle
+        // before it looks at the solution, so the values do not matter.
+        let packet = tsproto_packets::packets::OutC2SInit4::new(
+            1,
+            &[0u8; 64],
+            &[0u8; 64],
+            10000,
+            &[0u8; 100],
+            &[0u8; 64],
+            &[],
+            &[],
+            "",
+        );
+        let mut bytes = packet.header_bytes().to_vec();
+        bytes.extend_from_slice(packet.content());
+        let buf = InC2SInitBuf::try_new(Direction::C2S, bytes).expect("parses");
+
+        match handshake.answer_init4(buf.data()) {
+            Err(HandshakeError::PuzzleMissing) => {}
+            Err(other) => panic!("wrong error: {other:?}"),
+            Ok(_) => panic!("Init4 was accepted without a puzzle"),
+        }
+        // The retry stores a fresh puzzle, which is what the session sends.
+        let _ = handshake.answer_init2();
+        assert!(handshake.puzzle.is_some(), "no puzzle was stored");
+    }
+
+    /// The IV is `alpha ‖ beta`, so its length follows `beta`.    /// The IV is `alpha ‖ beta`, so its length follows `beta`.
     #[test]
     fn the_shared_iv_length_follows_beta() {
         let alpha = [1u8; 10];
