@@ -73,6 +73,104 @@ fn unlimited(value: u64) -> u64 {
     }
 }
 
+/// Average packet loss and ping over the voice clients of one server.
+///
+/// The protocol reports one number per class for the whole virtual server. Each
+/// client contributes the mean of both directions, because the server measures
+/// client→server itself while the client reports server→client. ServerQuery
+/// connections are left out: they have no voice transport to measure.
+#[derive(Clone, Copy, Default)]
+struct VoiceAverages {
+    speech: f32,
+    keepalive: f32,
+    control: f32,
+    total: f32,
+    ping: f32,
+}
+
+fn voice_averages(world: &World) -> VoiceAverages {
+    let (clients, speech, keepalive, control, total, ping) = world.with_state(|state| {
+        let mut clients = 0u32;
+        let (mut speech, mut keepalive, mut control, mut total, mut ping) =
+            (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for client in state.clients.values().filter(|c| c.client_type == 0) {
+            let stats = &client.connection;
+            clients += 1;
+            speech += (stats.packetloss_s2c_speech + stats.packetloss_c2s_speech) / 2.0;
+            keepalive += (stats.packetloss_s2c_keepalive + stats.packetloss_c2s_keepalive) / 2.0;
+            control += (stats.packetloss_s2c_control + stats.packetloss_c2s_control) / 2.0;
+            total += (stats.packetloss_s2c_total + stats.packetloss_c2s_total) / 2.0;
+            ping += stats.ping;
+        }
+        (clients, speech, keepalive, control, total, ping)
+    });
+    if clients == 0 {
+        return VoiceAverages::default();
+    }
+    let count = clients as f32;
+    VoiceAverages {
+        speech: speech / count,
+        keepalive: keepalive / count,
+        control: control / count,
+        total: total / count,
+        ping: ping / count,
+    }
+}
+
+/// The connection counters `serverrequestconnectioninfo` sums over the instance.
+#[derive(Clone, Copy, Default)]
+struct ConnectionTotals {
+    packets_sent: u64,
+    bytes_sent: u64,
+    packets_received: u64,
+    bytes_received: u64,
+    bandwidth_sent_second: u64,
+    bandwidth_sent_minute: u64,
+    bandwidth_received_second: u64,
+    bandwidth_received_minute: u64,
+    filetransfer_bytes_sent: u64,
+    filetransfer_bytes_received: u64,
+}
+
+fn connection_totals(world: &World) -> ConnectionTotals {
+    world.with_state(|state| {
+        let mut totals = ConnectionTotals {
+            // File transfers are counted by the transfer code; from the
+            // server's side an upload arrives and a download is sent.
+            filetransfer_bytes_sent: state.bytes_downloaded,
+            filetransfer_bytes_received: state.bytes_uploaded,
+            ..ConnectionTotals::default()
+        };
+        for client in state.clients.values() {
+            let stats = &client.connection;
+            totals.packets_sent += stats.packets_sent_speech
+                + stats.packets_sent_keepalive
+                + stats.packets_sent_control;
+            totals.bytes_sent +=
+                stats.bytes_sent_speech + stats.bytes_sent_keepalive + stats.bytes_sent_control;
+            totals.packets_received += stats.packets_received_speech
+                + stats.packets_received_keepalive
+                + stats.packets_received_control;
+            totals.bytes_received += stats.bytes_received_speech
+                + stats.bytes_received_keepalive
+                + stats.bytes_received_control;
+            totals.bandwidth_sent_second += stats.bandwidth_sent_second_speech
+                + stats.bandwidth_sent_second_keepalive
+                + stats.bandwidth_sent_second_control;
+            totals.bandwidth_sent_minute += stats.bandwidth_sent_minute_speech
+                + stats.bandwidth_sent_minute_keepalive
+                + stats.bandwidth_sent_minute_control;
+            totals.bandwidth_received_second += stats.bandwidth_received_second_speech
+                + stats.bandwidth_received_second_keepalive
+                + stats.bandwidth_received_second_control;
+            totals.bandwidth_received_minute += stats.bandwidth_received_minute_speech
+                + stats.bandwidth_received_minute_keepalive
+                + stats.bandwidth_received_minute_control;
+        }
+        totals
+    })
+}
+
 /// What the server calls itself.
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -1985,10 +2083,12 @@ impl Dispatcher {
         let stats = &client.connection;
         let mut cmd = new_command("notifyconnectioninfo");
         cmd.arg("clid", client.id);
-        cmd.arg("connection_ping", format!("{:.4}", stats.ping));
+        // The stock client prints this field as-is, so send whole milliseconds
+        // instead of the transport's four-decimal float.
+        cmd.arg("connection_ping", stats.ping.max(0.0).round() as i64);
         cmd.arg(
             "connection_ping_deviation",
-            format!("{:.4}", stats.ping_deviation),
+            stats.ping_deviation.max(0.0).round() as i64,
         );
         cmd.arg("connection_connected_time", {
             let now = time::OffsetDateTime::now_utc().unix_timestamp();
@@ -2056,23 +2156,23 @@ impl Dispatcher {
                 "connection_server2client_packetloss_total",
                 stats.packetloss_s2c_total,
             ),
-            // The client measures its own loss towards the server; the server
-            // has no better number, so the stored value is reported here too.
+            // The server measures what it receives from the client; gaps in the
+            // incoming packet ids give the client→server loss.
             (
                 "connection_client2server_packetloss_speech",
-                stats.packetloss_s2c_speech,
+                stats.packetloss_c2s_speech,
             ),
             (
                 "connection_client2server_packetloss_keepalive",
-                stats.packetloss_s2c_keepalive,
+                stats.packetloss_c2s_keepalive,
             ),
             (
                 "connection_client2server_packetloss_control",
-                stats.packetloss_s2c_control,
+                stats.packetloss_c2s_control,
             ),
             (
                 "connection_client2server_packetloss_total",
-                stats.packetloss_s2c_total,
+                stats.packetloss_c2s_total,
             ),
         ] {
             cmd.arg(field, format!("{value:.4}"));
@@ -2351,11 +2451,24 @@ impl Dispatcher {
             settings.min_client_version,
         );
         cmd.arg("virtualserver_reserved_slots", settings.reserved_slots);
-        cmd.arg("virtualserver_total_packetloss_speech", "0.0000");
-        cmd.arg("virtualserver_total_packetloss_keepalive", "0.0000");
-        cmd.arg("virtualserver_total_packetloss_control", "0.0000");
-        cmd.arg("virtualserver_total_packetloss_total", "0.0000");
-        cmd.arg("virtualserver_total_ping", "0.0000");
+        let averages = voice_averages(world);
+        cmd.arg(
+            "virtualserver_total_packetloss_speech",
+            format!("{:.4}", averages.speech),
+        );
+        cmd.arg(
+            "virtualserver_total_packetloss_keepalive",
+            format!("{:.4}", averages.keepalive),
+        );
+        cmd.arg(
+            "virtualserver_total_packetloss_control",
+            format!("{:.4}", averages.control),
+        );
+        cmd.arg(
+            "virtualserver_total_packetloss_total",
+            format!("{:.4}", averages.total),
+        );
+        cmd.arg("virtualserver_total_ping", format!("{:.4}", averages.ping));
         cmd.arg(
             "virtualserver_weblist_enabled",
             bool_int(settings.weblist_enabled),
@@ -2562,11 +2675,24 @@ impl Dispatcher {
         cmd.arg("virtualserver_name_phonetic", &settings.name_phonetic);
         cmd.arg("virtualserver_icon_id", settings.icon_id);
         cmd.arg("virtualserver_reserved_slots", settings.reserved_slots);
-        cmd.arg("virtualserver_total_packetloss_speech", "0.0000");
-        cmd.arg("virtualserver_total_packetloss_keepalive", "0.0000");
-        cmd.arg("virtualserver_total_packetloss_control", "0.0000");
-        cmd.arg("virtualserver_total_packetloss_total", "0.0000");
-        cmd.arg("virtualserver_total_ping", "0.0000");
+        let averages = voice_averages(&self.world);
+        cmd.arg(
+            "virtualserver_total_packetloss_speech",
+            format!("{:.4}", averages.speech),
+        );
+        cmd.arg(
+            "virtualserver_total_packetloss_keepalive",
+            format!("{:.4}", averages.keepalive),
+        );
+        cmd.arg(
+            "virtualserver_total_packetloss_control",
+            format!("{:.4}", averages.control),
+        );
+        cmd.arg(
+            "virtualserver_total_packetloss_total",
+            format!("{:.4}", averages.total),
+        );
+        cmd.arg("virtualserver_total_ping", format!("{:.4}", averages.ping));
         cmd.arg("virtualserver_ip", "0.0.0.0, ::");
         cmd.arg(
             "virtualserver_weblist_enabled",
@@ -8297,24 +8423,50 @@ impl Dispatcher {
         } else {
             new_command("notifyserverconnectioninfo")
         };
+        let totals = connection_totals(&self.world);
+        let averages = voice_averages(&self.world);
+        // File-transfer bandwidth is not sampled here, so it stays zero; the
+        // byte totals are the transfer code's running counters.
         cmd.arg("connection_filetransfer_bandwidth_sent", 0);
         cmd.arg("connection_filetransfer_bandwidth_received", 0);
-        cmd.arg("connection_filetransfer_bytes_sent_total", 0);
-        cmd.arg("connection_filetransfer_bytes_received_total", 0);
-        cmd.arg("connection_packets_sent_total", 0);
-        cmd.arg("connection_bytes_sent_total", 0);
-        cmd.arg("connection_packets_received_total", 0);
-        cmd.arg("connection_bytes_received_total", 0);
-        cmd.arg("connection_bandwidth_sent_last_second_total", 0);
-        cmd.arg("connection_bandwidth_sent_last_minute_total", 0);
-        cmd.arg("connection_bandwidth_received_last_second_total", 0);
-        cmd.arg("connection_bandwidth_received_last_minute_total", 0);
-        cmd.arg("connection_connected_time", 0);
+        cmd.arg(
+            "connection_filetransfer_bytes_sent_total",
+            totals.filetransfer_bytes_sent,
+        );
+        cmd.arg(
+            "connection_filetransfer_bytes_received_total",
+            totals.filetransfer_bytes_received,
+        );
+        cmd.arg("connection_packets_sent_total", totals.packets_sent);
+        cmd.arg("connection_bytes_sent_total", totals.bytes_sent);
+        cmd.arg("connection_packets_received_total", totals.packets_received);
+        cmd.arg("connection_bytes_received_total", totals.bytes_received);
+        cmd.arg(
+            "connection_bandwidth_sent_last_second_total",
+            totals.bandwidth_sent_second,
+        );
+        cmd.arg(
+            "connection_bandwidth_sent_last_minute_total",
+            totals.bandwidth_sent_minute,
+        );
+        cmd.arg(
+            "connection_bandwidth_received_last_second_total",
+            totals.bandwidth_received_second,
+        );
+        cmd.arg(
+            "connection_bandwidth_received_last_minute_total",
+            totals.bandwidth_received_minute,
+        );
+        // This field is the server variant: the instance's uptime, in seconds.
+        cmd.arg("connection_connected_time", self.uptime());
         // `connection_packetloss_total` is a float and `connection_ping` is a
-        // duration in seconds; sending an integer for either makes the parser
-        // reject the whole reply.
-        cmd.arg("connection_packetloss_total", "0.0000");
-        cmd.arg("connection_ping", "0.0000");
+        // duration; sending an integer for either makes the parser reject the
+        // whole reply.
+        cmd.arg(
+            "connection_packetloss_total",
+            format!("{:.4}", averages.total),
+        );
+        cmd.arg("connection_ping", format!("{:.4}", averages.ping));
         out.push(cmd.into_packet());
         0
     }
@@ -12468,10 +12620,103 @@ mod tests {
         let reply = dispatcher.handle(id, b"getconnectioninfo clid=1");
         let body = String::from_utf8_lossy(reply[0].content()).into_owned();
         assert!(
-            body.contains("connection_ping=42.5000"),
-            "the reported ping did not come back: {body}"
+            body.contains("connection_ping=43"),
+            "the reported ping did not come back as a whole millisecond: {body}"
         );
         assert!(body.contains("connection_packets_sent_speech=7"), "{body}");
+    }
+
+    /// Each direction of packet loss has its own source.
+    ///
+    /// Server→client loss is what the client reported, because only the client
+    /// can see gaps in the packets it receives. Client→server loss is measured
+    /// by the server's resender, so it must not echo the client's report.
+    #[test]
+    fn packet_loss_is_reported_per_direction() {
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, _) =
+                state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            id
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        world.with_state(|state| state.promote_to_admin(1));
+        dispatcher.handle(
+            id,
+            b"setconnectioninfo connection_server2client_packetloss_total=0.25 \
+              connection_server2client_packetloss_speech=0.125",
+        );
+
+        let stats = world.with_state(|state| state.clients[&id].connection.clone());
+        assert!((stats.packetloss_s2c_total - 0.25).abs() < f32::EPSILON);
+        assert_eq!(
+            stats.packetloss_c2s_total, 0.0,
+            "the server must not copy the client's report into the other direction"
+        );
+
+        let reply = dispatcher.handle(id, b"getconnectioninfo clid=1");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("connection_server2client_packetloss_total=0.2500"),
+            "{body}"
+        );
+        assert!(
+            body.contains("connection_client2server_packetloss_total=0.0000"),
+            "{body}"
+        );
+    }
+
+    /// The server-wide totals average the voice clients, not the query ones.
+    #[test]
+    fn server_wide_stats_average_the_voice_clients() {
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, _) =
+                state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            let (query, _) =
+                state.add_client("query".into(), "query".into(), String::new(), String::new());
+            state.clients.get_mut(&query).unwrap().client_type = 1;
+            state.clients.get_mut(&query).unwrap().connection.ping = 999.0;
+            id
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        world.with_state(|state| state.promote_to_admin(1));
+        dispatcher.handle(
+            id,
+            b"setconnectioninfo connection_ping=40 \
+              connection_packets_sent_speech=3 \
+              connection_server2client_packetloss_speech=0.1 \
+              connection_server2client_packetloss_total=0.2",
+        );
+        world.with_state(|state| {
+            let stats = &mut state.clients.get_mut(&id).unwrap().connection;
+            stats.packetloss_c2s_speech = 0.1;
+            stats.packetloss_c2s_total = 0.4;
+        });
+
+        let reply = dispatcher.handle(id, b"serverinfo");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(
+            body.contains("virtualserver_total_packetloss_speech=0.1000"),
+            "{body}"
+        );
+        assert!(
+            body.contains("virtualserver_total_packetloss_total=0.3000"),
+            "the two directions were not averaged: {body}"
+        );
+        assert!(
+            body.contains("virtualserver_total_ping=40.0000"),
+            "a query client must not dilute the ping: {body}"
+        );
+
+        let reply = dispatcher.handle(id, b"serverrequestconnectioninfo");
+        let body = String::from_utf8_lossy(reply[0].content()).into_owned();
+        assert!(body.contains("connection_packets_sent_total=3"), "{body}");
+        assert!(
+            body.contains("connection_packetloss_total=0.3000"),
+            "{body}"
+        );
+        assert!(body.contains("connection_ping=40.0000"), "{body}");
     }
 
     /// A download over the configured quota is refused before a key is issued.
