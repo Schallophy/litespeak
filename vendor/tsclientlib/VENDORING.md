@@ -76,7 +76,7 @@ error.
 a client command: a client connection is answered `invalid client type`, while the
 same snapshot body deploys fine over ServerQuery. The line is commented out with
 that reason next to it. A wrapper built from it was removed from
-`crates/core/src` — it could never have worked, and the refusal only became
+`crates/client/src` — it could never have worked, and the refusal only became
 visible once refused writes started being reported.
 
 The raw-body rule still applies to the query transport and is worth keeping: the
@@ -122,7 +122,7 @@ fails to parse rather than failing quietly.
 `ServerSnapshotCreateResponse` was first declared with a single `snapshot` field.
 That name never appears on the wire: the documented reply is `version=3 data=…`,
 plus `salt=` when the snapshot is password protected. The declaration now says
-`version`, `salt?`, `data`, and `crates/core/src/conn.rs` renames `data` to
+`version`, `salt?`, `data`, and `crates/client/src/conn.rs` renames `data` to
 `snapshot` only in the event it emits, so the UI contract is unchanged.
 
 `InitServer` declared `virtualserver_filebase` as required. Neither 3.11 nor
@@ -130,7 +130,7 @@ plus `salt=` when the snapshot is password protected. The declaration now says
 field is documented — so the handshake reply failed to parse and the connection
 died with `InitserverTimeout`, which looks exactly like a network problem. It is
 now optional, so a server that does send it still gets the value. The general
-form of this mistake is now checked offline: `crates/core/tests/
+form of this mistake is now checked offline: `crates/client/tests/
 handshake_contract.rs` parses a captured `initserver` body from each version and
 asserts every attribute declared required appears in it.
 

@@ -16,9 +16,12 @@
 
 use std::time::{Duration, Instant};
 
-use litespeak_core::{ConnectParams, Handle};
+use litespeak_client::{ConnectParams, Handle};
 
-fn drain_for(handle: &Handle, seconds: u64) -> Vec<(String, Vec<(String, litespeak_core::Value)>)> {
+fn drain_for(
+    handle: &Handle,
+    seconds: u64,
+) -> Vec<(String, Vec<(String, litespeak_client::Value)>)> {
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let mut seen = Vec::new();
     while Instant::now() < deadline {
@@ -83,7 +86,7 @@ fn probe_guest_reads() {
         ("channel_info", r#"{"channelId":198}"#),
         ("client_info", r#"{"clientId":1}"#),
     ] {
-        handle.send(litespeak_core::command::parse(label, json).expect("a valid command"));
+        handle.send(litespeak_client::command::parse(label, json).expect("a valid command"));
         let events = drain_for(&handle, 2);
         let refusal = events
             .iter()

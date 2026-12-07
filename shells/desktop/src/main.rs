@@ -1,6 +1,6 @@
 //! LiteSpeak desktop shell — a GPUI front end for the shared core.
 //!
-//! The shell links `litespeak-core` directly: no C ABI, no dynamic library.
+//! The shell links `litespeak-client` directly: no C ABI, no dynamic library.
 //! It polls the typed `Snapshot` on the UI tick and drains the core's event
 //! queue, so the desktop path exercises the same session logic as Android.
 
@@ -10,7 +10,7 @@ use gpui::{
     App, Application, Bounds, Context, FocusHandle, FontWeight, KeyDownEvent, MouseButton, Timer,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
 };
-use litespeak_core::{
+use litespeak_client::{
     ChannelEntry, QueuedEvent, Session, SessionConfig, Snapshot, UserEntry, Value,
 };
 

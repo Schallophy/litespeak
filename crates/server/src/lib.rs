@@ -1,6 +1,6 @@
 //! A TeamSpeak 3 server.
 //!
-//! This is the other end of the protocol `litespeak-core` speaks. It reuses the
+//! This is the other end of the protocol `litespeak-client` speaks. It reuses the
 //! protocol engine in `tsproto` — the packet codec, the resender, the encryption
 //! and the licence code — because that engine is direction-agnostic:
 //! `Connection::new(is_client, ...)` drives either side, and `packets.rs` already

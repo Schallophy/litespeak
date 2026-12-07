@@ -19,13 +19,13 @@
 //!
 //! ```text
 //! LITESPEAK_TEST_SERVER=127.0.0.1:9987 \
-//!   cargo test -p litespeak-core --test live_commands -- --ignored --test-threads=1
+//!   cargo test -p litespeak-client --test live_commands -- --ignored --test-threads=1
 //! ```
 
 use std::time::{Duration, Instant};
 
-use litespeak_core::command;
-use litespeak_core::{ConnectParams, Handle, QueuedEvent, Value};
+use litespeak_client::command;
+use litespeak_client::{ConnectParams, Handle, QueuedEvent, Value};
 
 /// How long one command gets to answer.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(2);

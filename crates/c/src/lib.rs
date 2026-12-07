@@ -1,4 +1,4 @@
-//! C ABI over `litespeak-core`.
+//! C ABI over `litespeak-client`.
 //!
 //! The contract, and the reason it looks like this:
 //!
@@ -32,14 +32,14 @@
 use std::ffi::{c_char, CStr, CString};
 use std::sync::OnceLock;
 
-use litespeak_core::Session;
+use litespeak_client::Session;
 use serde::Deserialize;
 
 /// Bump on any change to a signature or to the meaning of a parameter.
 ///
-/// Defined in `litespeak-core` and re-exported here, so the JNI shim reports the
+/// Defined in `litespeak-client` and re-exported here, so the JNI shim reports the
 /// same number without a second copy that could drift.
-pub use litespeak_core::ABI_VERSION;
+pub use litespeak_client::ABI_VERSION;
 
 /// The `create` payload. Field names match every shell's own config struct, and
 /// `camelCase` matches the snapshot/event JSON, so one decoder style works
@@ -118,7 +118,7 @@ fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(value) => value,
         Err(payload) => {
-            let reason = litespeak_core::panic_message(&*payload);
+            let reason = litespeak_client::panic_message(&*payload);
             log::error!("litespeak call panicked: {reason}");
             fallback
         }
@@ -173,7 +173,7 @@ pub extern "C" fn litespeak_info_json() -> *mut c_char {
         let info = serde_json::json!({
             "abi": ABI_VERSION,
             "core": env!("CARGO_PKG_VERSION"),
-            "tsclientlib": litespeak_core::TS_CLIENTLIB_VERSION,
+            "tsclientlib": litespeak_client::TS_CLIENTLIB_VERSION,
         });
         out_string(info.to_string())
     })
@@ -181,12 +181,12 @@ pub extern "C" fn litespeak_info_json() -> *mut c_char {
 
 /// Parses the connection payload shared by [`litespeak_create`] and
 /// [`litespeak_create_with_account`].
-fn session_config(json: &str) -> Result<litespeak_core::SessionConfig, String> {
+fn session_config(json: &str) -> Result<litespeak_client::SessionConfig, String> {
     let config: Config = serde_json::from_str(json).map_err(|e| format!("bad config: {e}"))?;
     if config.address.trim().is_empty() {
         return Err("empty address".to_string());
     }
-    Ok(litespeak_core::SessionConfig {
+    Ok(litespeak_client::SessionConfig {
         address: config.address,
         identity: config.identity,
         nickname: config.nickname,
@@ -197,9 +197,9 @@ fn session_config(json: &str) -> Result<litespeak_core::SessionConfig, String> {
             (Some(version), Some(platform))
                 if !version.trim().is_empty() && !platform.trim().is_empty() =>
             {
-                litespeak_core::VersionChoice::new(version, platform)
+                litespeak_client::VersionChoice::new(version, platform)
             }
-            _ => litespeak_core::VersionChoice::default(),
+            _ => litespeak_client::VersionChoice::default(),
         },
         privilege_key: config.token.unwrap_or_default(),
         start_muted: config.start_muted.unwrap_or(false),
@@ -248,14 +248,14 @@ pub extern "C" fn litespeak_create_account(config_json: *const c_char) -> *mut L
         // Safety: the header requires a NUL-terminated string here, and `c_str`
         // rejects null and only reads it for the duration of the call.
         let json = unsafe { c_str(config_json) }.unwrap_or("");
-        let config = match litespeak_core::account::parse_config(json) {
+        let config = match litespeak_client::account::parse_config(json) {
             Ok(config) => config,
             Err(e) => {
                 log::error!("litespeak_create_account: bad config: {e}");
                 return std::ptr::null_mut();
             }
         };
-        match litespeak_core::Session::account_only(config) {
+        match litespeak_client::Session::account_only(config) {
             Ok(session) => Box::into_raw(Box::new(session)),
             Err(e) => {
                 log::error!("litespeak_create_account failed: {e}");

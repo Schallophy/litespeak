@@ -22,7 +22,7 @@
 
 use std::time::{Duration, Instant};
 
-use litespeak_core::{ConnectParams, Handle};
+use litespeak_client::{ConnectParams, Handle};
 
 fn connect(address: &str, nickname: &str) -> Handle {
     let handle = Handle::create(ConnectParams {
@@ -45,7 +45,7 @@ fn connect(address: &str, nickname: &str) -> Handle {
 
 /// Sends a command and returns the `command_error` it produced, if any.
 fn ask(handle: &Handle, name: &str, json: &str) -> Option<String> {
-    handle.send(litespeak_core::command::parse(name, json).expect("a valid command"));
+    handle.send(litespeak_client::command::parse(name, json).expect("a valid command"));
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut refusal = None;
     let mut kinds: Vec<String> = Vec::new();

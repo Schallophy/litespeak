@@ -1,12 +1,12 @@
 # LiteSpeak — Android shell
 
-A TeamSpeak 3 client for Android: a Compose UI in Kotlin over the shared core in
+A TeamSpeak 3 client for Android: a Compose UI in Kotlin over the shared client library in
 this repository.
 
 The protocol, connection, state, voice codec and file transfers live in
-`crates/core` at the repository root and build as one self-contained library per
+`crates/client` at the repository root and build as one self-contained library per
 platform. This module is the Android consumer: `liblitespeak_jni.so` plus the
-Compose UI on top. The same core also builds for macOS, Windows and Linux, so
+Compose UI on top. The same client library also builds for macOS, Windows and Linux, so
 another shell does not have to re-derive anything.
 
 ## What it does
@@ -36,7 +36,7 @@ codecs would be a setting the official server no longer accepts.
 
 The account side runs on its own native handle, so signing in, reading bookmarks
 and backing them up work before any server is joined. The same handle is handed
-to the connection, where the core signs the per-connection myTeamSpeak proof
+to the connection, where the client library signs the per-connection myTeamSpeak proof
 (`clientinit`). The remembered login and sync baseline live in the app's private
 `files/account/` directory; logging out deletes the credential, and that whole
 directory is excluded from Android auto-backup and device transfer.
@@ -66,24 +66,24 @@ litespeak/
 ```
 
 `app/libs/rustls-platform-verifier-<version>.aar` is the Android TrustManager
-component the account client verifies TLS through. Its version is read from the core's
+component the account client verifies TLS through. Its version is read from the client library's
 `Cargo.lock` at build time, so it cannot drift from the Rust half linked into
 `liblitespeak_jni.so`; `JNI_OnLoad` initializes it before the account's first
 HTTPS request. The AAR is vendored rather than fetched so a build does not
 depend on GitHub's raw Maven branch.
 
 The native library is not checked in. `app/buildCoreJniDebug` and
-`app/buildCoreJniRelease` compile the core at the repository root (`../..`) with
+`app/buildCoreJniRelease` compile the client library at the repository root (`../..`) with
 `cargo ndk` into `app/build/generated/coreJniLibs/{debug,release}` and Android
 packages the matching one from there, so the `.so` always matches the sources in
 this commit — there is no separate binary that could be from another checkout. The debug
-variant uses the core's `android-dev` profile (no LTO), so a core edit does not
+variant uses the client library's `android-dev` profile (no LTO), so a client-library edit does not
 pay the release link; the release variant keeps the shipping profile.
 
 Because of that, building an APK needs a Rust toolchain with `cargo-ndk`, the
 Android NDK and CMake; there is no submodule to initialise.
 
-The Rust sources live at the repository root: `crates/core` (platform-neutral)
+The Rust sources live at the repository root: `crates/client` (platform-neutral)
 and `crates/jni` (the Android shim).
 
 ### The icons
@@ -183,25 +183,25 @@ cd shells/android
 ./gradlew :app:assembleDebug
 ```
 
-`assembleDebug` runs `:app:buildCoreJniDebug`, which compiles the core at the
+`assembleDebug` runs `:app:buildCoreJniDebug`, which compiles the client library at the
 repository root (`../..`) with `cargo ndk` (profile `android-dev`) and drops
 `liblitespeak_jni.so` into `app/build/generated/coreJniLibs/debug`.
 `assembleRelease` uses `buildCoreJniRelease` and
 `app/build/generated/coreJniLibs/release`. Nothing under `app/src/main/jniLibs`
 is used or tracked.
 
-**Native library alone**, for working on the core without Gradle:
+**Native library alone**, for working on the client library without Gradle:
 
 ```powershell
 cd ../..
 ./tools/build-android.ps1      # -> out/android/arm64-v8a/liblitespeak_jni.so
 ```
 
-Gradle compiles the core itself, so a hand-built `.so` is only an artifact to
+Gradle compiles the client library itself, so a hand-built `.so` is only an artifact to
 inspect; there is no "install into the app" step.
 
 Both paths share the root `target/`, so the first build pays the cold cost and
-later ones are incremental — and when nothing under the core changed, the
+later ones are incremental — and when nothing under the client library changed, the
 variant's Gradle task is a cache hit and cargo does not run at all. `buildCoreJniDebug` and
 `buildCoreJniRelease` have separate keys because they build different
 profiles; switching between `assembleDebug` and `assembleRelease` is not one
@@ -221,7 +221,7 @@ native library. Four suites, all pinning contracts that used to fail silently:
 
 | suite | what it pins |
 |---|---|
-| `core/NativeAbiTest` | `Native.EXPECTED_ABI` against `LITESPEAK_ABI_VERSION` in the core's header |
+| `core/NativeAbiTest` | `Native.EXPECTED_ABI` against `LITESPEAK_ABI_VERSION` in the client library's header |
 | `model/ServerEventTest` | every `ServerEvent` `type` and field key against `docs/events.md` |
 | `core/NativeSymbolsTest` | every `external fun` in `Native.kt` against the `Java_io_github_schallophy_litespeak_core_Native_*` symbols `crates/jni` exports |
 | `model/AccountStateTest` | the `snapshot.account` shape: bookmark fields, folder nesting, `host:port` |
@@ -229,7 +229,7 @@ native library. Four suites, all pinning contracts that used to fail silently:
 
 The first two cannot pass on one side alone: litespeak's `event_contract.rs`
 proves the Rust and the docs agree, and `ServerEventTest` proves the docs and
-Kotlin agree, so a rename in the core fails this build without the table being
+Kotlin agree, so a rename in the client library fails this build without the table being
 copied twice. `StatusIconTest` is the third leg of the same idea — one precedence,
 three screens, so a change in `components/Common.kt` cannot silently desync the
 member list from the self-view.
@@ -246,8 +246,8 @@ Two jobs in the repository's `.github/workflows/ci.yml`, both `ubuntu-latest`:
 Both jobs cache what they can. Gradle User Home — the distribution, the
 dependencies and the local build cache — is restored by setup-gradle, and each
 `buildCoreJni*` variant is a `@CacheableTask`, so a push that does not change
-the core restores the compiled `.so` instead of rebuilding it. A cold run
-is what happens when the core or a lockfile changes.
+the client library restores the compiled `.so` instead of rebuilding it. A cold run
+is what happens when the client library or a lockfile changes.
 
 There is no emulator job: there are no instrumentation tests to run, and a
 booted emulator would cost minutes per run to prove nothing the JVM suite does
@@ -303,5 +303,5 @@ that already has a debug build has to uninstall it before installing a release.
 
 * No foreground service, so a long call can be killed when the app is backgrounded.
 * Only `arm64-v8a` is shipped.
-* The unit tests read the core from disk (docs and header), so they run on a
+* The unit tests read the client library from disk (docs and header), so they run on a
   plain JVM checkout with no NDK and no `.so`.

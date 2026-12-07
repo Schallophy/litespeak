@@ -489,7 +489,7 @@ fun registerCoreJni(name: String, profileName: String, outputSubdir: String) =
             // old `.so`.
             coreDir.resolve("rust-toolchain.toml"),
             coreDir.resolve("crates"),
-            // The vendored tsclientlib is a path dependency of `crates/core`, so a
+            // The vendored tsclientlib is a path dependency of `crates/client`, so a
             // change there changes the library. It was missing from the input set,
             // which meant a change that only touched the vendored stack reported
             // this task UP-TO-DATE and shipped the previous `.so`.

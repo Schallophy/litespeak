@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Keep every place that names the ABI version in step.
 #
-# The number is defined once, in `crates/core/src/lib.rs`. Three other files
+# The number is defined once, in `crates/client/src/lib.rs`. Three other files
 # carry a copy, and all three have to agree or a shell refuses to load the
 # library it was built for:
 #
@@ -22,7 +22,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-CORE=crates/core/src/lib.rs
+CORE=crates/client/src/lib.rs
 HEADER=include/litespeak.h
 SWIFT=swift/Sources/LiteSpeak/LiteSpeak.swift
 ANDROID=shells/android/app/src/main/kotlin/io/github/schallophy/litespeak/core/Native.kt

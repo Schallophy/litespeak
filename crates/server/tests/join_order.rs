@@ -1,7 +1,7 @@
 //! The join push reaches the client in the order a stock server uses.
 //!
 //! This is the one thing the other live tests cannot catch. They connect the
-//! real `litespeak-core` client, whose bookkeeping layer applies every message
+//! real `litespeak-client` client, whose bookkeeping layer applies every message
 //! it parses no matter what state the connection is in. A TeamSpeak 6 client
 //! does not: it refuses a book notification that arrives before `channellist`
 //! has moved it to "establishing", answers `not connected` (0x0702), stops
@@ -89,7 +89,7 @@ async fn the_enter_view_follows_the_channel_list() {
     log::set_max_level(log::LevelFilter::Trace);
 
     let addr = spawn_server().await;
-    let handle = litespeak_core::Handle::create(litespeak_core::ConnectParams {
+    let handle = litespeak_client::Handle::create(litespeak_client::ConnectParams {
         address: addr.to_string(),
         identity: String::new(),
         nickname: "order".into(),
