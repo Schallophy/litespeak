@@ -423,17 +423,24 @@ pub struct NetworkEntry {
     pub packet_loss_in: f32,
     /// Packets this client sent that the server did not receive.
     ///
-    /// **This one is inferred, and it has to be.** The client protocol lets the
-    /// server push its own figure for the connection (`packetloss_total`), and
-    /// lets a client query *another* client's split, but there is no request
-    /// for one's own split — `clientrequestconnectioninfo` is ServerQuery only.
-    /// So the outgoing share is the server's total minus what this client
-    /// measured coming in. When the two cannot be reconciled the result is
-    /// clamped at zero rather than reported as a negative loss.
+    /// When this client asks the server about itself, the reply carries
+    /// `client_to_server_packetloss_total`; that value is authoritative,
+    /// including a real zero. If the question has never been asked, the
+    /// server-wide figure minus what this client measured coming in is used as
+    /// a fallback, clamped at zero rather than reported as a negative loss.
     pub packet_loss_out: f32,
-    /// The server's own combined figure, kept so the split can be recomputed
-    /// when either input changes.
+    /// The server's own combined figure.
+    ///
+    /// On a multi-client server this is an average across connections, not this
+    /// client's split, so it is only a fallback for the outgoing direction.
     pub packet_loss_server: f32,
+    /// Whether [`packet_loss_out`](Self::packet_loss_out) came from the
+    /// per-connection reply rather than the server-wide fallback.
+    ///
+    /// Internal: a shell does not need to know where the number came from, and
+    /// it is not serialized.
+    #[serde(skip)]
+    pub packet_loss_out_known: bool,
     /// Whether a round trip has been measured at all.
     pub measured: bool,
 }
