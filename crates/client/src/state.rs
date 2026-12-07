@@ -13,9 +13,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crate::session::data;
+use crate::session::{ClientType, MaxClients};
 use serde::Serialize;
-use tsclientlib::data;
-use tsclientlib::{ClientType, MaxClients};
 
 use crate::events::QueuedEvent;
 
@@ -25,8 +25,8 @@ use crate::events::QueuedEvent;
 /// `OpusMusic` while every other field on the wire is the server's own
 /// lowercase spelling. Keeping the same vocabulary here means a shell that
 /// already knows TeamSpeak's names does not need a second table.
-pub(crate) fn codec_name(codec: &tsclientlib::Codec) -> String {
-    use tsclientlib::Codec;
+pub(crate) fn codec_name(codec: &crate::session::Codec) -> String {
+    use crate::session::Codec;
     match codec {
         Codec::SpeexNarrowband => "speex_narrowband",
         Codec::SpeexWideband => "speex_wideband",

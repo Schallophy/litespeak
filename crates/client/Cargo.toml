@@ -8,17 +8,30 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# `audio` and `unstable` are the feature names the folded upstream session
+# already gates on. Product builds use the defaults; `unstable` exposes the
+# connection IV the myTeamSpeak proof is signed over.
+[features]
+default = ["audio", "unstable"]
+audio = []
+unstable = []
+audiopus-unstable = []
+
 # No FFI here, and no platform dependencies: this crate must build for every
 # target the desktop and mobile shells need, so nothing in it may mention
 # Android, JNI, or any app-defined type.
 [dependencies]
-tsclientlib.workspace = true
+tsproto.workspace = true
+ts-bookkeeping.workspace = true
 tsproto-packets.workspace = true
 tsproto-types.workspace = true
+tsproto-structs.workspace = true
 audiopus.workspace = true
 tokio.workspace = true
+tokio-stream = "0.1"
 futures.workspace = true
 log.workspace = true
+tracing = "0.1"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -32,9 +45,27 @@ curve25519-dalek-ng = "4.1.1"
 base64.workspace = true
 rand.workspace = true
 ureq.workspace = true
+# The session's name lookup: SRV records, tsDNS and the optional nickname
+# lookup. Same versions the folded upstream session used.
+hickory-net = "0.26"
+hickory-resolver = "0.26"
+url = "2"
+itertools = "0.14"
+num-traits = "0.2"
+pin-utils = "0.1"
+git-testament = "0.2"
+thiserror = "2"
 # The version table: resolves a shell's (version number, platform) choice to the
 # signed (platform, full version text, signature) tuple the server expects.
-tsproto-structs.workspace = true
+# (`tsproto-structs` is that table.)
 # `time` appears in the protocol types this crate builds (a ban's duration is a
 # `time::Duration`), so a command that sets one has to name the type.
 time = "0.3"
+
+# The moved unit tests in `src/session/` need these.
+[dev-dependencies]
+anyhow = "1"
+once_cell = "1"
+quickcheck = "1"
+quickcheck_macros = "1"
+tracing-subscriber = "0.3"

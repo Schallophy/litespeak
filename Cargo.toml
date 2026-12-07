@@ -2,7 +2,6 @@
 resolver = "2"
 members = [
     "crates/client",
-    "crates/client-session",
     "crates/c",
     "crates/jni",
     "crates/cli",
@@ -44,7 +43,7 @@ zstd = "0.13"
 # writes this server's own JSON, so the runtime never depends on SQLite.
 rusqlite = { version = "0.41", features = ["bundled"] }
 
-# Pinned by revision on purpose: the whole point of this crate is a reproducible
+# Pinned by revision on purpose: the whole point of this fork is a reproducible
 # build. A floating git dependency means two builds of the same commit can
 # produce different libraries.
 #
@@ -53,26 +52,30 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 # broken audio). crates.io's 0.2.0 predates it.
 #
 # **Vendored, not a git dependency.** The copy in `crates/protocol` and
-# `crates/client-session` is upstream at the revision below, unmodified except
-# where a comment says so. It lives in the tree because the myTeamSpeak ID proof
-# needs two things upstream does not expose: the connection's `shared_iv` (hence
-# `unstable`) and, more
-# importantly, the length of that IV — the server decides between a 20-byte and a
-# 64-byte `beta`, and upstream hardcodes 54. Editing a git dependency is not
-# possible; a fork would be a separate repo to keep in step. A path dependency is
-# the only form where the change is reviewable next to the reason for it.
+# `crates/client/src/session` is upstream at the revision below, unmodified
+# except where a comment says so. It lives in the tree because the myTeamSpeak ID
+# proof needs two things upstream does not expose: the connection's `shared_iv`
+# (hence `unstable`) and, more importantly, the length of that IV — the server
+# decides between a 20-byte and a 64-byte `beta`, and upstream hardcodes 54.
+# Editing a git dependency is not possible; a fork would be a separate repo to
+# keep in step. Something in the tree is the only form where the change is
+# reviewable next to the reason for it.
 #
 # Upstream revision: ee3bc6f45a7137db7793ba5593a321df400d53e5 (master, 2026-07-22)
-# default-features is off so the feature set is named here rather than inherited
-# from upstream: `unstable` exposes the shared IV, and `audio` is the Opus path
-# the session uses. tsclientlib's own nickname lookup goes through the ureq
-# dependency below; there is no reqwest/hyper/tower in this graph.
-tsclientlib = { path = "crates/client-session", default-features = false, features = ["unstable", "audio"] }
-# The protocol engine on its own, without `tsclientlib`'s client session on top.
+# The client session is a module of `litespeak-client` now (`src/session/`), so
+# its features live in `crates/client/Cargo.toml`: `unstable` exposes the shared
+# IV, and `audio` is the Opus path the session uses. Its own nickname lookup
+# goes through `ureq`; there is no reqwest/hyper/tower in this graph.
+#
+# `ts-bookkeeping` is the protocol state/book layer the session and server both
+# use directly.
+ts-bookkeeping = { path = "crates/protocol/utils/ts-bookkeeping" }
+# The protocol engine on its own, without the client session on top.
 # It is direction-agnostic: `Connection::new(is_client, ...)` drives both sides, so
 # the server crate reuses the packet codec, resender and licence code unchanged.
 tsproto = { path = "crates/protocol/tsproto" }
-# Not re-exported by tsclientlib, but needed to build outgoing audio packets.
+# Not re-exported by the session module, but needed to build outgoing audio
+# packets.
 tsproto-packets = { path = "crates/protocol/utils/tsproto-packets" }
 # Needed to tell "wrong server password" apart from every other way a server can
 # refuse a connection: `Error::ConnectTs` carries this enum, and matching on it
@@ -93,9 +96,9 @@ num-bigint = "0.4"
 # Account side (myTeamSpeak login, key chain, sync items).
 #
 # Most of these are versions the tree already resolves: `sha2`, `hmac`,
-# `base64`, `rand` and `aes` come in with `tsclientlib`, and rustls/ring come
-# in with `ureq`. `aes-gcm` is used for exactly one thing — the sjcl GCM blob
-# the login key arrives in.
+# `base64`, `rand` and `aes` come in with the protocol stack, and rustls/ring
+# come in with `ureq`. `aes-gcm` is used for exactly one thing — the sjcl GCM
+# blob the login key arrives in.
 #
 # `pbkdf2` is deliberately *not* a dependency: the two derivations are
 # PBKDF2-HMAC-SHA512 with a single output block, which is 20 lines over `hmac`,

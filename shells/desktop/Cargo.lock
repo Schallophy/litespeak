@@ -3475,19 +3475,30 @@ dependencies = [
  "ctr",
  "curve25519-dalek-ng",
  "futures",
+ "git-testament",
+ "hickory-net",
+ "hickory-resolver",
  "hmac",
+ "itertools 0.14.0",
  "log",
+ "num-traits",
+ "pin-utils",
  "rand 0.10.4",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "thiserror 2.0.21",
  "time",
  "tokio",
- "tsclientlib",
+ "tokio-stream",
+ "tracing",
+ "ts-bookkeeping",
+ "tsproto",
  "tsproto-packets",
  "tsproto-structs",
  "tsproto-types",
  "ureq",
+ "url",
 ]
 
 [[package]]
@@ -6528,33 +6539,6 @@ dependencies = [
  "tsproto-packets",
  "tsproto-structs",
  "tsproto-types",
-]
-
-[[package]]
-name = "tsclientlib"
-version = "0.2.0"
-dependencies = [
- "audiopus",
- "base64 0.22.1",
- "futures",
- "git-testament",
- "hickory-net",
- "hickory-resolver",
- "itertools 0.14.0",
- "num-traits",
- "pin-utils",
- "rand 0.10.4",
- "thiserror 2.0.21",
- "time",
- "tokio",
- "tokio-stream",
- "tracing",
- "ts-bookkeeping",
- "tsproto",
- "tsproto-packets",
- "tsproto-types",
- "ureq",
- "url",
 ]
 
 [[package]]
