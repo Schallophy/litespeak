@@ -1,13 +1,24 @@
 #!/usr/bin/env sh
-# Format this workspace's members only.
+# Format the product crates only.
 #
-# `cargo fmt --all` would reach through path dependencies into
-# `vendor/tsclientlib`, which is upstream's own workspace with upstream's
-# formatting (hard tabs, compressed expressions). Reformatting it would turn
-# every future re-vendor into a conflict in every file. `cargo fmt` without
-# `--all` stays inside this workspace, and new members are picked up
-# automatically — the old `-p` allowlist missed `litespeak-server` and
-# `litespeak-music-bot`.
+# `cargo fmt --all` reaches through path dependencies into the protocol fork
+# (`crates/protocol` and `crates/client-session`), which keeps upstream's
+# `.rustfmt.toml`: hard tabs, compressed expressions and nightly-only options.
+# Reformatting it would turn every future upstream comparison into a conflict in
+# every file, so it is intentionally left alone here.
+#
+# The package list has to be explicit because a plain `cargo fmt` formats every
+# workspace member, including the protocol fork.
 set -eu
 cd "$(dirname "$0")/.."
+set -- \
+    -p litespeak-client \
+    -p litespeak-server \
+    -p litespeak-cli \
+    -p litespeak-music-bot \
+    -p litespeak \
+    -p litespeak-jni \
+    -p litespeak-account-demo \
+    -p litespeak-web-demo \
+    "$@"
 cargo fmt "$@"
