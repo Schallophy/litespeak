@@ -3,7 +3,7 @@
 `crates/server` is a TeamSpeak 3 server written from the client's side of the
 protocol. It exists because everything in this repository up to now spoke *to* a
 server; nothing answered as one. The crate reuses the protocol engine in
-`vendor/tsclientlib/tsproto` and implements the half that engine does not: what
+`crates/protocol/tsproto` and implements the half that engine does not: what
 to say, and in what order.
 
 Run it with:
@@ -58,7 +58,7 @@ of it.
 ## The handshake
 
 The exchange is in `crates/server/src/handshake.rs`, and the client half it
-mirrors is `vendor/tsclientlib/tsproto/src/client.rs`:
+mirrors is `crates/protocol/tsproto/src/client.rs`:
 
 ```text
   client                          server

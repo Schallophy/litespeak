@@ -30,7 +30,7 @@ Linux   ── liblitespeak.so    ──┘
                  └── tsproto (the protocol engine, shared)
 ```
 
-The server and the client share `vendor/tsclientlib/tsproto`, so a change to
+The server and the client share `crates/protocol/tsproto`, so a change to
 the protocol shows up on both sides at once — and a mismatch between them is a
 test failure rather than a surprise in production. The server implements the
 half the engine does not have: what to say, and in what order.
@@ -107,7 +107,7 @@ Nothing else needs to be installed on the target machine.
 
 | Path | What it is |
 |---|---|
-| `vendor/tsclientlib` | Upstream `tsclientlib`/`tsproto`, vendored so the handshake IV can be made variable — see [its VENDORING.md](vendor/tsclientlib/VENDORING.md). Every local change is marked `Local change (litespeak)` and listed there; the rest is upstream verbatim. |
+| `crates/protocol`, `crates/client-session` | Upstream `tsproto` and `tsclientlib`, vendored so the handshake IV can be made variable — see [its VENDORING.md](crates/protocol/VENDORING.md). Every local change is marked `Local change (litespeak)` and listed there; the rest is upstream verbatim. |
 | `docs/events.md` | Event names and fields — the cross-language contract. |
 | `docs/identity.md` | The `counterVkey` identity string: format, obfuscation, DER, UID, golden value. |
 | `docs/myteamspeak.md` | myTeamSpeak account side: key chain, sync items and what may be written. |
