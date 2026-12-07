@@ -63,6 +63,12 @@ struct Session {
     /// Which channel the outstanding `filelist` request belongs to. Needed
     /// because an empty directory produces a response with no entries at all.
     listing_channel: Option<i64>,
+    /// The path of the outstanding `filelist` request.
+    ///
+    /// A stock server answers an empty directory with `database_empty_result`
+    /// instead of a `ftlistfinished` row, so the requested path has to be kept
+    /// here to complete the `file_list_finished` event.
+    listing_path: Option<String>,
     /// Whether `channelsubscribeall` was sent on this connection.
     ///
     /// The server only reports clients for subscribed channels, so without
@@ -267,6 +273,7 @@ pub async fn run(
             uploads: HashMap::new(),
             icon_fetches: HashMap::new(),
             listing_channel: None,
+            listing_path: None,
             listing_had_entries: false,
             subscribed: false,
             last_voice: None,
@@ -671,6 +678,24 @@ fn handle_stream_item(
                     // result set" instead of an empty answer, and the shell is
                     // waiting for its `*_done` event either way.
                     if e.error == tsproto_types::errors::Error::DatabaseEmptyResult {
+                        // A stock server answers an empty `ftgetfilelist` with
+                        // this error, not with an empty `ftlistfinished`. The
+                        // listing has already been cleared when the request was
+                        // sent; finish it with the channel and path the request
+                        // carried.
+                        if command.as_deref() == Some("ftgetfilelist") {
+                            if let Some(channel_id) = session.listing_channel.take() {
+                                let path = session.listing_path.take().unwrap_or_default();
+                                session.listing_had_entries = false;
+                                inner.push_event(
+                                    QueuedEvent::new("file_list_finished")
+                                        .long("channel_id", channel_id)
+                                        .str("path", &path),
+                                );
+                                log::debug!("Command {} had no rows", handle.0);
+                                return true;
+                            }
+                        }
                         if let Some(event) = command.as_deref().and_then(empty_result_event) {
                             log::debug!("Command {} had no rows", handle.0);
                             inner.push_event(event);
@@ -987,6 +1012,8 @@ fn handle_message(
                         .str("path", &part.path),
                 );
             }
+            session.listing_channel = None;
+            session.listing_path = None;
         }
 
         InMessage::ChannelChanged(changed) => {
@@ -1922,10 +1949,11 @@ fn handle_message(
 
         InMessage::ClientConnectionInfo(info) => {
             for part in info.iter() {
-                // If the server ever sends this client its own record, it is
-                // authoritative for both directions and beats the inference.
-                // In practice it does not: the protocol has a request for
-                // another client's split and none for one's own.
+                // The reply carries both directions for the requested client.
+                // Asking about oneself is the only way to get the outgoing
+                // split: the server measures what it receives, while the
+                // incoming figure above is measured locally until this answer
+                // arrives.
                 inner.with_state(|snapshot| {
                     if snapshot.own_client_id != Some(part.client_id.0 as i32) {
                         return;
@@ -1934,9 +1962,11 @@ fn handle_message(
                     if let Some(loss) = part.server_to_client_packetloss_total {
                         network.packet_loss_in = loss;
                     }
-                    if part.client_to_server_packetloss_total > 0.0 {
-                        network.packet_loss_out = part.client_to_server_packetloss_total;
-                    }
+                    // Authoritative even when it is zero. The previous
+                    // `> 0.0` guard treated a measured zero as "no answer" and
+                    // kept a stale server-wide estimate instead.
+                    network.packet_loss_out = part.client_to_server_packetloss_total;
+                    network.packet_loss_out_known = true;
                     snapshot.set_network(network);
                 });
                 inner.push_event(
@@ -1988,14 +2018,17 @@ fn handle_message(
 
         InMessage::ServerConnectionInfo(info) => {
             for part in info.iter() {
-                // The only figure for the outgoing direction the protocol gives
-                // a client about itself. The incoming half is measured locally,
-                // so the difference is what the server saw fail on the way up.
+                // This is the server-wide figure. Use it only when the
+                // per-connection reply has never supplied the outgoing split;
+                // otherwise it would replace the client's own value with an
+                // average of every connection.
                 inner.with_state(|snapshot| {
                     let mut network = snapshot.network.clone();
                     network.packet_loss_server = part.packetloss_total;
-                    network.packet_loss_out =
-                        (part.packetloss_total - network.packet_loss_in).max(0.0);
+                    if !network.packet_loss_out_known {
+                        network.packet_loss_out =
+                            (part.packetloss_total - network.packet_loss_in).max(0.0);
+                    }
                     snapshot.set_network(network);
                 });
                 inner.push_event(
@@ -2297,6 +2330,7 @@ fn handle_command(
             password,
         } => {
             session.listing_channel = Some(channel_id);
+            session.listing_path = Some(path.clone());
             // The previous listing is over. The entries that arrive now
             // replace it, and an empty directory sends nothing at all — not
             // even a "finished" — so without clearing here the files of the
@@ -2318,8 +2352,13 @@ fn handle_command(
                     path: path.into(),
                 },
             ));
-            if let Err(e) = command.send(connection) {
-                push_command_error(inner, &e.to_string());
+            // Record the name so a `database_empty_result` from a stock server
+            // can be turned into the same `file_list_finished` event as a
+            // listing with rows. Without it the empty-directory answer is a
+            // `command_error` and the file pane never finishes loading.
+            match command.send_with_result(connection) {
+                Ok(handle) => inner.record_command_name(handle.0, "ftgetfilelist"),
+                Err(e) => push_command_error(inner, &e.to_string()),
             }
             // The answer decides which write buttons should exist, and it is
             // per client, so it is requested next to the listing rather than
