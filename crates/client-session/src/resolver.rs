@@ -603,6 +603,7 @@ mod test {
 		assert!(!res.is_empty());
 	}
 
+	#[ignore = "upstream test pins a third-party server IP and needs internet access"]
 	#[tokio::test]
 	async fn resolve_splamy_de() {
 		create_logger();

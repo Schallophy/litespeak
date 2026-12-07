@@ -18,13 +18,13 @@ import csv
 import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-CSV = ROOT / "vendor/tsclientlib/utils/tsproto-structs/declarations/Permissions.csv"
+CSV = ROOT / "crates/protocol/utils/tsproto-structs/declarations/Permissions.csv"
 OUT = ROOT / "crates/server/src/permissions.rs"
 
 HEADER = '''//! The permission table, generated from the protocol declarations.
 //!
 //! **Generated — do not edit by hand.** `tools/gen-permissions.py` writes this
-//! file from `vendor/tsclientlib/utils/tsproto-structs/declarations/Permissions.csv`,
+//! file from `crates/protocol/utils/tsproto-structs/declarations/Permissions.csv`,
 //! which is the same table the client uses to turn a `permsid` into a `permid`.
 //! `crates/server/tests/permissions_contract.rs` re-reads the CSV and fails if
 //! the two drift.
