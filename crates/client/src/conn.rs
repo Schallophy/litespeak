@@ -14,16 +14,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use base64::prelude::*;
-use futures::StreamExt;
-use tokio::sync::mpsc::UnboundedReceiver;
-use tsclientlib::messages::{c2s, OutMessageTrait};
-use tsclientlib::PacketStat;
-use tsclientlib::{
+use crate::session::messages::{c2s, OutMessageTrait};
+use crate::session::PacketStat;
+use crate::session::{
     ChannelGroupId, ChannelId, ClientDbId, ClientId, ClientType, Connection, DisconnectOptions,
     GroupType, Identity, InMessage, LogLevel, MessageTarget, OutCommandExt, Permission,
     PermissionType, PluginTargetMode, Reason, ServerGroupId, StreamItem, TokenType, UidBuf,
 };
+use base64::prelude::*;
+use futures::StreamExt;
+use tokio::sync::mpsc::UnboundedReceiver;
 use tsproto_packets::packets::{Direction, Flags, OutCommand, PacketType};
 
 use crate::audio::{AudioEngine, WhisperTargets};
@@ -124,7 +124,7 @@ struct Session {
 }
 
 enum Step {
-    Item(Option<Result<StreamItem, tsclientlib::Error>>),
+    Item(Option<Result<StreamItem, crate::session::Error>>),
     Command(Command),
     CommandsClosed,
     Tick,
@@ -837,8 +837,12 @@ fn transfer_failed(inner: &Arc<Inner>, session: &mut Session, handle: u16, error
 /// `timestamp_ms` are 0 — which `docs/events.md` defines as "unknown", and a
 /// shell falls back to the moment it received the event. The fallback arm does
 /// have one, because it is built from the raw notification.
-fn push_book_message(inner: &Arc<Inner>, own_client: ClientId, event: &tsclientlib::events::Event) {
-    let tsclientlib::events::Event::Message {
+fn push_book_message(
+    inner: &Arc<Inner>,
+    own_client: ClientId,
+    event: &crate::session::events::Event,
+) {
+    let crate::session::events::Event::Message {
         target,
         invoker,
         message,
@@ -915,8 +919,8 @@ fn handle_message(
         InMessage::TextMessage(text) => {
             for part in text.iter() {
                 let target = match part.target {
-                    tsclientlib::TextMessageTargetMode::Server => "server",
-                    tsclientlib::TextMessageTargetMode::Channel => "channel",
+                    crate::session::TextMessageTargetMode::Server => "server",
+                    crate::session::TextMessageTargetMode::Channel => "channel",
                     _ => "client",
                 };
                 let seconds = part.timestamp.map(|t| t.unix_timestamp()).unwrap_or(0);
@@ -2241,7 +2245,7 @@ fn handle_message(
         // failure event.
         InMessage::CommandError(error) => {
             for part in error.iter() {
-                if part.id == tsclientlib::TsError::Ok {
+                if part.id == crate::session::TsError::Ok {
                     continue;
                 }
                 let message = if part.message.is_empty() {
@@ -4465,7 +4469,7 @@ fn move_into_requested_channel(
 /// user typing a channel name expects the name to work too. A path is matched
 /// against the names along the parent chain, so `Parent/Child` finds the child
 /// of that parent rather than any channel called `Child`.
-fn resolve_channel(book: &tsclientlib::data::Connection, requested: &str) -> Option<i64> {
+fn resolve_channel(book: &crate::session::data::Connection, requested: &str) -> Option<i64> {
     let channels: Vec<(i64, String, i64)> = book
         .channels
         .values()
@@ -4566,7 +4570,7 @@ fn request_group_lists(connection: &mut Connection) {
 
 /// Subscribes this client to every channel, including ones it is not in.
 ///
-/// Returns whether the command was sent, not the error: `tsclientlib::Error`
+/// Returns whether the command was sent, not the error: `crate::session::Error`
 /// is large enough that returning it here trips `clippy::result_large_err`.
 fn subscribe_all(connection: &mut Connection) -> bool {
     let command = match connection.get_state() {
@@ -4828,7 +4832,7 @@ pub(crate) fn client_db_edit_part(
     c2s::OutClientDbEditPart {
         client_db_id: ClientDbId(client_db_id.max(0) as u64),
         description: description.map(std::borrow::Cow::Owned),
-        icon: icon_id.map(|id| tsclientlib::IconId(id as u32)),
+        icon: icon_id.map(|id| crate::session::IconId(id as u32)),
         phonetic_name: phonetic_name.map(std::borrow::Cow::Owned),
     }
 }
@@ -4908,7 +4912,7 @@ fn send_expecting<P>(
     reply: &'static str,
     name: &str,
 ) where
-    P: tsclientlib::messages::OutMessageTrait,
+    P: crate::session::messages::OutMessageTrait,
 {
     let packet = part.to_packet();
     match connection.send_expecting(packet, reply) {
@@ -4943,7 +4947,7 @@ fn send_expecting_packet(
 
 fn send_message<P>(inner: &Arc<Inner>, connection: &mut Connection, part: P, name: &str)
 where
-    P: tsclientlib::messages::OutMessageTrait,
+    P: crate::session::messages::OutMessageTrait,
 {
     let packet = part.to_packet();
     send_packet(inner, connection, packet, name);
@@ -5091,11 +5095,11 @@ fn client_version(choice: &crate::VersionChoice) -> tsproto_types::versions::Ver
 ///
 /// The server answers `clientinit` with `error id=513`; depending on where it is
 /// observed, that surfaces as `ConnectTs` or as a `CommandError` wrapping it.
-fn nickname_in_use(error: &tsclientlib::Error) -> bool {
+fn nickname_in_use(error: &crate::session::Error) -> bool {
     use tsproto_types::errors::Error as TsError;
     match error {
-        tsclientlib::Error::ConnectTs(TsError::ClientNicknameInuse) => true,
-        tsclientlib::Error::CommandError(inner) => {
+        crate::session::Error::ConnectTs(TsError::ClientNicknameInuse) => true,
+        crate::session::Error::CommandError(inner) => {
             matches!(inner.error, TsError::ClientNicknameInuse)
         }
         _ => false,
@@ -5108,10 +5112,10 @@ fn nickname_in_use(error: &tsclientlib::Error) -> bool {
 /// version cases are translated because they name a setting the user can
 /// change; the rest are rare enough that the English enum name is more useful
 /// than a guess at Chinese wording.
-fn describe_stream_error(error: &tsclientlib::Error) -> (String, &'static str) {
+fn describe_stream_error(error: &crate::session::Error) -> (String, &'static str) {
     use tsproto_types::errors::Error as TsError;
 
-    if let tsclientlib::Error::ConnectTs(kind) = error {
+    if let crate::session::Error::ConnectTs(kind) = error {
         return match kind {
             TsError::ServerInvalidPassword => (
                 "服务器需要密码，或者密码不正确。检查「服务器密码」后重试。".to_string(),

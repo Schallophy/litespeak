@@ -17,7 +17,8 @@ publish.workspace = true
 [dependencies]
 # The protocol engine, not the client session. `tsproto` is direction-agnostic
 # (`Connection::new(is_client, …)`), so the packet codec, resender, encryption
-# and licence code are used as-is. `tsclientlib` is deliberately *not* a
+# and licence code are used as-is. The client session (upstream `tsclientlib`,
+# folded into `litespeak-client` as `src/session/`) is deliberately *not* a
 # dependency: its `Connection` is a client state machine, and a server needs the
 # opposite one.
 tsproto.workspace = true
@@ -60,4 +61,4 @@ rusqlite.workspace = true
 # The message declarations, so a reply can be checked against the same parser
 # the client uses before it goes on the wire. Test-only: the server does not
 # depend on the client's bookkeeping to produce packets.
-ts-bookkeeping = { path = "../protocol/utils/ts-bookkeeping" }
+ts-bookkeeping.workspace = true

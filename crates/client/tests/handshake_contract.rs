@@ -18,11 +18,11 @@
 
 use std::collections::BTreeSet;
 
-use tsclientlib::messages::s2c::InMessage;
+use litespeak_client::session::messages::s2c::InMessage;
 use tsproto_packets::packets::{Direction, Flags, OutPacket, PacketType};
 
 /// `initserver` as 3.11.0 sends it, copied from the fixture in
-/// `crates/client-session/src/tests.rs`.
+/// `crates/client/src/session/tests.rs`.
 ///
 /// That fixture ends in `virtualserver_icon_id={}` because it is a `format!`
 /// template for the icon-id tests. On the wire the field is a number, so the

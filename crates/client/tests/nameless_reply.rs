@@ -7,13 +7,13 @@
 //! connection does: what the request writes, how the code is recovered, and how
 //! the body becomes a typed message.
 
-use tsclientlib::messages::s2c::InMessage;
+use litespeak_client::session::messages::s2c::InMessage;
 use tsproto_packets::commands::CommandParser;
 use tsproto_packets::packets::{Direction, Flags, OutCommand, OutPacket, PacketType};
 
 /// The `return_code` a nameless reply carries.
 ///
-/// Duplicated from the private helper in `tsclientlib` so the test asserts the
+/// Duplicated from the private helper in the session module so the test asserts the
 /// behaviour rather than calling the code it is meant to check. If the two ever
 /// disagree the connection would stop finding its answers, which is exactly the
 /// failure this is here to catch.

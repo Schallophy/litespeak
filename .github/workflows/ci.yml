@@ -84,10 +84,11 @@ jobs:
 
       # `cargo fmt --all` is the wrong command here, and not subtly: `--all`
       # reaches through path dependencies into the protocol fork in
-      # `crates/protocol` and `crates/client-session`, which keeps upstream's
-      # `.rustfmt.toml` (hard tabs, compressed expressions) and is intentionally
-      # *not* reformatted -- rewriting it would turn every future upstream
-      # comparison into a conflict in every file.
+      # `crates/protocol`, which keeps upstream's `.rustfmt.toml` (hard tabs,
+      # compressed expressions) and is intentionally *not* reformatted --
+      # rewriting it would turn every future upstream comparison into a conflict
+      # in every file. The folded client session in `crates/client/src/session/`
+      # is product code now and is formatted with our style.
       #
       # `tools/fmt.sh` is the repository's own answer: it runs rustfmt over the
       # product crates only. `cargo fmt --package` accepts `--check` the same way.
@@ -136,14 +137,8 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install cmake ninja
 
-      # `cpal` (a dev-dependency of the upstream client session) wants ALSA's
-      # headers on Linux even when only its library tests run.
-      - name: ALSA headers (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
-
       # Product crates only. `--workspace --all-targets` would also build the
-      # protocol fork's examples (`cpal`/ALSA) and Criterion benches.
+      # protocol fork's examples and Criterion benches.
       - name: cargo test (products)
         run: >-
           cargo test
@@ -154,12 +149,13 @@ jobs:
 
       # The fork keeps its own unit tests. `--lib` deliberately skips its
       # examples and benches; the one upstream resolver test that pins a
-      # third-party server IP is `#[ignore]`d.
+      # third-party server IP is `#[ignore]`d. The client session is part of
+      # `litespeak-client` now, so its tests run with that package above.
       - name: protocol library tests
         run: >-
           cargo test --lib
           -p tsproto -p tsproto-packets -p tsproto-types
-          -p tsproto-structs -p ts-bookkeeping -p tsclientlib
+          -p tsproto-structs -p ts-bookkeeping
 
   c-abi:
     name: c abi (${{ matrix.os }})
