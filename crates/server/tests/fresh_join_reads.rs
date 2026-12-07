@@ -42,7 +42,7 @@ async fn spawn_server() -> SocketAddr {
 async fn a_fresh_client_can_see_the_server() {
     let _ = env_logger::builder().is_test(true).try_init();
     let address = spawn_server().await;
-    let handle = litespeak_core::Handle::create(litespeak_core::ConnectParams {
+    let handle = litespeak_client::Handle::create(litespeak_client::ConnectParams {
         address: address.to_string(),
         identity: String::new(),
         nickname: "fresh".into(),

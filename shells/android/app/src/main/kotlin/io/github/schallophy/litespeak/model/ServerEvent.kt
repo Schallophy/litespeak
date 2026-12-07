@@ -5,7 +5,7 @@ package io.github.schallophy.litespeak.model
  * property-level book events and incoming protocol messages.
  *
  * The `type` strings and the field keys below are the contract with
- * litespeak's `crates/core/src/state.rs` and `crates/core/src/conn.rs` — both
+ * litespeak's `crates/client/src/state.rs` and `crates/client/src/conn.rs` — both
  * sides must change together, and `docs/events.md` there is the shared table.
  * Unknown types are surfaced as [Unknown] instead of being dropped, so a newer
  * native library never silently loses information the UI could show.

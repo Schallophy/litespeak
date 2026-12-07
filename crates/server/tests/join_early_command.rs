@@ -74,7 +74,7 @@ async fn a_join_time_command_is_answered_as_the_joining_client() {
     log::set_max_level(log::LevelFilter::Debug);
     let addr = spawn_server().await;
 
-    let handle = litespeak_core::Handle::create(litespeak_core::ConnectParams {
+    let handle = litespeak_client::Handle::create(litespeak_client::ConnectParams {
         address: addr.to_string(),
         identity: String::new(),
         nickname: "early".into(),
@@ -93,8 +93,8 @@ async fn a_join_time_command_is_answered_as_the_joining_client() {
             let code =
                 event.data.iter().find(|(name, _)| name == "code").and_then(
                     |(_, value)| match value {
-                        litespeak_core::Value::Int(code) => Some(i64::from(*code)),
-                        litespeak_core::Value::Long(code) => Some(*code),
+                        litespeak_client::Value::Int(code) => Some(i64::from(*code)),
+                        litespeak_client::Value::Long(code) => Some(*code),
                         _ => None,
                     },
                 );
@@ -104,7 +104,7 @@ async fn a_join_time_command_is_answered_as_the_joining_client() {
                     .iter()
                     .find(|(name, _)| name == "message")
                     .and_then(|(_, value)| match value {
-                        litespeak_core::Value::Str(text) => Some(text.clone()),
+                        litespeak_client::Value::Str(text) => Some(text.clone()),
                         _ => None,
                     })
                     .unwrap_or_default();
@@ -112,7 +112,7 @@ async fn a_join_time_command_is_answered_as_the_joining_client() {
             }
         }
         if !sent && handle.is_connected() {
-            let command = litespeak_core::command::parse(
+            let command = litespeak_client::command::parse(
                 "set_away",
                 r#"{"away":true,"message":"joined early"}"#,
             )

@@ -10,7 +10,7 @@ publish.workspace = true
 
 # Links the core directly, with no FFI and no dynamic library. This is also the
 # model a Rust desktop UI would use if the Windows/Linux frontend ends up being
-# egui or Tauri: `litespeak-core = { path = "../core" }` and no C layer at all.
+# egui or Tauri: `litespeak-client = { path = "../client" }` and no C layer at all.
 [dependencies]
-litespeak-core = { path = "../core" }
+litespeak-client = { path = "../client" }
 serde_json.workspace = true

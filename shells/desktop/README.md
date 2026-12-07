@@ -1,6 +1,6 @@
 # LiteSpeak desktop
 
-A GPUI front end for the shared `litespeak-core`, linked directly as a Rust
+A GPUI front end for the shared `litespeak-client`, linked directly as a Rust
 crate. No C ABI and no dynamic library: the shell polls `Session::snapshot()`
 on a 40 ms UI clock and drains the core's event queue for chat.
 
