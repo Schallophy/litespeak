@@ -278,7 +278,16 @@ impl Connection {
 				}
 				// Udp socket closed
 				Poll::Ready(Err(e)) => return Poll::Ready(Err(Error::Network(e))),
-				Poll::Pending => return Poll::Pending,
+				Poll::Pending => {
+					// Local change (litespeak): a Ping queues a Pong but yields
+					// no stream item, so returning here would leave the Pong in
+					// `acks_to_send` until the next packet or timer wakes the
+					// connection. The client measures that wait as its ping.
+					if let Err(e) = self.poll_send_acks(cx) {
+						return Poll::Ready(Err(e));
+					}
+					return Poll::Pending;
+				}
 			}
 		}
 	}
