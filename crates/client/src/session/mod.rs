@@ -1,15 +1,17 @@
-//! tsclientlib is a library which makes it simple to create TeamSpeak clients
-//! and bots.
+//! The client protocol session.
 //!
-//! For a full client application, you might want to have a look at [Qint].
+//! This module is folded from upstream tsclientlib (MIT OR Apache-2.0; the
+//! provenance and every local change are in `crates/protocol/VENDORING.md`).
+//! It owns one connection's handshake, resend, bookkeeping, audio receive
+//! queues and file transfers. The stable client API lives at the crate root;
+//! this module is public for the tests and for callers that need the raw
+//! connection, not as a shell contract.
 //!
-//! If more power over the internals of a connection is needed, the `unstable` feature can be
-//! enabled. Beware that functionality behind this feature may change on any minor release.
+//! The `audio` and `unstable` features mirror the upstream package's feature
+//! names and are enabled by default.
 //!
-//! The base class of this library is the [`Connection`]. One instance of this
-//! struct manages a single connection to a server.
-//!
-//! [Qint]: https://github.com/ReSpeak/Qint
+//! The base class is [`Connection`]. One instance manages a single connection
+//! to a server.
 // The session is folded-in upstream code (see `crates/protocol/VENDORING.md`).
 // These lints are allowed only in this module: changing the shapes upstream
 // chose would diverge from the source we re-vendor from, and the rest of the
@@ -61,7 +63,7 @@ pub mod prelude;
 pub mod resolver;
 pub mod sync;
 
-// The build environment of tsclientlib.
+// The build environment of the folded session.
 git_testament::git_testament!(TESTAMENT);
 
 #[cfg(test)]
