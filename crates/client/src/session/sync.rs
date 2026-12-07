@@ -11,9 +11,7 @@ use futures::prelude::*;
 use tokio::sync::{mpsc, oneshot};
 use tracing::{error, info};
 use ts_bookkeeping::ChannelId;
-#[cfg(feature = "audio")]
 use tsproto_packets::packets::InAudioBuf;
-#[cfg(feature = "unstable")]
 use tsproto_packets::packets::OutCommand;
 
 use crate::session::{
@@ -23,7 +21,6 @@ use crate::session::{
 
 enum SyncConMessage {
     RunFn(Box<dyn FnOnce(&mut SyncConnection) + Send>),
-    #[cfg(feature = "unstable")]
     SendCommand(OutCommand, oneshot::Sender<Result<()>>),
     WaitConnected(oneshot::Sender<Result<()>>),
     Disconnect(DisconnectOptions, oneshot::Sender<Result<()>>),
@@ -62,7 +59,6 @@ pub enum SyncStreamItem {
     ///
     /// Audio packets can be handled by the [`AudioHandler`](crate::session::audio::AudioHandler), which
     /// builds a queue per client and handles packet loss and jitter.
-    #[cfg(feature = "audio")]
     Audio(InAudioBuf),
     /// The needed level.
     IdentityLevelIncreasing(u8),
@@ -144,7 +140,6 @@ impl Stream for SyncConnection {
                 if let Some(msg) = msg {
                     match msg {
                         SyncConMessage::RunFn(f) => f(&mut self),
-                        #[cfg(feature = "unstable")]
                         SyncConMessage::SendCommand(arg, send) => {
                             let handle = match self.con.send_command_with_result(arg) {
                                 Ok(r) => r,
@@ -238,7 +233,6 @@ impl Stream for SyncConnection {
                             SyncStreamItem::BookEvents(i)
                         }
                         StreamItem::MessageEvent(i) => SyncStreamItem::MessageEvent(i),
-                        #[cfg(feature = "audio")]
                         StreamItem::Audio(i) => SyncStreamItem::Audio(i),
                         StreamItem::IdentityLevelIncreasing(i) => {
                             SyncStreamItem::IdentityLevelIncreasing(i)
@@ -332,7 +326,6 @@ impl SyncConnectionHandle {
 
     /// Adds a `return_code` to the command and returns if the corresponding
     /// answer is received. If an error occurs, the future will return an error.
-    #[cfg(feature = "unstable")]
     pub async fn send_command(&mut self, arg: OutCommand) -> Result<()> {
         let (send, recv) = oneshot::channel();
         self.send
