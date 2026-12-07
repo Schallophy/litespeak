@@ -8,15 +8,9 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-# `audio` and `unstable` are the feature names the folded upstream session
-# already gates on. Product builds use the defaults; `unstable` exposes the
-# connection IV the myTeamSpeak proof is signed over.
-[features]
-default = ["audio", "unstable"]
-audio = []
-unstable = []
-audiopus-unstable = []
-
+# `audio` and `unstable` are not optional in this product: the session module
+# and the client's own audio/connection code use them unconditionally. The
+# upstream feature gates were removed when the package was folded in.
 # No FFI here, and no platform dependencies: this crate must build for every
 # target the desktop and mobile shells need, so nothing in it may mention
 # Android, JNI, or any app-defined type.

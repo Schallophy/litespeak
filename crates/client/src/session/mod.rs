@@ -7,9 +7,6 @@
 //! this module is public for the tests and for callers that need the raw
 //! connection, not as a shell contract.
 //!
-//! The `audio` and `unstable` features mirror the upstream package's feature
-//! names and are enabled by default.
-//!
 //! The base class is [`Connection`]. One instance manages a single connection
 //! to a server.
 // The session is folded-in upstream code (see `crates/protocol/VENDORING.md`).
@@ -53,11 +50,9 @@ use tsproto::client;
 use tsproto::connection::StreamItem as ProtoStreamItem;
 use tsproto::resend::ResenderState;
 use tsproto_packets::commands::{CommandItem, CommandParser};
-#[cfg(feature = "audio")]
 use tsproto_packets::packets::InAudioBuf;
 use tsproto_packets::packets::{InCommandBuf, OutCommand, OutPacket, PacketType};
 
-#[cfg(feature = "audio")]
 pub mod audio;
 pub mod prelude;
 pub mod resolver;
@@ -245,7 +240,6 @@ pub enum StreamItem {
     ///
     /// Audio packets can be handled by the [`AudioHandler`](audio::AudioHandler), which builds a
     /// queue per client and handles packet loss and jitter.
-    #[cfg(feature = "audio")]
     Audio(InAudioBuf),
     /// The needed level.
     IdentityLevelIncreasing(u8),
@@ -958,7 +952,6 @@ impl Connection {
     /// Get access to the raw connection.
     ///
     /// Fails if the connection is currently not connected to the server.
-    #[cfg(feature = "unstable")]
     pub fn get_tsproto_client(&self) -> Result<&client::Client> {
         if let ConnectionState::Connected { con, .. } = &self.state {
             Ok(&con.client)
@@ -970,7 +963,6 @@ impl Connection {
     /// Get access to the raw connection.
     ///
     /// Fails if the connection is currently not connected to the server.
-    #[cfg(feature = "unstable")]
     pub fn get_tsproto_client_mut(&mut self) -> Result<&mut client::Client> {
         if let ConnectionState::Connected { con, .. } = &mut self.state {
             Ok(&mut con.client)
@@ -980,7 +972,6 @@ impl Connection {
     }
 
     /// Returns the public key of the server, fails if disconnected.
-    #[cfg(feature = "unstable")]
     pub fn get_server_key(&self) -> Result<tsproto_types::crypto::EccKeyPubP256> {
         self.get_tsproto_client().and_then(|c| {
             if let Some(params) = &c.params {
@@ -1292,7 +1283,6 @@ impl Connection {
     /// If the current channel (and server) allow unencrypted voice packets.
     ///
     /// For whisper packets, only the server setting is checked.
-    #[cfg(feature = "audio")]
     fn intern_can_receive_unencrypted_audio(book: &data::Connection, whisper: bool) -> bool {
         match book.server.codec_encryption_mode {
             CodecEncryptionMode::ForcedOn => false,
@@ -1416,7 +1406,6 @@ impl Connection {
                         ProtoStreamItem::Error(error) => {
                             warn!(%error, "Connection got a non-fatal error");
                         }
-                        #[cfg(feature = "audio")]
                         ProtoStreamItem::Audio(audio) => {
                             if !Self::intern_can_receive_audio(book, &self.options) {
                                 info!("Received audio packet while output is muted, ignoring");
