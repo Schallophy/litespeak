@@ -5,7 +5,7 @@
 //! bytes — and the connection can still fail in the one way that matters: the two
 //! sides disagree about a value they each compute independently.
 //!
-//! Using `litespeak-core` rather than a hand-written client is deliberate. A
+//! Using `litespeak-client` rather than a hand-written client is deliberate. A
 //! mock would encode the same assumptions as the server and agree with it; the
 //! real client is what has to be convinced.
 //!
@@ -64,7 +64,7 @@ async fn a_real_client_completes_the_handshake() {
 
     let addr = spawn_server().await;
 
-    let handle = litespeak_core::Handle::create(litespeak_core::ConnectParams {
+    let handle = litespeak_client::Handle::create(litespeak_client::ConnectParams {
         address: addr.to_string(),
         identity: String::new(),
         nickname: "probe".to_string(),
@@ -98,7 +98,7 @@ async fn the_client_sees_itself_in_the_world() {
 
     let addr = spawn_server().await;
 
-    let handle = litespeak_core::Handle::create(litespeak_core::ConnectParams {
+    let handle = litespeak_client::Handle::create(litespeak_client::ConnectParams {
         address: addr.to_string(),
         identity: String::new(),
         nickname: "probe".to_string(),
@@ -149,7 +149,7 @@ async fn two_clients_see_each_other() {
     let mut handles = Vec::new();
     for nickname in ["first", "second"] {
         handles.push(
-            litespeak_core::Handle::create(litespeak_core::ConnectParams {
+            litespeak_client::Handle::create(litespeak_client::ConnectParams {
                 address: addr.to_string(),
                 identity: String::new(),
                 nickname: nickname.to_string(),
@@ -203,7 +203,7 @@ async fn a_client_with_a_taken_nickname_reconnects_under_another() {
     let _ = env_logger::builder().is_test(true).try_init();
     let addr = spawn_server().await;
 
-    let first = litespeak_core::Handle::create(litespeak_core::ConnectParams {
+    let first = litespeak_client::Handle::create(litespeak_client::ConnectParams {
         address: addr.to_string(),
         identity: String::new(),
         nickname: "holder".to_string(),
@@ -214,7 +214,7 @@ async fn a_client_with_a_taken_nickname_reconnects_under_another() {
 
     // The second asks for the same name. It must not simply fail: the client
     // retries with a numeric suffix, the way the desktop client does.
-    let second = litespeak_core::Handle::create(litespeak_core::ConnectParams {
+    let second = litespeak_client::Handle::create(litespeak_client::ConnectParams {
         address: addr.to_string(),
         identity: String::new(),
         nickname: "holder".to_string(),
@@ -265,9 +265,9 @@ async fn a_client_with_a_taken_nickname_reconnects_under_another() {
 async fn two_clients_with_the_same_identity_get_suffixed_names() {
     let _ = env_logger::builder().is_test(true).try_init();
     let addr = spawn_server().await;
-    let identity = litespeak_core::identity_to_ts_str(&litespeak_core::Identity::create());
+    let identity = litespeak_client::identity_to_ts_str(&litespeak_client::Identity::create());
 
-    let first = litespeak_core::Handle::create(litespeak_core::ConnectParams {
+    let first = litespeak_client::Handle::create(litespeak_client::ConnectParams {
         address: addr.to_string(),
         identity: identity.clone(),
         nickname: "holder".to_string(),
@@ -276,7 +276,7 @@ async fn two_clients_with_the_same_identity_get_suffixed_names() {
     .expect("the first client starts");
     wait_connected(&first).await;
 
-    let second = litespeak_core::Handle::create(litespeak_core::ConnectParams {
+    let second = litespeak_client::Handle::create(litespeak_client::ConnectParams {
         address: addr.to_string(),
         identity,
         nickname: "holder".to_string(),
@@ -316,7 +316,7 @@ async fn two_clients_with_the_same_identity_get_suffixed_names() {
 }
 
 /// Drives a handle until it reports connected.
-async fn wait_connected(handle: &litespeak_core::Handle) {
+async fn wait_connected(handle: &litespeak_client::Handle) {
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while std::time::Instant::now() < deadline {
         for _ in handle.drain_events() {}

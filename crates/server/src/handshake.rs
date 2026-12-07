@@ -1,6 +1,6 @@
 //! The server side of the TS3 handshake.
 //!
-//! The client half lives in `vendor/tsclientlib/tsproto/src/client.rs` and is
+//! The client half lives in `crates/protocol/tsproto/src/client.rs` and is
 //! written from the client's point of view: it waits for `Init1`, solves the RSA
 //! puzzle, sends `Init4`, and parses `initivexpand2`. The server does the mirror
 //! image, and none of that existed — `TestConnection` skips the handshake by

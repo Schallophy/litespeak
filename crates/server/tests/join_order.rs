@@ -1,7 +1,7 @@
 //! The join push reaches the client in the order a stock server uses.
 //!
 //! This is the one thing the other live tests cannot catch. They connect the
-//! real `litespeak-core` client, whose bookkeeping layer applies every message
+//! real `litespeak-client` client, whose bookkeeping layer applies every message
 //! it parses no matter what state the connection is in. A TeamSpeak 6 client
 //! does not: it refuses a book notification that arrives before `channellist`
 //! has moved it to "establishing", answers `not connected` (0x0702), stops
@@ -26,7 +26,7 @@ use std::time::Duration;
 use tokio::net::UdpSocket;
 
 use litespeak_server::commands::ServerConfig;
-use litespeak_server::world::World;
+use litespeak_server::world::{Channel, World};
 
 /// Records the `S2C` command names the server logs, in send order.
 static SENT: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -63,6 +63,22 @@ async fn spawn_server() -> SocketAddr {
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
     let addr = socket.local_addr().expect("local addr");
     let world = World::new();
+    // Seed one member in a channel other than the landing channel. Their enter
+    // view carries that channel id, so it must not reach the joining client
+    // before the rest of the tree.
+    world.with_state(|state| {
+        let mut second = Channel::default_channel();
+        second.id = 2;
+        second.name = "Second".into();
+        second.is_default = false;
+        second.order = 1;
+        state.channels.insert(second.id, second);
+        let (other_id, _) =
+            state.add_client("other".into(), "other".into(), String::new(), String::new());
+        if let Some(other) = state.clients.get_mut(&other_id) {
+            other.channel = 2;
+        }
+    });
     let config = ServerConfig::default();
 
     let udp = socket.clone();
@@ -89,7 +105,7 @@ async fn the_enter_view_follows_the_channel_list() {
     log::set_max_level(log::LevelFilter::Trace);
 
     let addr = spawn_server().await;
-    let handle = litespeak_core::Handle::create(litespeak_core::ConnectParams {
+    let handle = litespeak_client::Handle::create(litespeak_client::ConnectParams {
         address: addr.to_string(),
         identity: String::new(),
         nickname: "order".into(),
@@ -135,5 +151,20 @@ async fn the_enter_view_follows_the_channel_list() {
     assert!(
         enter < finished,
         "channellistfinished must come after the enter view: {sent:?}"
+    );
+    // Every member enter view, including the seeded member in channel 2, must
+    // come after the whole tree. A client that has only the landing channel
+    // rejects a member in another channel with invalid channelID otherwise.
+    let last_list = sent
+        .iter()
+        .rposition(|n| n == "channellist")
+        .unwrap_or_else(|| panic!("no channellist in the join push: {sent:?}"));
+    let last_enter = sent
+        .iter()
+        .rposition(|n| n == "notifycliententerview")
+        .unwrap_or_else(|| panic!("no notifycliententerview in the join push: {sent:?}"));
+    assert!(
+        last_list < last_enter,
+        "a member enter view reached the client before the rest of the tree: {sent:?}"
     );
 }

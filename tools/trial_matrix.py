@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Two-stage join-packet experiment matrix.
 
-Stage 1 runs `crates/core/tests/join_probe.rs` against the variant server: our
+Stage 1 runs `crates/client/tests/join_probe.rs` against the variant server: our
 own client must parse the stream and see `connected` + `user_joined`.
 Stage 2 reuses one TeamSpeak 3.6.2 process and only restarts the server, so a
 trial costs seconds instead of a client launch. Variants are selected through
@@ -110,7 +110,7 @@ def prefilter(variant):
             "test",
             "-q",
             "-p",
-            "litespeak-core",
+            "litespeak-client",
             "--test",
             "join_probe",
             "--",

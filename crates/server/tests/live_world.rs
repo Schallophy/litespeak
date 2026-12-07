@@ -5,7 +5,7 @@
 //! because a shell that connects to a server with no channels and no members has
 //! nothing to draw.
 //!
-//! Everything here goes through the real `litespeak-core` client, so a reply that
+//! Everything here goes through the real `litespeak-client` client, so a reply that
 //! parses nowhere fails this test even if the bytes look right in a unit test.
 
 use std::net::SocketAddr;
@@ -56,9 +56,9 @@ async fn spawn_server_with_world() -> (SocketAddr, Arc<World>) {
 async fn connect_until(
     addr: SocketAddr,
     nickname: &str,
-    done: impl Fn(&litespeak_core::Snapshot) -> bool,
-) -> (litespeak_core::Handle, litespeak_core::Snapshot) {
-    let handle = litespeak_core::Handle::create(litespeak_core::ConnectParams {
+    done: impl Fn(&litespeak_client::Snapshot) -> bool,
+) -> (litespeak_client::Handle, litespeak_client::Snapshot) {
+    let handle = litespeak_client::Handle::create(litespeak_client::ConnectParams {
         address: addr.to_string(),
         identity: String::new(),
         nickname: nickname.to_string(),
@@ -263,7 +263,7 @@ async fn a_channel_keeps_its_codec_and_phonetic_name() {
     let (handle, _) = connect_until(addr, "probe", |s| s.connected && !s.channels.is_empty()).await;
 
     handle.send(
-        litespeak_core::command::parse(
+        litespeak_client::command::parse(
             "channel_create",
             r#"{"name":"Voice","properties":{"channel_codec_quality":7,"channel_name_phonetic":"voyce","channel_delete_delay":30}}"#,
         )
@@ -307,7 +307,7 @@ async fn deleting_an_occupied_channel_needs_force() {
     // reasons at once (default and occupied). Create a channel, move into it,
     // and delete that one.
     handle.send(
-        litespeak_core::command::parse("channel_create", r#"{"name":"Occupied"}"#)
+        litespeak_client::command::parse("channel_create", r#"{"name":"Occupied"}"#)
             .expect("a valid command"),
     );
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
@@ -328,14 +328,17 @@ async fn deleting_an_occupied_channel_needs_force() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     handle.send(
-        litespeak_core::command::parse("join_channel", &format!(r#"{{"channelId":{created}}}"#))
+        litespeak_client::command::parse("join_channel", &format!(r#"{{"channelId":{created}}}"#))
             .expect("a valid command"),
     );
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     handle.send(
-        litespeak_core::command::parse("channel_delete", &format!(r#"{{"channelId":{created}}}"#))
-            .expect("a valid command"),
+        litespeak_client::command::parse(
+            "channel_delete",
+            &format!(r#"{{"channelId":{created}}}"#),
+        )
+        .expect("a valid command"),
     );
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let mut refused = false;
@@ -359,7 +362,7 @@ async fn deleting_an_occupied_channel_needs_force() {
 
     // With `force` it goes through.
     handle.send(
-        litespeak_core::command::parse(
+        litespeak_client::command::parse(
             "channel_delete",
             &format!(r#"{{"channelId":{created},"force":true}}"#),
         )
@@ -392,7 +395,7 @@ async fn clientinfo_answers_every_requested_id() {
     assert!(ids.len() >= 2, "need two clients, got {ids:?}");
 
     second.send(
-        litespeak_core::command::parse(
+        litespeak_client::command::parse(
             "client_info",
             &format!(r#"{{"clientIds":[{},{}]}}"#, ids[0], ids[1]),
         )
@@ -406,7 +409,7 @@ async fn clientinfo_answers_every_requested_id() {
             if event.kind == "client_info" {
                 for (k, v) in &event.data {
                     if k == "client_id" {
-                        if let litespeak_core::Value::Int(id) = v {
+                        if let litespeak_client::Value::Int(id) = v {
                             seen.insert(*id);
                         }
                     }
@@ -458,7 +461,7 @@ async fn a_real_client_talk_power_request_is_accepted() {
     // The shell-facing JSON form, which is the path a shell takes; it parses
     // into the client's `TalkPowerRequest` and goes out as `clientupdate`.
     handle.send(
-        litespeak_core::command::parse("talk_power_request", r#"{"message":"may I speak"}"#)
+        litespeak_client::command::parse("talk_power_request", r#"{"message":"may I speak"}"#)
             .expect("a valid command"),
     );
 

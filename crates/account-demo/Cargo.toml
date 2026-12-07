@@ -13,5 +13,5 @@ publish.workspace = true
 # That keeps it an offline build and, more importantly, means the page exercises
 # the real library rather than a parallel implementation of it.
 [dependencies]
-litespeak-core = { path = "../core" }
+litespeak-client = { path = "../client" }
 serde_json.workspace = true

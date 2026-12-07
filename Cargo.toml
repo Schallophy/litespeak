@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/core",
+    "crates/client",
     "crates/c",
     "crates/jni",
     "crates/cli",
@@ -9,15 +9,21 @@ members = [
     "crates/web-demo",
     "crates/music-bot",
     "crates/server",
+    "crates/protocol/tsproto",
+    "crates/protocol/utils/ts-bookkeeping",
+    "crates/protocol/utils/tsproto-packets",
+    "crates/protocol/utils/tsproto-structs",
+    "crates/protocol/utils/tsproto-types",
 ]
-# `vendor/tsclientlib` is its own workspace (upstream's layout, unchanged). It is
-# excluded here so cargo does not try to adopt it, and referenced by path from
-# `crates/core` instead: the protocol stack has to be editable, because the
-# myTeamSpeak ID signature depends on a handshake value upstream hardcodes.
-exclude = ["vendor/tsclientlib"]
-# `vendor/tsclientlib` keeps upstream's own formatting (hard tabs, compressed
-# params). `cargo fmt --all` would rewrite ~500 upstream files, so the wrapper is
-# `cargo fmt -- --check` over our members only — see `tools/fmt.sh`.
+# The vendored protocol stack used to be upstream's own workspace, excluded here
+# and pulled in by path. It is now part of this workspace so there is one
+# lockfile, one `target/` and one dependency graph. Its layout under
+# `crates/protocol` is upstream's, unchanged — see `crates/protocol/VENDORING.md`.
+#
+# The upstream crates keep upstream's formatting (hard tabs, compressed params)
+# and carry upstream's `.rustfmt.toml`. Reformatting them with a different
+# configuration rewrites ~500 files, and every future re-vendor then conflicts
+# in every file, so do not run a formatter over them with other settings.
 
 [workspace.package]
 version = "0.1.16"
@@ -37,7 +43,7 @@ zstd = "0.13"
 # writes this server's own JSON, so the runtime never depends on SQLite.
 rusqlite = { version = "0.41", features = ["bundled"] }
 
-# Pinned by revision on purpose: the whole point of this crate is a reproducible
+# Pinned by revision on purpose: the whole point of this fork is a reproducible
 # build. A floating git dependency means two builds of the same commit can
 # produce different libraries.
 #
@@ -45,37 +51,42 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 # fix (servers that send more than one frame per packet used to decode as
 # broken audio). crates.io's 0.2.0 predates it.
 #
-# **Vendored, not a git dependency.** The copy under `vendor/tsclientlib` is
-# upstream at the revision below, unmodified except where a comment says so. It
-# lives in the tree because the myTeamSpeak ID proof needs two things upstream
-# does not expose: the connection's `shared_iv` (hence `unstable`) and, more
-# importantly, the length of that IV — the server decides between a 20-byte and a
-# 64-byte `beta`, and upstream hardcodes 54. Editing a git dependency is not
-# possible; a fork would be a separate repo to keep in step. A path dependency is
-# the only form where the change is reviewable next to the reason for it.
+# **Vendored, not a git dependency.** The copy in `crates/protocol` and
+# `crates/client/src/session` is upstream at the revision below, unmodified
+# except where a comment says so. It lives in the tree because the myTeamSpeak ID
+# proof needs two things upstream does not expose: the connection's `shared_iv`
+# (hence `unstable`) and, more importantly, the length of that IV — the server
+# decides between a 20-byte and a 64-byte `beta`, and upstream hardcodes 54.
+# Editing a git dependency is not possible; a fork would be a separate repo to
+# keep in step. Something in the tree is the only form where the change is
+# reviewable next to the reason for it.
 #
 # Upstream revision: ee3bc6f45a7137db7793ba5593a321df400d53e5 (master, 2026-07-22)
-# default-features is off so the feature set is named here rather than inherited
-# from upstream: `unstable` exposes the shared IV, and `audio` is the Opus path
-# the session uses. tsclientlib's own nickname lookup goes through the ureq
-# dependency below; there is no reqwest/hyper/tower in this graph.
-tsclientlib = { path = "vendor/tsclientlib/tsclientlib", default-features = false, features = ["unstable", "audio"] }
-# The protocol engine on its own, without `tsclientlib`'s client session on top.
+# The client session is a module of `litespeak-client` now (`src/session/`), so
+# its features live in `crates/client/Cargo.toml`: `unstable` exposes the shared
+# IV, and `audio` is the Opus path the session uses. Its own nickname lookup
+# goes through `ureq`; there is no reqwest/hyper/tower in this graph.
+#
+# `ts-bookkeeping` is the protocol state/book layer the session and server both
+# use directly.
+ts-bookkeeping = { path = "crates/protocol/utils/ts-bookkeeping" }
+# The protocol engine on its own, without the client session on top.
 # It is direction-agnostic: `Connection::new(is_client, ...)` drives both sides, so
 # the server crate reuses the packet codec, resender and licence code unchanged.
-tsproto = { path = "vendor/tsclientlib/tsproto" }
-# Not re-exported by tsclientlib, but needed to build outgoing audio packets.
-tsproto-packets = { path = "vendor/tsclientlib/utils/tsproto-packets" }
+tsproto = { path = "crates/protocol/tsproto" }
+# Not re-exported by the session module, but needed to build outgoing audio
+# packets.
+tsproto-packets = { path = "crates/protocol/utils/tsproto-packets" }
 # Needed to tell "wrong server password" apart from every other way a server can
 # refuse a connection: `Error::ConnectTs` carries this enum, and matching on it
 # is the only way to show a useful message instead of an English enum name.
 # Also the source of the identity key type for `identity_to_ts_str`.
-tsproto-types = { path = "vendor/tsclientlib/utils/tsproto-types" }
+tsproto-types = { path = "crates/protocol/utils/tsproto-types" }
 # The TeamSpeak-published version table (CSV), decoded into signed
-# (platform, version text, signature) rows. litespeak-core reads it to resolve a
+# (platform, version text, signature) rows. litespeak-client reads it to resolve a
 # shell's version choice to a signed tuple; it is already in the tree (tsproto-types
 # builds against it), so this adds no new dependency to resolve.
-tsproto-structs = { path = "vendor/tsclientlib/utils/tsproto-structs" }
+tsproto-structs = { path = "crates/protocol/utils/tsproto-structs" }
 
 audiopus = "0.3.0-rc.0"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "fs", "io-util", "net", "signal"] }
@@ -85,9 +96,9 @@ num-bigint = "0.4"
 # Account side (myTeamSpeak login, key chain, sync items).
 #
 # Most of these are versions the tree already resolves: `sha2`, `hmac`,
-# `base64`, `rand` and `aes` come in with `tsclientlib`, and rustls/ring come
-# in with `ureq`. `aes-gcm` is used for exactly one thing — the sjcl GCM blob
-# the login key arrives in.
+# `base64`, `rand` and `aes` come in with the protocol stack, and rustls/ring
+# come in with `ureq`. `aes-gcm` is used for exactly one thing — the sjcl GCM
+# blob the login key arrives in.
 #
 # `pbkdf2` is deliberately *not* a dependency: the two derivations are
 # PBKDF2-HMAC-SHA512 with a single output block, which is 20 lines over `hmac`,
