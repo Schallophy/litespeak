@@ -196,7 +196,11 @@ fn without_permission<T>(world: &Arc<World>, permid: u32, f: impl FnOnce() -> T)
         }
         let mut row_saved = Vec::new();
         for row in state.database.values_mut() {
-            if let Some(pos) = row.permissions.iter().position(|(id, _, _, _)| *id == permid) {
+            if let Some(pos) = row
+                .permissions
+                .iter()
+                .position(|(id, _, _, _)| *id == permid)
+            {
                 let grant = row.permissions.remove(pos);
                 row_saved.push((row.database_id, grant));
             }
@@ -235,7 +239,9 @@ fn without_permission<T>(world: &Arc<World>, permid: u32, f: impl FnOnce() -> T)
 /// Asserts `command` fails with `2568` and `failed_permid=<permid>` once
 /// `permid` is taken away, and succeeds with it in place.
 fn gate(world: &Arc<World>, dispatcher: &Dispatcher, client: u16, command: &str, permid: u32) {
-    let refused = without_permission(world, permid, || dispatcher.handle(client, command.as_bytes()));
+    let refused = without_permission(world, permid, || {
+        dispatcher.handle(client, command.as_bytes())
+    });
     let text = body(&refused);
     assert_eq!(
         error_id(&refused),
@@ -243,7 +249,10 @@ fn gate(world: &Arc<World>, dispatcher: &Dispatcher, client: u16, command: &str,
         "`{command}` succeeded without permission {permid}: {text}"
     );
     assert!(
-        text.contains(&format!("failed_permid={}", litespeak_server::permissions::wire_id(permid))),
+        text.contains(&format!(
+            "failed_permid={}",
+            litespeak_server::permissions::wire_id(permid)
+        )),
         "`{command}` was refused, but not for {permid}: {text}"
     );
 
@@ -430,12 +439,9 @@ fn a_weak_client_cannot_kick_a_strong_one() {
             .find(|row| row.uid == "guest-uid")
             .expect("guest row");
         let _ = &guest_row;
-        guest_row.permissions.push((
-            known::i_client_kick_from_server_power(),
-            75,
-            false,
-            false,
-        ));
+        guest_row
+            .permissions
+            .push((known::i_client_kick_from_server_power(), 75, false, false));
         let admin_row = state
             .database
             .values_mut()
@@ -449,7 +455,10 @@ fn a_weak_client_cannot_kick_a_strong_one() {
         ));
     });
 
-    let refused = d.handle(guest, format!("clientkick clid={admin} reasonid=5").as_bytes());
+    let refused = d.handle(
+        guest,
+        format!("clientkick clid={admin} reasonid=5").as_bytes(),
+    );
     assert_eq!(
         error_id(&refused),
         Some(2568),
@@ -462,7 +471,10 @@ fn a_weak_client_cannot_kick_a_strong_one() {
     );
 
     // The admin's own needed power is the default, so it may kick the guest.
-    let allowed = d.handle(admin, format!("clientkick clid={guest} reasonid=5").as_bytes());
+    let allowed = d.handle(
+        admin,
+        format!("clientkick clid={guest} reasonid=5").as_bytes(),
+    );
     assert_ne!(error_id(&allowed), Some(2568), "{}", body(&allowed));
 }
 
@@ -523,7 +535,10 @@ fn poking_needs_the_poke_permission() {
     let refused = d.handle(guest, format!("clientpoke clid={admin} msg=hi").as_bytes());
     assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
     assert!(
-        body(&refused).contains(&format!("failed_permid={}", litespeak_server::permissions::wire_id(known::i_client_poke_power()))),
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            litespeak_server::permissions::wire_id(known::i_client_poke_power())
+        )),
         "{}",
         body(&refused)
     );
@@ -604,19 +619,18 @@ fn the_query_permission_list_is_still_gated() {
                 first_connected: 0,
                 last_connected: 0,
                 total_connections: 1,
-                permissions: vec![(
-                    known::b_serverinstance_permission_list(),
-                    1,
-                    false,
-                    false,
-                )],
+                permissions: vec![(known::b_serverinstance_permission_list(), 1, false, false)],
             },
         );
         state.promote_to_admin(id);
     });
     let privileged = world.with_state(|state| {
-        let (id, db) =
-            state.add_client("privileged".into(), "priv".into(), String::new(), String::new());
+        let (id, db) = state.add_client(
+            "privileged".into(),
+            "priv".into(),
+            String::new(),
+            String::new(),
+        );
         state.clients.get_mut(&id).expect("the client").database_id = db;
         id
     });
@@ -752,11 +766,23 @@ fn the_list_commands_each_need_their_permission() {
         ("clientdblist", known::b_virtualserver_client_dblist()),
         ("banlist", known::b_client_ban_list()),
         ("complainlist", known::b_client_complain_list()),
-        ("channelfind pattern=*", known::b_virtualserver_channel_search()),
-        ("clientfind pattern=*", known::b_virtualserver_client_search()),
-        ("clientdbfind pattern=*", known::b_virtualserver_client_dbsearch()),
+        (
+            "channelfind pattern=*",
+            known::b_virtualserver_channel_search(),
+        ),
+        (
+            "clientfind pattern=*",
+            known::b_virtualserver_client_search(),
+        ),
+        (
+            "clientdbfind pattern=*",
+            known::b_virtualserver_client_dbsearch(),
+        ),
         ("servergrouplist", known::b_virtualserver_servergroup_list()),
-        ("channelgrouplist", known::b_virtualserver_channelgroup_list()),
+        (
+            "channelgrouplist",
+            known::b_virtualserver_channelgroup_list(),
+        ),
     ] {
         let reply = d.handle(guest, command.as_bytes());
         assert_eq!(
@@ -766,7 +792,10 @@ fn the_list_commands_each_need_their_permission() {
             body(&reply)
         );
         assert!(
-            body(&reply).contains(&format!("failed_permid={}", litespeak_server::permissions::wire_id(permid))),
+            body(&reply).contains(&format!(
+                "failed_permid={}",
+                litespeak_server::permissions::wire_id(permid)
+            )),
             "`{command}` named the wrong permission: {}",
             body(&reply)
         );
@@ -941,7 +970,9 @@ fn channelcreate_quality_is_capped() {
     assert!(
         body(&refused).contains(&format!(
             "failed_permid={}",
-            litespeak_server::permissions::wire_id(known::i_channel_create_modify_with_codec_maxquality())
+            litespeak_server::permissions::wire_id(
+                known::i_channel_create_modify_with_codec_maxquality()
+            )
         )),
         "{}",
         body(&refused)
@@ -964,8 +995,9 @@ fn the_admin_is_not_forced_to_password_every_new_channel() {
         .iter()
         .find(|body| body.starts_with("notifyclientneededpermissions "))
         .expect("the join permission values");
-    let wire_force =
-        litespeak_server::permissions::wire_id(known::b_channel_create_modify_with_force_password());
+    let wire_force = litespeak_server::permissions::wire_id(
+        known::b_channel_create_modify_with_force_password(),
+    );
     assert!(
         !permissions.contains(&format!("permid={wire_force} permvalue=")),
         "the admin is forced to set a password: {permissions}"
@@ -1260,7 +1292,10 @@ fn an_avatar_over_the_size_cap_is_refused() {
 fn deleting_another_avatar_needs_its_permission() {
     let (world, d, id) = admin_world();
     let refused = without_permission(&world, known::b_client_avatar_delete_other(), || {
-        d.handle(id, b"ftdeletefile cid=0 name=/avatar targetuid=someone-else")
+        d.handle(
+            id,
+            b"ftdeletefile cid=0 name=/avatar targetuid=someone-else",
+        )
     });
     assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
     assert!(
@@ -1373,8 +1408,12 @@ fn skipping_channel_group_permissions_drops_them() {
 
     let without_group = world.with_state(|state| {
         let row = state.database.get_mut("u").expect("row");
-        row.permissions
-            .push((known::b_client_skip_channelgroup_permissions(), 1, false, false));
+        row.permissions.push((
+            known::b_client_skip_channelgroup_permissions(),
+            1,
+            false,
+            false,
+        ));
         state.permission(1, 1, known::i_channel_join_power())
     });
     let _ = probe;
@@ -1468,7 +1507,10 @@ fn a_service_identity_joins_a_locked_server() {
         );
         admit(state, &request, |_| false).is_ok()
     });
-    assert!(admitted, "the ignore-password right did not admit the client");
+    assert!(
+        admitted,
+        "the ignore-password right did not admit the client"
+    );
 }
 
 // ---- group display fields and talker / permission-edit overrides -------------
@@ -1484,12 +1526,16 @@ fn group_display_fields_come_from_the_grants() {
             .iter_mut()
             .find(|g| g.id == litespeak_server::world::SERVER_ADMIN_GROUP)
             .expect("admin group");
-        g.permissions.insert(known::i_group_sort_id(), Grant::allow(42));
+        g.permissions
+            .insert(known::i_group_sort_id(), Grant::allow(42));
         g.permissions
             .insert(known::i_group_show_name_in_tree(), Grant::allow(2));
     });
     let list = body(&d.handle(0, b"servergrouplist"));
-    assert!(list.contains("sortid=42"), "sortid not from the grant: {list}");
+    assert!(
+        list.contains("sortid=42"),
+        "sortid not from the grant: {list}"
+    );
     assert!(
         list.contains("namemode=2"),
         "namemode not from the grant: {list}"
@@ -1592,7 +1638,11 @@ fn savedb_is_the_group_permanent_grant() {
         }
     };
     // Newly created: permanent.
-    assert_eq!(world.with_state(savedb_of), 1, "a new group is not permanent");
+    assert_eq!(
+        world.with_state(savedb_of),
+        1,
+        "a new group is not permanent"
+    );
 
     // Clear the grant and the list reports savedb=0 for it.
     world.with_state(|state: &mut State| {
@@ -1604,7 +1654,11 @@ fn savedb_is_the_group_permanent_grant() {
             .permissions
             .insert(known::b_group_is_permanent(), Grant::allow(0));
     });
-    assert_eq!(world.with_state(savedb_of), 0, "the grant did not clear savedb");
+    assert_eq!(
+        world.with_state(savedb_of),
+        0,
+        "the grant did not clear savedb"
+    );
 
     // The list body carries it.
     let list = body(&d.handle(id, b"servergrouplist"));
@@ -1612,7 +1666,10 @@ fn savedb_is_the_group_permanent_grant() {
         .split('|')
         .find(|part| part.contains("name=SavedProbe"))
         .expect("the group row");
-    assert!(row.contains("savedb=0"), "the list did not report savedb=0: {row}");
+    assert!(
+        row.contains("savedb=0"),
+        "the list did not report savedb=0: {row}"
+    );
 }
 
 /// `serveredit virtualserver_machine_id` needs
@@ -1631,12 +1688,7 @@ fn serveredit_machine_id_needs_its_permission() {
             .find(|r| r.database_id == db)
             .expect("row")
             .permissions
-            .push((
-                known::b_virtualserver_change_machine_id(),
-                1,
-                false,
-                false,
-            ));
+            .push((known::b_virtualserver_change_machine_id(), 1, false, false));
     });
     // Granted: the edit lands and is reported.
     let allowed = d.handle(id, b"serveredit virtualserver_machine_id=machine-1");
@@ -1703,7 +1755,10 @@ fn group_iconid_is_the_i_icon_id_grant() {
         .split('|')
         .find(|part| part.contains("name=IconProbe"))
         .expect("the group row");
-    assert!(row.contains("iconid=42"), "the grant did not drive iconid: {row}");
+    assert!(
+        row.contains("iconid=42"),
+        "the grant did not drive iconid: {row}"
+    );
 }
 
 /// `serveredit virtualserver_integrations` needs
@@ -1721,8 +1776,12 @@ fn integrations_and_template_id_need_their_permissions() {
             .values_mut()
             .find(|r| r.database_id == db)
             .expect("row");
-        row.permissions
-            .push((known::b_virtualserver_modify_integrations(), 1, false, false));
+        row.permissions.push((
+            known::b_virtualserver_modify_integrations(),
+            1,
+            false,
+            false,
+        ));
         row.permissions
             .push((known::b_virtualserver_change_template(), 1, false, false));
     });
@@ -2005,7 +2064,9 @@ fn temp_passwords_split_own_from_any() {
     assert!(
         body(&refused).contains(&format!(
             "failed_permid={}",
-            litespeak_server::permissions::wire_id(known::b_virtualserver_modify_temporary_passwords())
+            litespeak_server::permissions::wire_id(
+                known::b_virtualserver_modify_temporary_passwords()
+            )
         )),
         "{}",
         body(&refused)
@@ -2099,7 +2160,10 @@ fn file_browsing_needs_the_browse_power() {
     });
     assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
     assert!(
-        body(&refused).contains(&format!("failed_permid={}", litespeak_server::permissions::wire_id(known::i_ft_file_browse_power()))),
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            litespeak_server::permissions::wire_id(known::i_ft_file_browse_power())
+        )),
         "{}",
         body(&refused)
     );
@@ -2116,7 +2180,10 @@ fn file_delete_needs_the_delete_power() {
     });
     assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
     assert!(
-        body(&refused).contains(&format!("failed_permid={}", litespeak_server::permissions::wire_id(known::i_ft_file_delete_power()))),
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            litespeak_server::permissions::wire_id(known::i_ft_file_delete_power())
+        )),
         "{}",
         body(&refused)
     );
@@ -2163,7 +2230,10 @@ fn complaining_about_a_stronger_client_is_refused() {
     );
     assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
     assert!(
-        body(&refused).contains(&format!("failed_permid={}", litespeak_server::permissions::wire_id(known::i_client_complain_power()))),
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            litespeak_server::permissions::wire_id(known::i_client_complain_power())
+        )),
         "{}",
         body(&refused)
     );
@@ -2186,7 +2256,12 @@ fn messaging_a_stronger_client_is_refused() {
             .find(|row| row.uid == "guest-uid")
             .expect("guest row")
             .permissions
-            .push((known::i_client_private_textmessage_power(), 10, false, false));
+            .push((
+                known::i_client_private_textmessage_power(),
+                10,
+                false,
+                false,
+            ));
         state
             .database
             .values_mut()
@@ -2263,12 +2338,7 @@ fn granting_a_permission_needs_its_grant_power() {
             .find(|row| row.uid == "guest-uid")
             .expect("guest row")
             .permissions
-            .push((
-                known::i_client_permission_modify_power(),
-                75,
-                false,
-                false,
-            ));
+            .push((known::i_client_permission_modify_power(), 75, false, false));
         // The tier check needs this too; the point of the test is the Grant-Power
         // step, so clear every other hurdle first.
         state
@@ -2321,8 +2391,7 @@ fn raising_group_modify_power_above_your_own_is_refused() {
         group
             .permissions
             .insert(known::i_group_modify_power(), Grant::allow(10));
-        let key =
-            litespeak_server::world::grant_power_key("i_group_modify_power").expect("key");
+        let key = litespeak_server::world::grant_power_key("i_group_modify_power").expect("key");
         group.permissions.insert(key, Grant::allow(50));
         // Group 8's own tier must also be below the caller's 10, or the tier
         // check refuses the allowed case for an unrelated reason.
@@ -2341,7 +2410,10 @@ fn raising_group_modify_power_above_your_own_is_refused() {
     );
     assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
     assert!(
-        body(&refused).contains(&format!("failed_permid={}", litespeak_server::permissions::wire_id(known::i_group_modify_power()))),
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            litespeak_server::permissions::wire_id(known::i_group_modify_power())
+        )),
         "{}",
         body(&refused)
     );
@@ -2375,7 +2447,10 @@ fn editing_a_group_above_your_modify_power_is_refused() {
     );
     assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
     assert!(
-        body(&refused).contains(&format!("failed_permid={}", litespeak_server::permissions::wire_id(known::i_group_modify_power()))),
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            litespeak_server::permissions::wire_id(known::i_group_modify_power())
+        )),
         "{}",
         body(&refused)
     );
@@ -2398,12 +2473,9 @@ fn adding_to_a_group_needs_the_member_add_power() {
         guest_row
             .permissions
             .push((known::i_group_member_add_power(), 75, false, false));
-        guest_row.permissions.push((
-            known::i_client_permission_modify_power(),
-            75,
-            false,
-            false,
-        ));
+        guest_row
+            .permissions
+            .push((known::i_client_permission_modify_power(), 75, false, false));
         let group = state
             .server_groups
             .iter_mut()
@@ -2449,12 +2521,9 @@ fn removing_from_a_group_needs_the_member_remove_power() {
         guest_row
             .permissions
             .push((known::i_group_member_remove_power(), 75, false, false));
-        guest_row.permissions.push((
-            known::i_client_permission_modify_power(),
-            75,
-            false,
-            false,
-        ));
+        guest_row
+            .permissions
+            .push((known::i_client_permission_modify_power(), 75, false, false));
         let group = state
             .server_groups
             .iter_mut()
@@ -2500,17 +2569,19 @@ fn deleting_a_channel_needs_the_delete_power() {
         let mut channel = litespeak_server::world::Channel::default_channel();
         channel.id = cid;
         channel.name = "Doomed".into();
-        channel.permissions.insert(
-            known::i_channel_needed_delete_power(),
-            Grant::allow(500),
-        );
+        channel
+            .permissions
+            .insert(known::i_channel_needed_delete_power(), Grant::allow(500));
         state.channels.insert(cid, channel);
         cid
     });
     let refused = d.handle(id, format!("channeldelete cid={cid} force=1").as_bytes());
     assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
     assert!(
-        body(&refused).contains(&format!("failed_permid={}", litespeak_server::permissions::wire_id(known::i_channel_delete_power()))),
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            litespeak_server::permissions::wire_id(known::i_channel_delete_power())
+        )),
         "{}",
         body(&refused)
     );
@@ -2554,10 +2625,7 @@ fn subscribing_needs_the_subscribe_power() {
             .get_mut(&1)
             .expect("default channel")
             .permissions
-            .insert(
-                known::i_channel_needed_subscribe_power(),
-                Grant::allow(500),
-            );
+            .insert(known::i_channel_needed_subscribe_power(), Grant::allow(500));
     });
     let refused = d.handle(id, b"channelsubscribe cid=1");
     assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
@@ -2587,13 +2655,13 @@ fn a_channel_deeper_than_the_limit_is_refused() {
             .permissions
             .insert(known::i_channel_max_depth(), Grant::allow(0));
     });
-    let refused = d.handle(
-        id,
-        b"channelcreate channel_name=Child cpid=1",
-    );
+    let refused = d.handle(id, b"channelcreate channel_name=Child cpid=1");
     assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
     assert!(
-        body(&refused).contains(&format!("failed_permid={}", litespeak_server::permissions::wire_id(known::i_channel_max_depth()))),
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            litespeak_server::permissions::wire_id(known::i_channel_max_depth())
+        )),
         "{}",
         body(&refused)
     );
@@ -2756,7 +2824,10 @@ fn uploading_an_icon_needs_the_manage_permission() {
     });
     assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
     assert!(
-        body(&refused).contains(&format!("failed_permid={}", litespeak_server::permissions::wire_id(known::b_icon_manage()))),
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            litespeak_server::permissions::wire_id(known::b_icon_manage())
+        )),
         "{}",
         body(&refused)
     );
@@ -3037,34 +3108,57 @@ fn every_gated_command_has_a_matrix_case() {
     );
 }
 
-
 /// Every permission this suite takes away must appear in the server source, so a
 /// renamed constant fails here rather than silently testing nothing.
 #[test]
 fn every_matrix_permission_exists_in_the_source() {
     let source = include_str!("../src/perm.rs");
     let ids = [
-        ("b_virtualserver_modify_password", known::b_virtualserver_modify_password()),
-        ("b_virtualserver_modify_maxclients", known::b_virtualserver_modify_maxclients()),
+        (
+            "b_virtualserver_modify_password",
+            known::b_virtualserver_modify_password(),
+        ),
+        (
+            "b_virtualserver_modify_maxclients",
+            known::b_virtualserver_modify_maxclients(),
+        ),
         (
             "b_virtualserver_modify_priority_speaker_dimm_modificator",
             known::b_virtualserver_modify_priority_speaker_dimm_modificator(),
         ),
-        ("b_virtualserver_modify_hostmessage", known::b_virtualserver_modify_hostmessage()),
+        (
+            "b_virtualserver_modify_hostmessage",
+            known::b_virtualserver_modify_hostmessage(),
+        ),
         ("b_channel_modify_topic", known::b_channel_modify_topic()),
-        ("b_channel_modify_password", known::b_channel_modify_password()),
+        (
+            "b_channel_modify_password",
+            known::b_channel_modify_password(),
+        ),
         ("b_channel_modify_codec", known::b_channel_modify_codec()),
-        ("b_virtualserver_client_dblist", known::b_virtualserver_client_dblist()),
+        (
+            "b_virtualserver_client_dblist",
+            known::b_virtualserver_client_dblist(),
+        ),
         ("b_client_ban_list", known::b_client_ban_list()),
         ("b_client_complain_list", known::b_client_complain_list()),
         (
             "b_virtualserver_connectioninfo_view",
             known::b_virtualserver_connectioninfo_view(),
         ),
-        ("b_client_remoteaddress_view", known::b_client_remoteaddress_view()),
-        ("b_channel_join_permanent", known::b_channel_join_permanent()),
+        (
+            "b_client_remoteaddress_view",
+            known::b_client_remoteaddress_view(),
+        ),
+        (
+            "b_channel_join_permanent",
+            known::b_channel_join_permanent(),
+        ),
         ("i_client_poke_power", known::i_client_poke_power()),
-        ("i_client_needed_poke_power", known::i_client_needed_poke_power()),
+        (
+            "i_client_needed_poke_power",
+            known::i_client_needed_poke_power(),
+        ),
         (
             "i_client_needed_kick_from_server_power",
             known::i_client_needed_kick_from_server_power(),
@@ -3094,7 +3188,10 @@ fn numeric_permid_is_the_official_number() {
     let (world, d, id) = admin_world();
     let internal = known::b_virtualserver_modify_name();
     let wire = litespeak_server::permissions::wire_id(internal);
-    assert_ne!(wire, internal, "this permission must have a different official id");
+    assert_ne!(
+        wire, internal,
+        "this permission must have a different official id"
+    );
 
     let reply = d.handle(
         id,
@@ -3127,14 +3224,8 @@ fn numeric_permid_is_the_official_number() {
     // rows from the category header, so a `group_id_end` on a permission row
     // shifts every id and a value lands on the wrong permission.
     let parts: Vec<&str> = list.split('|').collect();
-    let header = parts
-        .iter()
-        .filter(|p| p.contains("group_id_end="))
-        .count();
-    let rows: Vec<&&str> = parts
-        .iter()
-        .filter(|p| p.contains("permname="))
-        .collect();
+    let header = parts.iter().filter(|p| p.contains("group_id_end=")).count();
+    let rows: Vec<&&str> = parts.iter().filter(|p| p.contains("permname=")).collect();
     assert_eq!(header, 26, "expected 26 category parts, got {header}");
     assert_eq!(rows.len(), 248, "expected 248 permission rows");
     for row in &rows {
@@ -3154,11 +3245,23 @@ fn api_and_query_login_commands_gate_on_their_permission() {
         ("apikeyadd scope=read", known::b_virtualserver_apikey_add()),
         ("apikeydel id=1", known::b_virtualserver_apikey_add()),
         ("apikeylist", known::b_virtualserver_apikey_add()),
-        ("queryloginadd client_login_name=x cldbid=1", known::b_serverquery_login_create()),
-        ("querylogindel cldbid=1", known::b_serverquery_login_delete()),
+        (
+            "queryloginadd client_login_name=x cldbid=1",
+            known::b_serverquery_login_create(),
+        ),
+        (
+            "querylogindel cldbid=1",
+            known::b_serverquery_login_delete(),
+        ),
         ("queryloginlist", known::b_serverquery_login_list()),
-        ("clientaddservergroup cldbid=1 sgid=2", known::i_group_member_add_power()),
-        ("clientdelservergroup cldbid=1 sgid=2", known::i_group_member_remove_power()),
+        (
+            "clientaddservergroup cldbid=1 sgid=2",
+            known::i_group_member_add_power(),
+        ),
+        (
+            "clientdelservergroup cldbid=1 sgid=2",
+            known::i_group_member_remove_power(),
+        ),
     ];
     for (command, permid) in cases {
         let refused = without_permission(&world, permid, || d.handle(id, command.as_bytes()));

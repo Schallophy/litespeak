@@ -84,13 +84,12 @@ pub mod admission;
 pub mod commands;
 pub mod files;
 pub mod handshake;
-pub mod stock_groups;
+pub mod licence;
+pub mod log;
 pub mod metrics;
 pub mod mytsid;
-pub mod licence;
 pub mod official;
 pub mod official_ids;
-pub mod log;
 pub mod perm;
 pub mod permissions;
 pub mod query;
@@ -100,6 +99,7 @@ pub mod settings;
 pub mod snapshot;
 pub mod socket;
 pub mod ssh_query;
+pub mod stock_groups;
 pub mod store;
 pub mod transfer;
 pub mod webquery;
@@ -108,7 +108,6 @@ pub mod world;
 
 pub use handshake::{Handshake, HandshakeError, HandshakeResult};
 pub use world::World;
-
 
 #[cfg(test)]
 mod tests {

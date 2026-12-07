@@ -143,7 +143,11 @@ fn create_database(path: &Path) {
     let channel_props = [
         (198i64, "channel_flag_default", "1"),
         (198, "channel_filepath", "files/virtualserver_1/channel_198"),
-        (198, "channel_unique_identifier", "f745ec79-1b1f-49f9-bfce-bc96b50f7346"),
+        (
+            198,
+            "channel_unique_identifier",
+            "f745ec79-1b1f-49f9-bfce-bc96b50f7346",
+        ),
         (198, "channel_banner_gfx_url", "https://example/banner.png"),
         (198, "channel_banner_mode", "1"),
         (198, "channel_codec_is_unencrypted", "0"),
@@ -353,10 +357,18 @@ fn imports_channels_groups_clients_and_blocks() {
 
     // The stock default channel is 198; a joining client lands on this server's
     // channel 1, so the import has to move it.
-    let lobby = stored.channels.iter().find(|c| c.id == 198).expect("default");
+    let lobby = stored
+        .channels
+        .iter()
+        .find(|c| c.id == 198)
+        .expect("default");
     assert_eq!(lobby.name, "Lobby");
     assert!(lobby.is_default);
-    let secret = stored.channels.iter().find(|c| c.name == "Secret").expect("secret");
+    let secret = stored
+        .channels
+        .iter()
+        .find(|c| c.name == "Secret")
+        .expect("secret");
     assert_eq!(secret.parent, 198);
     assert_eq!(secret.password, "hash");
     assert!(secret.has_password);
@@ -378,21 +390,21 @@ fn imports_channels_groups_clients_and_blocks() {
     assert_eq!(admin.name, "Server Admin");
     // The official grant is present, and the server's own baseline is added so
     // an imported admin can run every command this server checks.
-    assert!(admin
-        .permissions
-        .iter()
-        .any(|(id, _, _, _)| *id == litespeak_server::permissions::id("b_virtualserver_modify_name").unwrap()));
+    assert!(admin.permissions.iter().any(|(id, _, _, _)| *id
+        == litespeak_server::permissions::id("b_virtualserver_modify_name").unwrap()));
     assert!(admin.permissions.iter().any(|(id, _, _, _)| {
         *id == litespeak_server::perm::known::b_virtualserver_modify_password()
     }));
     // The official short Grant-Power name resolves to the synthetic id, so an
     // imported admin keeps the right to hand permissions out.
-    let info_power = litespeak_server::world::grant_power_key(
-        "i_needed_modify_power_virtualserver_info_view",
-    )
-    .expect("info view Grant-Power");
+    let info_power =
+        litespeak_server::world::grant_power_key("i_needed_modify_power_virtualserver_info_view")
+            .expect("info view Grant-Power");
     assert!(
-        admin.permissions.iter().any(|(id, _, _, _)| *id == info_power),
+        admin
+            .permissions
+            .iter()
+            .any(|(id, _, _, _)| *id == info_power),
         "the Grant-Power row was dropped on import"
     );
     let guest = stored
@@ -415,10 +427,17 @@ fn imports_channels_groups_clients_and_blocks() {
         .iter()
         .any(|g| g.id == 1 && g.kind == 0 && g.name == "Channel Admin"));
 
-    let alice = stored.clients.iter().find(|c| c.database_id == 42).expect("client");
+    let alice = stored
+        .clients
+        .iter()
+        .find(|c| c.database_id == 42)
+        .expect("client");
     assert_eq!(alice.nickname, "Alice");
     assert_eq!(alice.description, "regular");
-    assert!(alice.server_groups.contains(&212), "Normal keeps its official id");
+    assert!(
+        alice.server_groups.contains(&212),
+        "Normal keeps its official id"
+    );
     assert_eq!(alice.channel_group, 201, "Voice keeps its official id");
     assert_eq!(alice.total_connections, 4);
     assert!(alice.permissions.iter().any(|(id, _, _, _)| {
@@ -503,9 +522,18 @@ fn export_round_trips_through_the_official_schema() {
     assert_eq!(first.max_clients, second.max_clients);
     assert_eq!(first.filetransfer_port, second.filetransfer_port);
     assert_eq!(first.settings.voice_port, second.settings.voice_port);
-    assert_eq!(first.settings.default_server_group, second.settings.default_server_group);
-    assert_eq!(first.settings.default_channel_group, second.settings.default_channel_group);
-    assert_eq!(first.settings.default_channel_admin_group, second.settings.default_channel_admin_group);
+    assert_eq!(
+        first.settings.default_server_group,
+        second.settings.default_server_group
+    );
+    assert_eq!(
+        first.settings.default_channel_group,
+        second.settings.default_channel_group
+    );
+    assert_eq!(
+        first.settings.default_channel_admin_group,
+        second.settings.default_channel_admin_group
+    );
 
     let mut first_channels: Vec<_> = first
         .channels
@@ -543,7 +571,11 @@ fn export_round_trips_through_the_official_schema() {
 
     // `channel_codec_is_unencrypted=0` in the fixture is a channel that asked
     // for encrypted voice; it has to survive an export.
-    let lobby = second.channels.iter().find(|c| c.id == 198).expect("channel 198");
+    let lobby = second
+        .channels
+        .iter()
+        .find(|c| c.id == 198)
+        .expect("channel 198");
     assert!(!lobby.is_unencrypted, "the encrypted channel lost its flag");
 
     let first_client = first.clients.iter().find(|c| c.database_id == 42).unwrap();
@@ -555,7 +587,10 @@ fn export_round_trips_through_the_official_schema() {
     assert_eq!(first_client.permissions, second_client.permissions);
 
     assert_eq!(first.tokens.len(), second.tokens.len());
-    assert_eq!(second.tokens[0].channel, 198, "the channel token keeps its channel");
+    assert_eq!(
+        second.tokens[0].channel, 198,
+        "the channel token keeps its channel"
+    );
     assert_eq!(second.tokens[0].channel_group, 201);
     assert_eq!(first.bans.len(), second.bans.len());
     assert_eq!(first.messages.len(), second.messages.len());
@@ -606,17 +641,45 @@ fn export_round_trips_through_the_official_schema() {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         )
         .unwrap();
-    assert_eq!(login, (Some("alice-login".into()), Some("login-hash".into()), 11, 44, Some("9.9.9.9".into())));
+    assert_eq!(
+        login,
+        (
+            Some("alice-login".into()),
+            Some("login-hash".into()),
+            11,
+            44,
+            Some("9.9.9.9".into())
+        )
+    );
 
     let ban: (String, String, i64, String, String, String) = connection
         .query_row(
             "select ban_name, ban_invoker_uid, ban_enforcements, ban_hash, ban_mytsid, \
              ban_lastnickname from bans where server_id = 1 and ban_id = 7",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
         )
         .unwrap();
-    assert_eq!(ban, ("Banned".into(), "uid-42".into(), 2, "ban-hash".into(), "mytsid".into(), "lastnick".into()));
+    assert_eq!(
+        ban,
+        (
+            "Banned".into(),
+            "uid-42".into(),
+            2,
+            "ban-hash".into(),
+            "mytsid".into(),
+            "lastnick".into()
+        )
+    );
 
     let token: (String, i64) = connection
         .query_row(
@@ -652,7 +715,10 @@ fn export_round_trips_through_the_official_schema() {
         ("channel_codec_is_unencrypted", "0"),
         ("channel_codec_latency_factor", "5"),
         ("channel_security_salt", "salt"),
-        ("channel_unique_identifier", "f745ec79-1b1f-49f9-bfce-bc96b50f7346"),
+        (
+            "channel_unique_identifier",
+            "f745ec79-1b1f-49f9-bfce-bc96b50f7346",
+        ),
     ] {
         let stored: String = connection
             .query_row(

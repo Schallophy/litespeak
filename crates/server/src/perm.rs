@@ -104,20 +104,42 @@ pub mod known {
     }
     /// May create a channel with each codec (`0` Speex narrowband through `5`
     /// Opus music).
-    pub fn b_channel_create_modify_with_codec_speex8() -> u32 { id("b_channel_create_modify_with_codec_speex8") }
-    pub fn b_channel_create_modify_with_codec_speex16() -> u32 { id("b_channel_create_modify_with_codec_speex16") }
-    pub fn b_channel_create_modify_with_codec_speex32() -> u32 { id("b_channel_create_modify_with_codec_speex32") }
-    pub fn b_channel_create_modify_with_codec_celtmono48() -> u32 { id("b_channel_create_modify_with_codec_celtmono48") }
-    pub fn b_channel_create_modify_with_codec_opusvoice() -> u32 { id("b_channel_create_modify_with_codec_opusvoice") }
-    pub fn b_channel_create_modify_with_codec_opusmusic() -> u32 { id("b_channel_create_modify_with_codec_opusmusic") }
+    pub fn b_channel_create_modify_with_codec_speex8() -> u32 {
+        id("b_channel_create_modify_with_codec_speex8")
+    }
+    pub fn b_channel_create_modify_with_codec_speex16() -> u32 {
+        id("b_channel_create_modify_with_codec_speex16")
+    }
+    pub fn b_channel_create_modify_with_codec_speex32() -> u32 {
+        id("b_channel_create_modify_with_codec_speex32")
+    }
+    pub fn b_channel_create_modify_with_codec_celtmono48() -> u32 {
+        id("b_channel_create_modify_with_codec_celtmono48")
+    }
+    pub fn b_channel_create_modify_with_codec_opusvoice() -> u32 {
+        id("b_channel_create_modify_with_codec_opusvoice")
+    }
+    pub fn b_channel_create_modify_with_codec_opusmusic() -> u32 {
+        id("b_channel_create_modify_with_codec_opusmusic")
+    }
     /// May set a channel password on create / make a channel temporary or its
     /// codec encrypted, and end group inheritance.
-    pub fn b_channel_create_modify_with_force_password() -> u32 { id("b_channel_create_modify_with_force_password") }
-    pub fn b_channel_modify_make_codec_encrypted() -> u32 { id("b_channel_modify_make_codec_encrypted") }
+    pub fn b_channel_create_modify_with_force_password() -> u32 {
+        id("b_channel_create_modify_with_force_password")
+    }
+    pub fn b_channel_modify_make_codec_encrypted() -> u32 {
+        id("b_channel_modify_make_codec_encrypted")
+    }
     /// Caps and floors for the codec quality, latency and temp delete delay.
-    pub fn i_channel_create_modify_with_codec_maxquality() -> u32 { id("i_channel_create_modify_with_codec_maxquality") }
-    pub fn i_channel_create_modify_with_codec_latency_factor_min() -> u32 { id("i_channel_create_modify_with_codec_latency_factor_min") }
-    pub fn i_channel_create_modify_with_temp_delete_delay() -> u32 { id("i_channel_create_modify_with_temp_delete_delay") }
+    pub fn i_channel_create_modify_with_codec_maxquality() -> u32 {
+        id("i_channel_create_modify_with_codec_maxquality")
+    }
+    pub fn i_channel_create_modify_with_codec_latency_factor_min() -> u32 {
+        id("i_channel_create_modify_with_codec_latency_factor_min")
+    }
+    pub fn i_channel_create_modify_with_temp_delete_delay() -> u32 {
+        id("i_channel_create_modify_with_temp_delete_delay")
+    }
     /// May create channels.
     pub fn b_channel_create_child() -> u32 {
         id("b_channel_create_child")
@@ -223,226 +245,646 @@ pub mod known {
         id("b_channel_modify_needed_talk_power")
     }
     // ---- Instance and virtual-server views ----
-    pub fn b_serverinstance_help_view() -> u32 { id("b_serverinstance_help_view") }
-    pub fn b_serverinstance_modify_templates() -> u32 { id("b_serverinstance_modify_templates") }
-    pub fn b_serverinstance_modify_querygroup() -> u32 { id("b_serverinstance_modify_querygroup") }
-    pub fn b_serverinstance_version_view() -> u32 { id("b_serverinstance_version_view") }
-    pub fn b_serverinstance_binding_list() -> u32 { id("b_serverinstance_binding_list") }
-    pub fn b_serverinstance_permission_list() -> u32 { id("b_serverinstance_permission_list") }
-    pub fn b_serverinstance_permission_find() -> u32 { id("b_serverinstance_permission_find") }
-    pub fn b_serverinstance_log_view() -> u32 { id("b_serverinstance_log_view") }
-    pub fn b_serverinstance_log_add() -> u32 { id("b_serverinstance_log_add") }
-    pub fn b_serverinstance_stop() -> u32 { id("b_serverinstance_stop") }
-    pub fn b_serverinstance_virtualserver_list() -> u32 { id("b_serverinstance_virtualserver_list") }
-    pub fn b_serverinstance_textmessage_send() -> u32 { id("b_serverinstance_textmessage_send") }
-    pub fn b_virtualserver_permission_find() -> u32 { id("b_virtualserver_permission_find") }
-    pub fn b_virtualserver_info_view() -> u32 { id("b_virtualserver_info_view") }
-    pub fn b_virtualserver_connectioninfo_view() -> u32 { id("b_virtualserver_connectioninfo_view") }
-    pub fn b_virtualserver_servergroup_list() -> u32 { id("b_virtualserver_servergroup_list") }
-    pub fn b_virtualserver_channelgroup_list() -> u32 { id("b_virtualserver_channelgroup_list") }
-    pub fn b_virtualserver_channel_search() -> u32 { id("b_virtualserver_channel_search") }
-    pub fn b_virtualserver_client_search() -> u32 { id("b_virtualserver_client_search") }
-    pub fn b_virtualserver_client_dblist() -> u32 { id("b_virtualserver_client_dblist") }
-    pub fn b_virtualserver_client_dbinfo() -> u32 { id("b_virtualserver_client_dbinfo") }
-    pub fn b_virtualserver_client_dbsearch() -> u32 { id("b_virtualserver_client_dbsearch") }
-    pub fn b_virtualserver_custom_search() -> u32 { id("b_virtualserver_custom_search") }
-    pub fn b_virtualserver_servergroup_permission_list() -> u32 { id("b_virtualserver_servergroup_permission_list") }
-    pub fn b_virtualserver_channelgroup_permission_list() -> u32 { id("b_virtualserver_channelgroup_permission_list") }
-    pub fn b_virtualserver_client_permission_list() -> u32 { id("b_virtualserver_client_permission_list") }
-    pub fn b_virtualserver_channel_permission_list() -> u32 { id("b_virtualserver_channel_permission_list") }
-    pub fn b_virtualserver_channelclient_permission_list() -> u32 { id("b_virtualserver_channelclient_permission_list") }
-    pub fn b_virtualserver_servergroup_client_list() -> u32 { id("b_virtualserver_servergroup_client_list") }
-    pub fn b_virtualserver_channelgroup_client_list() -> u32 { id("b_virtualserver_channelgroup_client_list") }
-    pub fn b_virtualserver_token_list() -> u32 { id("b_virtualserver_token_list") }
-    pub fn b_virtualserver_token_delete() -> u32 { id("b_virtualserver_token_delete") }
-    pub fn b_virtualserver_select() -> u32 { id("b_virtualserver_select") }
-    pub fn b_virtualserver_create() -> u32 { id("b_virtualserver_create") }
-    pub fn b_virtualserver_delete() -> u32 { id("b_virtualserver_delete") }
-    pub fn b_virtualserver_change_template() -> u32 { id("b_virtualserver_change_template") }
-    pub fn b_virtualserver_modify_integrations() -> u32 { id("b_virtualserver_modify_integrations") }
-    pub fn b_virtualserver_start() -> u32 { id("b_virtualserver_start") }
-    pub fn b_virtualserver_stop() -> u32 { id("b_virtualserver_stop") }
-    pub fn b_virtualserver_start_any() -> u32 { id("b_virtualserver_start_any") }
-    pub fn b_virtualserver_stop_any() -> u32 { id("b_virtualserver_stop_any") }
-    pub fn b_virtualserver_change_machine_id() -> u32 { id("b_virtualserver_change_machine_id") }
-    pub fn b_virtualserver_permission_reset() -> u32 { id("b_virtualserver_permission_reset") }
-    pub fn b_virtualserver_log_view() -> u32 { id("b_virtualserver_log_view") }
-    pub fn b_virtualserver_log_add() -> u32 { id("b_virtualserver_log_add") }
-    pub fn b_virtualserver_notify_register() -> u32 { id("b_virtualserver_notify_register") }
-    pub fn b_virtualserver_notify_unregister() -> u32 { id("b_virtualserver_notify_unregister") }
-    pub fn b_virtualserver_modify_welcomemessage() -> u32 { id("b_virtualserver_modify_welcomemessage") }
-    pub fn b_virtualserver_modify_hostmessage() -> u32 { id("b_virtualserver_modify_hostmessage") }
-    pub fn b_virtualserver_modify_hostbanner() -> u32 { id("b_virtualserver_modify_hostbanner") }
-    pub fn b_virtualserver_modify_hostbutton() -> u32 { id("b_virtualserver_modify_hostbutton") }
-    pub fn b_virtualserver_modify_icon_id() -> u32 { id("b_virtualserver_modify_icon_id") }
-    pub fn b_virtualserver_modify_nickname() -> u32 { id("b_virtualserver_modify_nickname") }
-    pub fn b_virtualserver_modify_weblist() -> u32 { id("b_virtualserver_modify_weblist") }
-    pub fn b_virtualserver_modify_priority_speaker_dimm_modificator() -> u32 { id("b_virtualserver_modify_priority_speaker_dimm_modificator") }
-    pub fn b_virtualserver_modify_channel_forced_silence() -> u32 { id("b_virtualserver_modify_channel_forced_silence") }
-    pub fn b_virtualserver_modify_channel_temp_delete_delay_default() -> u32 { id("b_virtualserver_modify_channel_temp_delete_delay_default") }
-    pub fn b_virtualserver_modify_complain() -> u32 { id("b_virtualserver_modify_complain") }
-    pub fn b_virtualserver_modify_ft_settings() -> u32 { id("b_virtualserver_modify_ft_settings") }
-    pub fn b_virtualserver_modify_ft_quotas() -> u32 { id("b_virtualserver_modify_ft_quotas") }
-    pub fn b_virtualserver_modify_default_servergroup() -> u32 { id("b_virtualserver_modify_default_servergroup") }
-    pub fn b_virtualserver_modify_default_channelgroup() -> u32 { id("b_virtualserver_modify_default_channelgroup") }
-    pub fn b_virtualserver_modify_default_channeladmingroup() -> u32 { id("b_virtualserver_modify_default_channeladmingroup") }
-    pub fn b_virtualserver_modify_log_settings() -> u32 { id("b_virtualserver_modify_log_settings") }
-    pub fn b_virtualserver_modify_reserved_slots() -> u32 { id("b_virtualserver_modify_reserved_slots") }
-    pub fn b_virtualserver_modify_needed_identity_security_level() -> u32 { id("b_virtualserver_modify_needed_identity_security_level") }
-    pub fn b_virtualserver_modify_antiflood() -> u32 { id("b_virtualserver_modify_antiflood") }
-    pub fn b_virtualserver_modify_port() -> u32 { id("b_virtualserver_modify_port") }
-    pub fn b_virtualserver_modify_codec_encryption_mode() -> u32 { id("b_virtualserver_modify_codec_encryption_mode") }
+    pub fn b_serverinstance_help_view() -> u32 {
+        id("b_serverinstance_help_view")
+    }
+    pub fn b_serverinstance_modify_templates() -> u32 {
+        id("b_serverinstance_modify_templates")
+    }
+    pub fn b_serverinstance_modify_querygroup() -> u32 {
+        id("b_serverinstance_modify_querygroup")
+    }
+    pub fn b_serverinstance_version_view() -> u32 {
+        id("b_serverinstance_version_view")
+    }
+    pub fn b_serverinstance_binding_list() -> u32 {
+        id("b_serverinstance_binding_list")
+    }
+    pub fn b_serverinstance_permission_list() -> u32 {
+        id("b_serverinstance_permission_list")
+    }
+    pub fn b_serverinstance_permission_find() -> u32 {
+        id("b_serverinstance_permission_find")
+    }
+    pub fn b_serverinstance_log_view() -> u32 {
+        id("b_serverinstance_log_view")
+    }
+    pub fn b_serverinstance_log_add() -> u32 {
+        id("b_serverinstance_log_add")
+    }
+    pub fn b_serverinstance_stop() -> u32 {
+        id("b_serverinstance_stop")
+    }
+    pub fn b_serverinstance_virtualserver_list() -> u32 {
+        id("b_serverinstance_virtualserver_list")
+    }
+    pub fn b_serverinstance_textmessage_send() -> u32 {
+        id("b_serverinstance_textmessage_send")
+    }
+    pub fn b_virtualserver_permission_find() -> u32 {
+        id("b_virtualserver_permission_find")
+    }
+    pub fn b_virtualserver_info_view() -> u32 {
+        id("b_virtualserver_info_view")
+    }
+    pub fn b_virtualserver_connectioninfo_view() -> u32 {
+        id("b_virtualserver_connectioninfo_view")
+    }
+    pub fn b_virtualserver_servergroup_list() -> u32 {
+        id("b_virtualserver_servergroup_list")
+    }
+    pub fn b_virtualserver_channelgroup_list() -> u32 {
+        id("b_virtualserver_channelgroup_list")
+    }
+    pub fn b_virtualserver_channel_search() -> u32 {
+        id("b_virtualserver_channel_search")
+    }
+    pub fn b_virtualserver_client_search() -> u32 {
+        id("b_virtualserver_client_search")
+    }
+    pub fn b_virtualserver_client_dblist() -> u32 {
+        id("b_virtualserver_client_dblist")
+    }
+    pub fn b_virtualserver_client_dbinfo() -> u32 {
+        id("b_virtualserver_client_dbinfo")
+    }
+    pub fn b_virtualserver_client_dbsearch() -> u32 {
+        id("b_virtualserver_client_dbsearch")
+    }
+    pub fn b_virtualserver_custom_search() -> u32 {
+        id("b_virtualserver_custom_search")
+    }
+    pub fn b_virtualserver_servergroup_permission_list() -> u32 {
+        id("b_virtualserver_servergroup_permission_list")
+    }
+    pub fn b_virtualserver_channelgroup_permission_list() -> u32 {
+        id("b_virtualserver_channelgroup_permission_list")
+    }
+    pub fn b_virtualserver_client_permission_list() -> u32 {
+        id("b_virtualserver_client_permission_list")
+    }
+    pub fn b_virtualserver_channel_permission_list() -> u32 {
+        id("b_virtualserver_channel_permission_list")
+    }
+    pub fn b_virtualserver_channelclient_permission_list() -> u32 {
+        id("b_virtualserver_channelclient_permission_list")
+    }
+    pub fn b_virtualserver_servergroup_client_list() -> u32 {
+        id("b_virtualserver_servergroup_client_list")
+    }
+    pub fn b_virtualserver_channelgroup_client_list() -> u32 {
+        id("b_virtualserver_channelgroup_client_list")
+    }
+    pub fn b_virtualserver_token_list() -> u32 {
+        id("b_virtualserver_token_list")
+    }
+    pub fn b_virtualserver_token_delete() -> u32 {
+        id("b_virtualserver_token_delete")
+    }
+    pub fn b_virtualserver_select() -> u32 {
+        id("b_virtualserver_select")
+    }
+    pub fn b_virtualserver_create() -> u32 {
+        id("b_virtualserver_create")
+    }
+    pub fn b_virtualserver_delete() -> u32 {
+        id("b_virtualserver_delete")
+    }
+    pub fn b_virtualserver_change_template() -> u32 {
+        id("b_virtualserver_change_template")
+    }
+    pub fn b_virtualserver_modify_integrations() -> u32 {
+        id("b_virtualserver_modify_integrations")
+    }
+    pub fn b_virtualserver_start() -> u32 {
+        id("b_virtualserver_start")
+    }
+    pub fn b_virtualserver_stop() -> u32 {
+        id("b_virtualserver_stop")
+    }
+    pub fn b_virtualserver_start_any() -> u32 {
+        id("b_virtualserver_start_any")
+    }
+    pub fn b_virtualserver_stop_any() -> u32 {
+        id("b_virtualserver_stop_any")
+    }
+    pub fn b_virtualserver_change_machine_id() -> u32 {
+        id("b_virtualserver_change_machine_id")
+    }
+    pub fn b_virtualserver_permission_reset() -> u32 {
+        id("b_virtualserver_permission_reset")
+    }
+    pub fn b_virtualserver_log_view() -> u32 {
+        id("b_virtualserver_log_view")
+    }
+    pub fn b_virtualserver_log_add() -> u32 {
+        id("b_virtualserver_log_add")
+    }
+    pub fn b_virtualserver_notify_register() -> u32 {
+        id("b_virtualserver_notify_register")
+    }
+    pub fn b_virtualserver_notify_unregister() -> u32 {
+        id("b_virtualserver_notify_unregister")
+    }
+    pub fn b_virtualserver_modify_welcomemessage() -> u32 {
+        id("b_virtualserver_modify_welcomemessage")
+    }
+    pub fn b_virtualserver_modify_hostmessage() -> u32 {
+        id("b_virtualserver_modify_hostmessage")
+    }
+    pub fn b_virtualserver_modify_hostbanner() -> u32 {
+        id("b_virtualserver_modify_hostbanner")
+    }
+    pub fn b_virtualserver_modify_hostbutton() -> u32 {
+        id("b_virtualserver_modify_hostbutton")
+    }
+    pub fn b_virtualserver_modify_icon_id() -> u32 {
+        id("b_virtualserver_modify_icon_id")
+    }
+    pub fn b_virtualserver_modify_nickname() -> u32 {
+        id("b_virtualserver_modify_nickname")
+    }
+    pub fn b_virtualserver_modify_weblist() -> u32 {
+        id("b_virtualserver_modify_weblist")
+    }
+    pub fn b_virtualserver_modify_priority_speaker_dimm_modificator() -> u32 {
+        id("b_virtualserver_modify_priority_speaker_dimm_modificator")
+    }
+    pub fn b_virtualserver_modify_channel_forced_silence() -> u32 {
+        id("b_virtualserver_modify_channel_forced_silence")
+    }
+    pub fn b_virtualserver_modify_channel_temp_delete_delay_default() -> u32 {
+        id("b_virtualserver_modify_channel_temp_delete_delay_default")
+    }
+    pub fn b_virtualserver_modify_complain() -> u32 {
+        id("b_virtualserver_modify_complain")
+    }
+    pub fn b_virtualserver_modify_ft_settings() -> u32 {
+        id("b_virtualserver_modify_ft_settings")
+    }
+    pub fn b_virtualserver_modify_ft_quotas() -> u32 {
+        id("b_virtualserver_modify_ft_quotas")
+    }
+    pub fn b_virtualserver_modify_default_servergroup() -> u32 {
+        id("b_virtualserver_modify_default_servergroup")
+    }
+    pub fn b_virtualserver_modify_default_channelgroup() -> u32 {
+        id("b_virtualserver_modify_default_channelgroup")
+    }
+    pub fn b_virtualserver_modify_default_channeladmingroup() -> u32 {
+        id("b_virtualserver_modify_default_channeladmingroup")
+    }
+    pub fn b_virtualserver_modify_log_settings() -> u32 {
+        id("b_virtualserver_modify_log_settings")
+    }
+    pub fn b_virtualserver_modify_reserved_slots() -> u32 {
+        id("b_virtualserver_modify_reserved_slots")
+    }
+    pub fn b_virtualserver_modify_needed_identity_security_level() -> u32 {
+        id("b_virtualserver_modify_needed_identity_security_level")
+    }
+    pub fn b_virtualserver_modify_antiflood() -> u32 {
+        id("b_virtualserver_modify_antiflood")
+    }
+    pub fn b_virtualserver_modify_port() -> u32 {
+        id("b_virtualserver_modify_port")
+    }
+    pub fn b_virtualserver_modify_codec_encryption_mode() -> u32 {
+        id("b_virtualserver_modify_codec_encryption_mode")
+    }
 
     // ---- Server groups ----
-    pub fn b_virtualserver_servergroup_create() -> u32 { id("b_virtualserver_servergroup_create") }
-    pub fn b_virtualserver_servergroup_delete() -> u32 { id("b_virtualserver_servergroup_delete") }
-    pub fn b_virtualserver_channelgroup_create() -> u32 { id("b_virtualserver_channelgroup_create") }
-    pub fn b_virtualserver_channelgroup_delete() -> u32 { id("b_virtualserver_channelgroup_delete") }
-    pub fn i_group_modify_power() -> u32 { id("i_group_modify_power") }
-    pub fn i_icon_id() -> u32 { id("i_icon_id") }
-    pub fn i_group_auto_update_type() -> u32 { id("i_group_auto_update_type") }
-    pub fn i_group_auto_update_max_value() -> u32 { id("i_group_auto_update_max_value") }
-    pub fn i_group_sort_id() -> u32 { id("i_group_sort_id") }
-    pub fn i_group_show_name_in_tree() -> u32 { id("i_group_show_name_in_tree") }
-    pub fn i_group_needed_modify_power() -> u32 { id("i_group_needed_modify_power") }
-    pub fn i_group_member_add_power() -> u32 { id("i_group_member_add_power") }
-    pub fn i_group_needed_member_add_power() -> u32 { id("i_group_needed_member_add_power") }
-    pub fn i_group_member_remove_power() -> u32 { id("i_group_member_remove_power") }
-    pub fn i_group_needed_member_remove_power() -> u32 { id("i_group_needed_member_remove_power") }
+    pub fn b_virtualserver_servergroup_create() -> u32 {
+        id("b_virtualserver_servergroup_create")
+    }
+    pub fn b_virtualserver_servergroup_delete() -> u32 {
+        id("b_virtualserver_servergroup_delete")
+    }
+    pub fn b_virtualserver_channelgroup_create() -> u32 {
+        id("b_virtualserver_channelgroup_create")
+    }
+    pub fn b_virtualserver_channelgroup_delete() -> u32 {
+        id("b_virtualserver_channelgroup_delete")
+    }
+    pub fn i_group_modify_power() -> u32 {
+        id("i_group_modify_power")
+    }
+    pub fn i_icon_id() -> u32 {
+        id("i_icon_id")
+    }
+    pub fn i_group_auto_update_type() -> u32 {
+        id("i_group_auto_update_type")
+    }
+    pub fn i_group_auto_update_max_value() -> u32 {
+        id("i_group_auto_update_max_value")
+    }
+    pub fn i_group_sort_id() -> u32 {
+        id("i_group_sort_id")
+    }
+    pub fn i_group_show_name_in_tree() -> u32 {
+        id("i_group_show_name_in_tree")
+    }
+    pub fn i_group_needed_modify_power() -> u32 {
+        id("i_group_needed_modify_power")
+    }
+    pub fn i_group_member_add_power() -> u32 {
+        id("i_group_member_add_power")
+    }
+    pub fn i_group_needed_member_add_power() -> u32 {
+        id("i_group_needed_member_add_power")
+    }
+    pub fn i_group_member_remove_power() -> u32 {
+        id("i_group_member_remove_power")
+    }
+    pub fn i_group_needed_member_remove_power() -> u32 {
+        id("i_group_needed_member_remove_power")
+    }
 
     // ---- Client powers ----
-    pub fn i_client_poke_power() -> u32 { id("i_client_poke_power") }
-    pub fn i_client_needed_poke_power() -> u32 { id("i_client_needed_poke_power") }
-    pub fn i_client_kick_from_channel_power() -> u32 { id("i_client_kick_from_channel_power") }
-    pub fn i_client_needed_kick_from_channel_power() -> u32 { id("i_client_needed_kick_from_channel_power") }
-    pub fn i_client_needed_kick_from_server_power() -> u32 { id("i_client_needed_kick_from_server_power") }
-    pub fn i_client_needed_ban_power() -> u32 { id("i_client_needed_ban_power") }
-    pub fn i_client_needed_move_power() -> u32 { id("i_client_needed_move_power") }
-    pub fn i_client_needed_private_textmessage_power() -> u32 { id("i_client_needed_private_textmessage_power") }
-    pub fn i_client_private_textmessage_power() -> u32 { id("i_client_private_textmessage_power") }
-    pub fn i_client_complain_power() -> u32 { id("i_client_complain_power") }
-    pub fn i_client_ban_max_bantime() -> u32 { id("i_client_ban_max_bantime") }
-    pub fn i_client_needed_permission_modify_power() -> u32 { id("i_client_needed_permission_modify_power") }
-    pub fn i_client_max_clones_uid() -> u32 { id("i_client_max_clones_uid") }
-    pub fn i_client_max_idletime() -> u32 { id("i_client_max_idletime") }
-    pub fn i_client_max_avatar_filesize() -> u32 { id("i_client_max_avatar_filesize") }
-    pub fn i_client_max_channel_subscriptions() -> u32 { id("i_client_max_channel_subscriptions") }
-    pub fn b_client_info_view() -> u32 { id("b_client_info_view") }
-    pub fn b_client_remoteaddress_view() -> u32 { id("b_client_remoteaddress_view") }
-    pub fn b_client_ban_create() -> u32 { id("b_client_ban_create") }
-    pub fn b_client_ban_delete() -> u32 { id("b_client_ban_delete") }
-    pub fn b_client_ban_delete_own() -> u32 { id("b_client_ban_delete_own") }
-    pub fn b_client_ban_list() -> u32 { id("b_client_ban_list") }
-    pub fn b_client_complain_list() -> u32 { id("b_client_complain_list") }
-    pub fn b_client_complain_delete() -> u32 { id("b_client_complain_delete") }
-    pub fn b_client_complain_delete_own() -> u32 { id("b_client_complain_delete_own") }
-    pub fn b_client_create_modify_serverquery_login() -> u32 { id("b_client_create_modify_serverquery_login") }
-    pub fn b_client_custom_info_view() -> u32 { id("b_client_custom_info_view") }
-    pub fn b_client_delete_dbproperties() -> u32 { id("b_client_delete_dbproperties") }
-    pub fn b_client_force_push_to_talk() -> u32 { id("b_client_force_push_to_talk") }
-    pub fn b_client_ignore_antiflood() -> u32 { id("b_client_ignore_antiflood") }
-    pub fn b_client_ignore_bans() -> u32 { id("b_client_ignore_bans") }
-    pub fn b_client_ignore_sticky() -> u32 { id("b_client_ignore_sticky") }
-    pub fn b_client_is_sticky() -> u32 { id("b_client_is_sticky") }
-    pub fn b_client_issue_client_query_command() -> u32 { id("b_client_issue_client_query_command") }
-    pub fn b_client_modify_description() -> u32 { id("b_client_modify_description") }
-    pub fn b_client_set_talk_power() -> u32 { id("b_client_set_talk_power") }
-    pub fn i_client_needed_complain_power() -> u32 { id("i_client_needed_complain_power") }
-    pub fn b_client_modify_own_description() -> u32 { id("b_client_modify_own_description") }
-    pub fn b_client_offline_textmessage_send() -> u32 { id("b_client_offline_textmessage_send") }
-    pub fn b_client_permissionoverview_own() -> u32 { id("b_client_permissionoverview_own") }
-    pub fn b_client_permissionoverview_view() -> u32 { id("b_client_permissionoverview_view") }
-    pub fn b_client_request_talker() -> u32 { id("b_client_request_talker") }
-    pub fn b_client_set_flag_talker() -> u32 { id("b_client_set_flag_talker") }
-    pub fn b_client_server_textmessage_send() -> u32 { id("b_client_server_textmessage_send") }
-    pub fn b_client_channel_textmessage_send() -> u32 { id("b_client_channel_textmessage_send") }
-    pub fn b_client_skip_channelgroup_permissions() -> u32 { id("b_client_skip_channelgroup_permissions") }
-    pub fn b_client_use_channel_commander() -> u32 { id("b_client_use_channel_commander") }
-    pub fn b_client_avatar_delete_other() -> u32 { id("b_client_avatar_delete_other") }
+    pub fn i_client_poke_power() -> u32 {
+        id("i_client_poke_power")
+    }
+    pub fn i_client_needed_poke_power() -> u32 {
+        id("i_client_needed_poke_power")
+    }
+    pub fn i_client_kick_from_channel_power() -> u32 {
+        id("i_client_kick_from_channel_power")
+    }
+    pub fn i_client_needed_kick_from_channel_power() -> u32 {
+        id("i_client_needed_kick_from_channel_power")
+    }
+    pub fn i_client_needed_kick_from_server_power() -> u32 {
+        id("i_client_needed_kick_from_server_power")
+    }
+    pub fn i_client_needed_ban_power() -> u32 {
+        id("i_client_needed_ban_power")
+    }
+    pub fn i_client_needed_move_power() -> u32 {
+        id("i_client_needed_move_power")
+    }
+    pub fn i_client_needed_private_textmessage_power() -> u32 {
+        id("i_client_needed_private_textmessage_power")
+    }
+    pub fn i_client_private_textmessage_power() -> u32 {
+        id("i_client_private_textmessage_power")
+    }
+    pub fn i_client_complain_power() -> u32 {
+        id("i_client_complain_power")
+    }
+    pub fn i_client_ban_max_bantime() -> u32 {
+        id("i_client_ban_max_bantime")
+    }
+    pub fn i_client_needed_permission_modify_power() -> u32 {
+        id("i_client_needed_permission_modify_power")
+    }
+    pub fn i_client_max_clones_uid() -> u32 {
+        id("i_client_max_clones_uid")
+    }
+    pub fn i_client_max_idletime() -> u32 {
+        id("i_client_max_idletime")
+    }
+    pub fn i_client_max_avatar_filesize() -> u32 {
+        id("i_client_max_avatar_filesize")
+    }
+    pub fn i_client_max_channel_subscriptions() -> u32 {
+        id("i_client_max_channel_subscriptions")
+    }
+    pub fn b_client_info_view() -> u32 {
+        id("b_client_info_view")
+    }
+    pub fn b_client_remoteaddress_view() -> u32 {
+        id("b_client_remoteaddress_view")
+    }
+    pub fn b_client_ban_create() -> u32 {
+        id("b_client_ban_create")
+    }
+    pub fn b_client_ban_delete() -> u32 {
+        id("b_client_ban_delete")
+    }
+    pub fn b_client_ban_delete_own() -> u32 {
+        id("b_client_ban_delete_own")
+    }
+    pub fn b_client_ban_list() -> u32 {
+        id("b_client_ban_list")
+    }
+    pub fn b_client_complain_list() -> u32 {
+        id("b_client_complain_list")
+    }
+    pub fn b_client_complain_delete() -> u32 {
+        id("b_client_complain_delete")
+    }
+    pub fn b_client_complain_delete_own() -> u32 {
+        id("b_client_complain_delete_own")
+    }
+    pub fn b_client_create_modify_serverquery_login() -> u32 {
+        id("b_client_create_modify_serverquery_login")
+    }
+    pub fn b_client_custom_info_view() -> u32 {
+        id("b_client_custom_info_view")
+    }
+    pub fn b_client_delete_dbproperties() -> u32 {
+        id("b_client_delete_dbproperties")
+    }
+    pub fn b_client_force_push_to_talk() -> u32 {
+        id("b_client_force_push_to_talk")
+    }
+    pub fn b_client_ignore_antiflood() -> u32 {
+        id("b_client_ignore_antiflood")
+    }
+    pub fn b_client_ignore_bans() -> u32 {
+        id("b_client_ignore_bans")
+    }
+    pub fn b_client_ignore_sticky() -> u32 {
+        id("b_client_ignore_sticky")
+    }
+    pub fn b_client_is_sticky() -> u32 {
+        id("b_client_is_sticky")
+    }
+    pub fn b_client_issue_client_query_command() -> u32 {
+        id("b_client_issue_client_query_command")
+    }
+    pub fn b_client_modify_description() -> u32 {
+        id("b_client_modify_description")
+    }
+    pub fn b_client_set_talk_power() -> u32 {
+        id("b_client_set_talk_power")
+    }
+    pub fn i_client_needed_complain_power() -> u32 {
+        id("i_client_needed_complain_power")
+    }
+    pub fn b_client_modify_own_description() -> u32 {
+        id("b_client_modify_own_description")
+    }
+    pub fn b_client_offline_textmessage_send() -> u32 {
+        id("b_client_offline_textmessage_send")
+    }
+    pub fn b_client_permissionoverview_own() -> u32 {
+        id("b_client_permissionoverview_own")
+    }
+    pub fn b_client_permissionoverview_view() -> u32 {
+        id("b_client_permissionoverview_view")
+    }
+    pub fn b_client_request_talker() -> u32 {
+        id("b_client_request_talker")
+    }
+    pub fn b_client_set_flag_talker() -> u32 {
+        id("b_client_set_flag_talker")
+    }
+    pub fn b_client_server_textmessage_send() -> u32 {
+        id("b_client_server_textmessage_send")
+    }
+    pub fn b_client_channel_textmessage_send() -> u32 {
+        id("b_client_channel_textmessage_send")
+    }
+    pub fn b_client_skip_channelgroup_permissions() -> u32 {
+        id("b_client_skip_channelgroup_permissions")
+    }
+    pub fn b_client_use_channel_commander() -> u32 {
+        id("b_client_use_channel_commander")
+    }
+    pub fn b_client_avatar_delete_other() -> u32 {
+        id("b_client_avatar_delete_other")
+    }
 
     // ---- Channel powers ----
-    pub fn i_channel_modify_power() -> u32 { id("i_channel_modify_power") }
-    pub fn i_channel_max_depth() -> u32 { id("i_channel_max_depth") }
-    pub fn i_channel_min_depth() -> u32 { id("i_channel_min_depth") }
-    pub fn i_channel_delete_power() -> u32 { id("i_channel_delete_power") }
-    pub fn i_channel_needed_delete_power() -> u32 { id("i_channel_needed_delete_power") }
-    pub fn i_channel_subscribe_power() -> u32 { id("i_channel_subscribe_power") }
-    pub fn i_channel_needed_subscribe_power() -> u32 { id("i_channel_needed_subscribe_power") }
-    pub fn i_channel_needed_description_view_power() -> u32 { id("i_channel_needed_description_view_power") }
-    pub fn i_channel_description_view_power() -> u32 { id("i_channel_description_view_power") }
-    pub fn b_channel_create_permanent() -> u32 { id("b_channel_create_permanent") }
-    pub fn b_channel_create_semi_permanent() -> u32 { id("b_channel_create_semi_permanent") }
-    pub fn b_channel_create_temporary() -> u32 { id("b_channel_create_temporary") }
-    pub fn b_channel_create_with_topic() -> u32 { id("b_channel_create_with_topic") }
-    pub fn b_channel_create_with_description() -> u32 { id("b_channel_create_with_description") }
-    pub fn b_channel_create_with_password() -> u32 { id("b_channel_create_with_password") }
-    pub fn b_channel_create_with_sortorder() -> u32 { id("b_channel_create_with_sortorder") }
-    pub fn b_channel_create_with_maxclients() -> u32 { id("b_channel_create_with_maxclients") }
-    pub fn b_channel_create_with_maxfamilyclients() -> u32 { id("b_channel_create_with_maxfamilyclients") }
-    pub fn b_channel_create_with_needed_talk_power() -> u32 { id("b_channel_create_with_needed_talk_power") }
-    pub fn b_channel_create_private() -> u32 { id("b_channel_create_private") }
-    pub fn b_channel_create_with_default() -> u32 { id("b_channel_create_with_default") }
-    pub fn b_channel_modify_topic() -> u32 { id("b_channel_modify_topic") }
-    pub fn b_channel_modify_description() -> u32 { id("b_channel_modify_description") }
-    pub fn b_channel_modify_password() -> u32 { id("b_channel_modify_password") }
-    pub fn b_channel_modify_sortorder() -> u32 { id("b_channel_modify_sortorder") }
-    pub fn b_channel_modify_name() -> u32 { id("b_channel_modify_name") }
-    pub fn b_channel_modify_parent() -> u32 { id("b_channel_modify_parent") }
-    pub fn b_channel_modify_maxclients() -> u32 { id("b_channel_modify_maxclients") }
-    pub fn b_channel_modify_maxfamilyclients() -> u32 { id("b_channel_modify_maxfamilyclients") }
-    pub fn b_channel_modify_codec() -> u32 { id("b_channel_modify_codec") }
-    pub fn b_channel_modify_codec_quality() -> u32 { id("b_channel_modify_codec_quality") }
-    pub fn b_channel_modify_codec_latency_factor() -> u32 { id("b_channel_modify_codec_latency_factor") }
-    pub fn b_channel_modify_make_default() -> u32 { id("b_channel_modify_make_default") }
-    pub fn b_channel_modify_make_permanent() -> u32 { id("b_channel_modify_make_permanent") }
-    pub fn b_channel_modify_make_semi_permanent() -> u32 { id("b_channel_modify_make_semi_permanent") }
-    pub fn b_channel_modify_make_temporary() -> u32 { id("b_channel_modify_make_temporary") }
-    pub fn b_channel_modify_temp_delete_delay() -> u32 { id("b_channel_modify_temp_delete_delay") }
-    pub fn b_channel_delete_semi_permanent() -> u32 { id("b_channel_delete_semi_permanent") }
-    pub fn b_channel_delete_temporary() -> u32 { id("b_channel_delete_temporary") }
-    pub fn b_channel_delete_flag_force() -> u32 { id("b_channel_delete_flag_force") }
-    pub fn b_channel_join_permanent() -> u32 { id("b_channel_join_permanent") }
-    pub fn b_channel_join_semi_permanent() -> u32 { id("b_channel_join_semi_permanent") }
-    pub fn b_channel_join_temporary() -> u32 { id("b_channel_join_temporary") }
-    pub fn b_channel_join_ignore_password() -> u32 { id("b_channel_join_ignore_password") }
-    pub fn b_channel_join_ignore_maxclients() -> u32 { id("b_channel_join_ignore_maxclients") }
-    pub fn b_channel_group_inheritance_end() -> u32 { id("b_channel_group_inheritance_end") }
+    pub fn i_channel_modify_power() -> u32 {
+        id("i_channel_modify_power")
+    }
+    pub fn i_channel_max_depth() -> u32 {
+        id("i_channel_max_depth")
+    }
+    pub fn i_channel_min_depth() -> u32 {
+        id("i_channel_min_depth")
+    }
+    pub fn i_channel_delete_power() -> u32 {
+        id("i_channel_delete_power")
+    }
+    pub fn i_channel_needed_delete_power() -> u32 {
+        id("i_channel_needed_delete_power")
+    }
+    pub fn i_channel_subscribe_power() -> u32 {
+        id("i_channel_subscribe_power")
+    }
+    pub fn i_channel_needed_subscribe_power() -> u32 {
+        id("i_channel_needed_subscribe_power")
+    }
+    pub fn i_channel_needed_description_view_power() -> u32 {
+        id("i_channel_needed_description_view_power")
+    }
+    pub fn i_channel_description_view_power() -> u32 {
+        id("i_channel_description_view_power")
+    }
+    pub fn b_channel_create_permanent() -> u32 {
+        id("b_channel_create_permanent")
+    }
+    pub fn b_channel_create_semi_permanent() -> u32 {
+        id("b_channel_create_semi_permanent")
+    }
+    pub fn b_channel_create_temporary() -> u32 {
+        id("b_channel_create_temporary")
+    }
+    pub fn b_channel_create_with_topic() -> u32 {
+        id("b_channel_create_with_topic")
+    }
+    pub fn b_channel_create_with_description() -> u32 {
+        id("b_channel_create_with_description")
+    }
+    pub fn b_channel_create_with_password() -> u32 {
+        id("b_channel_create_with_password")
+    }
+    pub fn b_channel_create_with_sortorder() -> u32 {
+        id("b_channel_create_with_sortorder")
+    }
+    pub fn b_channel_create_with_maxclients() -> u32 {
+        id("b_channel_create_with_maxclients")
+    }
+    pub fn b_channel_create_with_maxfamilyclients() -> u32 {
+        id("b_channel_create_with_maxfamilyclients")
+    }
+    pub fn b_channel_create_with_needed_talk_power() -> u32 {
+        id("b_channel_create_with_needed_talk_power")
+    }
+    pub fn b_channel_create_private() -> u32 {
+        id("b_channel_create_private")
+    }
+    pub fn b_channel_create_with_default() -> u32 {
+        id("b_channel_create_with_default")
+    }
+    pub fn b_channel_modify_topic() -> u32 {
+        id("b_channel_modify_topic")
+    }
+    pub fn b_channel_modify_description() -> u32 {
+        id("b_channel_modify_description")
+    }
+    pub fn b_channel_modify_password() -> u32 {
+        id("b_channel_modify_password")
+    }
+    pub fn b_channel_modify_sortorder() -> u32 {
+        id("b_channel_modify_sortorder")
+    }
+    pub fn b_channel_modify_name() -> u32 {
+        id("b_channel_modify_name")
+    }
+    pub fn b_channel_modify_parent() -> u32 {
+        id("b_channel_modify_parent")
+    }
+    pub fn b_channel_modify_maxclients() -> u32 {
+        id("b_channel_modify_maxclients")
+    }
+    pub fn b_channel_modify_maxfamilyclients() -> u32 {
+        id("b_channel_modify_maxfamilyclients")
+    }
+    pub fn b_channel_modify_codec() -> u32 {
+        id("b_channel_modify_codec")
+    }
+    pub fn b_channel_modify_codec_quality() -> u32 {
+        id("b_channel_modify_codec_quality")
+    }
+    pub fn b_channel_modify_codec_latency_factor() -> u32 {
+        id("b_channel_modify_codec_latency_factor")
+    }
+    pub fn b_channel_modify_make_default() -> u32 {
+        id("b_channel_modify_make_default")
+    }
+    pub fn b_channel_modify_make_permanent() -> u32 {
+        id("b_channel_modify_make_permanent")
+    }
+    pub fn b_channel_modify_make_semi_permanent() -> u32 {
+        id("b_channel_modify_make_semi_permanent")
+    }
+    pub fn b_channel_modify_make_temporary() -> u32 {
+        id("b_channel_modify_make_temporary")
+    }
+    pub fn b_channel_modify_temp_delete_delay() -> u32 {
+        id("b_channel_modify_temp_delete_delay")
+    }
+    pub fn b_channel_delete_semi_permanent() -> u32 {
+        id("b_channel_delete_semi_permanent")
+    }
+    pub fn b_channel_delete_temporary() -> u32 {
+        id("b_channel_delete_temporary")
+    }
+    pub fn b_channel_delete_flag_force() -> u32 {
+        id("b_channel_delete_flag_force")
+    }
+    pub fn b_channel_join_permanent() -> u32 {
+        id("b_channel_join_permanent")
+    }
+    pub fn b_channel_join_semi_permanent() -> u32 {
+        id("b_channel_join_semi_permanent")
+    }
+    pub fn b_channel_join_temporary() -> u32 {
+        id("b_channel_join_temporary")
+    }
+    pub fn b_channel_join_ignore_password() -> u32 {
+        id("b_channel_join_ignore_password")
+    }
+    pub fn b_channel_join_ignore_maxclients() -> u32 {
+        id("b_channel_join_ignore_maxclients")
+    }
+    pub fn b_channel_group_inheritance_end() -> u32 {
+        id("b_channel_group_inheritance_end")
+    }
 
     // ---- File transfer powers ----
-    pub fn i_ft_file_upload_power() -> u32 { id("i_ft_file_upload_power") }
-    pub fn i_ft_needed_file_upload_power() -> u32 { id("i_ft_needed_file_upload_power") }
-    pub fn i_ft_file_download_power() -> u32 { id("i_ft_file_download_power") }
-    pub fn i_ft_needed_file_download_power() -> u32 { id("i_ft_needed_file_download_power") }
-    pub fn i_ft_file_delete_power() -> u32 { id("i_ft_file_delete_power") }
-    pub fn i_ft_needed_file_delete_power() -> u32 { id("i_ft_needed_file_delete_power") }
-    pub fn i_ft_file_rename_power() -> u32 { id("i_ft_file_rename_power") }
-    pub fn i_ft_needed_file_rename_power() -> u32 { id("i_ft_needed_file_rename_power") }
-    pub fn i_ft_file_browse_power() -> u32 { id("i_ft_file_browse_power") }
-    pub fn i_ft_needed_file_browse_power() -> u32 { id("i_ft_needed_file_browse_power") }
-    pub fn i_ft_directory_create_power() -> u32 { id("i_ft_directory_create_power") }
-    pub fn i_ft_needed_directory_create_power() -> u32 { id("i_ft_needed_directory_create_power") }
-    pub fn i_ft_quota_mb_download_per_client() -> u32 { id("i_ft_quota_mb_download_per_client") }
-    pub fn i_ft_quota_mb_upload_per_client() -> u32 { id("i_ft_quota_mb_upload_per_client") }
-    pub fn b_ft_transfer_list() -> u32 { id("b_ft_transfer_list") }
-    pub fn b_ft_ignore_password() -> u32 { id("b_ft_ignore_password") }
+    pub fn i_ft_file_upload_power() -> u32 {
+        id("i_ft_file_upload_power")
+    }
+    pub fn i_ft_needed_file_upload_power() -> u32 {
+        id("i_ft_needed_file_upload_power")
+    }
+    pub fn i_ft_file_download_power() -> u32 {
+        id("i_ft_file_download_power")
+    }
+    pub fn i_ft_needed_file_download_power() -> u32 {
+        id("i_ft_needed_file_download_power")
+    }
+    pub fn i_ft_file_delete_power() -> u32 {
+        id("i_ft_file_delete_power")
+    }
+    pub fn i_ft_needed_file_delete_power() -> u32 {
+        id("i_ft_needed_file_delete_power")
+    }
+    pub fn i_ft_file_rename_power() -> u32 {
+        id("i_ft_file_rename_power")
+    }
+    pub fn i_ft_needed_file_rename_power() -> u32 {
+        id("i_ft_needed_file_rename_power")
+    }
+    pub fn i_ft_file_browse_power() -> u32 {
+        id("i_ft_file_browse_power")
+    }
+    pub fn i_ft_needed_file_browse_power() -> u32 {
+        id("i_ft_needed_file_browse_power")
+    }
+    pub fn i_ft_directory_create_power() -> u32 {
+        id("i_ft_directory_create_power")
+    }
+    pub fn i_ft_needed_directory_create_power() -> u32 {
+        id("i_ft_needed_directory_create_power")
+    }
+    pub fn i_ft_quota_mb_download_per_client() -> u32 {
+        id("i_ft_quota_mb_download_per_client")
+    }
+    pub fn i_ft_quota_mb_upload_per_client() -> u32 {
+        id("i_ft_quota_mb_upload_per_client")
+    }
+    pub fn b_ft_transfer_list() -> u32 {
+        id("b_ft_transfer_list")
+    }
+    pub fn b_ft_ignore_password() -> u32 {
+        id("b_ft_ignore_password")
+    }
 
     // ---- Misc ----
-    pub fn b_group_is_permanent() -> u32 { id("b_group_is_permanent") }
-    pub fn b_icon_manage() -> u32 { id("b_icon_manage") }
-    pub fn i_max_icon_filesize() -> u32 { id("i_max_icon_filesize") }
-    pub fn b_permission_modify_power_ignore() -> u32 { id("b_permission_modify_power_ignore") }
-    pub fn i_permission_modify_power() -> u32 { id("i_permission_modify_power") }
-    pub fn b_serverquery_login_create() -> u32 { id("b_serverquery_login_create") }
-    pub fn b_serverquery_login_delete() -> u32 { id("b_serverquery_login_delete") }
-    pub fn b_serverquery_login_list() -> u32 { id("b_serverquery_login_list") }
-    pub fn b_virtualserver_apikey_add() -> u32 { id("b_virtualserver_apikey_add") }
-    pub fn b_virtualserver_apikey_manage() -> u32 { id("b_virtualserver_apikey_manage") }
-    pub fn b_serverquery_login() -> u32 { id("b_serverquery_login") }
-    pub fn b_virtualserver_join_ignore_password() -> u32 { id("b_virtualserver_join_ignore_password") }
-    pub fn b_virtualserver_modify_min_client_version() -> u32 { id("b_virtualserver_modify_min_client_version") }
-    pub fn b_virtualserver_modify_temporary_passwords() -> u32 { id("b_virtualserver_modify_temporary_passwords") }
-    pub fn b_virtualserver_modify_temporary_passwords_own() -> u32 { id("b_virtualserver_modify_temporary_passwords_own") }
-    pub fn b_virtualserver_modify_autostart() -> u32 { id("b_virtualserver_modify_autostart") }
+    pub fn b_group_is_permanent() -> u32 {
+        id("b_group_is_permanent")
+    }
+    pub fn b_icon_manage() -> u32 {
+        id("b_icon_manage")
+    }
+    pub fn i_max_icon_filesize() -> u32 {
+        id("i_max_icon_filesize")
+    }
+    pub fn b_permission_modify_power_ignore() -> u32 {
+        id("b_permission_modify_power_ignore")
+    }
+    pub fn i_permission_modify_power() -> u32 {
+        id("i_permission_modify_power")
+    }
+    pub fn b_serverquery_login_create() -> u32 {
+        id("b_serverquery_login_create")
+    }
+    pub fn b_serverquery_login_delete() -> u32 {
+        id("b_serverquery_login_delete")
+    }
+    pub fn b_serverquery_login_list() -> u32 {
+        id("b_serverquery_login_list")
+    }
+    pub fn b_virtualserver_apikey_add() -> u32 {
+        id("b_virtualserver_apikey_add")
+    }
+    pub fn b_virtualserver_apikey_manage() -> u32 {
+        id("b_virtualserver_apikey_manage")
+    }
+    pub fn b_serverquery_login() -> u32 {
+        id("b_serverquery_login")
+    }
+    pub fn b_virtualserver_join_ignore_password() -> u32 {
+        id("b_virtualserver_join_ignore_password")
+    }
+    pub fn b_virtualserver_modify_min_client_version() -> u32 {
+        id("b_virtualserver_modify_min_client_version")
+    }
+    pub fn b_virtualserver_modify_temporary_passwords() -> u32 {
+        id("b_virtualserver_modify_temporary_passwords")
+    }
+    pub fn b_virtualserver_modify_temporary_passwords_own() -> u32 {
+        id("b_virtualserver_modify_temporary_passwords_own")
+    }
+    pub fn b_virtualserver_modify_autostart() -> u32 {
+        id("b_virtualserver_modify_autostart")
+    }
 
     /// May edit channel permissions.
     pub fn i_channel_permission_modify_power() -> u32 {
@@ -468,7 +910,14 @@ pub fn from_rows(rows: &[crate::stock_groups::Row]) -> Grants {
                 crate::permissions::id(name)
             }
             .unwrap_or_else(|| panic!("stock group names an unknown permission {name}"));
-            (id, Grant { value, negated, skip })
+            (
+                id,
+                Grant {
+                    value,
+                    negated,
+                    skip,
+                },
+            )
         })
         .collect()
 }
@@ -698,12 +1147,14 @@ mod grant_power_tests {
         for (short, full, value) in [
             ("i_group_auto_update_type", "i_group_auto_update_type", 75),
             ("virtualserver_info_view", "b_virtualserver_info_view", 75),
-            ("client_kick_from_server_power", "i_client_kick_from_server_power", 75),
+            (
+                "client_kick_from_server_power",
+                "i_client_kick_from_server_power",
+                75,
+            ),
         ] {
-            let key = crate::world::grant_power_key(&format!(
-                "i_needed_modify_power_{short}"
-            ))
-            .unwrap_or_else(|| panic!("{short} has no Grant-Power key"));
+            let key = crate::world::grant_power_key(&format!("i_needed_modify_power_{short}"))
+                .unwrap_or_else(|| panic!("{short} has no Grant-Power key"));
             assert_eq!(
                 crate::world::grant_power_key(full),
                 Some(key),

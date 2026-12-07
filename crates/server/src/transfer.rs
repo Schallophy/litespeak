@@ -478,7 +478,9 @@ async fn handle(mut stream: TcpStream, transfers: &Transfers) -> std::io::Result
             // server-wide icon store rather than a channel tree. Serving it from
             // the channel tree would look in `channel_0/` and fail.
             let bytes = if is_avatar {
-                match crate::files::AvatarFiles::new(&transfers.base, slot.server_id).read(&slot.uid) {
+                match crate::files::AvatarFiles::new(&transfers.base, slot.server_id)
+                    .read(&slot.uid)
+                {
                     Some(bytes) => bytes,
                     None => return Ok(()),
                 }
@@ -487,8 +489,9 @@ async fn handle(mut stream: TcpStream, transfers: &Transfers) -> std::io::Result
                     .path
                     .strip_prefix("/icon_")
                     .and_then(|rest| rest.parse::<i64>().ok())
-                    .and_then(|id| crate::files::IconFiles::new(&transfers.base, slot.server_id).read(id))
-                {
+                    .and_then(|id| {
+                        crate::files::IconFiles::new(&transfers.base, slot.server_id).read(id)
+                    }) {
                     Some(bytes) => bytes,
                     None => return Ok(()),
                 }

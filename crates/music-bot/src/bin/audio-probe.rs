@@ -77,7 +77,10 @@ fn main() {
     println!("blocks read:      {blocks}");
     println!("samples received: {total} ({seconds_of_audio:.2} s of audio)");
     println!("non-silent blocks: {non_silent_blocks}");
-    println!("loudest sample:   {loudest} ({:.3} of full scale)", loudest as f64 / 32767.0);
+    println!(
+        "loudest sample:   {loudest} ({:.3} of full scale)",
+        loudest as f64 / 32767.0
+    );
     println!(
         "verdict: {}",
         if non_silent_blocks > 10 {

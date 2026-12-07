@@ -284,7 +284,10 @@ mod tests {
             .await
         });
 
-        client.send_to(b"a stale command", addr).await.expect("send");
+        client
+            .send_to(b"a stale command", addr)
+            .await
+            .expect("send");
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert!(
             spawns.lock().expect("lock").is_empty(),

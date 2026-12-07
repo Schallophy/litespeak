@@ -36,10 +36,7 @@ const SAMPLE_RATE: u32 = 48_000;
 /// Studio, Berlin, 2012, CC0). Chosen over the period recording that came
 /// before because its noise floor is around -65 LUFS: anything audible under
 /// the music is the path, not the source.
-const DEFAULT_TRACK: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/audio/goldberg-aria.mp3"
-);
+const DEFAULT_TRACK: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/audio/goldberg-aria.mp3");
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -111,12 +108,18 @@ fn main() {
 fn decode(path: &str) -> Result<Vec<i16>, String> {
     let mut child = Command::new("ffmpeg")
         .args([
-            "-v", "error",
-            "-i", path,
-            "-f", "s16le",
-            "-acodec", "pcm_s16le",
-            "-ac", "1",
-            "-ar", &SAMPLE_RATE.to_string(),
+            "-v",
+            "error",
+            "-i",
+            path,
+            "-f",
+            "s16le",
+            "-acodec",
+            "pcm_s16le",
+            "-ac",
+            "1",
+            "-ar",
+            &SAMPLE_RATE.to_string(),
             "-",
         ])
         .stdout(Stdio::piped())

@@ -790,10 +790,7 @@ fn run_through_dispatcher(dispatcher: &Dispatcher, line: &str) -> String {
 /// builds for this verb has no client to describe. Every field here is what the
 /// official answer carries; `client_id` 0 is the query connection's own
 /// reserved id.
-fn whoami_reply(
-    dispatcher: &Dispatcher,
-    client: Option<&(Arc<World>, u16, i64)>,
-) -> String {
+fn whoami_reply(dispatcher: &Dispatcher, client: Option<&(Arc<World>, u16, i64)>) -> String {
     let (client_id, channel, nickname, database_id, login_name, unique) = match client {
         Some((world, id, database_id)) => {
             let (channel, nickname, uid) = world.with_state(|state| {

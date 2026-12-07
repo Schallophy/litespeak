@@ -92,8 +92,7 @@ impl VirtualServer {
     }
 
     fn uptime_started_at(&self) -> i64 {
-        self.started_at
-            .load(std::sync::atomic::Ordering::Acquire)
+        self.started_at.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Seconds since this server last started, for `serverlist`.
@@ -130,9 +129,7 @@ impl VirtualServer {
             query_flood_commands: self
                 .flood_commands
                 .load(std::sync::atomic::Ordering::Acquire),
-            query_flood_time: self
-                .flood_time
-                .load(std::sync::atomic::Ordering::Acquire),
+            query_flood_time: self.flood_time.load(std::sync::atomic::Ordering::Acquire),
             query_flood_ban_time: self
                 .flood_ban_time
                 .load(std::sync::atomic::Ordering::Acquire),
@@ -169,9 +166,7 @@ impl Registry {
     }
 
     /// Applies the instance ServerQuery flood settings to every live server.
-    pub fn set_query_flood(
-        &self, commands: u32, time: u64, ban_time: u64, max_connections: u32,
-    ) {
+    pub fn set_query_flood(&self, commands: u32, time: u64, ban_time: u64, max_connections: u32) {
         for server in self.lock().values() {
             server
                 .flood_commands

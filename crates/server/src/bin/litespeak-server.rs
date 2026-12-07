@@ -48,9 +48,9 @@ async fn main() -> std::io::Result<()> {
         }
     }
     let official = match &config_path {
-        Some(path) => Some(litespeak_server::official::read_ini(
-            std::path::Path::new(path),
-        )?),
+        Some(path) => Some(litespeak_server::official::read_ini(std::path::Path::new(
+            path,
+        ))?),
         None => None,
     };
     let config_dir = config_path.as_ref().and_then(|path| {
@@ -88,7 +88,10 @@ async fn main() -> std::io::Result<()> {
                     ),
                 )
             })?;
-            log::info!("using official database {} as the live state", database.display());
+            log::info!(
+                "using official database {} as the live state",
+                database.display()
+            );
             Arc::new(Store::official(database.clone(), &state_path))
         }
         None => Arc::new(Store::new(&state_path)),
@@ -124,11 +127,7 @@ async fn main() -> std::io::Result<()> {
     let license_path = std::env::var("LITESPEAK_LICENSE_FILE")
         .ok()
         .map(std::path::PathBuf::from)
-        .or_else(|| {
-            config_dir
-                .as_ref()
-                .map(|dir| dir.join("licensekey.dat"))
-        });
+        .or_else(|| config_dir.as_ref().map(|dir| dir.join("licensekey.dat")));
     match license_path {
         Some(path) if path.exists() => log::info!(
             "found {}; paid-licence parsing is not implemented, running on the built-in fallback chain",
@@ -210,7 +209,8 @@ async fn main() -> std::io::Result<()> {
         .ok()
         .or_else(|| official.as_ref().and_then(|config| config.ft_ip.clone()))
         .unwrap_or_else(|| "0.0.0.0".to_string());
-    let transfer_listener = tokio::net::TcpListener::bind((transfer_ip.as_str(), transfer_port)).await?;
+    let transfer_listener =
+        tokio::net::TcpListener::bind((transfer_ip.as_str(), transfer_port)).await?;
     // With `LITESPEAK_FT_PORT=0` the OS picks; the advertised port has to be the
     // one actually bound, or every `ftinit*` reply points at nothing.
     let transfer_port = transfer_listener.local_addr()?.port();
@@ -316,7 +316,12 @@ async fn main() -> std::io::Result<()> {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(5));
         loop {
             ticker.tick().await;
-            save(&save_store, &save_registry, save_transfer_port, save_voice_port);
+            save(
+                &save_store,
+                &save_registry,
+                save_transfer_port,
+                save_voice_port,
+            );
         }
     });
 
@@ -479,7 +484,9 @@ async fn main() -> std::io::Result<()> {
     // surface as the raw port; SSH only adds the encrypted transport and the
     // password check before a shell exists. `off` keeps the port closed, and
     // `0` asks the OS for one so a test does not race the real 10022.
-    let protocols = official.as_ref().and_then(|config| config.query_protocols.clone());
+    let protocols = official
+        .as_ref()
+        .and_then(|config| config.query_protocols.clone());
     let protocol_enabled = |name: &str| {
         protocols
             .as_ref()
@@ -509,12 +516,15 @@ async fn main() -> std::io::Result<()> {
         }
     };
     if let Some(ssh_port) = ssh_port {
-        let ssh_ip = std::env::var("LITESPEAK_SSH_IP").ok().or_else(|| {
-            official
-                .as_ref()
-                .and_then(|config| config.query_ssh_ip.clone())
-                .and_then(|value| value.split(',').next().map(|ip| ip.trim().to_string()))
-        }).unwrap_or_else(|| "0.0.0.0".to_string());
+        let ssh_ip = std::env::var("LITESPEAK_SSH_IP")
+            .ok()
+            .or_else(|| {
+                official
+                    .as_ref()
+                    .and_then(|config| config.query_ssh_ip.clone())
+                    .and_then(|value| value.split(',').next().map(|ip| ip.trim().to_string()))
+            })
+            .unwrap_or_else(|| "0.0.0.0".to_string());
         let key_path =
             litespeak_server::ssh_query::host_key_path(std::path::Path::new(&state_path));
         let had_key = key_path.exists();
@@ -579,12 +589,15 @@ async fn main() -> std::io::Result<()> {
         }
     };
     if let Some(http_port) = http_port {
-        let http_ip = std::env::var("LITESPEAK_HTTP_IP").ok().or_else(|| {
-            official
-                .as_ref()
-                .and_then(|config| config.query_http_ip.clone())
-                .and_then(|value| value.split(',').next().map(|ip| ip.trim().to_string()))
-        }).unwrap_or_else(|| "0.0.0.0".to_string());
+        let http_ip = std::env::var("LITESPEAK_HTTP_IP")
+            .ok()
+            .or_else(|| {
+                official
+                    .as_ref()
+                    .and_then(|config| config.query_http_ip.clone())
+                    .and_then(|value| value.split(',').next().map(|ip| ip.trim().to_string()))
+            })
+            .unwrap_or_else(|| "0.0.0.0".to_string());
         match format!("{http_ip}:{http_port}").parse::<std::net::SocketAddr>() {
             Ok(address) => {
                 let web = litespeak_server::webquery::WebQueryServer::with_limiter(

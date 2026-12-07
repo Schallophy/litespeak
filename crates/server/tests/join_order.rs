@@ -72,10 +72,8 @@ async fn spawn_server() -> SocketAddr {
             let world = world.clone();
             let config = config.clone();
             tokio::spawn(async move {
-                let _ = litespeak_server::session::serve(
-                    udp, peer, addr, incoming, world, config,
-                )
-                .await;
+                let _ = litespeak_server::session::serve(udp, peer, addr, incoming, world, config)
+                    .await;
             });
         })
         .await;

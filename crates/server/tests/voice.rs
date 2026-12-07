@@ -37,11 +37,7 @@ fn world_with_three_clients() -> (std::sync::Arc<World>, u16, u16, u16) {
         // Whispering is gated on `i_client_whisper_power`, which a stock Guest
         // does not hold. These tests are about routing, so every fixture client
         // is given the power explicitly rather than being an admin.
-        for (uid, database_id) in [
-            ("s", speaker_db),
-            ("l", listener_db),
-            ("e", elsewhere_db),
-        ] {
+        for (uid, database_id) in [("s", speaker_db), ("l", listener_db), ("e", elsewhere_db)] {
             state.database.insert(
                 uid.into(),
                 litespeak_server::store::StoredClient {
@@ -625,7 +621,11 @@ async fn wait_joined(handles: &[&Handle]) {
             "the clients never joined: {:?}",
             snapshots
                 .iter()
-                .map(|s| s.users.iter().map(|u| u.nickname.clone()).collect::<Vec<_>>())
+                .map(|s| s
+                    .users
+                    .iter()
+                    .map(|u| u.nickname.clone())
+                    .collect::<Vec<_>>())
                 .collect::<Vec<_>>()
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
