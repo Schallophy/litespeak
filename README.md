@@ -19,7 +19,7 @@ transfers, and has no UI and no platform dependency.
                     (client session, no UI)
                              │
 Android ── liblitespeak_jni.so ──┤
-macOS   ── liblitespeak.dylib ──┼── tsclientlib + Opus
+macOS   ── liblitespeak.dylib ──┼── session + Opus
 Windows ── litespeak.dll      ──┤
 Linux   ── liblitespeak.so    ──┘
 
@@ -71,7 +71,8 @@ against a TS6 server, and TS6 may change after any release, so this is a
 measurement rather than a promise.
 
 One `.so` / `.dylib` / `.dll` per platform containing everything — the protocol
-stack (`tsclientlib`), the Opus codec, and this project's own session logic.
+stack (the folded `session` module), the Opus codec, and this project's own
+session logic.
 Nothing else needs to be installed on the target machine.
 
 ## Layout
@@ -80,7 +81,7 @@ Nothing else needs to be installed on the target machine.
 
 | Path | What it is |
 |---|---|
-| `crates/server` | The TeamSpeak 3 server: handshake, world state, permissions, bans, persistence, channel files, ServerQuery and voice relay, reusing `tsproto` without `tsclientlib`. |
+| `crates/server` | The TeamSpeak 3 server: handshake, world state, permissions, bans, persistence, channel files, ServerQuery and voice relay, reusing `tsproto` without the client session. |
 | `docs/server.md` | The protocol: handshake order, the licence chain, the world, reply shapes, permissions, persistence, ServerQuery, files, and what is deliberately out of scope. |
 | [`docs/install-server.md`](docs/install-server.md) | Build, run, back up, migrate and run the server as a service. |
 | [`docs/manual-client-check.md`](docs/manual-client-check.md) | The release gate: what the official 3.6.2 client has to do before a release. |
