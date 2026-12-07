@@ -134,6 +134,12 @@ pub enum Error {
 	SendClientinit(#[source] tsproto::client::Error),
 	#[error("Failed to send packet: {0}")]
 	SendPacket(#[source] tsproto::client::Error),
+	/// The raw transport refused a packet.
+	///
+	/// Local addition: `send_ping` sends through `tsproto` directly, so a
+	/// transport error is wrapped here instead of being lost.
+	#[error("Failed to send packet: {0}")]
+	Transport(#[source] tsproto::Error),
 	#[error("The server changed its identity")]
 	ServerUidMismatch(UidBuf),
 }
@@ -1124,6 +1130,24 @@ impl Connection {
 	pub fn get_network_stats(&self) -> Result<&ConnectionStats> {
 		if let ConnectionState::Connected { con, .. } = &self.state {
 			Ok(&con.client.resender.stats)
+		} else {
+			Err(Error::NotConnected)
+		}
+	}
+
+	/// Send one tracked Ping and measure its Pong.
+	///
+	/// Local addition: `ping_rtt` in the connection statistics is only updated
+	/// by pings this endpoint sends itself. Without this, a client that mostly
+	/// receives traffic never gets a ping sample and falls back to command-ack
+	/// round trips, which retransmission makes look much slower than the link.
+	///
+	/// # Error
+	/// Returns an error if currently not connected.
+	pub fn send_ping(&mut self) -> Result<()> {
+		if let ConnectionState::Connected { con, .. } = &mut self.state {
+			tsproto::resend::Resender::send_ping(&mut *con.client).map_err(Error::Transport)?;
+			Ok(())
 		} else {
 			Err(Error::NotConnected)
 		}

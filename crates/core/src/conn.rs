@@ -35,6 +35,13 @@ use crate::state::{compute_file_permission_hints, FileEntry, GroupEntry, Whisper
 /// How long the speaking indicator stays lit after the last transmitted frame.
 const OWN_TALK_HOLD: Duration = Duration::from_millis(300);
 
+/// How often this client sends its own tracked Ping.
+///
+/// A Ping/Pong round trip is the only latency sample that retransmission cannot
+/// inflate. The interval matches the server's keepalive cadence, so the figure
+/// stays current without adding noticeable traffic.
+const PING_INTERVAL: Duration = Duration::from_secs(20);
+
 /// How long a command may wait for an answer before the caller is told.
 ///
 /// A successful command is acknowledged within a round trip, so this is only
@@ -300,6 +307,8 @@ pub async fn run(
         // until its timeout. So the loop keeps running until the server closes
         // the socket, with this as the ceiling.
         let mut goodbye_deadline: Option<tokio::time::Instant> = None;
+        // When this client last sent its own tracked Ping.
+        let mut last_ping = Instant::now();
 
         // Reaching here means the handshake succeeded and the client is in; a
         // later nickname refusal is the only way back to the next attempt.
@@ -350,6 +359,16 @@ pub async fn run(
                     }
                 }
                 Step::Tick => {
+                    // A tracked Ping every 20 s. The server sends its own
+                    // keepalive as well, but that one is measured on the server;
+                    // this one gives the client a Ping/Pong sample for its own
+                    // display.
+                    if last_ping.elapsed() >= PING_INTERVAL {
+                        last_ping = Instant::now();
+                        if let Err(e) = connection.send_ping() {
+                            log::debug!("Ping failed: {e}");
+                        }
+                    }
                     // The channel decides the codec, so it is read before the
                     // capture frame is encoded: a move into a music channel has to
                     // take effect on this tick, not the next one.
@@ -421,7 +440,16 @@ pub async fn run(
                     // gaps in the incoming sequence numbers, and is the direction
                     // this client can see for itself.
                     if let Ok(stats) = connection.get_network_stats() {
-                        let measured = !stats.rtt.is_zero();
+                        // Ping/Pong once one has been measured; command-ack
+                        // round trips only until then. A retransmitted command
+                        // waits for the gap to be filled, which is not the
+                        // link's latency.
+                        let (rtt, rtt_dev) = if stats.ping_rtt.is_zero() {
+                            (stats.rtt, stats.rtt_dev)
+                        } else {
+                            (stats.ping_rtt, stats.ping_rtt_dev)
+                        };
+                        let measured = !rtt.is_zero();
                         let mut sent = 0u64;
                         let mut received = 0u64;
                         for (index, bytes) in stats.total_bytes.iter().enumerate() {
@@ -447,9 +475,8 @@ pub async fn run(
                         let loss_in = stats.get_packetloss_s2c_total();
                         inner.with_state(|snapshot| {
                             let mut network = snapshot.network.clone();
-                            network.rtt_ms = stats.rtt.as_millis().min(i32::MAX as u128) as i32;
-                            network.rtt_dev_ms =
-                                stats.rtt_dev.as_millis().min(i32::MAX as u128) as i32;
+                            network.rtt_ms = rtt.as_millis().min(i32::MAX as u128) as i32;
+                            network.rtt_dev_ms = rtt_dev.as_millis().min(i32::MAX as u128) as i32;
                             network.bytes_sent = sent;
                             network.bytes_received = received;
                             network.packet_loss_in = loss_in;
