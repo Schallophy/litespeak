@@ -292,6 +292,8 @@ pub struct Client {
     /// and the address is only known while the session is open. Empty for a
     /// client created in a test without a socket.
     pub ip: String,
+    /// The peer's UDP source port, as `connection_client_port` reports it.
+    pub port: u16,
 }
 
 impl Client {
@@ -344,6 +346,7 @@ impl Client {
             unread_messages: 0,
             connection: ConnectionStats::default(),
             ip: String::new(),
+            port: 0,
         }
     }
 }
