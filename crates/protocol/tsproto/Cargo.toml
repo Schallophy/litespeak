@@ -8,6 +8,7 @@ readme = "README.md"
 keywords = ["teamspeak3", "ts3", "voip"]
 categories = ["multimedia"]
 license = "MIT OR Apache-2.0"
+publish = false
 edition = "2018"
 autobenches = false
 include = [

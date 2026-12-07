@@ -27,7 +27,7 @@ use litespeak_server::commands::{
 /// `name -> code` from the vendored declarations.
 fn csv_codes() -> BTreeMap<String, u32> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../vendor/tsclientlib/utils/tsproto-structs/declarations/Errors.csv");
+        .join("../protocol/utils/tsproto-structs/declarations/Errors.csv");
     let text = std::fs::read_to_string(&path).expect("the error declarations");
 
     text.lines()

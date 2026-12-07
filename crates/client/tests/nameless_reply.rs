@@ -110,7 +110,7 @@ fn a_type_that_was_not_declared_is_refused() {
 /// fails, which is the only way to notice a field the server never sends.
 fn documented_reply_sample(message: &str) -> Option<String> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../vendor/tsclientlib/utils/tsproto-structs/declarations/Messages.toml");
+        .join("../protocol/utils/tsproto-structs/declarations/Messages.toml");
     let text = std::fs::read_to_string(path).ok()?;
     let lines: Vec<&str> = text.lines().collect();
     let index = lines.iter().position(|line| {
@@ -210,7 +210,7 @@ fn is_field_name(text: &str) -> bool {
 /// The attributes `ServerInfoResponse` declares, read from the declaration.
 fn server_info_attributes() -> Vec<String> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../vendor/tsclientlib/utils/tsproto-structs/declarations/Messages.toml");
+        .join("../protocol/utils/tsproto-structs/declarations/Messages.toml");
     let text = std::fs::read_to_string(path).expect("declarations");
     let start = text
         .find("{ name=\"ServerInfoResponse\"")
