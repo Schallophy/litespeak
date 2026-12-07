@@ -534,11 +534,15 @@ pub async fn serve_with_files(
                         let client = world
                             .with_state(|state| state.clients.get(&client_id).cloned())
                             .unwrap_or(client);
+                        // The self row is subscription data, not a live
+                        // announcement: a 3.6.2 client asserts on its own row
+                        // when it arrives with `reasonid=0`.
                         let enter = enter_packet(
                             &client,
                             request.myteamspeak_id.as_deref().unwrap_or(""),
                             request.signed_badges.as_deref().unwrap_or(""),
                             true,
+                            ENTER_REASON_SUBSCRIPTION,
                         );
 
                         // A 3.13.9 sends the default channel to the client
@@ -648,12 +652,14 @@ pub async fn serve_with_files(
                             connection.send_packet(enter.clone())?;
                             // The others get the enter view without the client's
                             // metadata blob; the TS6 account token stays on the
-                            // client's own connection.
+                            // client's own connection. The live reason (`0`) is
+                            // what makes them print "connected to channel".
                             let public_enter = enter_packet(
                                 &client,
                                 request.myteamspeak_id.as_deref().unwrap_or(""),
                                 request.signed_badges.as_deref().unwrap_or(""),
                                 false,
+                                ENTER_REASON_LIVE,
                             );
                             world.broadcast(Some(client_id), &public_enter);
                         }
@@ -685,12 +691,16 @@ pub async fn serve_with_files(
                         // that only has the landing channel in its book rejects
                         // a member in another channel with
                         // `Unknown "to"-channel in Client move` / invalid
-                        // channelID and drops the connection.
+                        // channelID and drops the connection. The subscription
+                        // reason keeps the replay silent: a client joining a
+                        // populated server must not print one notification per
+                        // member already there.
                         for other in world.others(client_id) {
                             if skip_enter {
                                 continue;
                             }
-                            let other_enter = enter_packet(&other, "", "", false);
+                            let other_enter =
+                                enter_packet(&other, "", "", false, ENTER_REASON_SUBSCRIPTION);
                             log_outgoing(&other_enter);
                             connection.send_packet(other_enter)?;
                         }
@@ -846,7 +856,7 @@ pub async fn serve_with_files(
 /// `LITESPEAK_EXPERIMENT` is a comma-separated list of `name=value` tokens
 /// (`error=clientinit`, `error=afterinit`, `wait=none`, `wait=ack`,
 /// `delay=300`, `cid=after`, `groups=211`,
-/// `groups=empty`, `reason=0`, `welcome=1`, `defaults=official`). With no
+/// `groups=empty`, `welcome=1`, `defaults=official`). With no
 /// variable set the behaviour is the shipped one. It exists so one binary can
 /// try several packet orders without a rebuild; the trial matrix in `tools/`
 /// drives it.
@@ -857,7 +867,6 @@ struct JoinExperiment {
     delay_ms: u64,
     cid_after: bool,
     groups: Option<String>,
-    reason: u8,
     welcome: bool,
     defaults_official: bool,
 }
@@ -865,13 +874,7 @@ struct JoinExperiment {
 impl JoinExperiment {
     fn from_env() -> Self {
         let raw = std::env::var("LITESPEAK_EXPERIMENT").unwrap_or_default();
-        let mut experiment = Self {
-            // A live 3.13.9 (and a ServerQuery capture) sends `reasonid=0` for a
-            // client entering the server. `2` is a channel move and belongs in
-            // `notifyclientmoved`.
-            reason: 0,
-            ..Default::default()
-        };
+        let mut experiment = Self::default();
         for part in raw.split(',') {
             let token = part.trim();
             if token.is_empty() {
@@ -887,8 +890,6 @@ impl JoinExperiment {
                 experiment.groups = Some(value.to_string());
             } else if token == "cid=after" {
                 experiment.cid_after = true;
-            } else if let Some(value) = token.strip_prefix("reason=") {
-                experiment.reason = value.parse().unwrap_or(experiment.reason);
             } else if token == "welcome=1" {
                 experiment.welcome = true;
             } else if token == "defaults=official" {
@@ -944,11 +945,21 @@ fn channel_list_packet(rows: &[(crate::world::Channel, u32)], mode: u32) -> OutP
     cmd.into_packet()
 }
 
+/// `reasonid` for the initial book fill: every client the joining member learns
+/// about, itself included. A stock client treats this as subscription data and
+/// stays silent; a 3.6.2 client asserts (`clientID != m_clientID`) when its own
+/// row arrives with `0`.
+const ENTER_REASON_SUBSCRIPTION: u8 = 2;
+/// `reasonid` for a client joining while others are connected. The stock client
+/// prints its "connected to channel" notification for this one.
+const ENTER_REASON_LIVE: u8 = 0;
+
 fn enter_packet(
     client: &crate::world::Client,
     myts_id: &str,
     signed_badges: &str,
     include_meta: bool,
+    reason: u8,
 ) -> OutPacket {
     // `notifycliententerview` in the order a stock 3.13.9 sends it. The 3.6.2
     // client parses these positionally, and the declaration order used by
@@ -1019,11 +1030,8 @@ fn enter_packet(
             }
         }
         if *name == "reasonid" {
-            // A live 3.13.9 (and a ServerQuery capture) sends `reasonid=0` for a
-            // client entering the server. `2` is a channel move, which is
-            // `notifyclientmoved`, not this enter view.
             body.push(' ');
-            body.push_str(&format!("reasonid={}", experiment.reason));
+            body.push_str(&format!("reasonid={reason}"));
             continue;
         }
         if *name == "client_channel_group_inherited_channel_id" {
@@ -1894,7 +1902,7 @@ fn initserver(
 
 #[cfg(test)]
 mod tests {
-    use super::enter_packet;
+    use super::{enter_packet, ENTER_REASON_LIVE, ENTER_REASON_SUBSCRIPTION};
 
     /// The myTeamSpeak tail matches a stock server: an absent id or badge is a
     /// bare attribute name (`client_myteamspeak_id`), not `client_myteamspeak_id=`.
@@ -1909,7 +1917,13 @@ mod tests {
                 "3.6.3".into(),
                 "Windows".into(),
             );
-            enter_packet(&state.clients[&id], "", "", false)
+            enter_packet(
+                &state.clients[&id],
+                "",
+                "",
+                false,
+                ENTER_REASON_SUBSCRIPTION,
+            )
         });
         let body = String::from_utf8_lossy(packet.content()).into_owned();
         assert!(
@@ -1943,7 +1957,13 @@ mod tests {
                 "3.6.3".into(),
                 "Windows".into(),
             );
-            enter_packet(&state.clients[&id], "abc=", "1,2,3", false)
+            enter_packet(
+                &state.clients[&id],
+                "abc=",
+                "1,2,3",
+                false,
+                ENTER_REASON_SUBSCRIPTION,
+            )
         });
         let body = String::from_utf8_lossy(packet.content()).into_owned();
         assert!(
@@ -1956,9 +1976,11 @@ mod tests {
         );
     }
 
-    /// The enter view reports a server join, not a channel move.
+    /// Initial rows carry the subscription reason. A 3.6.2 client asserts on
+    /// its own row when it arrives with `0`, and prints a notification for every
+    /// already-present member if the replay used `0`.
     #[test]
-    fn an_enter_view_reports_a_server_enter() {
+    fn a_subscription_enter_view_is_silent() {
         let world = crate::world::World::new();
         let packet = world.with_state(|state| {
             let (id, _) = state.add_client(
@@ -1967,12 +1989,39 @@ mod tests {
                 "3.6.3".into(),
                 "Windows".into(),
             );
-            enter_packet(&state.clients[&id], "", "", false)
+            enter_packet(
+                &state.clients[&id],
+                "",
+                "",
+                false,
+                ENTER_REASON_SUBSCRIPTION,
+            )
+        });
+        let body = String::from_utf8_lossy(packet.content()).into_owned();
+        assert!(
+            body.contains("reasonid=2"),
+            "a subscription row must not look like a live join: {body}"
+        );
+    }
+
+    /// A client joining while others are connected is a live event, and that is
+    /// what the stock client turns into its "connected" notification.
+    #[test]
+    fn a_live_enter_view_is_announced() {
+        let world = crate::world::World::new();
+        let packet = world.with_state(|state| {
+            let (id, _) = state.add_client(
+                "AAAA".into(),
+                "probe".into(),
+                "3.6.3".into(),
+                "Windows".into(),
+            );
+            enter_packet(&state.clients[&id], "", "", false, ENTER_REASON_LIVE)
         });
         let body = String::from_utf8_lossy(packet.content()).into_owned();
         assert!(
             body.contains("reasonid=0"),
-            "a stock server reports a join with reasonid=0: {body}"
+            "a live join must carry the announcement reason: {body}"
         );
     }
 }

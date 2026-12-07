@@ -26,7 +26,7 @@ members = [
 # in every file, so do not run a formatter over them with other settings.
 
 [workspace.package]
-version = "0.1.18"
+version = "0.1.19"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
