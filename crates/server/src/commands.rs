@@ -163,18 +163,79 @@ pub struct Command<'a> {
     pub name: &'a [u8],
     /// Unescaped `(name, value)` pairs, for every handler that wants the value.
     pub args: Vec<(&'a [u8], Vec<u8>)>,
+    /// The `|`-separated parts of a command, in order. A plain command has
+    /// exactly one. Later parts routinely omit the fields the first part
+    /// carries (`cgid`, `continueonerror`), so [`CommandPart`] falls back to
+    /// the first part for anything a later part does not name itself.
+    pub parts: Vec<Vec<(&'a [u8], Vec<u8>)>>,
+}
+
+/// A field readable from either a whole command or one `|`-separated part.
+trait Fields {
+    fn field(&self, name: &str) -> Option<&[u8]>;
+
+    /// An argument as text, empty when absent.
+    fn text(&self, name: &str) -> String {
+        self.field(name)
+            .map(|v| String::from_utf8_lossy(v).into_owned())
+            .unwrap_or_default()
+    }
+
+    /// A numeric argument.
+    fn number<T: std::str::FromStr>(&self, name: &str) -> Option<T> {
+        self.field(name)
+            .and_then(|v| std::str::from_utf8(v).ok())
+            .and_then(|v| v.parse().ok())
+    }
+
+    /// A boolean argument, which TeamSpeak writes as `0` or `1`.
+    ///
+    /// A bare flag with no value means "true", which is how options like
+    /// `-voice` are sent; the parser turns `-voice` into an argument named
+    /// `voice` with an empty value.
+    fn flag(&self, name: &str) -> Option<bool> {
+        let value = self.field(name)?;
+        Some(match value {
+            b"" => true,
+            b"0" => false,
+            _ => true,
+        })
+    }
+}
+
+impl Fields for Command<'_> {
+    fn field(&self, name: &str) -> Option<&[u8]> {
+        self.get(name)
+    }
+}
+
+impl Fields for CommandPart<'_, '_> {
+    fn field(&self, name: &str) -> Option<&[u8]> {
+        self.get(name)
+    }
 }
 
 impl<'a> Command<'a> {
     pub fn parse(content: &'a [u8]) -> Self {
         let (name, mut items) = CommandParser::new(content);
         let mut args = Vec::new();
+        let mut parts: Vec<Vec<(&'a [u8], Vec<u8>)>> = Vec::new();
+        let mut current = Vec::new();
         for item in &mut items {
-            if let CommandItem::Argument(arg) = item {
-                args.push((arg.name(), arg.value().get().into_owned()));
+            match item {
+                CommandItem::Argument(arg) => {
+                    let key = arg.name();
+                    let value = arg.value().get().into_owned();
+                    args.push((key, value.clone()));
+                    current.push((key, value));
+                }
+                CommandItem::NextCommand => {
+                    parts.push(std::mem::take(&mut current));
+                }
             }
         }
-        Self { name, args }
+        parts.push(current);
+        Self { name, args, parts }
     }
 
     /// An argument's unescaped bytes.
@@ -211,6 +272,63 @@ impl<'a> Command<'a> {
             b"0" => false,
             _ => true,
         })
+    }
+
+    /// One `|`-separated part, with the first part as the fallback for the
+    /// fields the sender only wrote once (`cgid`, `continueonerror`).
+    pub fn part(&self, index: usize) -> CommandPart<'a, '_> {
+        let base = self
+            .parts
+            .first()
+            .map(|part| part.as_slice())
+            .unwrap_or(&[]);
+        let own = self
+            .parts
+            .get(index)
+            .map(|part| part.as_slice())
+            .unwrap_or(&[]);
+        CommandPart {
+            name: self.name,
+            base,
+            own,
+        }
+    }
+
+    /// Every part, in the order the sender wrote them.
+    pub fn part_iter(&self) -> impl Iterator<Item = CommandPart<'a, '_>> {
+        let base = self
+            .parts
+            .first()
+            .map(|part| part.as_slice())
+            .unwrap_or(&[]);
+        self.parts.iter().map(move |own| CommandPart {
+            name: self.name,
+            base,
+            own: own.as_slice(),
+        })
+    }
+}
+
+/// One `|`-separated part of a command.
+///
+/// A later part may name only the field that differs (`permid=148`) and rely
+/// on the first part for the rest (`cgid=7`, `continueonerror`). That is how
+/// the stock client batches permission edits, and reading each part through
+/// this view is what makes all of them land instead of only the first.
+#[derive(Clone, Copy)]
+pub struct CommandPart<'a, 'b> {
+    pub name: &'a [u8],
+    base: &'b [(&'a [u8], Vec<u8>)],
+    own: &'b [(&'a [u8], Vec<u8>)],
+}
+
+impl<'a, 'b> CommandPart<'a, 'b> {
+    fn get(&self, name: &str) -> Option<&[u8]> {
+        self.own
+            .iter()
+            .chain(self.base.iter())
+            .find(|(k, _)| *k == name.as_bytes())
+            .map(|(_, v)| v.as_slice())
     }
 }
 
@@ -1370,7 +1488,7 @@ impl Dispatcher {
             b"channelgrouppermlist" => self.channel_group_perm_list(client_id, command, out),
             b"channelpermlist" => self.channel_perm_list(client_id, command, out),
             b"clientpermlist" => self.client_perm_list(client_id, command, out),
-            b"channelclientpermlist" => self.channel_client_perm_list(command, out),
+            b"channelclientpermlist" => self.channel_client_perm_list(client_id, command, out),
             b"permoverview" => self.perm_overview(client_id, command, out),
             b"servergroupaddperm" => self.server_group_add_perm(client_id, command, out),
             b"servergroupdelperm" => self.server_group_del_perm(client_id, command, out),
@@ -4457,7 +4575,7 @@ impl Dispatcher {
         let Some(grants) = grants else {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
-        push_perm_list(
+        if push_perm_list(
             "notifyservergrouppermlist",
             "sgid",
             group,
@@ -4465,8 +4583,13 @@ impl Dispatcher {
             wants_permsid(command),
             client_id == 0,
             out,
-        );
-        0
+        ) {
+            0
+        } else if client_id == 0 {
+            ERROR_DATABASE_EMPTY_RESULT
+        } else {
+            0
+        }
     }
 
     fn channel_group_perm_list(
@@ -4488,7 +4611,7 @@ impl Dispatcher {
         let Some(grants) = grants else {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
-        push_perm_list(
+        if push_perm_list(
             "notifychannelgrouppermlist",
             "cgid",
             group,
@@ -4496,8 +4619,13 @@ impl Dispatcher {
             wants_permsid(command),
             client_id == 0,
             out,
-        );
-        0
+        ) {
+            0
+        } else if client_id == 0 {
+            ERROR_DATABASE_EMPTY_RESULT
+        } else {
+            0
+        }
     }
 
     fn channel_perm_list(
@@ -4515,7 +4643,7 @@ impl Dispatcher {
         let Some(grants) = grants else {
             return ERROR_CHANNEL_INVALID_ID;
         };
-        push_perm_list(
+        if push_perm_list(
             "notifychannelpermlist",
             "cid",
             channel,
@@ -4523,8 +4651,13 @@ impl Dispatcher {
             wants_permsid(command),
             client_id == 0,
             out,
-        );
-        0
+        ) {
+            0
+        } else if client_id == 0 {
+            ERROR_DATABASE_EMPTY_RESULT
+        } else {
+            0
+        }
     }
 
     fn client_perm_list(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
@@ -4541,7 +4674,7 @@ impl Dispatcher {
         let Some(grants) = grants else {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
-        push_perm_list(
+        if push_perm_list(
             "notifyclientpermlist",
             "cldbid",
             database_id as u64,
@@ -4549,11 +4682,21 @@ impl Dispatcher {
             wants_permsid(command),
             client_id == 0,
             out,
-        );
-        0
+        ) {
+            0
+        } else if client_id == 0 {
+            ERROR_DATABASE_EMPTY_RESULT
+        } else {
+            0
+        }
     }
 
-    fn channel_client_perm_list(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
+    fn channel_client_perm_list(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -4568,14 +4711,27 @@ impl Dispatcher {
         });
         let grants = grants.unwrap_or_default();
         let mut cmd = new_command("notifychannelclientpermlist");
+        let mut first = true;
         for (id, grant) in grants {
             if !permissions::is_wire_known(id) {
                 continue;
             }
-            cmd.start_new_part();
-            write_perm_part(&mut cmd, id, grant, wants_permsid(command));
+            if !first {
+                cmd.start_new_part();
+            }
+            first = false;
+            // The declaration is `cid cldbid permid …`, so the two owner ids
+            // come first, not last.
             cmd.arg("cid", channel);
             cmd.arg("cldbid", database_id);
+            write_perm_part(&mut cmd, id, grant, wants_permsid(command));
+        }
+        if first {
+            return if client_id == 0 {
+                ERROR_DATABASE_EMPTY_RESULT
+            } else {
+                0
+            };
         }
         out.push(cmd.into_packet());
         0
@@ -4611,6 +4767,15 @@ impl Dispatcher {
         let entries = self
             .world
             .with_state(|state| state.permission_overview(database_id, channel, client_id));
+        if entries.is_empty() {
+            // Same empty-list split: a voice client simply has no rows to show,
+            // while ServerQuery reports `database_empty_result`.
+            return if client_id == 0 {
+                ERROR_DATABASE_EMPTY_RESULT
+            } else {
+                0
+            };
+        }
 
         let mut cmd = new_command("notifypermoverview");
         for (i, entry) in entries.iter().enumerate() {
@@ -4670,40 +4835,56 @@ impl Dispatcher {
         let Some(sgtype) = command.number::<u32>("sgtype") else {
             return ERROR_PARAMETER_MISSING;
         };
-        let Some((permid, grant)) = self.parse_grant(command) else {
-            return ERROR_PARAMETER_MISSING;
-        };
         let groups = self.auto_groups(sgtype);
-        // No group in that class is a valid no-op, not an error: a server with
-        // no group carrying the class simply has nothing to update.
-        self.world.with_state(|state| {
-            for id in &groups {
-                if let Some(g) = state.server_groups.iter_mut().find(|g| g.id == *id) {
-                    g.permissions.insert(permid, grant);
+        let continue_on_error = command.flag("continueonerror").unwrap_or(false);
+        let mut first_error = 0;
+        for part in command.part_iter() {
+            let Some((permid, grant)) = self.parse_grant(&part) else {
+                if !continue_on_error {
+                    return ERROR_PARAMETER_MISSING;
                 }
-            }
-            state.refresh_talk_power();
-        });
-        0
+                first_error = first_error.max(ERROR_PARAMETER_MISSING);
+                continue;
+            };
+            // No group in that class is a valid no-op, not an error: a server
+            // with no group carrying the class simply has nothing to update.
+            self.world.with_state(|state| {
+                for id in &groups {
+                    if let Some(g) = state.server_groups.iter_mut().find(|g| g.id == *id) {
+                        g.permissions.insert(permid, grant);
+                    }
+                }
+                state.refresh_talk_power();
+            });
+        }
+        first_error
     }
 
     fn auto_group_del_perm(&self, command: &Command) -> u32 {
         let Some(sgtype) = command.number::<u32>("sgtype") else {
             return ERROR_PARAMETER_MISSING;
         };
-        let Some(permid) = self.resolve_permid(command) else {
-            return ERROR_PARAMETER_MISSING;
-        };
         let groups = self.auto_groups(sgtype);
-        self.world.with_state(|state| {
-            for id in &groups {
-                if let Some(g) = state.server_groups.iter_mut().find(|g| g.id == *id) {
-                    g.permissions.remove(&permid);
+        let continue_on_error = command.flag("continueonerror").unwrap_or(false);
+        let mut first_error = 0;
+        for part in command.part_iter() {
+            let Some(permid) = self.resolve_permid(&part) else {
+                if !continue_on_error {
+                    return ERROR_PARAMETER_MISSING;
                 }
-            }
-            state.refresh_talk_power();
-        });
-        0
+                first_error = first_error.max(ERROR_PARAMETER_MISSING);
+                continue;
+            };
+            self.world.with_state(|state| {
+                for id in &groups {
+                    if let Some(g) = state.server_groups.iter_mut().find(|g| g.id == *id) {
+                        g.permissions.remove(&permid);
+                    }
+                }
+                state.refresh_talk_power();
+            });
+        }
+        first_error
     }
 
     fn server_group_add_perm(
@@ -4715,39 +4896,50 @@ impl Dispatcher {
         let Some(group) = command.number::<u64>("sgid") else {
             return ERROR_PARAMETER_MISSING;
         };
-        let Some((permid, grant)) = self.parse_grant(command) else {
-            return ERROR_PARAMETER_MISSING;
-        };
         if let Some(code) = self.group_edit_refusal(client_id, group, out) {
             return code;
         }
-        if let Some(code) = self.grant_refusal(client_id, permid, grant.value, out) {
-            return code;
-        }
-        let found = self.world.with_state(|state| {
-            let Some(g) = state.server_groups.iter_mut().find(|g| g.id == group) else {
-                return false;
+        let continue_on_error = command.flag("continueonerror").unwrap_or(false);
+        let mut first_error = 0;
+        for part in command.part_iter() {
+            let Some((permid, grant)) = self.parse_grant(&part) else {
+                if !continue_on_error {
+                    return ERROR_PARAMETER_MISSING;
+                }
+                first_error = first_error.max(ERROR_PARAMETER_MISSING);
+                continue;
             };
-            g.permissions.insert(permid, grant);
-            state.refresh_talk_power();
-            true
-        });
-        if !found {
-            // A permission on a group that does not exist is written nowhere
-            // and the caller would believe it was granted.
-            return ERROR_INVALID_GROUP_ID;
+            if let Some(code) = self.grant_refusal(client_id, permid, grant.value, out) {
+                if !continue_on_error {
+                    return code;
+                }
+                first_error = first_error.max(code);
+                continue;
+            }
+            let found = self.world.with_state(|state| {
+                let Some(g) = state.server_groups.iter_mut().find(|g| g.id == group) else {
+                    return false;
+                };
+                g.permissions.insert(permid, grant);
+                state.refresh_talk_power();
+                true
+            });
+            if !found {
+                // A permission on a group that does not exist is written nowhere
+                // and the caller would believe it was granted.
+                return ERROR_INVALID_GROUP_ID;
+            }
+            self.log.record(
+                crate::log::Category::Permissions,
+                format!(
+                    "server group {group} granted {} ({}) = {}",
+                    permissions::name(permid),
+                    permid,
+                    grant.value
+                ),
+            );
         }
-        self.log.record(
-            crate::log::Category::Permissions,
-            format!(
-                "server group {group} granted {} ({}) = {}",
-                permissions::name(permid),
-                permid,
-                grant.value
-            ),
-        );
-        let _ = out;
-        0
+        first_error
     }
 
     fn server_group_del_perm(
@@ -4759,31 +4951,42 @@ impl Dispatcher {
         let Some(group) = command.number::<u64>("sgid") else {
             return ERROR_PARAMETER_MISSING;
         };
-        let Some(permid) = self.resolve_permid(command) else {
-            return ERROR_PARAMETER_MISSING;
-        };
         if let Some(code) = self.group_edit_refusal(client_id, group, out) {
             return code;
         }
-        // Revoking needs the same Grant-Power as granting: otherwise a client
-        // could strip a power it may not hand out, which is the same escalation
-        // in reverse.
-        if let Some(code) = self.grant_refusal(client_id, permid, 0, out) {
-            return code;
-        }
-        let found = self.world.with_state(|state| {
-            let Some(g) = state.server_groups.iter_mut().find(|g| g.id == group) else {
-                return false;
+        let continue_on_error = command.flag("continueonerror").unwrap_or(false);
+        let mut first_error = 0;
+        for part in command.part_iter() {
+            let Some(permid) = self.resolve_permid(&part) else {
+                if !continue_on_error {
+                    return ERROR_PARAMETER_MISSING;
+                }
+                first_error = first_error.max(ERROR_PARAMETER_MISSING);
+                continue;
             };
-            g.permissions.remove(&permid);
-            state.refresh_talk_power();
-            true
-        });
-        if !found {
-            return ERROR_INVALID_GROUP_ID;
+            // Revoking needs the same Grant-Power as granting: otherwise a client
+            // could strip a power it may not hand out, which is the same escalation
+            // in reverse.
+            if let Some(code) = self.grant_refusal(client_id, permid, 0, out) {
+                if !continue_on_error {
+                    return code;
+                }
+                first_error = first_error.max(code);
+                continue;
+            }
+            let found = self.world.with_state(|state| {
+                let Some(g) = state.server_groups.iter_mut().find(|g| g.id == group) else {
+                    return false;
+                };
+                g.permissions.remove(&permid);
+                state.refresh_talk_power();
+                true
+            });
+            if !found {
+                return ERROR_INVALID_GROUP_ID;
+            }
         }
-        let _ = out;
-        0
+        first_error
     }
 
     fn channel_group_add_perm(
@@ -4798,25 +5001,36 @@ impl Dispatcher {
         if let Some(code) = self.channel_group_edit_refusal(client_id, group, out) {
             return code;
         }
-        let Some((permid, grant)) = self.parse_grant(command) else {
-            return ERROR_PARAMETER_MISSING;
-        };
-        if let Some(code) = self.grant_refusal(client_id, permid, grant.value, out) {
-            return code;
-        }
-        let found = self.world.with_state(|state| {
-            let Some(g) = state.channel_groups.iter_mut().find(|g| g.id == group) else {
-                return false;
+        let continue_on_error = command.flag("continueonerror").unwrap_or(false);
+        let mut first_error = 0;
+        for part in command.part_iter() {
+            let Some((permid, grant)) = self.parse_grant(&part) else {
+                if !continue_on_error {
+                    return ERROR_PARAMETER_MISSING;
+                }
+                first_error = first_error.max(ERROR_PARAMETER_MISSING);
+                continue;
             };
-            g.permissions.insert(permid, grant);
-            state.refresh_talk_power();
-            true
-        });
-        if !found {
-            return ERROR_INVALID_GROUP_ID;
+            if let Some(code) = self.grant_refusal(client_id, permid, grant.value, out) {
+                if !continue_on_error {
+                    return code;
+                }
+                first_error = first_error.max(code);
+                continue;
+            }
+            let found = self.world.with_state(|state| {
+                let Some(g) = state.channel_groups.iter_mut().find(|g| g.id == group) else {
+                    return false;
+                };
+                g.permissions.insert(permid, grant);
+                state.refresh_talk_power();
+                true
+            });
+            if !found {
+                return ERROR_INVALID_GROUP_ID;
+            }
         }
-        let _ = out;
-        0
+        first_error
     }
 
     fn channel_group_del_perm(
@@ -4831,25 +5045,36 @@ impl Dispatcher {
         if let Some(code) = self.channel_group_edit_refusal(client_id, group, out) {
             return code;
         }
-        let Some(permid) = self.resolve_permid(command) else {
-            return ERROR_PARAMETER_MISSING;
-        };
-        if let Some(code) = self.grant_refusal(client_id, permid, 0, out) {
-            return code;
-        }
-        let found = self.world.with_state(|state| {
-            let Some(g) = state.channel_groups.iter_mut().find(|g| g.id == group) else {
-                return false;
+        let continue_on_error = command.flag("continueonerror").unwrap_or(false);
+        let mut first_error = 0;
+        for part in command.part_iter() {
+            let Some(permid) = self.resolve_permid(&part) else {
+                if !continue_on_error {
+                    return ERROR_PARAMETER_MISSING;
+                }
+                first_error = first_error.max(ERROR_PARAMETER_MISSING);
+                continue;
             };
-            g.permissions.remove(&permid);
-            state.refresh_talk_power();
-            true
-        });
-        if !found {
-            return ERROR_INVALID_GROUP_ID;
+            if let Some(code) = self.grant_refusal(client_id, permid, 0, out) {
+                if !continue_on_error {
+                    return code;
+                }
+                first_error = first_error.max(code);
+                continue;
+            }
+            let found = self.world.with_state(|state| {
+                let Some(g) = state.channel_groups.iter_mut().find(|g| g.id == group) else {
+                    return false;
+                };
+                g.permissions.remove(&permid);
+                state.refresh_talk_power();
+                true
+            });
+            if !found {
+                return ERROR_INVALID_GROUP_ID;
+            }
         }
-        let _ = out;
-        0
+        first_error
     }
 
     fn channel_add_perm(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
@@ -4859,25 +5084,36 @@ impl Dispatcher {
         if let Some(code) = self.channel_perm_tier_refusal(client_id, channel, out) {
             return code;
         }
-        let Some((permid, grant)) = self.parse_grant(command) else {
-            return ERROR_PARAMETER_MISSING;
-        };
-        if let Some(code) = self.grant_refusal(client_id, permid, grant.value, out) {
-            return code;
-        }
-        let found = self.world.with_state(|state| {
-            let Some(c) = state.channels.get_mut(&channel) else {
-                return false;
+        let continue_on_error = command.flag("continueonerror").unwrap_or(false);
+        let mut first_error = 0;
+        for part in command.part_iter() {
+            let Some((permid, grant)) = self.parse_grant(&part) else {
+                if !continue_on_error {
+                    return ERROR_PARAMETER_MISSING;
+                }
+                first_error = first_error.max(ERROR_PARAMETER_MISSING);
+                continue;
             };
-            c.permissions.insert(permid, grant);
-            state.refresh_talk_power();
-            true
-        });
-        if !found {
-            return ERROR_CHANNEL_INVALID_ID;
+            if let Some(code) = self.grant_refusal(client_id, permid, grant.value, out) {
+                if !continue_on_error {
+                    return code;
+                }
+                first_error = first_error.max(code);
+                continue;
+            }
+            let found = self.world.with_state(|state| {
+                let Some(c) = state.channels.get_mut(&channel) else {
+                    return false;
+                };
+                c.permissions.insert(permid, grant);
+                state.refresh_talk_power();
+                true
+            });
+            if !found {
+                return ERROR_CHANNEL_INVALID_ID;
+            }
         }
-        let _ = out;
-        0
+        first_error
     }
 
     fn channel_del_perm(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
@@ -4887,86 +5123,123 @@ impl Dispatcher {
         if let Some(code) = self.channel_perm_tier_refusal(client_id, channel, out) {
             return code;
         }
-        let Some(permid) = self.resolve_permid(command) else {
-            return ERROR_PARAMETER_MISSING;
-        };
-        if let Some(code) = self.grant_refusal(client_id, permid, 0, out) {
-            return code;
-        }
-        let found = self.world.with_state(|state| {
-            let Some(c) = state.channels.get_mut(&channel) else {
-                return false;
+        let continue_on_error = command.flag("continueonerror").unwrap_or(false);
+        let mut first_error = 0;
+        for part in command.part_iter() {
+            let Some(permid) = self.resolve_permid(&part) else {
+                if !continue_on_error {
+                    return ERROR_PARAMETER_MISSING;
+                }
+                first_error = first_error.max(ERROR_PARAMETER_MISSING);
+                continue;
             };
-            c.permissions.remove(&permid);
-            state.refresh_talk_power();
-            true
-        });
-        if !found {
-            return ERROR_CHANNEL_INVALID_ID;
+            if let Some(code) = self.grant_refusal(client_id, permid, 0, out) {
+                if !continue_on_error {
+                    return code;
+                }
+                first_error = first_error.max(code);
+                continue;
+            }
+            let found = self.world.with_state(|state| {
+                let Some(c) = state.channels.get_mut(&channel) else {
+                    return false;
+                };
+                c.permissions.remove(&permid);
+                state.refresh_talk_power();
+                true
+            });
+            if !found {
+                return ERROR_CHANNEL_INVALID_ID;
+            }
         }
-        let _ = out;
-        0
+        first_error
     }
 
     fn client_add_perm(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
-        let Some((permid, grant)) = self.parse_grant(command) else {
-            return ERROR_PARAMETER_MISSING;
-        };
-        if let Some(code) = self.grant_refusal(client_id, permid, grant.value, out) {
-            return code;
-        }
-        let found = self.world.with_state(|state| {
-            let Some(row) = state
-                .database
-                .values_mut()
-                .find(|c| c.database_id == database_id)
-            else {
-                return false;
+        let continue_on_error = command.flag("continueonerror").unwrap_or(false);
+        let mut first_error = 0;
+        let mut changed = false;
+        for part in command.part_iter() {
+            let Some((permid, grant)) = self.parse_grant(&part) else {
+                if !continue_on_error {
+                    return ERROR_PARAMETER_MISSING;
+                }
+                first_error = first_error.max(ERROR_PARAMETER_MISSING);
+                continue;
             };
-            row.permissions.retain(|(id, ..)| *id != permid);
-            row.permissions
-                .push((permid, grant.value, grant.negated, grant.skip));
-            state.refresh_talk_power();
-            true
-        });
-        if !found {
-            return ERROR_DATABASE_EMPTY_RESULT;
+            if let Some(code) = self.grant_refusal(client_id, permid, grant.value, out) {
+                if !continue_on_error {
+                    return code;
+                }
+                first_error = first_error.max(code);
+                continue;
+            }
+            let found = self.world.with_state(|state| {
+                let Some(row) = state
+                    .database
+                    .values_mut()
+                    .find(|c| c.database_id == database_id)
+                else {
+                    return false;
+                };
+                row.permissions.retain(|(id, ..)| *id != permid);
+                row.permissions
+                    .push((permid, grant.value, grant.negated, grant.skip));
+                state.refresh_talk_power();
+                true
+            });
+            if !found {
+                return ERROR_DATABASE_EMPTY_RESULT;
+            }
+            changed = true;
         }
-        self.announce_groups(database_id);
-        let _ = out;
-        0
+        if changed {
+            self.announce_groups(database_id);
+        }
+        first_error
     }
 
     fn client_del_perm(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
-        let Some(permid) = self.resolve_permid(command) else {
-            return ERROR_PARAMETER_MISSING;
-        };
-        if let Some(code) = self.grant_refusal(client_id, permid, 0, out) {
-            return code;
-        }
-        let found = self.world.with_state(|state| {
-            let Some(row) = state
-                .database
-                .values_mut()
-                .find(|c| c.database_id == database_id)
-            else {
-                return false;
+        let continue_on_error = command.flag("continueonerror").unwrap_or(false);
+        let mut first_error = 0;
+        for part in command.part_iter() {
+            let Some(permid) = self.resolve_permid(&part) else {
+                if !continue_on_error {
+                    return ERROR_PARAMETER_MISSING;
+                }
+                first_error = first_error.max(ERROR_PARAMETER_MISSING);
+                continue;
             };
-            row.permissions.retain(|(id, ..)| *id != permid);
-            state.refresh_talk_power();
-            true
-        });
-        if !found {
-            return ERROR_DATABASE_EMPTY_RESULT;
+            if let Some(code) = self.grant_refusal(client_id, permid, 0, out) {
+                if !continue_on_error {
+                    return code;
+                }
+                first_error = first_error.max(code);
+                continue;
+            }
+            let found = self.world.with_state(|state| {
+                let Some(row) = state
+                    .database
+                    .values_mut()
+                    .find(|c| c.database_id == database_id)
+                else {
+                    return false;
+                };
+                row.permissions.retain(|(id, ..)| *id != permid);
+                state.refresh_talk_power();
+                true
+            });
+            if !found {
+                return ERROR_DATABASE_EMPTY_RESULT;
+            }
         }
-        let _ = out;
-        0
+        first_error
     }
 
     fn channel_client_add_perm(
@@ -4984,36 +5257,47 @@ impl Dispatcher {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
-        let Some((permid, grant)) = self.parse_grant(command) else {
-            return ERROR_PARAMETER_MISSING;
-        };
-        if let Some(code) = self.grant_refusal(client_id, permid, grant.value, out) {
-            return code;
-        }
-        let found = self.world.with_state(|state| {
-            if !state.channels.contains_key(&channel) {
-                return false;
+        let continue_on_error = command.flag("continueonerror").unwrap_or(false);
+        let mut first_error = 0;
+        for part in command.part_iter() {
+            let Some((permid, grant)) = self.parse_grant(&part) else {
+                if !continue_on_error {
+                    return ERROR_PARAMETER_MISSING;
+                }
+                first_error = first_error.max(ERROR_PARAMETER_MISSING);
+                continue;
+            };
+            if let Some(code) = self.grant_refusal(client_id, permid, grant.value, out) {
+                if !continue_on_error {
+                    return code;
+                }
+                first_error = first_error.max(code);
+                continue;
             }
-            if !state
-                .database
-                .values()
-                .any(|c| c.database_id == database_id)
-            {
-                return false;
+            let found = self.world.with_state(|state| {
+                if !state.channels.contains_key(&channel) {
+                    return false;
+                }
+                if !state
+                    .database
+                    .values()
+                    .any(|c| c.database_id == database_id)
+                {
+                    return false;
+                }
+                state
+                    .channel_client_permissions
+                    .entry((channel, database_id))
+                    .or_default()
+                    .insert(permid, grant);
+                state.refresh_talk_power();
+                true
+            });
+            if !found {
+                return ERROR_CHANNEL_INVALID_ID;
             }
-            state
-                .channel_client_permissions
-                .entry((channel, database_id))
-                .or_default()
-                .insert(permid, grant);
-            state.refresh_talk_power();
-            true
-        });
-        if !found {
-            return ERROR_CHANNEL_INVALID_ID;
         }
-        let _ = out;
-        0
+        first_error
     }
 
     fn channel_client_del_perm(
@@ -5031,27 +5315,38 @@ impl Dispatcher {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
-        let Some(permid) = self.resolve_permid(command) else {
-            return ERROR_PARAMETER_MISSING;
-        };
-        if let Some(code) = self.grant_refusal(client_id, permid, 0, out) {
-            return code;
-        }
-        self.world.with_state(|state| {
-            if let Some(grants) = state
-                .channel_client_permissions
-                .get_mut(&(channel, database_id))
-            {
-                grants.remove(&permid);
+        let continue_on_error = command.flag("continueonerror").unwrap_or(false);
+        let mut first_error = 0;
+        for part in command.part_iter() {
+            let Some(permid) = self.resolve_permid(&part) else {
+                if !continue_on_error {
+                    return ERROR_PARAMETER_MISSING;
+                }
+                first_error = first_error.max(ERROR_PARAMETER_MISSING);
+                continue;
+            };
+            if let Some(code) = self.grant_refusal(client_id, permid, 0, out) {
+                if !continue_on_error {
+                    return code;
+                }
+                first_error = first_error.max(code);
+                continue;
             }
-            state.refresh_talk_power();
-        });
-        let _ = out;
-        0
+            self.world.with_state(|state| {
+                if let Some(grants) = state
+                    .channel_client_permissions
+                    .get_mut(&(channel, database_id))
+                {
+                    grants.remove(&permid);
+                }
+                state.refresh_talk_power();
+            });
+        }
+        first_error
     }
 
     /// The `permid` a permission command names, by id or by name.
-    fn resolve_permid(&self, command: &Command) -> Option<u32> {
+    fn resolve_permid<C: Fields>(&self, command: &C) -> Option<u32> {
         if let Some(id) = command.number::<u32>("permid") {
             // External tools send the official numbering; map it back to the
             // internal table. Unknown numbers are tried as internal ids so an
@@ -5065,7 +5360,7 @@ impl Dispatcher {
     }
 
     /// The grant a permission command describes.
-    fn parse_grant(&self, command: &Command) -> Option<(u32, crate::perm::Grant)> {
+    fn parse_grant<C: Fields>(&self, command: &C) -> Option<(u32, crate::perm::Grant)> {
         let permid = self.resolve_permid(command)?;
         let value = command.number::<i32>("permvalue").unwrap_or(0);
         let negated = command.flag("permnegated").unwrap_or(false);
@@ -7276,7 +7571,15 @@ impl Dispatcher {
                 .collect::<Vec<_>>()
         });
         if rows.is_empty() {
-            return ERROR_DATABASE_EMPTY_RESULT;
+            // A stock server ignores an empty member list for a voice client;
+            // only ServerQuery answers `database_empty_result` (0x0501). The
+            // desktop client shows that error as a message dialog instead of an
+            // empty group, which made right-clicking an empty group fail.
+            return if client_id == 0 {
+                ERROR_DATABASE_EMPTY_RESULT
+            } else {
+                0
+            };
         }
         let mut cmd = if client_id == 0 {
             nameless()
@@ -7532,7 +7835,13 @@ impl Dispatcher {
                 .collect::<Vec<_>>()
         });
         if rows.is_empty() {
-            return ERROR_DATABASE_EMPTY_RESULT;
+            // Same split as the server-group list: an empty channel-group list
+            // is an empty dialog for a voice client, not an error it shows.
+            return if client_id == 0 {
+                ERROR_DATABASE_EMPTY_RESULT
+            } else {
+                0
+            };
         }
         let mut cmd = if client_id == 0 {
             nameless()
@@ -10375,7 +10684,7 @@ fn push_perm_list(
     with_names: bool,
     query: bool,
     out: &mut Vec<OutPacket>,
-) {
+) -> bool {
     // A ServerQuery reply is nameless and puts the owner id first; a client
     // notification keeps its name and the shape its declaration expects.
     let mut cmd = if query { nameless() } else { new_command(name) };
@@ -10390,15 +10699,23 @@ fn push_perm_list(
             cmd.start_new_part();
         }
         first = false;
-        if query {
-            cmd.arg(id_field, owner);
-            write_perm_part(&mut cmd, permid, grant, with_names);
-        } else {
-            write_perm_part(&mut cmd, permid, grant, with_names);
-            cmd.arg(id_field, owner);
-        }
+        // Every permission-list notification leads with its owner id, exactly
+        // as the declaration lists it (`cgid permid permvalue …`). A trailing
+        // owner id leaves the desktop client unable to attach the row to the
+        // group, which shows up as the group editor reporting an unknown
+        // auto-update type and silently discarding edits.
+        cmd.arg(id_field, owner);
+        write_perm_part(&mut cmd, permid, grant, with_names);
+    }
+    // A permission list with no wire-known rows is not a packet with no parts:
+    // the client's parser requires the row fields and answers `parameter not
+    // found`, then drops the connection. The callers decide between an empty
+    // result for the query and plain success for a voice client.
+    if first {
+        return false;
     }
     out.push(cmd.into_packet());
+    true
 }
 
 fn hash_api_key(key: &str) -> String {
@@ -11379,6 +11696,57 @@ mod tests {
         );
         let body = String::from_utf8_lossy(reply.last().expect("error").content()).into_owned();
         assert!(body.contains("error id=0"), "{body}");
+    }
+
+    /// The stock client batches permission edits into one `|`-separated command
+    /// and repeats only `permid` in the later parts. Every part has to land; a
+    /// handler that reads only the first part replies `ok` and changes one row,
+    /// which is the "Apply does nothing" the group editor shows.
+    #[test]
+    fn a_batched_permission_edit_applies_every_part() {
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, database_id) =
+                state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            state.promote_to_admin(database_id);
+            id
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+
+        let reply = dispatcher.handle(
+            id,
+            b"channelgroupaddperm cgid=202 continueonerror \
+              permid=181 permvalue=1|permid=204 permvalue=50|permid=200 permvalue=30",
+        );
+        let body = String::from_utf8_lossy(reply.last().expect("error").content()).into_owned();
+        assert!(body.contains("error id=0"), "{body}");
+
+        let grants = world.with_state(|state| {
+            let group = state
+                .channel_groups
+                .iter()
+                .find(|g| g.id == 202)
+                .expect("guest channel group");
+            (
+                group
+                    .permissions
+                    .get(&crate::perm::known::b_client_skip_channelgroup_permissions())
+                    .map(|g| g.value),
+                group
+                    .permissions
+                    .get(&crate::perm::known::i_client_move_power())
+                    .map(|g| g.value),
+                group
+                    .permissions
+                    .get(&crate::perm::known::i_client_kick_from_channel_power())
+                    .map(|g| g.value),
+            )
+        });
+        assert_eq!(
+            grants,
+            (Some(1), Some(50), Some(30)),
+            "a later part of the batch did not land"
+        );
     }
 
     /// A client with the permission can mark itself a priority speaker.
