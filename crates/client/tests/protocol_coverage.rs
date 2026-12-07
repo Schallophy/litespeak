@@ -320,7 +320,7 @@ fn every_reason_is_verified_against_its_source() {
 
     // The bookkeeping handler: hand-written arms plus generated updates.
     let bookkeeping =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/tsclientlib/utils/ts-bookkeeping");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol/utils/ts-bookkeeping");
     let mut book_handled: BTreeSet<String> = BTreeSet::new();
     for source in [
         std::fs::read_to_string(bookkeeping.join("src/data.rs")).expect("read data.rs"),
@@ -342,7 +342,7 @@ fn every_reason_is_verified_against_its_source() {
     // The StreamItem variants tsclientlib defines and the core handles.
     let tsclientlib = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../vendor/tsclientlib/tsclientlib/src/lib.rs"),
+            .join("../client-session/src/lib.rs"),
     )
     .expect("read tsclientlib");
     let stream_item_body = tsclientlib
@@ -370,7 +370,7 @@ fn every_reason_is_verified_against_its_source() {
     // `InMessage` exists, so those anchors live in its client.
     let tsproto_client = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../vendor/tsclientlib/tsproto/src/client.rs"),
+            .join("../protocol/tsproto/src/client.rs"),
     )
     .expect("read tsproto client");
 
