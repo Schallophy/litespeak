@@ -167,9 +167,7 @@ pub async fn serve_with_files(
                         // solve a new one; refusing the packet ended the
                         // connection and the client retried into the same wall.
                         Err(crate::handshake::HandshakeError::PuzzleMissing) => {
-                            log::debug!(
-                                "Init4 without a puzzle: sending a fresh Init3"
-                            );
+                            log::debug!("Init4 without a puzzle: sending a fresh Init3");
                             let init3 = handshake.answer_init2();
                             log_outgoing(&init3);
                             connection.send_packet(init3)?;
@@ -328,7 +326,7 @@ pub async fn serve_with_files(
                             client.clone()
                         });
                         let client_id = client.id;
-    let experiment = JoinExperiment::from_env();
+                        let experiment = JoinExperiment::from_env();
                         let has_token = |token: &str| {
                             std::env::var("LITESPEAK_EXPERIMENT")
                                 .unwrap_or_default()
@@ -358,16 +356,15 @@ pub async fn serve_with_files(
                         // first means `disconnect` always closes this channel.
                         world.register(client_id, broadcast_tx);
 
-                        let init =
-                            initserver(
-                                client_id,
-                                &client,
-                                &admission.nickname,
-                                &config,
-                                server_id,
-                                content,
-                                request.myteamspeak_id.as_deref(),
-                            );
+                        let init = initserver(
+                            client_id,
+                            &client,
+                            &admission.nickname,
+                            &config,
+                            server_id,
+                            content,
+                            request.myteamspeak_id.as_deref(),
+                        );
                         if experiment.error.as_deref() == Some("clientinit") {
                             let mut ok = new_command("error");
                             ok.arg("id", 0);
@@ -427,108 +424,100 @@ pub async fn serve_with_files(
                         // not hang the join, so the wait has a bound.
                         let mut deferred: Vec<Vec<u8>> = Vec::new();
                         if experiment.wait.is_none() {
-                                let deadline = std::time::Instant::now()
-                                    + std::time::Duration::from_millis(100);
-                                while std::time::Instant::now() < deadline {
-                                    let left = deadline
-                                        .saturating_duration_since(std::time::Instant::now());
-                                    let Some(item) = tokio::time::timeout(
-                                        left,
-                                        connection.next(),
-                                    )
+                            let deadline =
+                                std::time::Instant::now() + std::time::Duration::from_millis(100);
+                            while std::time::Instant::now() < deadline {
+                                let left =
+                                    deadline.saturating_duration_since(std::time::Instant::now());
+                                let Some(item) = tokio::time::timeout(left, connection.next())
                                     .await
                                     .ok()
                                     .flatten()
-                                    else {
-                                        break;
-                                    };
-                                    match item? {
-                                        StreamItem::Command(command) => {
-                                            let content =
-                                                command.data().packet().content().to_vec();
-                                            let (name, _) = CommandParser::new(&content);
-                                            // Only these are safe to answer
-                                            // before the tree: their replies
-                                            // reference no channel, so the
-                                            // client can take them even though
-                                            // it has not learned the tree yet.
-                                            // Other replies (channel
-                                            // notifications) reference a
-                                            // channel the client has not
-                                            // learned yet; those commands are
-                                            // left unanswered for the normal
-                                            // loop to handle after the join.
-                                            //
-                                            // `updatemytsdata` is here because
-                                            // a TS6 client sends it right
-                                            // after `initserver` and waits for
-                                            // its reply before it moves on.
-                                            // Deferring it meant the server
-                                            // pushed the whole tree first,
-                                            // the client saw a notification
-                                            // before the reply it was
-                                            // waiting for, stopped
-                                            // acknowledging, and the
-                                            // session timed out 30 seconds
-                                            // later.
-                                            if matches!(
-                                                name,
-                                                b"servergetvariables"
-                                                    | b"servervariables"
-                                                    | b"updatemytsdata"
-                                                    | b"clientupdate"
-                                                    | b"connectioninfoautoupdate"
-                                            ) {
-                                                // Answer as the joining client, not as
-                                                // client 0. Client 0 is the unassigned
-                                                // query identity; a stock client sends
-                                                // `clientupdate` right after
-                                                // `initserver`, and answering it as 0
-                                                // returned `client_invalid_id`
-                                                // (0x0200), which the desktop client
-                                                // shows as "invalid clientID".
-                                                for packet in
-                                                    dispatcher.handle(client_id, &content)
-                                                {
-                                                    log_outgoing(&packet);
-                                                    connection.send_packet(packet)?;
-                                                }
-                                                // The client only sends this
-                                                // after processing `initserver`;
-                                                // no reason to keep sitting in
-                                                // the wait window once it is
-                                                // answered.
-                                                break;
-                                            } else if name.starts_with(b"ft")
-                                                || name == b"download"
-                                                || name == b"upload"
-                                            {
-                                                // File transfer commands do not
-                                                // touch the channel book; run
-                                                // them now instead of delaying
-                                                // the transfer behind the wait.
-                                                // Still as the joining client: the
-                                                // handlers may read its identity.
-                                                for packet in
-                                                    dispatcher.handle(client_id, &content)
-                                                {
-                                                    log_outgoing(&packet);
-                                                    connection.send_packet(packet)?;
-                                                }
-                                            } else {
-                                                log::debug!(
-                                                    "C2S (wait) {}",
-                                                    String::from_utf8_lossy(name)
-                                                );
-                                                deferred.push(content);
+                                else {
+                                    break;
+                                };
+                                match item? {
+                                    StreamItem::Command(command) => {
+                                        let content = command.data().packet().content().to_vec();
+                                        let (name, _) = CommandParser::new(&content);
+                                        // Only these are safe to answer
+                                        // before the tree: their replies
+                                        // reference no channel, so the
+                                        // client can take them even though
+                                        // it has not learned the tree yet.
+                                        // Other replies (channel
+                                        // notifications) reference a
+                                        // channel the client has not
+                                        // learned yet; those commands are
+                                        // left unanswered for the normal
+                                        // loop to handle after the join.
+                                        //
+                                        // `updatemytsdata` is here because
+                                        // a TS6 client sends it right
+                                        // after `initserver` and waits for
+                                        // its reply before it moves on.
+                                        // Deferring it meant the server
+                                        // pushed the whole tree first,
+                                        // the client saw a notification
+                                        // before the reply it was
+                                        // waiting for, stopped
+                                        // acknowledging, and the
+                                        // session timed out 30 seconds
+                                        // later.
+                                        if matches!(
+                                            name,
+                                            b"servergetvariables"
+                                                | b"servervariables"
+                                                | b"updatemytsdata"
+                                                | b"clientupdate"
+                                                | b"connectioninfoautoupdate"
+                                        ) {
+                                            // Answer as the joining client, not as
+                                            // client 0. Client 0 is the unassigned
+                                            // query identity; a stock client sends
+                                            // `clientupdate` right after
+                                            // `initserver`, and answering it as 0
+                                            // returned `client_invalid_id`
+                                            // (0x0200), which the desktop client
+                                            // shows as "invalid clientID".
+                                            for packet in dispatcher.handle(client_id, &content) {
+                                                log_outgoing(&packet);
+                                                connection.send_packet(packet)?;
                                             }
+                                            // The client only sends this
+                                            // after processing `initserver`;
+                                            // no reason to keep sitting in
+                                            // the wait window once it is
+                                            // answered.
+                                            break;
+                                        } else if name.starts_with(b"ft")
+                                            || name == b"download"
+                                            || name == b"upload"
+                                        {
+                                            // File transfer commands do not
+                                            // touch the channel book; run
+                                            // them now instead of delaying
+                                            // the transfer behind the wait.
+                                            // Still as the joining client: the
+                                            // handlers may read its identity.
+                                            for packet in dispatcher.handle(client_id, &content) {
+                                                log_outgoing(&packet);
+                                                connection.send_packet(packet)?;
+                                            }
+                                        } else {
+                                            log::debug!(
+                                                "C2S (wait) {}",
+                                                String::from_utf8_lossy(name)
+                                            );
+                                            deferred.push(content);
                                         }
-                                        StreamItem::Error(error) => {
-                                            return Err(SessionError::Connection(error))
-                                        }
-                                        _ => {}
                                     }
+                                    StreamItem::Error(error) => {
+                                        return Err(SessionError::Connection(error))
+                                    }
+                                    _ => {}
                                 }
+                            }
                         }
                         if experiment.delay_ms > 0 {
                             tokio::time::sleep(std::time::Duration::from_millis(
@@ -559,16 +548,14 @@ pub async fn serve_with_files(
                         // It does not send `notifyserverupdated` during the join;
                         // the client already has the server fields from
                         // `initserver`.
-                        let mode = world
-                            .with_state(|state| state.settings.codec_encryption_mode);
+                        let mode = world.with_state(|state| state.settings.codec_encryption_mode);
                         // The stock client only moves from "connected" to
                         // "establishing" on a `channellist` command, so the tree
                         // is pushed before the join announcements. The
                         // terminating `channellistfinished` comes after the
                         // client's own enter view, because that handler asserts
                         // the client's book row exists.
-                        let mut rest_of_tree: Vec<(crate::world::Channel, u32)> =
-                            Vec::new();
+                        let mut rest_of_tree: Vec<(crate::world::Channel, u32)> = Vec::new();
                         if !has_token("list=0") {
                             // The landing packet carries the default channel
                             // alone; the rest of the tree follows the client's
@@ -576,32 +563,27 @@ pub async fn serve_with_files(
                             // this, and the desktop client renders the tree in
                             // the order the rows arrive across the packets.
                             let rows = ordered_channels(&world);
-                            let landing = match rows.iter().position(|(channel, _)| {
-                                channel.is_default
-                            }) {
-                                Some(index) => vec![rows[index].clone()],
-                                None => rows.first().cloned().into_iter().collect(),
-                            };
+                            let landing =
+                                match rows.iter().position(|(channel, _)| channel.is_default) {
+                                    Some(index) => vec![rows[index].clone()],
+                                    None => rows.first().cloned().into_iter().collect(),
+                                };
                             rest_of_tree = rows
                                 .iter()
                                 .filter(|(channel, _)| {
-                                    !landing.iter().any(|(landed, _)| {
-                                        landed.id == channel.id
-                                    })
+                                    !landing.iter().any(|(landed, _)| landed.id == channel.id)
                                 })
                                 .cloned()
                                 .collect();
                             let list = channel_list_packet(&landing, mode);
-                            let list = if let Some(value) = std::env::var(
-                                "LITESPEAK_EXPERIMENT",
-                            )
-                            .unwrap_or_default()
-                            .split(',')
-                            .find_map(|part| {
-                                part.trim()
-                                    .strip_prefix("cid=")
-                                    .map(|value| value.to_string())
-                            }) {
+                            let list = if let Some(value) = std::env::var("LITESPEAK_EXPERIMENT")
+                                .unwrap_or_default()
+                                .split(',')
+                                .find_map(|part| {
+                                    part.trim()
+                                        .strip_prefix("cid=")
+                                        .map(|value| value.to_string())
+                                }) {
                                 let text = String::from_utf8_lossy(list.content())
                                     .replace("cid=1 ", &format!("cid={value} "));
                                 let mut packet = OutPacket::new_with_dir(
@@ -615,8 +597,7 @@ pub async fn serve_with_files(
                                 list
                             };
                             let list = if has_token("list=low") {
-                                let text =
-                                    String::from_utf8_lossy(list.content()).into_owned();
+                                let text = String::from_utf8_lossy(list.content()).into_owned();
                                 let mut packet = OutPacket::new_with_dir(
                                     Direction::S2C,
                                     Flags::empty(),
@@ -636,9 +617,8 @@ pub async fn serve_with_files(
                         }
 
                         let invoker = (admission.nickname.clone(), client.uid.clone());
-                        let landing = world.with_state(|state| {
-                            state.channels.get(&client.channel).cloned()
-                        });
+                        let landing =
+                            world.with_state(|state| state.channels.get(&client.channel).cloned());
                         let late_landing = std::env::var("LITESPEAK_EXPERIMENT")
                             .unwrap_or_default()
                             .split(',')
@@ -720,17 +700,13 @@ pub async fn serve_with_files(
                             // completes when the channel id is present.
                             // A live server sends this bare; any argument is
                             // an extra field the client does not expect.
-                            let mut finished =
-                                new_command("channellistfinished").into_packet();
+                            let mut finished = new_command("channellistfinished").into_packet();
                             if std::env::var("LITESPEAK_EXPERIMENT")
                                 .unwrap_or_default()
                                 .split(',')
                                 .any(|part| part.trim() == "fin=low")
                             {
-                                let text = String::from_utf8_lossy(
-                                    finished.content(),
-                                )
-                                .into_owned();
+                                let text = String::from_utf8_lossy(finished.content()).into_owned();
                                 let mut packet = OutPacket::new_with_dir(
                                     Direction::S2C,
                                     Flags::empty(),
@@ -753,12 +729,13 @@ pub async fn serve_with_files(
                                 connection.send_packet(packet)?;
                             }
                         }
-                        for content in if has_token("defer=0") { Vec::new() } else { deferred } {
+                        for content in if has_token("defer=0") {
+                            Vec::new()
+                        } else {
+                            deferred
+                        } {
                             let (name, _) = CommandParser::new(&content);
-                            log::debug!(
-                                "C2S (deferred) {}",
-                                String::from_utf8_lossy(name)
-                            );
+                            log::debug!("C2S (deferred) {}", String::from_utf8_lossy(name));
                             // The tree was already pushed during the join; a
                             // replayed `channellist` would apply it twice and
                             // the client rejects the duplicate ids/names.
@@ -774,13 +751,9 @@ pub async fn serve_with_files(
                         }
                         if late_landing {
                             if let Some(landing) = landing.as_ref() {
-                                let packet =
-                                    crate::commands::channel_created_packet(
-                                        landing,
-                                        client_id,
-                                        &invoker,
-                                        mode,
-                                    );
+                                let packet = crate::commands::channel_created_packet(
+                                    landing, client_id, &invoker, mode,
+                                );
                                 log_outgoing(&packet);
                                 connection.send_packet(packet)?;
                             }
@@ -947,10 +920,7 @@ fn ordered_channels(world: &World) -> Vec<(crate::world::Channel, u32)> {
 /// tree in the order the rows arrive across those packets. One packet with
 /// every row renders the same tree, but the split is what the official client
 /// expects, and the landing packet has to be the default channel alone.
-fn channel_list_packet(
-    rows: &[(crate::world::Channel, u32)],
-    mode: u32,
-) -> OutPacket {
+fn channel_list_packet(rows: &[(crate::world::Channel, u32)], mode: u32) -> OutPacket {
     let mut cmd = new_command("channellist");
     for (i, (channel, clients)) in rows.iter().enumerate() {
         if i > 0 {
@@ -1090,18 +1060,12 @@ fn enter_packet(
         .split(',')
         .any(|part| part.trim() == "wire=198")
     {
-        body = body
-            .replace("ctid=1 ", "ctid=198 ")
-            .replace(
-                "client_channel_group_inherited_channel_id=1 ",
-                "client_channel_group_inherited_channel_id=198 ",
-            );
+        body = body.replace("ctid=1 ", "ctid=198 ").replace(
+            "client_channel_group_inherited_channel_id=1 ",
+            "client_channel_group_inherited_channel_id=198 ",
+        );
     }
-    let mut out = OutPacket::new_with_dir(
-        Direction::S2C,
-        Flags::empty(),
-        PacketType::Command,
-    );
+    let mut out = OutPacket::new_with_dir(Direction::S2C, Flags::empty(), PacketType::Command);
     out.data_mut().extend_from_slice(body.as_bytes());
     out
 }
@@ -1241,8 +1205,7 @@ async fn run_command_loop(
             return Ok(());
         };
         // Any packet proves the peer is still there.
-        idle
-            .as_mut()
+        idle.as_mut()
             .reset(tokio::time::Instant::now() + IDLE_TIMEOUT);
 
         match item? {
@@ -1251,26 +1214,17 @@ async fn run_command_loop(
                 let (name, _) = CommandParser::new(&content);
                 log::debug!("C2S {}", String::from_utf8_lossy(name));
                 let exp = std::env::var("LITESPEAK_EXPERIMENT").unwrap_or_default();
-                let quiet = exp
-                    .split(',')
-                    .any(|part| part.trim() == "quiet=1");
+                let quiet = exp.split(',').any(|part| part.trim() == "quiet=1");
                 let allowed: Vec<String> = exp
                     .split(',')
                     .find_map(|part| {
                         part.trim()
                             .strip_prefix("allow=")
-                            .map(|value| {
-                                value
-                                    .split('|')
-                                    .map(|name| name.to_string())
-                                    .collect()
-                            })
+                            .map(|value| value.split('|').map(|name| name.to_string()).collect())
                     })
                     .unwrap_or_default();
                 if quiet
-                    && allowed
-                        .iter()
-                        .all(|allowed| allowed.as_bytes() != name)
+                    && allowed.iter().all(|allowed| allowed.as_bytes() != name)
                     && name != b"quit"
                     && name != b"clientdisconnect"
                 {
@@ -1783,15 +1737,9 @@ fn initserver(
         match arg.name() {
             b"client_version_sign" => version_sign = String::from_utf8_lossy(raw).into_owned(),
             b"client_security_hash" => security_hash = String::from_utf8_lossy(raw).into_owned(),
-            b"client_key_offset" => {
-                key_offset = String::from_utf8_lossy(raw).parse().unwrap_or(0)
-            }
-            b"client_myteamspeak_id" => {
-                myteamspeak_id = String::from_utf8_lossy(raw).into_owned()
-            }
-            b"client_signed_badges" => {
-                signed_badges = String::from_utf8_lossy(raw).into_owned()
-            }
+            b"client_key_offset" => key_offset = String::from_utf8_lossy(raw).parse().unwrap_or(0),
+            b"client_myteamspeak_id" => myteamspeak_id = String::from_utf8_lossy(raw).into_owned(),
+            b"client_signed_badges" => signed_badges = String::from_utf8_lossy(raw).into_owned(),
             _ => {}
         }
     }
@@ -1838,14 +1786,8 @@ fn initserver(
     );
     cmd.arg("virtualserver_hostmessage", &settings.hostmessage);
     cmd.arg("virtualserver_hostmessage_mode", settings.hostmessage_mode);
-    cmd.arg(
-        "virtualserver_default_server_group",
-        default_server_group,
-    );
-    cmd.arg(
-        "virtualserver_default_channel_group",
-        default_channel_group,
-    );
+    cmd.arg("virtualserver_default_server_group", default_server_group);
+    cmd.arg("virtualserver_default_channel_group", default_channel_group);
     cmd.arg("virtualserver_hostbanner_url", &settings.hostbanner_url);
     cmd.arg(
         "virtualserver_hostbanner_gfx_url",
@@ -1949,8 +1891,7 @@ mod tests {
             "client_signed_badges",
         ] {
             assert!(
-                body.contains(&format!(" {field} "))
-                    || body.ends_with(&format!(" {field}")),
+                body.contains(&format!(" {field} ")) || body.ends_with(&format!(" {field}")),
                 "an empty {field} is not the bare name: {body}"
             );
             assert!(

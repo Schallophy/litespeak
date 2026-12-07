@@ -119,7 +119,9 @@ pub fn read_ini(path: &Path) -> std::io::Result<OfficialConfig> {
         if !plugin.is_empty() && plugin != "ts3db_sqlite3" && plugin != "sqlite3" {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
-                format!("database backend `{plugin}` is not SQLite; only ts3db_sqlite3 can be imported"),
+                format!(
+                    "database backend `{plugin}` is not SQLite; only ts3db_sqlite3 can be imported"
+                ),
             ));
         }
     }
@@ -211,7 +213,8 @@ pub fn import(path: &Path) -> Result<Stored, ImportError> {
     }
     let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut server_ids: Vec<i64> = {
-        let mut statement = connection.prepare("select server_id from servers order by server_id")?;
+        let mut statement =
+            connection.prepare("select server_id from servers order by server_id")?;
         let rows = statement.query_map([], |row| row.get(0))?;
         rows.collect::<Result<_, _>>()?
     };
@@ -282,8 +285,8 @@ fn read_server(
     }
     read_settings(&mut stored, &properties);
     {
-        let mut statement = connection
-            .prepare("select server_port from servers where server_id = ?1")?;
+        let mut statement =
+            connection.prepare("select server_port from servers where server_id = ?1")?;
         let mut rows = statement.query([sid])?;
         if let Some(row) = rows.next()? {
             let port: i64 = row.get(0)?;
@@ -294,8 +297,7 @@ fn read_server(
     }
 
     // Groups first: settings and client memberships both refer to their ids.
-    let (server_groups, server_map) =
-        read_server_groups(connection, sid, include_instance_groups)?;
+    let (server_groups, server_map) = read_server_groups(connection, sid, include_instance_groups)?;
     stored.server_groups = server_groups;
     let (channel_groups, channel_map) =
         read_channel_groups(connection, sid, include_instance_groups)?;
@@ -309,12 +311,20 @@ fn read_server(
         }
     }
     if let Some(value) = properties.get("virtualserver_default_channel_group") {
-        if let Some(id) = value.parse::<i64>().ok().and_then(|id| channel_map.get(&id)) {
+        if let Some(id) = value
+            .parse::<i64>()
+            .ok()
+            .and_then(|id| channel_map.get(&id))
+        {
             stored.settings.default_channel_group = *id;
         }
     }
     if let Some(value) = properties.get("virtualserver_default_channel_admin_group") {
-        if let Some(id) = value.parse::<i64>().ok().and_then(|id| channel_map.get(&id)) {
+        if let Some(id) = value
+            .parse::<i64>()
+            .ok()
+            .and_then(|id| channel_map.get(&id))
+        {
             stored.settings.default_channel_admin_group = *id;
         }
     }
@@ -346,8 +356,7 @@ fn read_server(
     stored.bans = read_bans(connection, sid)?;
     stored.messages = read_messages(connection, sid)?;
     stored.complaints = read_complaints(connection, sid)?;
-    stored.temp_passwords =
-        read_temp_passwords(connection, sid, &channel_remap)?;
+    stored.temp_passwords = read_temp_passwords(connection, sid, &channel_remap)?;
     stored.api_keys = read_api_keys(connection, sid, include_instance_groups)?;
     stored.next_api_key_id = stored.api_keys.iter().map(|k| k.id).max().unwrap_or(0) + 1;
     stored.next_message_id = stored.messages.iter().map(|m| m.id).max().unwrap_or(0) + 1;
@@ -687,10 +696,7 @@ fn read_api_keys(
         let (scope, scope_bits) = match row.get_ref(2)? {
             rusqlite::types::ValueRef::Integer(bits) => {
                 let bits = bits as u32;
-                (
-                    crate::store::scope_name_for_bits(bits).to_string(),
-                    bits,
-                )
+                (crate::store::scope_name_for_bits(bits).to_string(), bits)
             }
             rusqlite::types::ValueRef::Text(text) => {
                 let name = String::from_utf8_lossy(text).into_owned();
@@ -717,8 +723,8 @@ fn read_channels(
     sid: i64,
 ) -> Result<(Vec<StoredChannel>, HashMap<u64, u64>), rusqlite::Error> {
     let mut rows: Vec<(i64, i64)> = {
-        let mut statement =
-            connection.prepare("select channel_id, channel_parent_id from channels where server_id = ?1")?;
+        let mut statement = connection
+            .prepare("select channel_id, channel_parent_id from channels where server_id = ?1")?;
         let rows = statement.query_map([sid], |row| Ok((row.get(0)?, row.get(1)?)))?;
         rows.collect::<Result<_, _>>()?
     };
@@ -752,11 +758,7 @@ fn read_channels(
     for (id, parent) in &rows {
         let properties = all_properties.remove(id).unwrap_or_default();
         let mapped = remap[&(*id as u64)];
-        let mapped_parent = if *parent <= 0 {
-            0
-        } else {
-            *parent as u64
-        };
+        let mapped_parent = if *parent <= 0 { 0 } else { *parent as u64 };
         let mut channel = StoredChannel {
             id: mapped,
             parent: mapped_parent,
@@ -794,7 +796,9 @@ fn read_channels(
 
     // A database with no channels still needs the one the handshake lands on.
     if channels.is_empty() {
-        channels.push(StoredChannel::from(&crate::world::Channel::default_channel()));
+        channels.push(StoredChannel::from(
+            &crate::world::Channel::default_channel(),
+        ));
     }
     Ok((channels, remap))
 }
@@ -1009,7 +1013,10 @@ fn read_clients(
             database_id,
             uid,
             nickname,
-            description: properties.get("client_description").cloned().unwrap_or_default(),
+            description: properties
+                .get("client_description")
+                .cloned()
+                .unwrap_or_default(),
             icon_id: properties
                 .get("client_icon_id")
                 .and_then(|v| v.parse().ok())
@@ -1199,13 +1206,16 @@ fn client_uid(
     sid: i64,
     client_id: i64,
 ) -> Result<Option<String>, rusqlite::Error> {
-    let mut statement =
-        connection.prepare("select client_unique_id from clients where server_id = ?1 and client_id = ?2")?;
+    let mut statement = connection
+        .prepare("select client_unique_id from clients where server_id = ?1 and client_id = ?2")?;
     let mut rows = statement.query_map([sid, client_id], |row| row.get::<_, String>(0))?;
     rows.next().transpose()
 }
 
-fn read_complaints(connection: &Connection, sid: i64) -> Result<Vec<StoredComplaint>, rusqlite::Error> {
+fn read_complaints(
+    connection: &Connection,
+    sid: i64,
+) -> Result<Vec<StoredComplaint>, rusqlite::Error> {
     let mut statement = connection.prepare(
         "select complain_from_client_id, complain_to_client_id, complain_message, \
          complain_timestamp from complains where server_id = ?1",
@@ -1244,8 +1254,8 @@ fn client_nickname(
     sid: i64,
     client_id: i64,
 ) -> Result<Option<String>, rusqlite::Error> {
-    let mut statement =
-        connection.prepare("select client_nickname from clients where server_id = ?1 and client_id = ?2")?;
+    let mut statement = connection
+        .prepare("select client_nickname from clients where server_id = ?1 and client_id = ?2")?;
     let mut rows = statement.query_map([sid, client_id], |row| row.get::<_, String>(0))?;
     rows.next().transpose()
 }
@@ -1293,7 +1303,6 @@ fn read_temp_passwords(
     }
     Ok(passwords)
 }
-
 
 /// Write this server's state back into an official database.
 ///
@@ -1390,11 +1399,12 @@ fn read_client_traffic(
 fn read_custom_fields(
     connection: &Connection,
     sid: i64,
-) -> Result<std::collections::BTreeMap<i64, std::collections::BTreeMap<String, String>>, rusqlite::Error>
-{
-    let mut statement = connection.prepare(
-        "select client_id, ident, value from custom_fields where server_id = ?1",
-    )?;
+) -> Result<
+    std::collections::BTreeMap<i64, std::collections::BTreeMap<String, String>>,
+    rusqlite::Error,
+> {
+    let mut statement = connection
+        .prepare("select client_id, ident, value from custom_fields where server_id = ?1")?;
     let rows = statement.query_map([sid], |row| {
         Ok((
             row.get::<_, i64>(0)?,
@@ -1649,7 +1659,10 @@ fn write_server(
                     .unwrap_or(&token.channel_group),
             )
         } else {
-            (*server_group_map.get(&token.group).unwrap_or(&token.group), 0)
+            (
+                *server_group_map.get(&token.group).unwrap_or(&token.group),
+                0,
+            )
         };
         let extras = token_extras.get(&token.token).cloned().unwrap_or_default();
         tx.execute(
@@ -1660,8 +1673,12 @@ fn write_server(
                 sid,
                 token.token,
                 i64::from(token.token_type),
-                i64::try_from(if token.token_type == 1 { channel_group } else { group })
-                    .unwrap_or(i64::MAX),
+                i64::try_from(if token.token_type == 1 {
+                    channel_group
+                } else {
+                    group
+                })
+                .unwrap_or(i64::MAX),
                 i64::try_from(if token.token_type == 1 {
                     *channel_map.get(&token.channel).unwrap_or(&token.channel)
                 } else {
@@ -1686,14 +1703,23 @@ fn write_server(
         } else {
             0
         };
-        let extras = ban_extras.get(&(ban.id as i64)).cloned().unwrap_or_default();
+        let extras = ban_extras
+            .get(&(ban.id as i64))
+            .cloned()
+            .unwrap_or_default();
         let invoker_uid = if extras.invoker_uid.is_empty() {
-            invoker.map(|client| client.uid.as_str()).unwrap_or("").to_string()
+            invoker
+                .map(|client| client.uid.as_str())
+                .unwrap_or("")
+                .to_string()
         } else {
             extras.invoker_uid
         };
         let invoker_name = if extras.invoker_name.is_empty() {
-            invoker.map(|client| client.nickname.as_str()).unwrap_or("").to_string()
+            invoker
+                .map(|client| client.nickname.as_str())
+                .unwrap_or("")
+                .to_string()
         } else {
             extras.invoker_name
         };
@@ -1706,7 +1732,11 @@ fn write_server(
                 ban.id as i64,
                 sid,
                 ban.ip,
-                if extras.name.is_empty() { ban.nickname.clone() } else { extras.name },
+                if extras.name.is_empty() {
+                    ban.nickname.clone()
+                } else {
+                    extras.name
+                },
                 ban.uid,
                 ban.created_at,
                 length,
@@ -1729,7 +1759,10 @@ fn write_server(
             .find(|client| client.uid == message.uid)
             .map(|client| client.database_id)
             .unwrap_or(0);
-        let extras = message_extras.get(&(message.id as i64)).cloned().unwrap_or_default();
+        let extras = message_extras
+            .get(&(message.id as i64))
+            .cloned()
+            .unwrap_or_default();
         tx.execute(
             "insert into messages (message_id, server_id, message_from_client_id, \
              message_from_client_uid, message_to_client_id, message_subject, message_msg, \
@@ -1791,7 +1824,9 @@ fn write_server(
                 password.creator,
                 password.start,
                 password.end,
-                *channel_map.get(&password.channel).unwrap_or(&password.channel) as i64,
+                *channel_map
+                    .get(&password.channel)
+                    .unwrap_or(&password.channel) as i64,
                 password.description,
             ],
         )?;
@@ -1837,8 +1872,18 @@ fn write_properties(
 ) -> Result<(), rusqlite::Error> {
     let settings = &server.settings;
     set_property(tx, sid, "virtualserver_name", &server.name)?;
-    set_property(tx, sid, "virtualserver_welcomemessage", &server.welcome_message)?;
-    set_property(tx, sid, "virtualserver_maxclients", &server.max_clients.to_string())?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_welcomemessage",
+        &server.welcome_message,
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_maxclients",
+        &server.max_clients.to_string(),
+    )?;
     set_property(tx, sid, "virtualserver_password", &server.password)?;
     set_property(
         tx,
@@ -1874,35 +1919,182 @@ fn write_properties(
             .to_string(),
     )?;
     set_property(tx, sid, "virtualserver_hostmessage", &settings.hostmessage)?;
-    set_property(tx, sid, "virtualserver_hostmessage_mode", &settings.hostmessage_mode.to_string())?;
-    set_property(tx, sid, "virtualserver_hostbanner_url", &settings.hostbanner_url)?;
-    set_property(tx, sid, "virtualserver_hostbanner_gfx_url", &settings.hostbanner_gfx_url)?;
-    set_property(tx, sid, "virtualserver_hostbanner_gfx_interval", &settings.hostbanner_gfx_interval.to_string())?;
-    set_property(tx, sid, "virtualserver_hostbanner_mode", &settings.hostbanner_mode.to_string())?;
-    set_property(tx, sid, "virtualserver_hostbutton_tooltip", &settings.hostbutton_tooltip)?;
-    set_property(tx, sid, "virtualserver_hostbutton_url", &settings.hostbutton_url)?;
-    set_property(tx, sid, "virtualserver_hostbutton_gfx_url", &settings.hostbutton_gfx_url)?;
-    set_property(tx, sid, "virtualserver_icon_id", &settings.icon_id.to_string())?;
-    set_property(tx, sid, "virtualserver_reserved_slots", &settings.reserved_slots.to_string())?;
-    set_property(tx, sid, "virtualserver_name_phonetic", &settings.name_phonetic)?;
-    set_property(tx, sid, "virtualserver_max_download_total_bandwidth", &settings.max_download_bandwidth_total.to_string())?;
-    set_property(tx, sid, "virtualserver_max_upload_total_bandwidth", &settings.max_upload_bandwidth_total.to_string())?;
-    set_property(tx, sid, "virtualserver_download_quota", &settings.download_quota.to_string())?;
-    set_property(tx, sid, "virtualserver_upload_quota", &settings.upload_quota.to_string())?;
-    set_property(tx, sid, "virtualserver_antiflood_points_tick_reduce", &settings.antiflood_points_tick_reduce.to_string())?;
-    set_property(tx, sid, "virtualserver_antiflood_points_to_command_block", &settings.antiflood_points_to_command_block.to_string())?;
-    set_property(tx, sid, "virtualserver_antiflood_points_to_ip_block", &settings.antiflood_points_to_ip_block.to_string())?;
-    set_property(tx, sid, "virtualserver_codec_encryption_mode", &settings.codec_encryption_mode.to_string())?;
-    set_property(tx, sid, "virtualserver_needed_identity_security_level", &settings.needed_identity_security_level.to_string())?;
-    set_property(tx, sid, "virtualserver_complain_autoban_count", &settings.complain_autoban_count.to_string())?;
-    set_property(tx, sid, "virtualserver_complain_autoban_time", &settings.complain_autoban_time.to_string())?;
-    set_property(tx, sid, "virtualserver_complain_remove_time", &settings.complain_remove_time.to_string())?;
-    set_property(tx, sid, "virtualserver_min_clients_in_channel_before_forced_silence", &settings.min_clients_in_channel_before_forced_silence.to_string())?;
-    set_property(tx, sid, "virtualserver_priority_speaker_dimm_modificator", &settings.priority_speaker_dimm_modificator.to_string())?;
-    set_property(tx, sid, "virtualserver_channel_temp_delete_delay_default", &settings.channel_temp_delete_delay_default.to_string())?;
-    set_property(tx, sid, "virtualserver_weblist_enabled", if settings.weblist_enabled { "1" } else { "0" })?;
-    set_property(tx, sid, "virtualserver_autostart", if settings.autostart { "1" } else { "0" })?;
-    set_property(tx, sid, "virtualserver_min_client_version", &settings.min_client_version.to_string())?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_hostmessage_mode",
+        &settings.hostmessage_mode.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_hostbanner_url",
+        &settings.hostbanner_url,
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_hostbanner_gfx_url",
+        &settings.hostbanner_gfx_url,
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_hostbanner_gfx_interval",
+        &settings.hostbanner_gfx_interval.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_hostbanner_mode",
+        &settings.hostbanner_mode.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_hostbutton_tooltip",
+        &settings.hostbutton_tooltip,
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_hostbutton_url",
+        &settings.hostbutton_url,
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_hostbutton_gfx_url",
+        &settings.hostbutton_gfx_url,
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_icon_id",
+        &settings.icon_id.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_reserved_slots",
+        &settings.reserved_slots.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_name_phonetic",
+        &settings.name_phonetic,
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_max_download_total_bandwidth",
+        &settings.max_download_bandwidth_total.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_max_upload_total_bandwidth",
+        &settings.max_upload_bandwidth_total.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_download_quota",
+        &settings.download_quota.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_upload_quota",
+        &settings.upload_quota.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_antiflood_points_tick_reduce",
+        &settings.antiflood_points_tick_reduce.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_antiflood_points_to_command_block",
+        &settings.antiflood_points_to_command_block.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_antiflood_points_to_ip_block",
+        &settings.antiflood_points_to_ip_block.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_codec_encryption_mode",
+        &settings.codec_encryption_mode.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_needed_identity_security_level",
+        &settings.needed_identity_security_level.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_complain_autoban_count",
+        &settings.complain_autoban_count.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_complain_autoban_time",
+        &settings.complain_autoban_time.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_complain_remove_time",
+        &settings.complain_remove_time.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_min_clients_in_channel_before_forced_silence",
+        &settings
+            .min_clients_in_channel_before_forced_silence
+            .to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_priority_speaker_dimm_modificator",
+        &settings.priority_speaker_dimm_modificator.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_channel_temp_delete_delay_default",
+        &settings.channel_temp_delete_delay_default.to_string(),
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_weblist_enabled",
+        if settings.weblist_enabled { "1" } else { "0" },
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_autostart",
+        if settings.autostart { "1" } else { "0" },
+    )?;
+    set_property(
+        tx,
+        sid,
+        "virtualserver_min_client_version",
+        &settings.min_client_version.to_string(),
+    )?;
     set_property(tx, sid, "virtualserver_machine_id", &settings.machine_id)?;
     for (name, enabled) in [
         ("virtualserver_log_client", settings.log_client),
@@ -1918,7 +2110,12 @@ fn write_properties(
     // official server. Write both; the UID is derived from the key.
     set_property(tx, sid, "virtualserver_keypair", &server.identity)?;
     if let Ok(key) = tsproto_types::crypto::EccKeyPrivP256::from_ts(&server.identity) {
-        set_property(tx, sid, "virtualserver_unique_identifier", &key.to_pub().get_uid())?;
+        set_property(
+            tx,
+            sid,
+            "virtualserver_unique_identifier",
+            &key.to_pub().get_uid(),
+        )?;
     }
     Ok(())
 }
@@ -1970,10 +2167,7 @@ fn channel_uuid(sid: i64, id: u64) -> String {
     )
 }
 
-fn channel_orders(
-    server: &Stored,
-    channel_map: &HashMap<u64, u64>,
-) -> HashMap<u64, u64> {
+fn channel_orders(server: &Stored, channel_map: &HashMap<u64, u64>) -> HashMap<u64, u64> {
     // The official server treats `channel_order` as the id of the previous
     // sibling, not a sort index. Walk the same linked list the client sees and
     // write the exported ids, so a migrated database keeps its order. A stale
@@ -1985,8 +2179,11 @@ fn channel_orders(
         .cloned()
         .map(|channel| (channel.id, crate::world::Channel::from(channel)))
         .collect();
-    let parents: std::collections::BTreeSet<u64> =
-        server.channels.iter().map(|channel| channel.parent).collect();
+    let parents: std::collections::BTreeSet<u64> = server
+        .channels
+        .iter()
+        .map(|channel| channel.parent)
+        .collect();
     let mut orders = HashMap::new();
     for parent in parents {
         let mut previous = 0;
@@ -2037,15 +2234,30 @@ fn write_channels(
                 if channel.is_unencrypted { "1" } else { "0" }.to_string(),
             ),
             ("channel_maxclients", channel.max_clients.to_string()),
-            ("channel_maxfamilyclients", channel.max_family_clients.to_string()),
-            ("channel_needed_talk_power", channel.needed_talk_power.to_string()),
-            ("channel_flag_default", if channel.is_default { "1" } else { "0" }.to_string()),
-            ("channel_flag_permanent", if channel.is_permanent { "1" } else { "0" }.to_string()),
+            (
+                "channel_maxfamilyclients",
+                channel.max_family_clients.to_string(),
+            ),
+            (
+                "channel_needed_talk_power",
+                channel.needed_talk_power.to_string(),
+            ),
+            (
+                "channel_flag_default",
+                if channel.is_default { "1" } else { "0" }.to_string(),
+            ),
+            (
+                "channel_flag_permanent",
+                if channel.is_permanent { "1" } else { "0" }.to_string(),
+            ),
             (
                 "channel_flag_semi_permanent",
                 if channel.is_semi { "1" } else { "0" }.to_string(),
             ),
-            ("channel_flag_password", if channel.has_password { "1" } else { "0" }.to_string()),
+            (
+                "channel_flag_password",
+                if channel.has_password { "1" } else { "0" }.to_string(),
+            ),
             ("channel_password", channel.password.clone()),
             ("channel_delete_delay", channel.delete_delay.to_string()),
             ("channel_name_phonetic", channel.name_phonetic.clone()),
@@ -2066,7 +2278,12 @@ fn write_channels(
             ),
             (
                 "channel_flag_maxfamilyclients_unlimited",
-                if channel.max_family_clients < 0 { "1" } else { "0" }.to_string(),
+                if channel.max_family_clients < 0 {
+                    "1"
+                } else {
+                    "0"
+                }
+                .to_string(),
             ),
         ];
         for (ident, value) in values {
@@ -2081,16 +2298,12 @@ fn write_channels(
             } else {
                 channel.unique_identifier.clone()
             };
-            set_channel_property(
-                tx,
-                sid,
-                id as i64,
-                "channel_unique_identifier",
-                &identifier,
-            )?;
+            set_channel_property(tx, sid, id as i64, "channel_unique_identifier", &identifier)?;
         }
         for &(permid, value, negated, skip) in &channel.permissions {
-            let Some(name) = permission_name(permid) else { continue };
+            let Some(name) = permission_name(permid) else {
+                continue;
+            };
             tx.execute(
                 "insert into perm_channel (server_id, id1, id2, perm_id, perm_value, perm_negated, perm_skip) \
                  values (?1, ?2, 0, ?3, ?4, ?5, ?6)",
@@ -2113,7 +2326,8 @@ fn write_channels(
         .iter()
         .map(|channel| channel_map[&channel.id] as i64)
         .collect();
-    let mut statement = tx.prepare("select distinct id from channel_properties where server_id = ?1")?;
+    let mut statement =
+        tx.prepare("select distinct id from channel_properties where server_id = ?1")?;
     let rows = statement.query_map([sid], |row| row.get::<_, i64>(0))?;
     let mut orphans = Vec::new();
     for row in rows {
@@ -2264,10 +2478,18 @@ fn write_server_groups(
         tx.execute(
             "insert into groups_server (group_id, server_id, name, type, org_group_id) \
              values (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![group_id as i64, group_sid, group.name, group.kind as i64, org],
+            rusqlite::params![
+                group_id as i64,
+                group_sid,
+                group.name,
+                group.kind as i64,
+                org
+            ],
         )?;
         for &(permid, value, negated, skip) in &group.permissions {
-            let Some(name) = permission_name(permid) else { continue };
+            let Some(name) = permission_name(permid) else {
+                continue;
+            };
             tx.execute(
                 "insert into perm_server_group (server_id, id1, id2, perm_id, perm_value, perm_negated, perm_skip) \
                  values (?1, ?2, 0, ?3, ?4, ?5, ?6)",
@@ -2306,10 +2528,18 @@ fn write_channel_groups(
         tx.execute(
             "insert into groups_channel (group_id, server_id, name, type, org_group_id) \
              values (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![group_id as i64, group_sid, group.name, group.kind as i64, org],
+            rusqlite::params![
+                group_id as i64,
+                group_sid,
+                group.name,
+                group.kind as i64,
+                org
+            ],
         )?;
         for &(permid, value, negated, skip) in &group.permissions {
-            let Some(name) = permission_name(permid) else { continue };
+            let Some(name) = permission_name(permid) else {
+                continue;
+            };
             tx.execute(
                 "insert into perm_channel_groups (server_id, id1, id2, perm_id, perm_value, perm_negated, perm_skip) \
                  values (?1, ?2, 0, ?3, ?4, ?5, ?6)",
@@ -2431,7 +2661,9 @@ fn write_clients(
             )?;
         }
         for &(permid, value, negated, skip) in &client.permissions {
-            let Some(name) = permission_name(permid) else { continue };
+            let Some(name) = permission_name(permid) else {
+                continue;
+            };
             tx.execute(
                 "insert into perm_client (server_id, id1, id2, perm_id, perm_value, perm_negated, perm_skip) \
                  values (?1, ?2, 0, ?3, ?4, ?5, ?6)",
@@ -2446,8 +2678,13 @@ fn write_clients(
             )?;
         }
     }
-    let live: Vec<i64> = server.clients.iter().map(|client| client.database_id).collect();
-    let mut statement = tx.prepare("select distinct id from client_properties where server_id = ?1")?;
+    let live: Vec<i64> = server
+        .clients
+        .iter()
+        .map(|client| client.database_id)
+        .collect();
+    let mut statement =
+        tx.prepare("select distinct id from client_properties where server_id = ?1")?;
     let rows = statement.query_map([sid], |row| row.get::<_, i64>(0))?;
     let mut orphans = Vec::new();
     for row in rows {

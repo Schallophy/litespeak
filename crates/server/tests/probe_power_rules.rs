@@ -102,11 +102,7 @@ fn probe_power_rules() {
     println!("RESULT direct_message guest->guest {dm:?}");
 
     // A channel message: the permission is a boolean, not a power.
-    let channel = ask(
-        &a,
-        "send_text",
-        r#"{"target":"channel","message":"probe"}"#,
-    );
+    let channel = ask(&a, "send_text", r#"{"target":"channel","message":"probe"}"#);
     println!("RESULT channel_message guest {channel:?}");
 
     // Poking a peer: both powers 0, needed poke power unset on both.

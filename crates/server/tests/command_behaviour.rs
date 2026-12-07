@@ -119,9 +119,7 @@ fn seeded() -> (std::sync::Arc<World>, Dispatcher, u16, i64) {
     // The fixture acts as the Server Admin, so the audit sees handler behaviour
     // rather than the permission layer; `permission_matrix.rs` covers who is
     // allowed to call what.
-    world.with_state(|state| state.promote_to_admin(
-        state.clients[&client_id].database_id,
-    ));
+    world.with_state(|state| state.promote_to_admin(state.clients[&client_id].database_id));
     let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
     let database_id = world.with_state(|state| state.clients[&client_id].database_id);
     (world, dispatcher, client_id, database_id)
@@ -309,8 +307,12 @@ fn state_changing_commands_have_an_effect() {
         // by the needed-power rule (75 does not beat 75), which is the rule
         // working, not the handler failing.
         let victim = world.with_state(|state| {
-            let (victim, database_id) =
-                state.add_client("victim".into(), "victim".into(), String::new(), String::new());
+            let (victim, database_id) = state.add_client(
+                "victim".into(),
+                "victim".into(),
+                String::new(),
+                String::new(),
+            );
             state.database.insert(
                 "victim".into(),
                 StoredClient {
@@ -951,7 +953,10 @@ fn read_commands_answer_with_what_was_asked_for() {
         "notifychanneledited",
     );
     let description = run(&d, id, "channelgetdescription cid=1");
-    assert!(description.contains("channel_description=about"), "{description}");
+    assert!(
+        description.contains("channel_description=about"),
+        "{description}"
+    );
     // The stock client asserts this on the reply to `channelgetdescription`;
     // without it the channel context menu aborts the client.
     assert!(description.contains("reasonid=9"), "{description}");
@@ -1087,10 +1092,7 @@ fn a_client_update_only_announces_a_changed_nickname() {
 #[test]
 fn client_meta_data_is_kept_out_of_the_description() {
     let (world, d, id, _) = seeded();
-    let blob = format!(
-        "{{\"myts_token\":\"{}\"}}",
-        "Q2xvcmVzdFJlc3RlZA".repeat(18)
-    );
+    let blob = format!("{{\"myts_token\":\"{}\"}}", "Q2xvcmVzdFJlc3RlZA".repeat(18));
     let reply = run(&d, id, &format!("clientupdate client_meta_data={blob}"));
     assert!(reply.contains("notifyclientupdated"), "{reply}");
     assert!(
@@ -1176,8 +1178,14 @@ fn myts_badge_upload_is_reported_in_the_official_shape() {
         .collect::<Vec<_>>()
         .join(" | ");
     assert!(text.contains("notifyclientupdated"), "{text}");
-    assert!(text.contains(&format!("client_badges=badges={one},{two}")), "{text}");
-    assert!(text.contains(&format!("client_signed_badges={one},{two}")), "{text}");
+    assert!(
+        text.contains(&format!("client_badges=badges={one},{two}")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("client_signed_badges={one},{two}")),
+        "{text}"
+    );
 }
 
 /// A rename to a nickname another live client holds is refused, not announced.
@@ -1288,7 +1296,10 @@ fn a_normal_client_can_create_temporary_and_semi_but_not_permanent() {
 
     let temporary = run(&d, normal, "channelcreate channel_name=Temp");
     assert!(temporary.contains("notifychannelcreated"), "{temporary}");
-    assert!(temporary.contains("channel_flag_permanent=0"), "{temporary}");
+    assert!(
+        temporary.contains("channel_flag_permanent=0"),
+        "{temporary}"
+    );
     assert!(
         temporary.contains("channel_flag_semi_permanent=0"),
         "{temporary}"
@@ -1341,20 +1352,12 @@ fn a_normal_client_can_create_temporary_and_semi_but_not_permanent() {
         back.contains("notifyclientmoved"),
         "clid=0 was not treated as the caller: {back}"
     );
-    let moved = run(
-        &d,
-        normal,
-        &format!("clientmove clid={normal} cid={cid}"),
-    );
+    let moved = run(&d, normal, &format!("clientmove clid={normal} cid={cid}"));
     assert!(
         moved.contains("notifyclientmoved"),
         "the client could not move itself: {moved}"
     );
-    let blocked = run(
-        &d,
-        normal,
-        &format!("clientmove clid={admin} cid={cid}"),
-    );
+    let blocked = run(&d, normal, &format!("clientmove clid={admin} cid={cid}"));
     assert_eq!(error_code(&blocked), Some(2568), "{blocked}");
 }
 
@@ -1378,7 +1381,10 @@ fn the_server_reports_its_own_uptime() {
         .and_then(|rest| rest.split_whitespace().next())
         .and_then(|value| value.parse().ok())
         .unwrap_or_else(|| panic!("no uptime in {reply}"));
-    assert!((100..=102).contains(&uptime), "uptime was {uptime}: {reply}");
+    assert!(
+        (100..=102).contains(&uptime),
+        "uptime was {uptime}: {reply}"
+    );
 }
 
 /// `serverinfo` reports the stock field values, not placeholders: the file
@@ -1967,4 +1973,3 @@ fn channelcreate_carries_the_encryption_flag() {
         "the create announcement lost the flag: {created}"
     );
 }
-

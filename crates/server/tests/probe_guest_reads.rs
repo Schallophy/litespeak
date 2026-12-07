@@ -83,9 +83,7 @@ fn probe_guest_reads() {
         ("channel_info", r#"{"channelId":198}"#),
         ("client_info", r#"{"clientId":1}"#),
     ] {
-        handle.send(
-            litespeak_core::command::parse(label, json).expect("a valid command"),
-        );
+        handle.send(litespeak_core::command::parse(label, json).expect("a valid command"));
         let events = drain_for(&handle, 2);
         let refusal = events
             .iter()

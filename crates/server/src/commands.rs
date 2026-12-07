@@ -298,10 +298,7 @@ impl Dispatcher {
     }
 
     /// Installs the voice-port rebind hook (see [`Dispatcher::voice_bind`]).
-    pub fn set_voice_bind(
-        &mut self,
-        bind: Arc<dyn Fn(u16) -> std::io::Result<u16> + Send + Sync>,
-    ) {
+    pub fn set_voice_bind(&mut self, bind: Arc<dyn Fn(u16) -> std::io::Result<u16> + Send + Sync>) {
         self.voice_bind = Some(bind);
     }
 
@@ -603,10 +600,10 @@ impl Dispatcher {
     /// create permission, which a stock Guest and Normal do not have.
     fn create_field_matters(command: &Command, name: &str) -> bool {
         match name {
-            "channel_password" | "channel_topic" | "channel_description"
-            | "channel_name_phonetic" => {
-                command.get(name).map(|v| !v.is_empty()).unwrap_or(false)
-            }
+            "channel_password"
+            | "channel_topic"
+            | "channel_description"
+            | "channel_name_phonetic" => command.get(name).map(|v| !v.is_empty()).unwrap_or(false),
             "channel_flag_permanent"
             | "channel_flag_semi_permanent"
             | "channel_flag_default"
@@ -615,10 +612,9 @@ impl Dispatcher {
                 .number::<i64>(name)
                 .map(|v| v != -1)
                 .unwrap_or(false),
-            "channel_needed_talk_power" => command
-                .number::<i32>(name)
-                .map(|v| v > 0)
-                .unwrap_or(false),
+            "channel_needed_talk_power" => {
+                command.number::<i32>(name).map(|v| v > 0).unwrap_or(false)
+            }
             "channel_order" => command.number::<u64>(name).is_some(),
             _ => true,
         }
@@ -667,9 +663,9 @@ impl Dispatcher {
         // A description is the one field whose permission depends on *whose*
         // description it is, so it cannot live in the name-keyed map.
         if command.get("client_description").is_some() {
-            let own = self.world.with_state(|state| {
-                Self::targets_self(state, client_id, command)
-            });
+            let own = self
+                .world
+                .with_state(|state| Self::targets_self(state, client_id, command));
             let permid = if own {
                 crate::perm::known::b_client_modify_own_description()
             } else {
@@ -881,28 +877,25 @@ impl Dispatcher {
         // it may set any permission to any value without the Grant-Power ceiling.
         // It is the "root" escape hatch, and it is checked before any of the five
         // rules rather than after, because those rules are the thing it ignores.
-        if self
-            .world
-            .with_state(|state| {
-                state.client_allows(
-                    client_id,
-                    crate::perm::known::b_permission_modify_power_ignore(),
-                )
-            })
-        {
+        if self.world.with_state(|state| {
+            state.client_allows(
+                client_id,
+                crate::perm::known::b_permission_modify_power_ignore(),
+            )
+        }) {
             return None;
         }
         let name = permissions::name(permid);
-        let (grant_power, permission_power, own_group_power, own_permission_power) = self
-            .world
-            .with_state(|state| {
+        let (grant_power, permission_power, own_group_power, own_permission_power) =
+            self.world.with_state(|state| {
                 (
                     state.grant_power(client_id, name),
-                    state.effective_permission(
-                        client_id,
-                        crate::perm::known::i_permission_modify_power(),
-                    )
-                    .unwrap_or(0),
+                    state
+                        .effective_permission(
+                            client_id,
+                            crate::perm::known::i_permission_modify_power(),
+                        )
+                        .unwrap_or(0),
                     state
                         .effective_permission(client_id, crate::perm::known::i_group_modify_power())
                         .unwrap_or(0),
@@ -1022,13 +1015,7 @@ impl Dispatcher {
     /// *file server's* needed power, which is a virtual-server permission rather
     /// than a per-client one. A caller whose power does not exceed it is refused
     /// with the power it lacks, so the client sees which permission to ask for.
-    fn ft_gate(
-        &self,
-        client_id: u16,
-        power: u32,
-        needed: u32,
-        out: &mut Vec<OutPacket>,
-    ) -> bool {
+    fn ft_gate(&self, client_id: u16, power: u32, needed: u32, out: &mut Vec<OutPacket>) -> bool {
         // Client 0 is the server/query itself and bypasses the permission layer,
         // the same as `handle` does for every other command.
         if client_id == 0 {
@@ -1139,7 +1126,6 @@ impl Dispatcher {
             b"queryloginlist" => known::b_serverquery_login_list(),
             b"clientaddservergroup" => known::i_group_member_add_power(),
             b"clientdelservergroup" => known::i_group_member_remove_power(),
-
 
             // ---- Bans ----
             // `banclient` is a power comparison in the handler; `banadd` is a
@@ -1264,7 +1250,9 @@ impl Dispatcher {
             b"channelclientpermlist" => known::b_virtualserver_channelclient_permission_list(),
 
             // ---- Permission writes ----
-            b"servergroupaddperm" | b"servergroupdelperm" | b"channelgroupaddperm"
+            b"servergroupaddperm"
+            | b"servergroupdelperm"
+            | b"channelgroupaddperm"
             | b"channelgroupdelperm" => known::i_client_permission_modify_power(),
             b"channeladdperm" | b"channeldelperm" => known::i_channel_permission_modify_power(),
             b"clientaddperm" | b"clientdelperm" => known::i_client_permission_modify_power(),
@@ -1450,9 +1438,7 @@ impl Dispatcher {
             b"channelgroupdel" => self.channel_group_del(client_id, command, out),
             b"channelgrouprename" => self.channel_group_rename(client_id, command, out),
             b"channelgroupcopy" => self.channel_group_copy(client_id, command, out),
-            b"channelgroupclientlist" => {
-                self.channel_group_client_list(client_id, command, out)
-            }
+            b"channelgroupclientlist" => self.channel_group_client_list(client_id, command, out),
             b"custominfo" => self.custom_info(command, out),
             b"customsearch" => self.custom_search(command, out),
             b"customset" => self.custom_set(command),
@@ -1553,12 +1539,7 @@ impl Dispatcher {
         0
     }
 
-    fn client_list(
-        &self,
-        viewer: u16,
-        command: &Command,
-        out: &mut Vec<OutPacket>,
-    ) -> u32 {
+    fn client_list(&self, viewer: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         // A client of type 1 is on the ServerQuery. Seeing one is a power:
         // `i_client_serverquery_view_power` must meet the query client's
         // `i_client_needed_serverquery_view_power`. Without this a normal client
@@ -1612,12 +1593,7 @@ impl Dispatcher {
         0
     }
 
-    fn channel_list(
-        &self,
-        viewer: u16,
-        command: &Command,
-        out: &mut Vec<OutPacket>,
-    ) -> u32 {
+    fn channel_list(&self, viewer: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let (channels, counts, seconds_empty) = self.world.with_state(|state| {
             let own_channel = state.clients.get(&viewer).map(|c| c.channel).unwrap_or(0);
             let counts: BTreeMap<u64, u32> =
@@ -2120,7 +2096,11 @@ impl Dispatcher {
     /// this command is a reply the client cannot parse with the shape it
     /// expects, which is why the command looked broken.
     fn server_updated(&self, out: &mut Vec<OutPacket>) -> u32 {
-        out.push(Self::server_updated_packet(&self.world, self.config.port, self.uptime()));
+        out.push(Self::server_updated_packet(
+            &self.world,
+            self.config.port,
+            self.uptime(),
+        ));
         0
     }
 
@@ -2214,12 +2194,22 @@ impl Dispatcher {
             "virtualserver_download_quota",
             unlimited(settings.download_quota),
         );
-        cmd.arg("virtualserver_upload_quota", unlimited(settings.upload_quota));
+        cmd.arg(
+            "virtualserver_upload_quota",
+            unlimited(settings.upload_quota),
+        );
         cmd.arg("virtualserver_month_bytes_downloaded", downloaded);
         cmd.arg("virtualserver_month_bytes_uploaded", uploaded);
         cmd.arg("virtualserver_total_bytes_downloaded", downloaded);
         cmd.arg("virtualserver_total_bytes_uploaded", uploaded);
-        cmd.arg("virtualserver_port", if settings.voice_port != 0 { i32::from(settings.voice_port) } else { i32::from(port) });
+        cmd.arg(
+            "virtualserver_port",
+            if settings.voice_port != 0 {
+                i32::from(settings.voice_port)
+            } else {
+                i32::from(port)
+            },
+        );
         cmd.arg("virtualserver_autostart", bool_int(settings.autostart));
         cmd.arg("virtualserver_machine_id", &settings.machine_id);
         cmd.arg(
@@ -2238,7 +2228,10 @@ impl Dispatcher {
             "virtualserver_log_filetransfer",
             bool_int(settings.log_filetransfer),
         );
-        cmd.arg("virtualserver_min_client_version", settings.min_client_version);
+        cmd.arg(
+            "virtualserver_min_client_version",
+            settings.min_client_version,
+        );
         cmd.arg("virtualserver_reserved_slots", settings.reserved_slots);
         cmd.arg("virtualserver_total_packetloss_speech", "0.0000");
         cmd.arg("virtualserver_total_packetloss_keepalive", "0.0000");
@@ -2336,7 +2329,10 @@ impl Dispatcher {
             "virtualserver_default_channel_group",
             settings.default_channel_group,
         );
-        cmd.arg("virtualserver_flag_password", bool_int(!password.is_empty()));
+        cmd.arg(
+            "virtualserver_flag_password",
+            bool_int(!password.is_empty()),
+        );
         cmd.arg(
             "virtualserver_default_channel_admin_group",
             settings.default_channel_admin_group,
@@ -2407,12 +2403,22 @@ impl Dispatcher {
             "virtualserver_download_quota",
             unlimited(settings.download_quota),
         );
-        cmd.arg("virtualserver_upload_quota", unlimited(settings.upload_quota));
+        cmd.arg(
+            "virtualserver_upload_quota",
+            unlimited(settings.upload_quota),
+        );
         cmd.arg("virtualserver_month_bytes_downloaded", downloaded);
         cmd.arg("virtualserver_month_bytes_uploaded", uploaded);
         cmd.arg("virtualserver_total_bytes_downloaded", downloaded);
         cmd.arg("virtualserver_total_bytes_uploaded", uploaded);
-        cmd.arg("virtualserver_port", if settings.voice_port != 0 { i32::from(settings.voice_port) } else { i32::from(self.config.port) });
+        cmd.arg(
+            "virtualserver_port",
+            if settings.voice_port != 0 {
+                i32::from(settings.voice_port)
+            } else {
+                i32::from(self.config.port)
+            },
+        );
         cmd.arg("virtualserver_autostart", bool_int(settings.autostart));
         cmd.arg("virtualserver_machine_id", &settings.machine_id);
         cmd.arg(
@@ -2431,7 +2437,10 @@ impl Dispatcher {
             "virtualserver_log_filetransfer",
             bool_int(settings.log_filetransfer),
         );
-        cmd.arg("virtualserver_min_client_version", settings.min_client_version);
+        cmd.arg(
+            "virtualserver_min_client_version",
+            settings.min_client_version,
+        );
         cmd.arg("virtualserver_name_phonetic", &settings.name_phonetic);
         cmd.arg("virtualserver_icon_id", settings.icon_id);
         cmd.arg("virtualserver_reserved_slots", settings.reserved_slots);
@@ -2485,12 +2494,18 @@ impl Dispatcher {
             "connection_packets_received_speech",
             stats.packets_received_speech,
         );
-        cmd.arg("connection_bytes_received_speech", stats.bytes_received_speech);
+        cmd.arg(
+            "connection_bytes_received_speech",
+            stats.bytes_received_speech,
+        );
         cmd.arg(
             "connection_packets_sent_keepalive",
             stats.packets_sent_keepalive,
         );
-        cmd.arg("connection_bytes_sent_keepalive", stats.bytes_sent_keepalive);
+        cmd.arg(
+            "connection_bytes_sent_keepalive",
+            stats.bytes_sent_keepalive,
+        );
         cmd.arg(
             "connection_packets_received_keepalive",
             stats.packets_received_keepalive,
@@ -2514,12 +2529,14 @@ impl Dispatcher {
         );
         let sent_packets =
             stats.packets_sent_speech + stats.packets_sent_keepalive + stats.packets_sent_control;
-        let sent_bytes = stats.bytes_sent_speech + stats.bytes_sent_keepalive + stats.bytes_sent_control;
+        let sent_bytes =
+            stats.bytes_sent_speech + stats.bytes_sent_keepalive + stats.bytes_sent_control;
         let received_packets = stats.packets_received_speech
             + stats.packets_received_keepalive
             + stats.packets_received_control;
-        let received_bytes =
-            stats.bytes_received_speech + stats.bytes_received_keepalive + stats.bytes_received_control;
+        let received_bytes = stats.bytes_received_speech
+            + stats.bytes_received_keepalive
+            + stats.bytes_received_control;
         cmd.arg("connection_packets_sent_total", sent_packets);
         cmd.arg("connection_bytes_sent_total", sent_bytes);
         cmd.arg("connection_packets_received_total", received_packets);
@@ -2725,10 +2742,8 @@ impl Dispatcher {
                         .get(&client_id)
                         .map(|client| client.uid.clone())
                         .unwrap_or_default();
-                    let taken = state
-                        .clients
-                        .values()
-                        .any(|c| {
+                    let taken =
+                        state.clients.values().any(|c| {
                             c.id != client_id && c.nickname.eq_ignore_ascii_case(nickname)
                         }) || state.database.values().any(|row| {
                             row.uid != own_uid && row.nickname.eq_ignore_ascii_case(nickname)
@@ -2986,10 +3001,8 @@ impl Dispatcher {
             && !self.world.with_state(|state| {
                 state.client_allows(target_client, crate::perm::known::b_client_ignore_sticky())
                     || (target_client != client_id
-                        && state.client_allows(
-                            client_id,
-                            crate::perm::known::b_client_ignore_sticky(),
-                        ))
+                        && state
+                            .client_allows(client_id, crate::perm::known::b_client_ignore_sticky()))
             })
         {
             out.push(missing_permission_packet(
@@ -3019,10 +3032,7 @@ impl Dispatcher {
             // channel can set a floor with `i_channel_needed_join_power` that a
             // client below it cannot cross, whatever lifetime it may join.
             let join_power_value = state
-                .effective_permission(
-                    target_client,
-                    crate::perm::known::i_channel_join_power(),
-                )
+                .effective_permission(target_client, crate::perm::known::i_channel_join_power())
                 .unwrap_or(0);
             let needed_join = state
                 .channels
@@ -3148,9 +3158,7 @@ impl Dispatcher {
             )
         });
         if parent != 0 {
-            let depth = self
-                .world
-                .with_state(|state| state.channel_depth(parent));
+            let depth = self.world.with_state(|state| state.channel_depth(parent));
             // `depth` is the parent's own depth (0 for a top-level parent), so a
             // child of it sits at `depth + 1`.
             let child_depth = depth + 1;
@@ -3176,8 +3184,7 @@ impl Dispatcher {
         // `channel_flag_semi_permanent` is, otherwise temporary. A create with
         // only a name is therefore temporary, not permanent.
         let is_permanent = command.flag("channel_flag_permanent").unwrap_or(false);
-        let is_semi = command.flag("channel_flag_semi_permanent").unwrap_or(false)
-            && !is_permanent;
+        let is_semi = command.flag("channel_flag_semi_permanent").unwrap_or(false) && !is_permanent;
         let type_permid = if is_permanent {
             crate::perm::known::b_channel_create_permanent()
         } else if is_semi {
@@ -3262,7 +3269,9 @@ impl Dispatcher {
                 return ERROR_INSUFFICIENT_PERMISSIONS;
             }
         }
-        let latency = command.number::<u32>("channel_codec_latency_factor").unwrap_or(1);
+        let latency = command
+            .number::<u32>("channel_codec_latency_factor")
+            .unwrap_or(1);
         if (latency as i32) < min_latency {
             out.push(missing_permission_packet(
                 crate::perm::known::i_channel_create_modify_with_codec_latency_factor_min(),
@@ -3302,9 +3311,7 @@ impl Dispatcher {
         let is_private = command.flag("channel_flag_private").unwrap_or(false);
         // Per-channel voice encryption is a property of the channel; the server
         // mode still overrides it.
-        let is_unencrypted = command
-            .flag("channel_codec_is_unencrypted")
-            .unwrap_or(true);
+        let is_unencrypted = command.flag("channel_codec_is_unencrypted").unwrap_or(true);
 
         let created = self.world.with_state(|state| {
             if parent != 0 && !state.channels.contains_key(&parent) {
@@ -3426,10 +3433,7 @@ impl Dispatcher {
         let (own, needed) = self.world.with_state(|state| {
             (
                 state
-                    .effective_permission(
-                        client_id,
-                        crate::perm::known::i_channel_modify_power(),
-                    )
+                    .effective_permission(client_id, crate::perm::known::i_channel_modify_power())
                     .unwrap_or(0),
                 state
                     .channels
@@ -3541,7 +3545,10 @@ impl Dispatcher {
         // likewise separate rights.
         let codec_is_unencrypted = command.flag("channel_codec_is_unencrypted");
         if codec_is_unencrypted == Some(false)
-            && !self.permits(client_id, crate::perm::known::b_channel_modify_make_codec_encrypted())
+            && !self.permits(
+                client_id,
+                crate::perm::known::b_channel_modify_make_codec_encrypted(),
+            )
         {
             out.push(missing_permission_packet(
                 crate::perm::known::b_channel_modify_make_codec_encrypted(),
@@ -3550,7 +3557,10 @@ impl Dispatcher {
             return ERROR_INSUFFICIENT_PERMISSIONS;
         }
         if command.flag("channel_flag_inherit").is_some()
-            && !self.permits(client_id, crate::perm::known::b_channel_group_inheritance_end())
+            && !self.permits(
+                client_id,
+                crate::perm::known::b_channel_group_inheritance_end(),
+            )
         {
             out.push(missing_permission_packet(
                 crate::perm::known::b_channel_group_inheritance_end(),
@@ -3672,17 +3682,17 @@ impl Dispatcher {
         cmd.arg("channel_codec_latency_factor", 1);
         cmd.arg(
             "channel_codec_is_unencrypted",
-            bool_int(crate::world::channel_is_unencrypted(&channel, self.codec_encryption_mode())),
+            bool_int(crate::world::channel_is_unencrypted(
+                &channel,
+                self.codec_encryption_mode(),
+            )),
         );
         cmd.arg("channel_delete_delay", channel.delete_delay);
         cmd.arg("channel_name_phonetic", &channel.name_phonetic);
         cmd.arg("channel_flag_default", bool_int(channel.is_default));
         cmd.arg("channel_flag_private", bool_int(channel.is_private));
         cmd.arg("channel_flag_permanent", bool_int(channel.is_permanent));
-        cmd.arg(
-            "channel_flag_semi_permanent",
-            bool_int(channel.is_semi),
-        );
+        cmd.arg("channel_flag_semi_permanent", bool_int(channel.is_semi));
         cmd.arg(
             "channel_flag_maxclients_unlimited",
             bool_int(channel.max_clients < 0),
@@ -3758,15 +3768,15 @@ impl Dispatcher {
         let (power, needed) = self.world.with_state(|state| {
             (
                 state
-                    .effective_permission(
-                        client_id,
-                        crate::perm::known::i_channel_delete_power(),
-                    )
+                    .effective_permission(client_id, crate::perm::known::i_channel_delete_power())
                     .unwrap_or(0),
                 state
                     .channels
                     .get(&channel_id)
-                    .and_then(|c| c.permissions.get(&crate::perm::known::i_channel_needed_delete_power()))
+                    .and_then(|c| {
+                        c.permissions
+                            .get(&crate::perm::known::i_channel_needed_delete_power())
+                    })
                     .map(|g| g.value)
                     .unwrap_or(0),
             )
@@ -3918,12 +3928,7 @@ impl Dispatcher {
         0
     }
 
-    fn client_db_info(
-        &self,
-        _client_id: u16,
-        command: &Command,
-        out: &mut Vec<OutPacket>,
-    ) -> u32 {
+    fn client_db_info(&self, _client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_CLIENT_INVALID_ID;
         };
@@ -4172,9 +4177,8 @@ impl Dispatcher {
             if short {
                 continue;
             }
-            let (clients, queries, max_clients, name, settings) = server
-                .world
-                .with_state(|state| {
+            let (clients, queries, max_clients, name, settings) =
+                server.world.with_state(|state| {
                     (
                         state
                             .clients
@@ -4360,11 +4364,12 @@ impl Dispatcher {
                                 crate::perm::known::i_client_private_textmessage_power(),
                             )
                             .unwrap_or(0),
-                        state.effective_permission(
-                            target,
-                            crate::perm::known::i_client_needed_private_textmessage_power(),
-                        )
-                        .unwrap_or(0),
+                        state
+                            .effective_permission(
+                                target,
+                                crate::perm::known::i_client_needed_private_textmessage_power(),
+                            )
+                            .unwrap_or(0),
                     )
                 });
                 if power < needed {
@@ -4522,12 +4527,7 @@ impl Dispatcher {
         0
     }
 
-    fn client_perm_list(
-        &self,
-        client_id: u16,
-        command: &Command,
-        out: &mut Vec<OutPacket>,
-    ) -> u32 {
+    fn client_perm_list(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -4852,12 +4852,7 @@ impl Dispatcher {
         0
     }
 
-    fn channel_add_perm(
-        &self,
-        client_id: u16,
-        command: &Command,
-        out: &mut Vec<OutPacket>,
-    ) -> u32 {
+    fn channel_add_perm(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -4885,12 +4880,7 @@ impl Dispatcher {
         0
     }
 
-    fn channel_del_perm(
-        &self,
-        client_id: u16,
-        command: &Command,
-        out: &mut Vec<OutPacket>,
-    ) -> u32 {
+    fn channel_del_perm(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(channel) = command.number::<u64>("cid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -4918,12 +4908,7 @@ impl Dispatcher {
         0
     }
 
-    fn client_add_perm(
-        &self,
-        client_id: u16,
-        command: &Command,
-        out: &mut Vec<OutPacket>,
-    ) -> u32 {
+    fn client_add_perm(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -4955,12 +4940,7 @@ impl Dispatcher {
         0
     }
 
-    fn client_del_perm(
-        &self,
-        client_id: u16,
-        command: &Command,
-        out: &mut Vec<OutPacket>,
-    ) -> u32 {
+    fn client_del_perm(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -5236,10 +5216,7 @@ impl Dispatcher {
             return Some(-1);
         }
         self.world.with_state(|state| {
-            state.effective_permission(
-                client_id,
-                crate::perm::known::i_client_ban_max_bantime(),
-            )
+            state.effective_permission(client_id, crate::perm::known::i_client_ban_max_bantime())
         })
     }
 
@@ -5425,12 +5402,7 @@ impl Dispatcher {
     }
 
     /// `privilegekeyadd` / `tokenadd` — create a key that grants a group.
-    fn token_add(
-        &self,
-        client_id: u16,
-        command: &Command,
-        out: &mut Vec<OutPacket>,
-    ) -> u32 {
+    fn token_add(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let group = command.number::<u64>("tokenid1").unwrap_or(0);
         let channel = command.number::<u64>("tokenid2").unwrap_or(0);
         // `tokentype`: 0 server group, 1 channel group.
@@ -5761,12 +5733,7 @@ impl Dispatcher {
 
     /// `serveredit` — change the server's name, welcome message, client limit
     /// or password.
-    fn server_edit(
-        &self,
-        client_id: u16,
-        command: &Command,
-        reply: &mut Vec<OutPacket>,
-    ) -> u32 {
+    fn server_edit(&self, client_id: u16, command: &Command, reply: &mut Vec<OutPacket>) -> u32 {
         let name = command
             .get("virtualserver_name")
             .map(|v| String::from_utf8_lossy(v).into_owned());
@@ -6220,12 +6187,7 @@ impl Dispatcher {
     }
 
     /// `clientdbfind` — search the client database.
-    fn client_db_find(
-        &self,
-        client_id: u16,
-        command: &Command,
-        out: &mut Vec<OutPacket>,
-    ) -> u32 {
+    fn client_db_find(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let pattern = command.text("pattern").to_lowercase();
         let rows = self.world.with_state(|state| {
             state
@@ -6252,24 +6214,14 @@ impl Dispatcher {
             if i > 0 {
                 cmd.start_new_part();
             }
-            write_client_db_info_part(
-                &mut cmd,
-                row,
-                client_id == 0,
-                traffic.get(&row.database_id),
-            );
+            write_client_db_info_part(&mut cmd, row, client_id == 0, traffic.get(&row.database_id));
         }
         out.push(cmd.into_packet());
         0
     }
 
     /// `clientdblist` — every row of the client database.
-    fn client_db_list(
-        &self,
-        client_id: u16,
-        command: &Command,
-        out: &mut Vec<OutPacket>,
-    ) -> u32 {
+    fn client_db_list(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let rows = self.world.with_state(|state| {
             state
                 .database
@@ -6419,16 +6371,11 @@ impl Dispatcher {
         };
         // `i_max_icon_filesize` is the ceiling on what may be stored. `0` means
         // no limit, which is what an unset permission resolves to.
-        let max = self
-            .world
-            .with_state(|state| {
-                state
-                    .effective_permission(
-                        client_id,
-                        crate::perm::known::i_max_icon_filesize(),
-                    )
-                    .unwrap_or(0)
-            });
+        let max = self.world.with_state(|state| {
+            state
+                .effective_permission(client_id, crate::perm::known::i_max_icon_filesize())
+                .unwrap_or(0)
+        });
         if max > 0 && bytes.len() as i64 > i64::from(max) {
             return ERROR_FILE_SERVER_QUOTA;
         }
@@ -6620,10 +6567,14 @@ impl Dispatcher {
                     return ERROR_FILE_NOT_FOUND;
                 };
                 let uid = self.caller_uid(client_id);
-                let Some((key, port)) =
-                    self.transfers
-                        .open_download(client_id, self.server_id, uid, 0, path.clone(), size)
-                else {
+                let Some((key, port)) = self.transfers.open_download(
+                    client_id,
+                    self.server_id,
+                    uid,
+                    0,
+                    path.clone(),
+                    size,
+                ) else {
                     return ERROR_FILE_INVALID_TRANSFER_ID;
                 };
                 let clientftfid = command.number::<u32>("clientftfid").unwrap_or(0);
@@ -6712,16 +6663,18 @@ impl Dispatcher {
         if channel == 0 && path == "/avatar" {
             let caller = self.caller_uid(client_id);
             let target = command.text("targetuid");
-            let target = if target.is_empty() { caller.clone() } else { target };
+            let target = if target.is_empty() {
+                caller.clone()
+            } else {
+                target
+            };
             if target != caller
-                && !self
-                    .world
-                    .with_state(|state| {
-                        state.client_allows(
-                            client_id,
-                            crate::perm::known::b_client_avatar_delete_other(),
-                        )
-                    })
+                && !self.world.with_state(|state| {
+                    state.client_allows(
+                        client_id,
+                        crate::perm::known::b_client_avatar_delete_other(),
+                    )
+                })
             {
                 out.push(missing_permission_packet(
                     crate::perm::known::b_client_avatar_delete_other(),
@@ -6730,7 +6683,11 @@ impl Dispatcher {
                 return ERROR_INSUFFICIENT_PERMISSIONS;
             }
             let avatars = crate::files::AvatarFiles::new(self.files_base(), self.server_id);
-            return if avatars.remove(&target) { 0 } else { ERROR_FILE_NOT_FOUND };
+            return if avatars.remove(&target) {
+                0
+            } else {
+                ERROR_FILE_NOT_FOUND
+            };
         }
         match self.channel_files(channel).delete(&path) {
             Ok(()) => 0,
@@ -6823,16 +6780,14 @@ impl Dispatcher {
         // means no avatar at all. Checked before a key is issued, like the
         // quotas below.
         if channel == 0 && path == "/avatar" {
-            let max = self
-                .world
-                .with_state(|state| {
-                    state
-                        .effective_permission(
-                            client_id,
-                            crate::perm::known::i_client_max_avatar_filesize(),
-                        )
-                        .unwrap_or(0)
-                });
+            let max = self.world.with_state(|state| {
+                state
+                    .effective_permission(
+                        client_id,
+                        crate::perm::known::i_client_max_avatar_filesize(),
+                    )
+                    .unwrap_or(0)
+            });
             if max <= 0 || size > max as u64 {
                 out.push(missing_permission_packet(
                     crate::perm::known::i_client_max_avatar_filesize(),
@@ -6841,9 +6796,9 @@ impl Dispatcher {
                 return ERROR_INSUFFICIENT_PERMISSIONS;
             }
             let uid = self.caller_uid(client_id);
-            let Some((key, port)) = self
-                .transfers
-                .open_upload(client_id, self.server_id, uid, 0, path.clone(), size)
+            let Some((key, port)) =
+                self.transfers
+                    .open_upload(client_id, self.server_id, uid, 0, path.clone(), size)
             else {
                 return ERROR_FILE_INVALID_TRANSFER_ID;
             };
@@ -6873,16 +6828,14 @@ impl Dispatcher {
         // The per-client quota, in megabytes. `-1` (the stock value) means
         // unlimited; 0 means no uploads at all. A client over it is refused
         // before a key is issued, like the server-wide quota above.
-        let per_client_mb = self
-            .world
-            .with_state(|state| {
-                state
-                    .effective_permission(
-                        client_id,
-                        crate::perm::known::i_ft_quota_mb_upload_per_client(),
-                    )
-                    .unwrap_or(-1)
-            });
+        let per_client_mb = self.world.with_state(|state| {
+            state
+                .effective_permission(
+                    client_id,
+                    crate::perm::known::i_ft_quota_mb_upload_per_client(),
+                )
+                .unwrap_or(-1)
+        });
         if per_client_mb >= 0 {
             let limit = per_client_mb as u64 * 1024 * 1024;
             let uploaded = self.transfers.client_uploaded(client_id);
@@ -6897,9 +6850,9 @@ impl Dispatcher {
         }
 
         let uid = self.caller_uid(client_id);
-        let Some((key, port)) = self
-            .transfers
-            .open_upload(client_id, self.server_id, uid, channel, path.clone(), size)
+        let Some((key, port)) =
+            self.transfers
+                .open_upload(client_id, self.server_id, uid, channel, path.clone(), size)
         else {
             return ERROR_FILE_INVALID_TRANSFER_ID;
         };
@@ -6976,10 +6929,14 @@ impl Dispatcher {
         }
 
         let uid = self.caller_uid(client_id);
-        let Some((key, port)) =
-            self.transfers
-                .open_download(client_id, self.server_id, uid, channel, path.clone(), size)
-        else {
+        let Some((key, port)) = self.transfers.open_download(
+            client_id,
+            self.server_id,
+            uid,
+            channel,
+            path.clone(),
+            size,
+        ) else {
             return ERROR_FILE_INVALID_TRANSFER_ID;
         };
         self.log.record(
@@ -7020,12 +6977,7 @@ impl Dispatcher {
     }
 
     /// `servergroupadd` — create a server group.
-    fn server_group_add(
-        &self,
-        client_id: u16,
-        command: &Command,
-        out: &mut Vec<OutPacket>,
-    ) -> u32 {
+    fn server_group_add(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let name = command.text("name");
         if name.is_empty() {
             return ERROR_PARAMETER_MISSING;
@@ -7037,7 +6989,11 @@ impl Dispatcher {
         // is what `b_serverinstance_modify_templates` and
         // `b_serverinstance_modify_querygroup` gate. A regular group only needs
         // `b_virtualserver_servergroup_create` (checked before the handler).
-        if kind == 0 && !self.permits(client_id, crate::perm::known::b_serverinstance_modify_templates())
+        if kind == 0
+            && !self.permits(
+                client_id,
+                crate::perm::known::b_serverinstance_modify_templates(),
+            )
         {
             out.push(missing_permission_packet(
                 crate::perm::known::b_serverinstance_modify_templates(),
@@ -7046,7 +7002,10 @@ impl Dispatcher {
             return ERROR_INSUFFICIENT_PERMISSIONS;
         }
         if kind == 2
-            && !self.permits(client_id, crate::perm::known::b_serverinstance_modify_querygroup())
+            && !self.permits(
+                client_id,
+                crate::perm::known::b_serverinstance_modify_querygroup(),
+            )
         {
             out.push(missing_permission_packet(
                 crate::perm::known::b_serverinstance_modify_querygroup(),
@@ -7059,7 +7018,10 @@ impl Dispatcher {
             let mut permissions = BTreeMap::new();
             // A group created this way is permanent (`savedb=1`), which is what
             // a real 3.13.9 reports for a freshly `servergroupadd`-ed group.
-            permissions.insert(crate::perm::known::b_group_is_permanent(), crate::perm::Grant::allow(1));
+            permissions.insert(
+                crate::perm::known::b_group_is_permanent(),
+                crate::perm::Grant::allow(1),
+            );
             state.server_groups.push(Group {
                 id,
                 name,
@@ -7082,12 +7044,7 @@ impl Dispatcher {
         0
     }
 
-    fn server_group_del(
-        &self,
-        client_id: u16,
-        command: &Command,
-        out: &mut Vec<OutPacket>,
-    ) -> u32 {
+    fn server_group_del(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let Some(id) = command.number::<u64>("sgid") else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -7602,7 +7559,9 @@ impl Dispatcher {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
-        let ident = command.get("ident").map(|v| String::from_utf8_lossy(v).into_owned());
+        let ident = command
+            .get("ident")
+            .map(|v| String::from_utf8_lossy(v).into_owned());
         let (query_account, description, fields) = self.world.with_state(|state| {
             let row = state
                 .database
@@ -7611,7 +7570,11 @@ impl Dispatcher {
             (
                 row.is_some_and(|row| row.uid == "serveradmin"),
                 row.map(|row| row.description.clone()).unwrap_or_default(),
-                state.custom_fields.get(&database_id).cloned().unwrap_or_default(),
+                state
+                    .custom_fields
+                    .get(&database_id)
+                    .cloned()
+                    .unwrap_or_default(),
             )
         });
         if query_account {
@@ -7626,8 +7589,7 @@ impl Dispatcher {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
         let mut rows = Vec::new();
-        if ident.as_deref().is_none_or(|ident| ident == "description") && !description.is_empty()
-        {
+        if ident.as_deref().is_none_or(|ident| ident == "description") && !description.is_empty() {
             rows.push(("description".to_string(), description));
         }
         for (name, value) in fields {
@@ -7653,7 +7615,9 @@ impl Dispatcher {
 
     fn custom_search(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let pattern = command.text("pattern").to_lowercase();
-        let wanted = command.get("ident").map(|v| String::from_utf8_lossy(v).into_owned());
+        let wanted = command
+            .get("ident")
+            .map(|v| String::from_utf8_lossy(v).into_owned());
         let rows = self.world.with_state(|state| {
             let mut rows = Vec::new();
             for row in state.database.values() {
@@ -7663,7 +7627,11 @@ impl Dispatcher {
                 if wanted.as_deref().is_none_or(|ident| ident == "description")
                     && row.description.to_lowercase().contains(&pattern)
                 {
-                    rows.push((row.database_id, "description".to_string(), row.description.clone()));
+                    rows.push((
+                        row.database_id,
+                        "description".to_string(),
+                        row.description.clone(),
+                    ));
                 }
                 if let Some(fields) = state.custom_fields.get(&row.database_id) {
                     for (ident, value) in fields {
@@ -7697,7 +7665,9 @@ impl Dispatcher {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
-        let Some(ident) = command.get("ident").map(|v| String::from_utf8_lossy(v).into_owned())
+        let Some(ident) = command
+            .get("ident")
+            .map(|v| String::from_utf8_lossy(v).into_owned())
         else {
             return ERROR_PARAMETER_MISSING;
         };
@@ -7742,7 +7712,9 @@ impl Dispatcher {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
-        let ident = command.get("ident").map(|v| String::from_utf8_lossy(v).into_owned());
+        let ident = command
+            .get("ident")
+            .map(|v| String::from_utf8_lossy(v).into_owned());
         self.world.with_state(|state| {
             if ident.as_deref().is_none_or(|ident| ident == "description") {
                 if let Some(row) = state
@@ -7937,12 +7909,7 @@ impl Dispatcher {
     }
 
     /// `permfind` — where a permission is granted.
-    fn perm_find(
-        &self,
-        client_id: u16,
-        command: &Command,
-        out: &mut Vec<OutPacket>,
-    ) -> u32 {
+    fn perm_find(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let mut wanted = Vec::new();
         for (name, value) in &command.args {
             if *name == b"permid" {
@@ -7955,8 +7922,8 @@ impl Dispatcher {
                 }
             } else if *name == b"permsid" {
                 let text = String::from_utf8_lossy(value);
-                if let Some(internal) = crate::permissions::id(&text)
-                    .or_else(|| crate::world::grant_power_key(&text))
+                if let Some(internal) =
+                    crate::permissions::id(&text).or_else(|| crate::world::grant_power_key(&text))
                 {
                     wanted.push(internal);
                 }
@@ -8732,12 +8699,7 @@ impl Dispatcher {
     /// `lines` and `begin_pos` come from the query command. A client that has
     /// read up to `last_pos` asks from there; without them it gets the whole
     /// retained log, which is what a first read wants.
-    fn log_view(
-        &self,
-        client_id: u16,
-        command: &Command,
-        out: &mut Vec<OutPacket>,
-    ) -> u32 {
+    fn log_view(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         let begin = command.number::<usize>("begin_pos").unwrap_or(0);
         let count = command.number::<usize>("lines").unwrap_or(0);
         let window = self.log.window(begin, count);
@@ -8907,7 +8869,10 @@ impl Dispatcher {
                 .with_state(|state| state.clients.get(&client_id).map(|c| c.database_id))
                 .unwrap_or(-1);
             if owner != own
-                && !self.permits(client_id, crate::perm::known::b_virtualserver_apikey_manage())
+                && !self.permits(
+                    client_id,
+                    crate::perm::known::b_virtualserver_apikey_manage(),
+                )
             {
                 out.push(missing_permission_packet(
                     crate::perm::known::b_virtualserver_apikey_manage(),
@@ -8936,10 +8901,7 @@ impl Dispatcher {
                 created_at: now,
                 expires_at,
             });
-            (
-                id,
-                if expires_at > 0 { expires_at - now } else { -1 },
-            )
+            (id, if expires_at > 0 { expires_at - now } else { -1 })
         });
         let mut cmd = nameless();
         cmd.arg("apikey", &key);
@@ -8969,20 +8931,28 @@ impl Dispatcher {
         let Some(owner) = owner else {
             return ERROR_DATABASE_EMPTY_RESULT;
         };
-        if owner != own && !self.permits(client_id, crate::perm::known::b_virtualserver_apikey_manage()) {
+        if owner != own
+            && !self.permits(
+                client_id,
+                crate::perm::known::b_virtualserver_apikey_manage(),
+            )
+        {
             out.push(missing_permission_packet(
                 crate::perm::known::b_virtualserver_apikey_manage(),
                 "",
             ));
             return ERROR_INSUFFICIENT_PERMISSIONS;
         }
-        self.world.with_state(|state| state.api_keys.retain(|k| k.id != id));
+        self.world
+            .with_state(|state| state.api_keys.retain(|k| k.id != id));
         0
     }
 
     /// `apikeylist` — keys of the caller, or of a named/any client with manage.
     fn api_key_list(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
-        let requested = command.get("cldbid").map(|v| String::from_utf8_lossy(v).into_owned());
+        let requested = command
+            .get("cldbid")
+            .map(|v| String::from_utf8_lossy(v).into_owned());
         let own = if client_id == 0 {
             self.query_account_database_id().unwrap_or(-1)
         } else {
@@ -8990,7 +8960,10 @@ impl Dispatcher {
                 .with_state(|state| state.clients.get(&client_id).map(|c| c.database_id))
                 .unwrap_or(-1)
         };
-        let manage = self.permits(client_id, crate::perm::known::b_virtualserver_apikey_manage());
+        let manage = self.permits(
+            client_id,
+            crate::perm::known::b_virtualserver_apikey_manage(),
+        );
         let filter = match requested.as_deref() {
             Some("*") if manage => None,
             Some(value) => match value.parse::<i64>() {
@@ -9087,8 +9060,11 @@ impl Dispatcher {
         let Some(database_id) = command.number::<i64>("cldbid") else {
             return ERROR_PARAMETER_MISSING;
         };
-        self.world
-            .with_state(|state| state.query_logins.retain(|login| login.database_id != database_id));
+        self.world.with_state(|state| {
+            state
+                .query_logins
+                .retain(|login| login.database_id != database_id)
+        });
         0
     }
 
@@ -9278,8 +9254,10 @@ fn format_log_line(line: &crate::log::Line, server_id: u64) -> String {
                 "{} {}.{:06}",
                 time.format(&time::macros::format_description!("[year]-[month]-[day]"))
                     .unwrap_or_default(),
-                time.format(&time::macros::format_description!("[hour]:[minute]:[second]"))
-                    .unwrap_or_default(),
+                time.format(&time::macros::format_description!(
+                    "[hour]:[minute]:[second]"
+                ))
+                .unwrap_or_default(),
                 time.microsecond()
             )
         })
@@ -9420,12 +9398,7 @@ fn bool_int(value: bool) -> &'static str {
     }
 }
 
-fn push_group_list(
-    name: Option<&str>,
-    id_field: &str,
-    groups: &[Group],
-    out: &mut Vec<OutPacket>,
-) {
+fn push_group_list(name: Option<&str>, id_field: &str, groups: &[Group], out: &mut Vec<OutPacket>) {
     // A ServerQuery reply is nameless; a client notification keeps the name.
     let mut cmd = match name {
         Some(name) => new_command(name),
@@ -9439,13 +9412,8 @@ fn push_group_list(
         // grants, not a constant. A stock Guest needs 0 to add or remove a
         // member while Server Admin needs 75; reporting 50 for both (as this did)
         // was a number nothing in the group actually held.
-        let needed = |permid: u32| -> i32 {
-            group
-                .permissions
-                .get(&permid)
-                .map(|g| g.value)
-                .unwrap_or(0)
-        };
+        let needed =
+            |permid: u32| -> i32 { group.permissions.get(&permid).map(|g| g.value).unwrap_or(0) };
         cmd.arg(id_field, group.id);
         cmd.arg("name", &group.name);
         cmd.arg("type", group.kind);
@@ -9480,15 +9448,15 @@ fn push_group_list(
         // setting `i_group_sort_id=42` on a group makes its `sortid` 42 and
         // `i_group_show_name_in_tree=2` makes its `namemode` 2. The permissions
         // are not read anywhere else — the value is the grant.
-        cmd.arg(
-            "sortid",
-            needed(crate::perm::known::i_group_sort_id()),
-        );
+        cmd.arg("sortid", needed(crate::perm::known::i_group_sort_id()));
         cmd.arg(
             "namemode",
             needed(crate::perm::known::i_group_show_name_in_tree()),
         );
-        cmd.arg("n_modifyp", needed(crate::perm::known::i_group_needed_modify_power()));
+        cmd.arg(
+            "n_modifyp",
+            needed(crate::perm::known::i_group_needed_modify_power()),
+        );
         cmd.arg(
             "n_member_addp",
             needed(crate::perm::known::i_group_needed_member_add_power()),
@@ -9537,7 +9505,11 @@ impl ClientListOptions {
 ///
 /// A stock query reply is nameless and only carries the columns its switches
 /// asked for. The order is the one a 3.13.9 writes, not the switch order.
-fn write_client_list_query_part(cmd: &mut OutCommand, client: &Client, options: &ClientListOptions) {
+fn write_client_list_query_part(
+    cmd: &mut OutCommand,
+    client: &Client,
+    options: &ClientListOptions,
+) {
     cmd.arg("clid", client.id);
     cmd.arg("cid", client.channel);
     cmd.arg("client_database_id", client.database_id);
@@ -9571,10 +9543,7 @@ fn write_client_list_query_part(cmd: &mut OutCommand, client: &Client, options: 
     if options.groups {
         cmd.arg("client_servergroups", join_ids(&client.server_groups));
         cmd.arg("client_channel_group_id", client.channel_group);
-        cmd.arg(
-            "client_channel_group_inherited_channel_id",
-            client.channel,
-        );
+        cmd.arg("client_channel_group_inherited_channel_id", client.channel);
     }
     if options.info {
         cmd.arg("client_version", &client.version);
@@ -9710,11 +9679,7 @@ impl ChannelListOptions {
 }
 
 /// Clients in `channel` and every descendant, for `total_clients_family`.
-fn channel_family_clients(
-    channel: u64,
-    channels: &[Channel],
-    counts: &BTreeMap<u64, u32>,
-) -> u32 {
+fn channel_family_clients(channel: u64, channels: &[Channel], counts: &BTreeMap<u64, u32>) -> u32 {
     channels
         .iter()
         .filter(|candidate| {
@@ -9726,10 +9691,7 @@ fn channel_family_clients(
                 if current == 0 {
                     return false;
                 }
-                let Some(parent) = channels
-                    .iter()
-                    .find(|c| c.id == current)
-                    .map(|c| c.parent)
+                let Some(parent) = channels.iter().find(|c| c.id == current).map(|c| c.parent)
                 else {
                     return false;
                 };
@@ -9764,10 +9726,7 @@ fn write_channel_list_query_part(
         cmd.arg("channel_flag_default", bool_int(channel.is_default));
         cmd.arg("channel_flag_password", bool_int(channel.has_password));
         cmd.arg("channel_flag_permanent", bool_int(channel.is_permanent));
-        cmd.arg(
-            "channel_flag_semi_permanent",
-            bool_int(channel.is_semi),
-        );
+        cmd.arg("channel_flag_semi_permanent", bool_int(channel.is_semi));
     }
     if options.voice {
         cmd.arg("channel_codec", channel.codec);
@@ -9809,16 +9768,16 @@ pub(crate) fn write_channel_list_part(
     cmd.arg("channel_maxfamilyclients", channel.max_family_clients);
     cmd.arg("channel_order", channel.order);
     cmd.arg("channel_flag_permanent", bool_int(channel.is_permanent));
-    cmd.arg(
-        "channel_flag_semi_permanent",
-        bool_int(channel.is_semi),
-    );
+    cmd.arg("channel_flag_semi_permanent", bool_int(channel.is_semi));
     cmd.arg("channel_flag_default", bool_int(channel.is_default));
     cmd.arg("channel_flag_password", bool_int(channel.has_password));
     cmd.arg("channel_codec_latency_factor", 1);
     cmd.arg(
         "channel_codec_is_unencrypted",
-        bool_int(crate::world::channel_is_unencrypted(channel, encryption_mode)),
+        bool_int(crate::world::channel_is_unencrypted(
+            channel,
+            encryption_mode,
+        )),
     );
     cmd.arg("channel_delete_delay", channel.delete_delay);
     // The official identifier, when the channel came from an official
@@ -9872,10 +9831,7 @@ fn write_channel_info_part(
     cmd.arg("channel_maxfamilyclients", channel.max_family_clients);
     cmd.arg("channel_order", channel.order);
     cmd.arg("channel_flag_permanent", bool_int(channel.is_permanent));
-    cmd.arg(
-        "channel_flag_semi_permanent",
-        bool_int(channel.is_semi),
-    );
+    cmd.arg("channel_flag_semi_permanent", bool_int(channel.is_semi));
     cmd.arg("channel_flag_default", bool_int(channel.is_default));
     cmd.arg("channel_flag_password", bool_int(channel.has_password));
     cmd.arg("channel_codec_latency_factor", 1);
@@ -9883,7 +9839,10 @@ fn write_channel_info_part(
     // encrypt, so the channel is unencrypted), 1 forced off, 2 forced on.
     cmd.arg(
         "channel_codec_is_unencrypted",
-        bool_int(crate::world::channel_is_unencrypted(channel, encryption_mode)),
+        bool_int(crate::world::channel_is_unencrypted(
+            channel,
+            encryption_mode,
+        )),
     );
     cmd.arg("channel_security_salt", "");
     cmd.arg("channel_delete_delay", channel.delete_delay);
@@ -9966,13 +9925,21 @@ fn write_client_info_query_part(
     cmd.arg("client_security_hash", "");
     cmd.arg(
         "client_login_name",
-        if client.client_type == 1 { "serveradmin" } else { "" },
+        if client.client_type == 1 {
+            "serveradmin"
+        } else {
+            ""
+        },
     );
     cmd.arg("client_database_id", client.database_id);
     cmd.arg("client_channel_group_id", client.channel_group);
     cmd.arg("client_servergroups", join_ids(&client.server_groups));
-    let created = row.map(|row| row.first_connected).unwrap_or(client.connected_at);
-    let last = row.map(|row| row.last_connected).unwrap_or(client.connected_at);
+    let created = row
+        .map(|row| row.first_connected)
+        .unwrap_or(client.connected_at);
+    let last = row
+        .map(|row| row.last_connected)
+        .unwrap_or(client.connected_at);
     let total = row.map(|row| row.total_connections).unwrap_or(1);
     cmd.arg("client_created", created);
     cmd.arg("client_lastconnected", last);
@@ -10009,10 +9976,7 @@ fn write_client_info_query_part(
         bool_int(client.is_channel_commander),
     );
     cmd.arg("client_country", &client.country);
-    cmd.arg(
-        "client_channel_group_inherited_channel_id",
-        client.channel,
-    );
+    cmd.arg("client_channel_group_inherited_channel_id", client.channel);
     cmd.arg("client_badges", &client.badges);
     cmd.arg("client_myteamspeak_id", "");
     cmd.arg("client_integrations", "");
@@ -10025,7 +9989,10 @@ fn write_client_info_query_part(
         "connection_packets_sent_total",
         stats_sent_packets(&client.connection),
     );
-    cmd.arg("connection_bytes_sent_total", stats_sent_bytes(&client.connection));
+    cmd.arg(
+        "connection_bytes_sent_total",
+        stats_sent_bytes(&client.connection),
+    );
     cmd.arg(
         "connection_packets_received_total",
         stats_received_packets(&client.connection),
@@ -10069,7 +10036,9 @@ fn stats_sent_bytes(stats: &crate::world::ConnectionStats) -> u64 {
 }
 
 fn stats_received_packets(stats: &crate::world::ConnectionStats) -> u64 {
-    stats.packets_received_speech + stats.packets_received_keepalive + stats.packets_received_control
+    stats.packets_received_speech
+        + stats.packets_received_keepalive
+        + stats.packets_received_control
 }
 
 fn stats_received_bytes(stats: &crate::world::ConnectionStats) -> u64 {
@@ -10119,7 +10088,11 @@ fn write_client_info_part(
     cmd.arg("client_security_hash", "");
     cmd.arg(
         "client_login_name",
-        if client.client_type == 1 { "serveradmin" } else { "" },
+        if client.client_type == 1 {
+            "serveradmin"
+        } else {
+            ""
+        },
     );
     cmd.arg("client_default_token", "");
     cmd.arg("connection_filetransfer_bandwidth_sent", 0);
@@ -10132,7 +10105,10 @@ fn write_client_info_part(
         "connection_packets_received_total",
         stats_received_packets(&client.connection),
     );
-    cmd.arg("connection_bytes_sent_total", stats_sent_bytes(&client.connection));
+    cmd.arg(
+        "connection_bytes_sent_total",
+        stats_sent_bytes(&client.connection),
+    );
     cmd.arg(
         "connection_bytes_received_total",
         stats_received_bytes(&client.connection),
@@ -10202,8 +10178,12 @@ fn write_client_info_part(
     cmd.arg("client_is_sticky", bool_int(client.is_sticky));
     cmd.arg("client_country", &client.country);
     cmd.arg("client_badges", &client.badges);
-    let created = row.map(|row| row.first_connected).unwrap_or(client.connected_at);
-    let last = row.map(|row| row.last_connected).unwrap_or(client.connected_at);
+    let created = row
+        .map(|row| row.first_connected)
+        .unwrap_or(client.connected_at);
+    let last = row
+        .map(|row| row.last_connected)
+        .unwrap_or(client.connected_at);
     let total = row.map(|row| row.total_connections).unwrap_or(1);
     cmd.arg("client_created", created);
     cmd.arg("client_lastconnected", last);
@@ -10255,16 +10235,16 @@ pub(crate) fn channel_created_packet(
     cmd.arg("channel_codec_latency_factor", 1);
     cmd.arg(
         "channel_codec_is_unencrypted",
-        bool_int(crate::world::channel_is_unencrypted(channel, codec_encryption_mode)),
+        bool_int(crate::world::channel_is_unencrypted(
+            channel,
+            codec_encryption_mode,
+        )),
     );
     cmd.arg("channel_maxclients", channel.max_clients);
     cmd.arg("channel_maxfamilyclients", channel.max_family_clients);
     cmd.arg("channel_needed_talk_power", channel.needed_talk_power);
     cmd.arg("channel_flag_permanent", bool_int(channel.is_permanent));
-    cmd.arg(
-        "channel_flag_semi_permanent",
-        bool_int(channel.is_semi),
-    );
+    cmd.arg("channel_flag_semi_permanent", bool_int(channel.is_semi));
     cmd.arg("channel_flag_default", bool_int(channel.is_default));
     cmd.arg("channel_flag_private", bool_int(channel.is_private));
     cmd.arg("channel_flag_password", bool_int(channel.has_password));
@@ -10398,11 +10378,7 @@ fn push_perm_list(
 ) {
     // A ServerQuery reply is nameless and puts the owner id first; a client
     // notification keeps its name and the shape its declaration expects.
-    let mut cmd = if query {
-        nameless()
-    } else {
-        new_command(name)
-    };
+    let mut cmd = if query { nameless() } else { new_command(name) };
     let mut first = true;
     for (&permid, &grant) in grants.iter() {
         // A client-only name the stock table dropped has no wire id of its own;
@@ -10494,9 +10470,10 @@ fn myts_badge_ids(blob: &[u8]) -> Vec<String> {
         const DASHES: [usize; 4] = [8, 13, 18, 23];
         bytes.len() == 36
             && DASHES.iter().all(|&i| bytes[i] == b'-')
-            && bytes.iter().enumerate().all(|(i, byte)| {
-                DASHES.contains(&i) || byte.is_ascii_hexdigit()
-            })
+            && bytes
+                .iter()
+                .enumerate()
+                .all(|(i, byte)| DASHES.contains(&i) || byte.is_ascii_hexdigit())
     }
 
     let mut ids = Vec::new();
@@ -10960,8 +10937,18 @@ mod tests {
                     last_connected: 0,
                     total_connections: 1,
                     permissions: vec![
-                        (crate::perm::known::b_virtualserver_create(), 1, false, false),
-                        (crate::perm::known::b_virtualserver_delete(), 1, false, false),
+                        (
+                            crate::perm::known::b_virtualserver_create(),
+                            1,
+                            false,
+                            false,
+                        ),
+                        (
+                            crate::perm::known::b_virtualserver_delete(),
+                            1,
+                            false,
+                            false,
+                        ),
                         (
                             crate::perm::known::b_virtualserver_start_any(),
                             1,
@@ -11280,10 +11267,9 @@ mod tests {
     fn seconds_empty_reports_channel_age() {
         let world = World::new();
         world.with_state(|state| {
-            state.empty_since.insert(
-                1,
-                time::OffsetDateTime::now_utc().unix_timestamp() - 5,
-            );
+            state
+                .empty_since
+                .insert(1, time::OffsetDateTime::now_utc().unix_timestamp() - 5);
         });
         let dispatcher = Dispatcher::new(world, ServerConfig::default());
         let reply = dispatcher.handle(0, b"channellist -secondsempty");
@@ -11989,10 +11975,22 @@ mod tests {
 
         sweep_temp_channels(&world);
         world.with_state(|state| {
-            assert!(!state.channels.contains_key(&2), "an empty temporary channel survived");
-            assert!(state.channels.contains_key(&3), "a semi-permanent channel was deleted");
-            assert!(state.channels.contains_key(&4), "an occupied temporary channel was deleted");
-            assert!(!state.empty_since.contains_key(&4), "an occupied channel kept its empty clock");
+            assert!(
+                !state.channels.contains_key(&2),
+                "an empty temporary channel survived"
+            );
+            assert!(
+                state.channels.contains_key(&3),
+                "a semi-permanent channel was deleted"
+            );
+            assert!(
+                state.channels.contains_key(&4),
+                "an occupied temporary channel was deleted"
+            );
+            assert!(
+                !state.empty_since.contains_key(&4),
+                "an occupied channel kept its empty clock"
+            );
         });
     }
 
@@ -12005,7 +12003,10 @@ mod tests {
         let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
 
         dispatcher.handle(0, b"channelcreate channel_name=Temp");
-        dispatcher.handle(0, b"channelcreate channel_name=Kept channel_flag_permanent=1");
+        dispatcher.handle(
+            0,
+            b"channelcreate channel_name=Kept channel_flag_permanent=1",
+        );
         dispatcher.handle(
             0,
             b"channelcreate channel_name=Semi channel_flag_semi_permanent=1",

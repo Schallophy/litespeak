@@ -296,14 +296,8 @@ async fn two_clients_with_the_same_identity_get_suffixed_names() {
             .iter()
             .find(|u| Some(u.id) == second_snapshot.own_client_id)
             .map(|u| u.nickname.clone());
-        let both_visible = first_snapshot
-            .users
-            .iter()
-            .any(|u| u.nickname == "holder")
-            && first_snapshot
-                .users
-                .iter()
-                .any(|u| u.nickname != "holder");
+        let both_visible = first_snapshot.users.iter().any(|u| u.nickname == "holder")
+            && first_snapshot.users.iter().any(|u| u.nickname != "holder");
         if first.is_connected()
             && second.is_connected()
             && both_visible

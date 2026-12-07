@@ -434,8 +434,8 @@ pub fn default_server_groups() -> Vec<Group> {
 fn channel_group_grants(rows: &[(&str, i32)]) -> BTreeMap<u32, crate::perm::Grant> {
     rows.iter()
         .map(|&(name, value)| {
-            let permid = crate::permissions::id(name)
-                .unwrap_or_else(|| panic!("unknown permission {name}"));
+            let permid =
+                crate::permissions::id(name).unwrap_or_else(|| panic!("unknown permission {name}"));
             (permid, crate::perm::Grant::allow(value))
         })
         .collect()
@@ -443,66 +443,66 @@ fn channel_group_grants(rows: &[(&str, i32)]) -> BTreeMap<u32, crate::perm::Gran
 
 pub fn default_channel_groups() -> Vec<Group> {
     let channel_admin = channel_group_grants(&[
-                ("i_channel_create_modify_with_codec_latency_factor_min", 1),
-                ("b_channel_modify_make_temporary", 1),
-                ("b_channel_modify_name", 1),
-                ("b_channel_modify_topic", 1),
-                ("b_channel_modify_description", 1),
-                ("b_channel_modify_password", 1),
-                ("b_channel_modify_codec", 1),
-                ("b_channel_modify_codec_quality", 1),
-                ("b_channel_modify_codec_latency_factor", 1),
-                ("b_channel_modify_maxclients", 1),
-                ("b_channel_modify_maxfamilyclients", 1),
-                ("b_channel_modify_needed_talk_power", 1),
-                ("b_channel_modify_make_codec_encrypted", 1),
-                ("b_channel_delete_semi_permanent", 1),
-                ("b_channel_delete_temporary", 1),
-                ("b_channel_delete_flag_force", 1),
-                ("i_channel_delete_power", 50),
-                ("i_channel_description_view_power", 50),
-                ("i_icon_id", 100),
-                ("b_group_is_permanent", 1),
-                ("i_group_auto_update_type", 40),
-                ("i_group_needed_modify_power", 75),
-                ("i_group_member_add_power", 50),
-                ("i_group_needed_member_add_power", 50),
-                ("i_group_member_remove_power", 50),
-                ("i_group_needed_member_remove_power", 50),
-                ("b_client_use_channel_commander", 1),
-                ("i_client_kick_from_channel_power", 50),
-                ("i_client_needed_kick_from_channel_power", 50),
-                ("i_client_move_power", 50),
-                ("i_client_needed_complain_power", 25),
-                ("i_client_talk_power", 60),
-                ("b_client_set_flag_talker", 1),
-            ]);
+        ("i_channel_create_modify_with_codec_latency_factor_min", 1),
+        ("b_channel_modify_make_temporary", 1),
+        ("b_channel_modify_name", 1),
+        ("b_channel_modify_topic", 1),
+        ("b_channel_modify_description", 1),
+        ("b_channel_modify_password", 1),
+        ("b_channel_modify_codec", 1),
+        ("b_channel_modify_codec_quality", 1),
+        ("b_channel_modify_codec_latency_factor", 1),
+        ("b_channel_modify_maxclients", 1),
+        ("b_channel_modify_maxfamilyclients", 1),
+        ("b_channel_modify_needed_talk_power", 1),
+        ("b_channel_modify_make_codec_encrypted", 1),
+        ("b_channel_delete_semi_permanent", 1),
+        ("b_channel_delete_temporary", 1),
+        ("b_channel_delete_flag_force", 1),
+        ("i_channel_delete_power", 50),
+        ("i_channel_description_view_power", 50),
+        ("i_icon_id", 100),
+        ("b_group_is_permanent", 1),
+        ("i_group_auto_update_type", 40),
+        ("i_group_needed_modify_power", 75),
+        ("i_group_member_add_power", 50),
+        ("i_group_needed_member_add_power", 50),
+        ("i_group_member_remove_power", 50),
+        ("i_group_needed_member_remove_power", 50),
+        ("b_client_use_channel_commander", 1),
+        ("i_client_kick_from_channel_power", 50),
+        ("i_client_needed_kick_from_channel_power", 50),
+        ("i_client_move_power", 50),
+        ("i_client_needed_complain_power", 25),
+        ("i_client_talk_power", 60),
+        ("b_client_set_flag_talker", 1),
+    ]);
     let operator = channel_group_grants(&[
-                ("i_icon_id", 200),
-                ("b_group_is_permanent", 1),
-                ("i_group_auto_update_type", 35),
-                ("i_group_needed_modify_power", 75),
-                ("i_group_member_add_power", 30),
-                ("i_group_needed_member_add_power", 30),
-                ("i_group_member_remove_power", 30),
-                ("i_group_needed_member_remove_power", 30),
-                ("i_client_needed_complain_power", 25),
-                ("i_client_talk_power", 50),
-                ("b_client_set_flag_talker", 1),
-            ]);
+        ("i_icon_id", 200),
+        ("b_group_is_permanent", 1),
+        ("i_group_auto_update_type", 35),
+        ("i_group_needed_modify_power", 75),
+        ("i_group_member_add_power", 30),
+        ("i_group_needed_member_add_power", 30),
+        ("i_group_member_remove_power", 30),
+        ("i_group_needed_member_remove_power", 30),
+        ("i_client_needed_complain_power", 25),
+        ("i_client_talk_power", 50),
+        ("b_client_set_flag_talker", 1),
+    ]);
     let voice = channel_group_grants(&[
-                ("i_icon_id", 600),
-                ("b_group_is_permanent", 1),
-                ("i_group_auto_update_type", 25),
-                ("i_group_needed_modify_power", 75),
-                ("i_group_needed_member_add_power", 25),
-                ("i_group_needed_member_remove_power", 25),
-                ("i_client_talk_power", 25),
-            ]);
+        ("i_icon_id", 600),
+        ("b_group_is_permanent", 1),
+        ("i_group_auto_update_type", 25),
+        ("i_group_needed_modify_power", 75),
+        ("i_group_needed_member_add_power", 25),
+        ("i_group_needed_member_remove_power", 25),
+        ("i_client_talk_power", 25),
+    ]);
     let guest = channel_group_grants(&[
-                ("i_group_auto_update_type", 10),
-                ("i_group_needed_modify_power", 75),
-            ]);
+        ("i_group_auto_update_type", 10),
+        ("i_group_needed_modify_power", 75),
+    ]);
     vec![
         // The four stock templates (1–4) and the four regular groups (199–202),
         // with the official ids and icons. Templates exist so `channelgroupcopy`
@@ -816,10 +816,7 @@ impl State {
     /// 0 starts the list and every other child points at the one before it.
     /// A chain created by this server may contain a stale id, so unvisited
     /// channels are appended in id order instead of disappearing.
-    pub fn ordered_sibling_ids(
-        channels: &BTreeMap<u64, Channel>,
-        parent: u64,
-    ) -> Vec<u64> {
+    pub fn ordered_sibling_ids(channels: &BTreeMap<u64, Channel>, parent: u64) -> Vec<u64> {
         let siblings: std::collections::BTreeSet<u64> = channels
             .values()
             .filter(|channel| channel.parent == parent)
@@ -843,9 +840,7 @@ impl State {
                 channels
                     .values()
                     .filter(|channel| channel.parent == parent)
-                    .find(|channel| {
-                        channel.order != 0 && !siblings.contains(&channel.order)
-                    })
+                    .find(|channel| channel.order != 0 && !siblings.contains(&channel.order))
                     .map(|channel| channel.id)
             })
             .or_else(|| siblings.iter().next().copied());
@@ -1142,7 +1137,13 @@ impl State {
         self.permission_sources(client.database_id, client.channel)
             .iter()
             .filter_map(|grants| grants.get(&key))
-            .map(|grant| if grant.negated { -grant.value } else { grant.value })
+            .map(|grant| {
+                if grant.negated {
+                    -grant.value
+                } else {
+                    grant.value
+                }
+            })
             .max()
             .unwrap_or(0)
     }
@@ -1191,10 +1192,7 @@ impl State {
 
     /// A group's `i_group_needed_modify_power`, 0 when it has none.
     pub fn group_needed_modify_power(&self, group_id: u64) -> i32 {
-        self.group_needed_power(
-            group_id,
-            crate::perm::known::i_group_needed_modify_power(),
-        )
+        self.group_needed_power(group_id, crate::perm::known::i_group_needed_modify_power())
     }
 
     /// Whether `invoker` may act on `target`: its power must meet the target's
@@ -1206,7 +1204,13 @@ impl State {
     /// guest with power 1 could kick an admin whose needed power is 100 — the
     /// permission check alone only asks "may you kick at all", not "may you kick
     /// *this* client".
-    pub fn can_act_on(&self, invoker: u16, target: u16, power_permid: u32, needed_permid: u32) -> bool {
+    pub fn can_act_on(
+        &self,
+        invoker: u16,
+        target: u16,
+        power_permid: u32,
+        needed_permid: u32,
+    ) -> bool {
         // Acting on yourself is not a power question — kicking or banning
         // yourself is allowed, and moving yourself never reaches this check. The
         // callers that must refuse self-action (moving another) test for it
@@ -1408,8 +1412,7 @@ impl State {
         .iter()
         .map(|name| {
             (
-                crate::permissions::id(name)
-                    .unwrap_or_else(|| panic!("unknown permission {name}")),
+                crate::permissions::id(name).unwrap_or_else(|| panic!("unknown permission {name}")),
                 1,
                 false,
                 false,
@@ -1442,9 +1445,7 @@ impl State {
             promoted = true;
         }
         for client in self.clients.values_mut() {
-            if client.database_id == database_id
-                && !client.server_groups.contains(&admin)
-            {
+            if client.database_id == database_id && !client.server_groups.contains(&admin) {
                 client.server_groups.push(admin);
                 promoted = true;
             }
@@ -2289,8 +2290,7 @@ impl World {
             if threshold == 0 {
                 return false;
             }
-            let now_ms =
-                time::OffsetDateTime::now_utc().unix_timestamp_nanos() as i64 / 1_000_000;
+            let now_ms = time::OffsetDateTime::now_utc().unix_timestamp_nanos() as i64 / 1_000_000;
             let Some(client) = state.clients.get_mut(&client_id) else {
                 return false;
             };
@@ -2661,8 +2661,10 @@ mod idle_tests {
     fn an_idle_client_is_reported_and_a_fresh_one_is_not() {
         let world = World::new();
         let (idle, fresh) = world.with_state(|state| {
-            let (a, a_db) = state.add_client("a".into(), "idle".into(), String::new(), String::new());
-            let (b, b_db) = state.add_client("b".into(), "fresh".into(), String::new(), String::new());
+            let (a, a_db) =
+                state.add_client("a".into(), "idle".into(), String::new(), String::new());
+            let (b, b_db) =
+                state.add_client("b".into(), "fresh".into(), String::new(), String::new());
             // A database row per client, with a 60-second idle window.
             for (db, uid, nick) in [(a_db, "a", "idle"), (b_db, "b", "fresh")] {
                 state.database.insert(

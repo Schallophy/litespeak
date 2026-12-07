@@ -292,10 +292,7 @@ impl Handshake {
         cmd.write_arg("ot", &1);
         cmd.write_arg("proof", &BASE64_STANDARD.encode(&proof));
         cmd.write_arg("tvd", &"");
-        cmd.write_arg(
-            "time",
-            &time::OffsetDateTime::now_utc().unix_timestamp(),
-        );
+        cmd.write_arg("time", &time::OffsetDateTime::now_utc().unix_timestamp());
         // The root the chain starts from. Without it our own client falls back
         // to TeamSpeak's key and refuses a chain this server signed. A stock
         // 3.13.9 does not send this field; it is appended after the official
@@ -487,11 +484,7 @@ mod tests {
         // The modulus must be odd. A TeamSpeak 6 client refuses an even one
         // with `Error solving puzzle 16` and never answers `Init4`, which is
         // the 30 s "Packet was not acked" disconnect.
-        assert_eq!(
-            puzzle.n[63] & 0x01,
-            1,
-            "the modulus must be odd"
-        );
+        assert_eq!(puzzle.n[63] & 0x01, 1, "the modulus must be odd");
     }
 
     /// `Init4` without a puzzle is a distinct error, not a wrong step.
