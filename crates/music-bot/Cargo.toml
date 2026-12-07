@@ -11,4 +11,4 @@ publish.workspace = true
 # Links the core directly, the same way the shells do: this is a client like any
 # other, and it is the only way to test whether a real one can hear it.
 [dependencies]
-litespeak-core = { path = "../core" }
+litespeak-client = { path = "../client" }

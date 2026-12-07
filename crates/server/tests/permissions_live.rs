@@ -37,8 +37,8 @@ async fn spawn_server() -> SocketAddr {
     addr
 }
 
-fn connect(addr: SocketAddr, nickname: &str) -> litespeak_core::Handle {
-    litespeak_core::Handle::create(litespeak_core::ConnectParams {
+fn connect(addr: SocketAddr, nickname: &str) -> litespeak_client::Handle {
+    litespeak_client::Handle::create(litespeak_client::ConnectParams {
         address: addr.to_string(),
         identity: String::new(),
         nickname: nickname.to_string(),
@@ -47,7 +47,7 @@ fn connect(addr: SocketAddr, nickname: &str) -> litespeak_core::Handle {
     .expect("the handle starts")
 }
 
-fn wait_connected(handle: &litespeak_core::Handle) {
+fn wait_connected(handle: &litespeak_client::Handle) {
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while std::time::Instant::now() < deadline {
         for _ in handle.drain_events() {}
@@ -68,7 +68,7 @@ async fn the_first_client_may_create_a_channel() {
     wait_connected(&handle);
 
     handle.send(
-        litespeak_core::command::parse("channel_create", r#"{"name":"Made by admin"}"#)
+        litespeak_client::command::parse("channel_create", r#"{"name":"Made by admin"}"#)
             .expect("a valid command"),
     );
 
@@ -116,7 +116,7 @@ async fn a_guest_may_not_delete_a_permanent_channel() {
     // The default channel is permanent, so deleting it needs the delete
     // permission the Guest group does not hold.
     guest.send(
-        litespeak_core::command::parse("channel_delete", r#"{"channelId":1}"#)
+        litespeak_client::command::parse("channel_delete", r#"{"channelId":1}"#)
             .expect("a valid command"),
     );
 

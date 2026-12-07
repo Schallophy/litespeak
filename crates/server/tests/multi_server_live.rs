@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use tokio::net::UdpSocket;
 
-use litespeak_core::{ConnectParams, Handle, Value};
+use litespeak_client::{ConnectParams, Handle, Value};
 use litespeak_server::registry::Registry;
 use litespeak_server::store::Stored;
 
@@ -84,7 +84,7 @@ fn wait_connected(handle: &Handle) {
 /// Creates a server and returns the id the reply named.
 fn create(handle: &Handle, name: &str) -> i64 {
     handle.send(
-        litespeak_core::command::parse("server_create", &format!(r#"{{"name":"{name}"}}"#))
+        litespeak_client::command::parse("server_create", &format!(r#"{{"name":"{name}"}}"#))
             .expect("a valid command"),
     );
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -107,7 +107,7 @@ fn create(handle: &Handle, name: &str) -> i64 {
 
 /// Asks for `serverlist` and returns the id of the server with `name`.
 fn listed_id(handle: &Handle, name: &str) -> Option<i64> {
-    handle.send(litespeak_core::command::parse("server_list", "").expect("valid"));
+    handle.send(litespeak_client::command::parse("server_list", "").expect("valid"));
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while std::time::Instant::now() < deadline {
         for event in handle.drain_events() {
@@ -132,7 +132,7 @@ fn listed_id(handle: &Handle, name: &str) -> Option<i64> {
 
 /// Asks for `serverlist` and returns the name of the server with `id`.
 fn listed_name(handle: &Handle, id: i64) -> Option<String> {
-    handle.send(litespeak_core::command::parse("server_list", "").expect("valid"));
+    handle.send(litespeak_client::command::parse("server_list", "").expect("valid"));
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while std::time::Instant::now() < deadline {
         for event in handle.drain_events() {
@@ -173,7 +173,7 @@ async fn a_second_server_can_be_edited_without_touching_the_first() {
 
     // Edit the second server by sid.
     admin.send(
-        litespeak_core::command::parse(
+        litespeak_client::command::parse(
             "server_edit",
             &format!(r#"{{"serverId":{id},"name":"Renamed"}}"#),
         )
@@ -218,7 +218,7 @@ async fn a_client_lands_on_a_running_server_and_sees_its_name() {
 
     let second = create(&admin, "Second");
     admin.send(
-        litespeak_core::command::parse(
+        litespeak_client::command::parse(
             "server_edit",
             &format!(r#"{{"serverId":{second},"name":"Second Renamed"}}"#),
         )
@@ -226,7 +226,7 @@ async fn a_client_lands_on_a_running_server_and_sees_its_name() {
     );
     // Stop the first server, so the next client has to land on the second.
     admin.send(
-        litespeak_core::command::parse("server_stop", r#"{"serverId":1}"#)
+        litespeak_client::command::parse("server_stop", r#"{"serverId":1}"#)
             .expect("a valid command"),
     );
     std::thread::sleep(Duration::from_millis(400));
@@ -237,7 +237,7 @@ async fn a_client_lands_on_a_running_server_and_sees_its_name() {
     std::thread::sleep(Duration::from_millis(400));
 
     // `whoami` names the server the client actually joined.
-    guest.send(litespeak_core::command::parse("who_am_i", "").expect("valid"));
+    guest.send(litespeak_client::command::parse("who_am_i", "").expect("valid"));
     let mut joined = None;
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while std::time::Instant::now() < deadline && joined.is_none() {
@@ -259,7 +259,7 @@ async fn a_client_lands_on_a_running_server_and_sees_its_name() {
     );
 
     // And the name it is told is the running server's live name.
-    guest.send(litespeak_core::command::parse("server_info", "").expect("valid"));
+    guest.send(litespeak_client::command::parse("server_info", "").expect("valid"));
     let mut name = None;
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while std::time::Instant::now() < deadline && name.is_none() {
@@ -296,7 +296,7 @@ async fn server_settings_round_trip_through_serverinfo() {
     for _ in admin.drain_events() {}
 
     admin.send(
-        litespeak_core::command::parse(
+        litespeak_client::command::parse(
             "server_edit",
             r#"{"properties":{
                 "virtualserver_hostmessage":"Be nice",
@@ -313,7 +313,7 @@ async fn server_settings_round_trip_through_serverinfo() {
     std::thread::sleep(Duration::from_millis(400));
     for _ in admin.drain_events() {}
 
-    admin.send(litespeak_core::command::parse("server_info", "").expect("valid"));
+    admin.send(litespeak_client::command::parse("server_info", "").expect("valid"));
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     let mut info = None;
     while std::time::Instant::now() < deadline && info.is_none() {
@@ -357,7 +357,7 @@ async fn a_virtual_server_is_created_listed_and_deleted() {
 
     // Delete it, and it is gone from the list.
     admin.send(
-        litespeak_core::command::parse("server_delete", &format!(r#"{{"serverId":{id}}}"#))
+        litespeak_client::command::parse("server_delete", &format!(r#"{{"serverId":{id}}}"#))
             .expect("a valid command"),
     );
 

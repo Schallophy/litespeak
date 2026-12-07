@@ -18,7 +18,7 @@
 //!
 //! Four deliberate choices:
 //!
-//! * **A real session.** The page links `litespeak-core` exactly the way a
+//! * **A real session.** The page links `litespeak-client` exactly the way a
 //!   shell does and reads the same snapshot and the same events, so what it
 //!   shows is what the app would show — not a mockup that drifts from the
 //!   data.
@@ -35,7 +35,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
-use litespeak_core::{Session, SessionConfig};
+use litespeak_client::{Session, SessionConfig};
 use serde_json::{json, Value};
 
 const PAGE: &str = include_str!("page.html");
@@ -235,12 +235,12 @@ fn exec(app: &Arc<App>, name: &str, args: &Value) -> Value {
 }
 
 /// The core's small value type, as JSON.
-fn to_json(value: litespeak_core::Value) -> Value {
+fn to_json(value: litespeak_client::Value) -> Value {
     match value {
-        litespeak_core::Value::Str(text) => Value::String(text),
-        litespeak_core::Value::Int(number) => Value::from(number),
-        litespeak_core::Value::Long(number) => Value::from(number),
-        litespeak_core::Value::Bool(flag) => Value::Bool(flag),
+        litespeak_client::Value::Str(text) => Value::String(text),
+        litespeak_client::Value::Int(number) => Value::from(number),
+        litespeak_client::Value::Long(number) => Value::from(number),
+        litespeak_client::Value::Bool(flag) => Value::Bool(flag),
     }
 }
 

@@ -3,7 +3,7 @@
 The account-side findings that matter to a client: the login key chain, and the
 synchronisation items (bookmarks, identities, addons, config) that a client is
 expected to keep in step with the server. This is a contract summary; the
-implementation is `crates/core/src/account/`, and the reference it was ported
+implementation is `crates/client/src/account/`, and the reference it was ported
 from is `research/myts-login` (`myts-login.mjs`, `myts-crypto.mjs`,
 `myts-sync.mjs`).
 
@@ -491,7 +491,7 @@ generated signature passes it and a single flipped bit fails.
 
   That is why the signature verified offline the whole time: the algorithm was
   right, and only the counter in the message was stale. The fix is in the
-  vendored `tsclientlib` (see `vendor/tsclientlib/VENDORING.md`): `ConnectOptions`
+  vendored `tsclientlib` (see `crates/protocol/VENDORING.md`): `ConnectOptions`
   takes a provider that is called with the connection's IV while `clientinit` is
   assembled.
 

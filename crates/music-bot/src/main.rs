@@ -25,7 +25,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use litespeak_core::{Session, SessionConfig};
+use litespeak_client::{Session, SessionConfig};
 
 /// The rate the session's capture side expects: 48 kHz, mono, signed 16-bit.
 const SAMPLE_RATE: u32 = 48_000;

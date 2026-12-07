@@ -6,7 +6,7 @@
 //! ```
 //!
 //! Why a separate crate instead of a `--serve` flag on the CLI: this is not part
-//! of the library's surface. It links `litespeak-core` exactly the way a real shell
+//! of the library's surface. It links `litespeak-client` exactly the way a real shell
 //! does, which is the point — the page exercises the same `Session::exec` and the
 //! same snapshot a Kotlin or Swift front end would read. If something is wrong
 //! here, it is wrong in the library.
@@ -28,8 +28,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 
-use litespeak_core::account::AccountConfig;
-use litespeak_core::Session;
+use litespeak_client::account::AccountConfig;
+use litespeak_client::Session;
 use serde_json::{json, Value};
 
 const PAGE: &str = include_str!("page.html");
@@ -124,12 +124,12 @@ fn main() {
 
 /// Where the demo keeps the remembered login.
 fn credentials_path() -> std::path::PathBuf {
-    litespeak_core::account::credentials::default_credential_file()
+    litespeak_client::account::credentials::default_credential_file()
 }
 
 /// Where the demo keeps what both sides last agreed on, next to the credential.
 fn baseline_path() -> std::path::PathBuf {
-    litespeak_core::account::merge::default_baseline_file()
+    litespeak_client::account::merge::default_baseline_file()
 }
 
 fn log_line(line: &str) {

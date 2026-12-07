@@ -13,7 +13,7 @@ name: CI
 #            only part of this library standard JVM code can see
 #   android-unit  the JVM half: Kotlin tests that pin the event table, the ABI
 #            number and the JNI symbol names against this checkout
-#   android-apk   the real integration: `assembleDebug` compiles the core with
+#   android-apk   the real integration: `assembleDebug` compiles the client library with
 #            cargo-ndk and packages it, then proves the APK carries that `.so`
 #
 # Deliberately absent: a macOS job that produces the XCFramework. Nothing
@@ -83,31 +83,34 @@ jobs:
           shared-key: lint
 
       # `cargo fmt --all` is the wrong command here, and not subtly: `--all`
-      # reaches through path dependencies into `vendor/tsclientlib`, which is
-      # upstream's code with upstream's `.rustfmt.toml` (hard tabs, compressed
-      # expressions) and is intentionally *not* reformatted -- rewriting it would
-      # turn every future re-vendor into a conflict in every file. That produced
-      # 194 diffs in the vendor tree and a red lint job while our own code was
-      # already clean.
+      # reaches through path dependencies into the protocol fork in
+      # `crates/protocol`, which keeps upstream's `.rustfmt.toml` (hard tabs,
+      # compressed expressions) and is intentionally *not* reformatted --
+      # rewriting it would turn every future upstream comparison into a conflict
+      # in every file. The folded client session in `crates/client/src/session/`
+      # is product code now and is formatted with our style.
       #
-      # `tools/fmt.sh` is the repository's own answer: it runs rustfmt over our
-      # five crates only. `cargo fmt --package` accepts `--check` the same way.
+      # `tools/fmt.sh` is the repository's own answer: it runs rustfmt over the
+      # product crates only. `cargo fmt --package` accepts `--check` the same way.
       - name: cargo fmt --check
         run: sh tools/fmt.sh --check
 
       # `--all-targets` matters: a lint in a test file is still a lint in this
       # repository.
       #
+      # `--no-deps` and the explicit package list keep upstream's protocol fork
+      # out of this lint. It is a workspace member now, so `--workspace` would
+      # lint its examples, benches and build scripts as first-party code; they
+      # use upstream's style and are not held to our warning policy yet.
       # `-D warnings` is passed *after* `--` rather than through `RUSTFLAGS`, so
-      # it applies to this workspace's own crates only. `RUSTFLAGS` would reach
-      # every path dependency too, including `vendor/tsclientlib` -- upstream
-      # code that this project does not maintain and should not be held to this
-      # lint standard. (Registry dependencies are capped with
-      # `--cap-lints allow` by cargo, but path dependencies are not, which makes
-      # the difference real rather than theoretical.) Bonus: no `RUSTFLAGS`
-      # change means no dependency rebuild.
+      # it applies to these packages only.
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: >-
+          cargo clippy
+          -p litespeak-client -p litespeak-server -p litespeak-cli
+          -p litespeak-music-bot -p litespeak -p litespeak-jni
+          -p litespeak-account-demo -p litespeak-web-demo
+          --all-targets --no-deps -- -D warnings
 
   test:
     name: test (${{ matrix.os }})
@@ -134,8 +137,25 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install cmake ninja
 
-      - name: cargo test
-        run: cargo test --workspace --all-targets
+      # Product crates only. `--workspace --all-targets` would also build the
+      # protocol fork's examples and Criterion benches.
+      - name: cargo test (products)
+        run: >-
+          cargo test
+          -p litespeak-client -p litespeak-server -p litespeak-cli
+          -p litespeak-music-bot -p litespeak -p litespeak-jni
+          -p litespeak-account-demo -p litespeak-web-demo
+          --all-targets
+
+      # The fork keeps its own unit tests. `--lib` deliberately skips its
+      # examples and benches; the one upstream resolver test that pins a
+      # third-party server IP is `#[ignore]`d. The client session is part of
+      # `litespeak-client` now, so its tests run with that package above.
+      - name: protocol library tests
+        run: >-
+          cargo test --lib
+          -p tsproto -p tsproto-packets -p tsproto-types
+          -p tsproto-structs -p ts-bookkeeping
 
   c-abi:
     name: c abi (${{ matrix.os }})

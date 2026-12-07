@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use tokio::net::UdpSocket;
 
-use litespeak_core::{ConnectParams, Handle, Snapshot};
+use litespeak_client::{ConnectParams, Handle, Snapshot};
 use litespeak_server::commands::ServerConfig;
 use litespeak_server::world::World;
 
@@ -143,7 +143,7 @@ async fn a_nickname_change_reaches_the_other_client() {
     .await;
 
     second.send(
-        litespeak_core::command::parse("set_nickname", r#"{"nickname":"renamed"}"#)
+        litespeak_client::command::parse("set_nickname", r#"{"nickname":"renamed"}"#)
             .expect("a valid command"),
     );
 
@@ -187,7 +187,7 @@ async fn a_server_edit_reaches_the_other_client() {
     .await;
 
     admin.send(
-        litespeak_core::command::parse(
+        litespeak_client::command::parse(
             "server_edit",
             r#"{"name":"Renamed","properties":{"virtualserver_hostmessage":"new rules"}}"#,
         )
@@ -210,7 +210,7 @@ async fn a_server_edit_reaches_the_other_client() {
                     .find(|(k, _)| k == key)
                     .map(|(_, v)| v.clone())
             };
-            if field("name") == Some(litespeak_core::Value::Str("Renamed".into())) {
+            if field("name") == Some(litespeak_client::Value::Str("Renamed".into())) {
                 return;
             }
         }

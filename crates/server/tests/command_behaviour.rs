@@ -1047,7 +1047,7 @@ fn the_documented_gaps_are_closed() {
         );
     }
 
-    // `talk_power_request` is a client-side helper in `litespeak-core`; what the
+    // `talk_power_request` is a client-side helper in `litespeak-client`; what the
     // server receives is `clientupdate`, and the field it carries must stick.
     {
         let (world, d, id, _) = seeded();

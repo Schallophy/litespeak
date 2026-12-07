@@ -57,7 +57,7 @@ internal object Native {
     /**
      * The ABI number this Kotlin code was written against.
      *
-     * Must equal `litespeak_core::ABI_VERSION` and `LITESPEAK_ABI_VERSION` in
+     * Must equal `litespeak_client::ABI_VERSION` and `LITESPEAK_ABI_VERSION` in
      * litespeak's header. It only changes when a symbol or a parameter changes
      * meaning — which is exactly the case where silently continuing would produce
      * a session that looks connected and behaves wrongly.

@@ -11,7 +11,7 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use litespeak_core::{Session, SessionConfig};
+use litespeak_client::{Session, SessionConfig};
 
 fn main() {
     let mut args = std::env::args().skip(1);

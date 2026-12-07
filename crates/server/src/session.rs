@@ -629,23 +629,10 @@ pub async fn serve_with_files(
                         // above; announcing one again re-adds its cid and the
                         // client answers `invalid channelID` (0x300).
 
-                        // A client that joined while another was mid-handshake
-                        // missed that one's announcement, because broadcasts only
-                        // reach registered sessions. Replaying the current
-                        // members closes that window; the client ignores a
-                        // duplicate it already has.
                         let skip_enter = std::env::var("LITESPEAK_EXPERIMENT")
                             .unwrap_or_default()
                             .split(',')
                             .any(|part| part.trim() == "enter=0");
-                        for other in world.others(client_id) {
-                            if skip_enter {
-                                continue;
-                            }
-                            let other_enter = enter_packet(&other, "", "", false);
-                            log_outgoing(&other_enter);
-                            connection.send_packet(other_enter)?;
-                        }
 
                         // Announce the newcomer: the others need to hear about it,
                         // and it needs its own `notifycliententerview` to fill its
@@ -686,6 +673,28 @@ pub async fn serve_with_files(
                             );
                             connection.send_packet(list)?;
                         }
+
+                        // A client that joined while another was mid-handshake
+                        // missed that one's announcement, because broadcasts only
+                        // reach registered sessions. Replaying the current
+                        // members closes that window; the client ignores a
+                        // duplicate it already has.
+                        //
+                        // This has to come after the rest of the tree. An enter
+                        // view carries the member's channel id (`ctid`); a client
+                        // that only has the landing channel in its book rejects
+                        // a member in another channel with
+                        // `Unknown "to"-channel in Client move` / invalid
+                        // channelID and drops the connection.
+                        for other in world.others(client_id) {
+                            if skip_enter {
+                                continue;
+                            }
+                            let other_enter = enter_packet(&other, "", "", false);
+                            log_outgoing(&other_enter);
+                            connection.send_packet(other_enter)?;
+                        }
+
                         // `channellistfinished` only after the client has its
                         // own book row: the stock handler asserts the row
                         // exists, and the enter view above creates it. By then
@@ -1713,7 +1722,7 @@ fn refusal_message(code: u32) -> &'static str {
 /// id — the client uses it to recognise itself in later book events, and
 /// without it the connection is refused with `NoClientId`.
 ///
-/// The field set is pinned by `crates/core/tests/handshake_contract.rs`, which
+/// The field set is pinned by `crates/client/tests/handshake_contract.rs`, which
 /// parses bodies captured from 3.11 and 3.13 servers.
 fn log_outgoing(packet: &tsproto_packets::packets::OutPacket) {
     let content = String::from_utf8_lossy(packet.content());

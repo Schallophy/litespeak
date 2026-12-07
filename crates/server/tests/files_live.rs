@@ -1,7 +1,7 @@
 //! A real client uploads and downloads a file through the server.
 //!
 //! The unit tests drive the transfer table directly. This one goes through the
-//! real `litespeak-core` client: it asks over UDP, gets a key, connects to the
+//! real `litespeak-client` client: it asks over UDP, gets a key, connects to the
 //! advertised TCP port, and the bytes have to arrive intact. That path is where
 //! the UDP reply and the TCP side have to agree on the port, the key and the
 //! size — and where a mismatch shows up as an empty file rather than an error.
@@ -109,8 +109,8 @@ fn temp_files(name: &str) -> std::path::PathBuf {
     dir
 }
 
-fn connect(address: SocketAddr, nickname: &str) -> litespeak_core::Handle {
-    litespeak_core::Handle::create(litespeak_core::ConnectParams {
+fn connect(address: SocketAddr, nickname: &str) -> litespeak_client::Handle {
+    litespeak_client::Handle::create(litespeak_client::ConnectParams {
         address: address.to_string(),
         identity: String::new(),
         nickname: nickname.to_string(),
@@ -119,7 +119,7 @@ fn connect(address: SocketAddr, nickname: &str) -> litespeak_core::Handle {
     .expect("the handle starts")
 }
 
-fn wait_connected(handle: &litespeak_core::Handle) {
+fn wait_connected(handle: &litespeak_client::Handle) {
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while std::time::Instant::now() < deadline {
         for _ in handle.drain_events() {}
@@ -155,7 +155,7 @@ async fn an_upload_reaches_the_disk() {
     let local = files.join("source.txt");
     std::fs::write(&local, b"hello").expect("source");
     handle.send(
-        litespeak_core::command::parse(
+        litespeak_client::command::parse(
             "upload",
             &format!(
                 r#"{{"channelId":1,"path":"/notes.txt","local":"{}"}}"#,
@@ -201,7 +201,7 @@ async fn a_download_returns_the_file() {
     // is the less interesting path, and the listing is what proves the reply
     // parsed.
     handle.send(
-        litespeak_core::command::parse("list_files", r#"{"channelId":1,"path":"/"}"#)
+        litespeak_client::command::parse("list_files", r#"{"channelId":1,"path":"/"}"#)
             .expect("a valid command"),
     );
 
@@ -242,7 +242,7 @@ async fn a_unicode_filename_round_trips() {
     let source = files.join(remote);
     std::fs::write(&source, b"unicode bytes").expect("source");
     handle.send(
-        litespeak_core::command::parse(
+        litespeak_client::command::parse(
             "upload",
             &format!(
                 r#"{{"channelId":1,"path":"/{}","local":"{}"}}"#,
@@ -272,7 +272,7 @@ async fn a_unicode_filename_round_trips() {
 
     // The listing must carry the same UTF-8 name to the client.
     handle.send(
-        litespeak_core::command::parse("list_files", r#"{"channelId":1,"path":"/"}"#)
+        litespeak_client::command::parse("list_files", r#"{"channelId":1,"path":"/"}"#)
             .expect("a valid command"),
     );
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
@@ -291,7 +291,7 @@ async fn a_unicode_filename_round_trips() {
     // And back down to a Chinese local path.
     let destination = files.join("下载-中文.txt");
     handle.send(
-        litespeak_core::command::parse(
+        litespeak_client::command::parse(
             "download",
             &format!(
                 r#"{{"channelId":1,"path":"/{}","local":"{}"}}"#,
@@ -366,7 +366,7 @@ async fn a_transfer_updates_the_byte_counters() {
     let local = files.join("count.txt");
     std::fs::write(&local, b"12345678").expect("source");
     handle.send(
-        litespeak_core::command::parse(
+        litespeak_client::command::parse(
             "upload",
             &format!(
                 r#"{{"channelId":1,"path":"/count.txt","local":"{}"}}"#,
@@ -392,7 +392,7 @@ async fn a_transfer_updates_the_byte_counters() {
     }
     std::thread::sleep(Duration::from_millis(200));
 
-    handle.send(litespeak_core::command::parse("server_info", "").expect("valid"));
+    handle.send(litespeak_client::command::parse("server_info", "").expect("valid"));
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         for event in handle.drain_events() {
@@ -403,7 +403,7 @@ async fn a_transfer_updates_the_byte_counters() {
                     .find(|(k, _)| k == "bytes_uploaded_total")
                     .map(|(_, v)| v.clone());
                 assert!(
-                    matches!(uploaded, Some(litespeak_core::Value::Long(n)) if n >= 8),
+                    matches!(uploaded, Some(litespeak_client::Value::Long(n)) if n >= 8),
                     "the upload was not counted: {uploaded:?}"
                 );
                 return;
@@ -436,7 +436,7 @@ async fn an_over_quota_download_is_refused() {
     wait_connected(&handle);
 
     handle.send(
-        litespeak_core::command::parse(
+        litespeak_client::command::parse(
             "download",
             r#"{"channelId":1,"path":"/large.bin","local":"/tmp/litespeak-quota-unused"}"#,
         )
@@ -492,7 +492,7 @@ async fn a_port_move_takes_effect_for_the_next_transfer() {
     let local = files.join("source.txt");
     std::fs::write(&local, b"moved").expect("source");
     handle.send(
-        litespeak_core::command::parse(
+        litespeak_client::command::parse(
             "upload",
             &format!(
                 r#"{{"channelId":1,"path":"/moved.txt","local":"{}"}}"#,
@@ -584,10 +584,10 @@ async fn a_download_is_paced_by_the_bandwidth_cap() {
 /// The client writes the file as the bytes arrive, so "the path exists" is true
 /// after the first chunk. Waiting for the expected size is what makes the
 /// timing below the transfer's, not the first write's.
-fn download(handle: &litespeak_core::Handle, path: &str, local: std::path::PathBuf, size: u64) {
+fn download(handle: &litespeak_client::Handle, path: &str, local: std::path::PathBuf, size: u64) {
     let _ = std::fs::remove_file(&local);
     handle.send(
-        litespeak_core::command::parse(
+        litespeak_client::command::parse(
             "download",
             &format!(
                 r#"{{"channelId":1,"path":"{path}","local":"{}"}}"#,

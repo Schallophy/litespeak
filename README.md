@@ -9,17 +9,17 @@ side of the protocol: the same engine the client uses, plus the half the engine
 does not have — what to say, and in what order. It can take over an official
 server's `ts3server.sqlitedb` and `files/` unchanged.
 
-The **client** is a platform-neutral core (`crates/core`) with shells on top:
-Android, a GPUI desktop app and a SwiftUI macOS app. The core holds the
+The **client** side is a platform-neutral session (`crates/client`) with shells on top:
+Android, a GPUI desktop app and a SwiftUI macOS app. The client library holds the
 protocol stack, the connection, the state, the Opus codec and the file
 transfers, and has no UI and no platform dependency.
 
 ```
-                          crates/core
+                          crates/client
                     (client session, no UI)
                              │
 Android ── liblitespeak_jni.so ──┤
-macOS   ── liblitespeak.dylib ──┼── tsclientlib + Opus
+macOS   ── liblitespeak.dylib ──┼── session + Opus
 Windows ── litespeak.dll      ──┤
 Linux   ── liblitespeak.so    ──┘
 
@@ -30,7 +30,7 @@ Linux   ── liblitespeak.so    ──┘
                  └── tsproto (the protocol engine, shared)
 ```
 
-The server and the client share `vendor/tsclientlib/tsproto`, so a change to
+The server and the client share `crates/protocol/tsproto`, so a change to
 the protocol shows up on both sides at once — and a mismatch between them is a
 test failure rather than a surprise in production. The server implements the
 half the engine does not have: what to say, and in what order.
@@ -71,7 +71,8 @@ against a TS6 server, and TS6 may change after any release, so this is a
 measurement rather than a promise.
 
 One `.so` / `.dylib` / `.dll` per platform containing everything — the protocol
-stack (`tsclientlib`), the Opus codec, and this project's own session logic.
+stack (the folded `session` module), the Opus codec, and this project's own
+session logic.
 Nothing else needs to be installed on the target machine.
 
 ## Layout
@@ -80,7 +81,7 @@ Nothing else needs to be installed on the target machine.
 
 | Path | What it is |
 |---|---|
-| `crates/server` | The TeamSpeak 3 server: handshake, world state, permissions, bans, persistence, channel files, ServerQuery and voice relay, reusing `tsproto` without `tsclientlib`. |
+| `crates/server` | The TeamSpeak 3 server: handshake, world state, permissions, bans, persistence, channel files, ServerQuery and voice relay, reusing `tsproto` without the client session. |
 | `docs/server.md` | The protocol: handshake order, the licence chain, the world, reply shapes, permissions, persistence, ServerQuery, files, and what is deliberately out of scope. |
 | [`docs/install-server.md`](docs/install-server.md) | Build, run, back up, migrate and run the server as a service. |
 | [`docs/manual-client-check.md`](docs/manual-client-check.md) | The release gate: what the official 3.6.2 client has to do before a release. |
@@ -90,15 +91,15 @@ Nothing else needs to be installed on the target machine.
 
 | Path | What it is |
 |---|---|
-| `crates/core` | Platform-neutral session: connection loop, snapshot, events, Opus, file transfers. Zero FFI, zero platform types. |
+| `crates/client` | Platform-neutral session: connection loop, snapshot, events, Opus, file transfers. Zero FFI, zero platform types. |
 | `crates/c` | The C ABI. `cdylib` + `staticlib`, one opaque handle, JSON everywhere except audio. |
 | `crates/jni` | The Android shim. `JNI_OnLoad`, `android_logger`, `ndk-context` for DNS, `HashMap[]` events. |
-| `crates/cli` | Smoke binary that links the core directly, with no FFI in between. |
+| `crates/cli` | Smoke binary that links the client library directly, with no FFI in between. |
 | `crates/music-bot` | A client that joins a server and plays a file into its channel, so the far end can be checked for audibility. |
-| `shells/android` | The Android client: Compose UI in Kotlin over the JNI shim, plus the Gradle tasks that compile the core for arm64. |
-| `shells/desktop` | The GPUI desktop client: links `litespeak-core` directly, with its own design direction and a three-column session view. |
+| `shells/android` | The Android client: Compose UI in Kotlin over the JNI shim, plus the Gradle tasks that compile the client library for arm64. |
+| `shells/desktop` | The GPUI desktop client: links `litespeak-client` directly, with its own design direction and a three-column session view. |
 | `shells/swiftui` | The SwiftUI macOS client: a SwiftPM executable over the `swift/` package, native split-view window, no Xcode project. |
-| `crates/account-demo` | Local web page for trying the account side by hand: log in, read bookmarks, back up. Links the core exactly as a shell does. |
+| `crates/account-demo` | Local web page for trying the account side by hand: log in, read bookmarks, back up. Links the client library exactly as a shell does. |
 | `crates/web-demo` | Local web page for trying the session window's layout against a real server. The content of the window, not its chrome — see below. |
 | `include/litespeak.h` | The C contract, with the JSON shapes documented inline. |
 | `swift/` | SwiftPM package that wraps the dylib for SwiftUI. |
@@ -107,7 +108,7 @@ Nothing else needs to be installed on the target machine.
 
 | Path | What it is |
 |---|---|
-| `vendor/tsclientlib` | Upstream `tsclientlib`/`tsproto`, vendored so the handshake IV can be made variable — see [its VENDORING.md](vendor/tsclientlib/VENDORING.md). Every local change is marked `Local change (litespeak)` and listed there; the rest is upstream verbatim. |
+| `crates/protocol`, `crates/client/src/session` | Upstream `tsproto` and `tsclientlib` (the latter folded into `litespeak-client` as an internal module), vendored so the handshake IV can be made variable — see [its VENDORING.md](crates/protocol/VENDORING.md). Every local change is marked `Local change (litespeak)` and listed there; the rest is upstream verbatim. |
 | `docs/events.md` | Event names and fields — the cross-language contract. |
 | `docs/identity.md` | The `counterVkey` identity string: format, obfuscation, DER, UID, golden value. |
 | `docs/myteamspeak.md` | myTeamSpeak account side: key chain, sync items and what may be written. |
@@ -125,20 +126,20 @@ known, documented one, and the join sequence, the channel tree and the
 permission table were checked against a live 3.13.9 rather than against the
 documentation.
 
-The core exposes exactly one command entry point (`exec(name, args_json)`) and
+The client library exposes exactly one command entry point (`exec(name, args_json)`) and
 two pull-based reads (`snapshot_json`, `poll_events_json`). Adding a feature
 costs a match arm in `command.rs`, not a new exported symbol — so the ABI does
 not grow, and a shell built last year still works. Events are pulled on the
 shell's own 20 ms clock instead of pushed from a callback, because a callback
-means the core has to re-enter the host's language on its own thread, which is
+means the client library has to re-enter the host's language on its own thread, which is
 where cross-language clients usually break.
 
-Two things deliberately stay outside the core:
+Two things deliberately stay outside the client library:
 
 * **Audio device I/O.** Echo cancellation, noise suppression and device routing
-  are per-platform APIs. The core only sees PCM16 in and PCM16 out (`write`,
+  are per-platform APIs. The client library only sees PCM16 in and PCM16 out (`write`,
   `read`, `reset`), so each shell brings its own quality.
-* **Identity storage.** The core hands out the identity string; the shell
+* **Identity storage.** The client library hands out the identity string; the shell
   decides whether it goes in Keychain, DPAPI, or a file. `litespeak_identity`
   returns "the key this session is using", so a fresh identity is persisted on
   the first connect and reused afterwards. The format is pinned in
@@ -146,7 +147,7 @@ Two things deliberately stay outside the core:
   DER one, or the string will not survive a round trip through the official
   client.
 
-The myTeamSpeak account side is **inside** the core: login, the key chain, and
+The myTeamSpeak account side is **inside** the client library: login, the key chain, and
 the synchronisation items (bookmarks, identities, addons, config). It lives on
 its own session — `Session::account_only` — not on a connection, so it works
 before the first join, keeps working when a server connection comes and goes, and
@@ -184,11 +185,13 @@ knowing before writing a shell:
 
 ```sh
 cargo build --release                 # host platform: liblitespeak.{so,dylib} / litespeak.dll
-cargo test --workspace                # ABI tests, event contract test
+cargo test -p litespeak-client -p litespeak-server   # ABI tests, event contract, server suite
 cargo run -p litespeak-cli -- host 20  # connect with no FFI, print events + snapshots
 
 cargo build --release -p litespeak-server   # the server binary
-cargo test -p litespeak-server -p litespeak-core   # the server's own suite
+cargo test --lib \
+  -p tsproto -p tsproto-packets -p tsproto-types \
+  -p tsproto-structs -p ts-bookkeeping   # protocol fork unit tests
 
 cd shells/android
 ./gradlew :app:assembleDebug          # debug APK; compiles the JNI library with cargo-ndk
@@ -208,7 +211,7 @@ Android debug APK litespeak uses `android-dev`, which is a debug build with
 debug info from dependencies, because full DWARF is what made `target/` tens of
 gigabytes.
 
-The account side has a local page for trying it by hand, which links the core
+The account side has a local page for trying it by hand, which links the client library
 exactly the way a shell does:
 
 ```sh
@@ -254,7 +257,7 @@ script, so its export table can be a superset of the header; nothing links to
 those extra names.
 
 Android is the exception to "one library": `cargo ndk` produces
-`liblitespeak_jni.so`, the same core behind a JNI shim, because the app reaches it
+`liblitespeak_jni.so`, the same client library behind a JNI shim, because the app reaches it
 through `System.loadLibrary`.
 
 ## CI
@@ -263,12 +266,12 @@ Seven jobs, because the things that break here break in different places:
 
 | job | what it proves |
 |---|---|
-| `lint` | `cargo fmt --check` and `cargo clippy --all-targets` clean under `-D warnings` |
-| `test` | `cargo test --workspace --all-targets` on ubuntu, macOS **and** Windows; that is the only cross-platform compile check |
+| `lint` | `cargo fmt --check` on the product crates and `cargo clippy --all-targets --no-deps` clean under `-D warnings` |
+| `test` | product tests plus the protocol fork's library tests on ubuntu, macOS **and** Windows; that is the only cross-platform compile check |
 | `c-abi` | the shared library builds, the C smoke test links and runs against it, and the exported symbols equal `include/litespeak.h` (Linux; the Windows export table is a documented superset) |
 | `android` | the arm64 JNI `.so` cross-compiles and its exported functions equal what `crates/jni` declares |
 | `android-unit` | the JVM tests: the event table, the ABI number and the JNI symbol names against this checkout, plus the licence texts |
-| `android-apk` | `assembleDebug` compiles the core with cargo-ndk and the packaged `.so` is byte-identical to what Gradle built |
+| `android-apk` | `assembleDebug` compiles the client library with cargo-ndk and the packaged `.so` is byte-identical to what Gradle built |
 | `server-smoke` | the server binary starts, answers a ServerQuery login, and reports its own name and state |
 
 `rust-toolchain.toml` pins the compiler (`1.97.1`), so a green CI run and a
@@ -312,7 +315,7 @@ also importable (`import litespeak`) if a caller would rather do it by hand.
 
 ## Android
 
-`shells/android` compiles the core itself: `app:buildCoreJniDebug` runs
+`shells/android` compiles the client library itself: `app:buildCoreJniDebug` runs
 `cargo ndk -t arm64-v8a -o ... build --profile android-dev -p litespeak-jni`,
 and `buildCoreJniRelease` uses the shipping `release` profile. No `.so` is
 checked in anywhere, so the library and the sources in this commit cannot drift.
@@ -327,7 +330,7 @@ cd shells/android
 Gradle; its output lands in `out/android/` and nothing consumes it.
 
 The JNI symbol names are the ones Kotlin already declares
-(`Java_io_github_schallophy_litespeak_core_Native_*`), so an ordinary core change needs no Kotlin
+(`Java_io_github_schallophy_litespeak_core_Native_*`), so an ordinary client-library change needs no Kotlin
 edits. The exception is an ABI bump: Kotlin hard-codes `Native.EXPECTED_ABI` and
 compares it with `nativeAbiVersion()` at startup, which is what turns a stale
 `.so` into a message instead of confusing half-working behaviour. litespeak's
@@ -335,9 +338,9 @@ compares it with `nativeAbiVersion()` at startup, which is what turns a stale
 fails the build if the two numbers disagree, so the bump cannot be forgotten in
 only one place.
 
-The one piece of Android state the core does not own is the identity file:
+The one piece of Android state the client library does not own is the identity file:
 Kotlin reads `identity.ini`, passes it as `identity` and writes back whatever
-`litespeak_identity` reports. That is deliberate — the core never touches the
+`litespeak_identity` reports. That is deliberate — the client library never touches the
 filesystem for user data.
 
 ## Releases

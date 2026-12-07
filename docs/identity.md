@@ -4,8 +4,8 @@
 and hands back as `identity` on the next connect. This file is the contract for
 that string: what it must look like, why, and what the tests pin.
 
-Code: `crates/core/src/lib.rs::identity_to_ts_str`. Tests:
-`crates/core/tests/identity_contract.rs`.
+Code: `crates/client/src/lib.rs::identity_to_ts_str`. Tests:
+`crates/client/tests/identity_contract.rs`.
 
 ## The format
 
@@ -126,8 +126,8 @@ canonical re-encoder, and `x/y == pub`, so the golden value is not circular.
 | `plain_der_input_is_still_accepted` | old persisted plain-form identities stop parsing |
 
 ```sh
-cargo test -p litespeak-core
-cargo clippy -p litespeak-core --all-targets      # must stay silent
+cargo test -p litespeak-client
+cargo clippy -p litespeak-client --all-targets      # must stay silent
 ```
 
 ## Scope: identity is not the myTeamSpeak account key

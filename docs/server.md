@@ -3,7 +3,7 @@
 `crates/server` is a TeamSpeak 3 server written from the client's side of the
 protocol. It exists because everything in this repository up to now spoke *to* a
 server; nothing answered as one. The crate reuses the protocol engine in
-`vendor/tsclientlib/tsproto` and implements the half that engine does not: what
+`crates/protocol/tsproto` and implements the half that engine does not: what
 to say, and in what order.
 
 Run it with:
@@ -58,7 +58,7 @@ of it.
 ## The handshake
 
 The exchange is in `crates/server/src/handshake.rs`, and the client half it
-mirrors is `vendor/tsclientlib/tsproto/src/client.rs`:
+mirrors is `crates/protocol/tsproto/src/client.rs`:
 
 ```text
   client                          server
@@ -1070,7 +1070,7 @@ command that answered `ok` and did nothing.
 LITESPEAK_TEST_SERVER=127.0.0.1:9987 \
 LITESPEAK_TEST_TOKEN=<bootstrap key> \
 LITESPEAK_TEST_DESTRUCTIVE=1 \
-  cargo test -p litespeak-core --test live_parallel -- --ignored --test-threads=1
+  cargo test -p litespeak-client --test live_parallel -- --ignored --test-threads=1
 ```
 
 ### The official desktop client
@@ -1118,7 +1118,7 @@ no `Received unknown packet` lines.
 
 The remaining join-packet work uses two dev tools so a trial costs seconds, not
 a rebuild: `LITESPEAK_EXPERIMENT` on the server selects a packet-order variant
-(see `session.rs`), `crates/core/tests/join_probe.rs` is a headless structural
+(see `session.rs`), `crates/client/tests/join_probe.rs` is a headless structural
 prefilter that fails a variant our own client cannot parse, and
 `tools/trial_matrix.py` runs both stages while reusing one TeamSpeak client
 process. Two
@@ -1209,7 +1209,7 @@ only knows one server can still read a file this one wrote; the others live in
 | `commands.rs` unit tests | Talk power resolved from `i_client_talk_power` and recomputed on change; the in-handler permission gates (priority speaker, talker grant, needed talk power); a priority speaker heard over the forced-silence limit; the channel-kick and needed-power checks |
 | `tests/multi_server_live.rs` | A second server is created, edited by `sid`, listed and deleted; a client lands on a running one and sees its name; server settings round-trip |
 
-The live tests run the real `litespeak-core` client against the server. A mock
+The live tests run the real `litespeak-client` client against the server. A mock
 would encode the same assumptions as the server and agree with it; the real
 client is what has to be convinced.
 
