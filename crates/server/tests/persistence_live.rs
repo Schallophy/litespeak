@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use litespeak_core::{ConnectParams, Handle, Snapshot};
+use litespeak_client::{ConnectParams, Handle, Snapshot};
 
 /// A temporary directory for one test's state file.
 fn temp_dir(name: &str) -> PathBuf {
@@ -128,7 +128,7 @@ fn a_channel_survives_a_restart() {
     });
 
     handle.send(
-        litespeak_core::command::parse(
+        litespeak_client::command::parse(
             "channel_create",
             // `permanent` is not a command field; the wire flag rides in
             // `properties`. A temporary channel is deleted when empty and is
@@ -217,7 +217,7 @@ fn server_settings_survive_a_restart() {
     wait_for(&handle, "connect", |s| s.connected);
 
     handle.send(
-        litespeak_core::command::parse(
+        litespeak_client::command::parse(
             "server_edit",
             r#"{"properties":{"virtualserver_hostmessage":"Persisted rules"}}"#,
         )

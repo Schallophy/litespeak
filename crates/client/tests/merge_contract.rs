@@ -20,10 +20,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use litespeak_core::account::http::{Endpoints, Http, LoginRequest};
-use litespeak_core::account::merge::{self, Action, Baseline, Change, LocalItem};
-use litespeak_core::account::proto;
-use litespeak_core::account::sync::{self, Item, ItemCipher, ItemClass, SyncState};
+use litespeak_client::account::http::{Endpoints, Http, LoginRequest};
+use litespeak_client::account::merge::{self, Action, Baseline, Change, LocalItem};
+use litespeak_client::account::proto;
+use litespeak_client::account::sync::{self, Item, ItemCipher, ItemClass, SyncState};
 use serde_json::json;
 
 const PASSWORD: &str = "replay-only-password";
@@ -404,7 +404,7 @@ fn revision_bookkeeping_is_excluded_from_the_digest() {
 /// compare through a side door with different argument rules.
 #[test]
 fn sync_merge_parses_through_the_command_entry_point() {
-    use litespeak_core::account::AccountCommand;
+    use litespeak_client::account::AccountCommand;
 
     let parsed = AccountCommand::parse("sync_merge", r#"{"local":"/tmp/backup.json"}"#)
         .expect("an account command")
@@ -657,8 +657,8 @@ impl Replay {
         }
     }
 
-    fn context(&self) -> litespeak_core::account::AccountContext {
-        litespeak_core::account::AccountContext {
+    fn context(&self) -> litespeak_client::account::AccountContext {
+        litespeak_client::account::AccountContext {
             http: Http::with_endpoints(Endpoints {
                 rest: format!("http://127.0.0.1:{}/api", self.port),
                 cloud: format!("http://127.0.0.1:{}", self.port),
@@ -712,8 +712,9 @@ fn serve(stream: TcpStream, name: &Arc<Mutex<String>>) -> std::io::Result<()> {
 
     let tail = path.rsplit_once("/api").map(|(_, t)| t).unwrap_or(&path);
     let (status, ctype, reply) = if method == "POST" && tail == "/client/login" {
-        let wrapper = litespeak_core::account::crypto::hashed_encryption_password(PASSWORD, EMAIL);
-        let key = litespeak_core::account::crypto::wrap_key(&ACCOUNT_KEY, &wrapper, None);
+        let wrapper =
+            litespeak_client::account::crypto::hashed_encryption_password(PASSWORD, EMAIL);
+        let key = litespeak_client::account::crypto::wrap_key(&ACCOUNT_KEY, &wrapper, None);
         let body = serde_json::to_vec(&json!({
             "error": "ERROR_LOGIN_OK",
             "session": "00000000-0000-4000-8000-000000009000",
@@ -807,11 +808,11 @@ fn a_server_change_while_away_is_reported_as_a_conflict_not_overwritten() {
         ..LoginRequest::default()
     };
     let outcome = runtime
-        .block_on(litespeak_core::account::login(&context, &login))
+        .block_on(litespeak_client::account::login(&context, &login))
         .expect("login");
     let cipher = ItemCipher::new(outcome.account.key.expect("key"));
     let state = runtime
-        .block_on(litespeak_core::account::read_items(
+        .block_on(litespeak_client::account::read_items(
             &context,
             &outcome.account,
         ))
@@ -845,7 +846,7 @@ fn a_server_change_while_away_is_reported_as_a_conflict_not_overwritten() {
     our_copy[0].plain = message.encode();
 
     let after = runtime
-        .block_on(litespeak_core::account::read_items(
+        .block_on(litespeak_client::account::read_items(
             &context,
             &outcome.account,
         ))

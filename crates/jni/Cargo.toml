@@ -1,6 +1,6 @@
 [package]
 name = "litespeak-jni"
-description = "JNI shim over litespeak-core, for the Android client"
+description = "JNI shim over litespeak-client, for the Android client"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,7 +14,7 @@ name = "litespeak_jni"
 crate-type = ["cdylib"]
 
 [dependencies]
-litespeak-core = { path = "../core" }
+litespeak-client = { path = "../client" }
 jni = "0.21"
 log.workspace = true
 

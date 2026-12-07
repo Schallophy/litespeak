@@ -3,7 +3,7 @@
 The account-side findings that matter to a client: the login key chain, and the
 synchronisation items (bookmarks, identities, addons, config) that a client is
 expected to keep in step with the server. This is a contract summary; the
-implementation is `crates/core/src/account/`, and the reference it was ported
+implementation is `crates/client/src/account/`, and the reference it was ported
 from is `research/myts-login` (`myts-login.mjs`, `myts-crypto.mjs`,
 `myts-sync.mjs`).
 

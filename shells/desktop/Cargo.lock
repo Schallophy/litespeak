@@ -3466,8 +3466,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
-name = "litespeak-core"
-version = "0.1.0"
+name = "litespeak-client"
+version = "0.1.16"
 dependencies = [
  "aes-gcm",
  "audiopus",
@@ -3495,7 +3495,7 @@ name = "litespeak-desktop"
 version = "0.1.0"
 dependencies = [
  "gpui",
- "litespeak-core",
+ "litespeak-client",
  "serde_json",
 ]
 
@@ -6291,6 +6291,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

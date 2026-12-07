@@ -18,7 +18,7 @@
 
 use std::time::{Duration, Instant};
 
-use litespeak_core::{ConnectParams, Handle};
+use litespeak_client::{ConnectParams, Handle};
 
 #[test]
 #[ignore = "needs a real server in LITESPEAK_TEST_SERVER"]
@@ -49,7 +49,7 @@ fn probe_talk_power_request() {
     println!("RESULT connected to {address}");
 
     handle.send(
-        litespeak_core::command::parse("talk_power_request", r#"{"message":"probe"}"#)
+        litespeak_client::command::parse("talk_power_request", r#"{"message":"probe"}"#)
             .expect("a valid command"),
     );
 
@@ -71,7 +71,7 @@ fn probe_talk_power_request() {
     // accept. If this is accepted, the refusal above is the talk-power field and
     // not the command or the connection.
     handle.send(
-        litespeak_core::command::parse("client_update", r#"{"recording":true}"#)
+        litespeak_client::command::parse("client_update", r#"{"recording":true}"#)
             .expect("a valid command"),
     );
     let deadline = Instant::now() + Duration::from_secs(3);

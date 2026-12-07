@@ -13,10 +13,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
-use litespeak_core::account::credentials::{self, StoredLogin};
-use litespeak_core::account::mytsid::public_key_of;
-use litespeak_core::account::AccountConfig;
-use litespeak_core::Session;
+use litespeak_client::account::credentials::{self, StoredLogin};
+use litespeak_client::account::mytsid::public_key_of;
+use litespeak_client::account::AccountConfig;
+use litespeak_client::Session;
 
 fn temp_dir(tag: &str) -> PathBuf {
     let stamp = SystemTime::now()

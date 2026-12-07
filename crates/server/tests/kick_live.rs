@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use tokio::net::UdpSocket;
 
-use litespeak_core::{ConnectParams, Handle};
+use litespeak_client::{ConnectParams, Handle};
 use litespeak_server::commands::ServerConfig;
 use litespeak_server::world::World;
 
@@ -107,7 +107,7 @@ async fn a_kicked_client_is_disconnected() {
     };
 
     admin.send(
-        litespeak_core::command::parse(
+        litespeak_client::command::parse(
             "kick_client",
             &format!(r#"{{"clientId":{guest_id},"message":"test"}}"#),
         )
@@ -125,7 +125,7 @@ async fn a_kicked_client_is_disconnected() {
             if event.kind == "user_left"
                 && event.data.iter().any(|(name, value)| {
                     name == "nickname"
-                        && matches!(value, litespeak_core::Value::Str(nick) if nick == "guest")
+                        && matches!(value, litespeak_client::Value::Str(nick) if nick == "guest")
                 })
             {
                 left = true;
