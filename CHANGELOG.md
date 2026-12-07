@@ -1,11 +1,20 @@
 # Changelog
 
+## server-v0.1.19 — 2026-12-07
+
+- `notifycliententerview` now carries the reason a stock server uses. The
+  initial rows — the joining client's own row and the replay of members already
+  online — use `reasonid=2` (subscription) and stay silent. A live join uses
+  `reasonid=0`, which the stock client prints as "connected to channel".
+  `server-v0.1.18` used `0` for every row: a 3.6.2 client asserts
+  (`clientID != m_clientID`) on its own row and crashes on connect. Patch
+  release; `server-v0.1.19` replaces `0.1.18`.
+
 ## server-v0.1.18 — 2026-12-07
 
-- A client joining the server is announced with `reasonid=0`, the value a stock
-  3.13.9 and its ServerQuery events use for "entered the server". The server
-  reused `2`, which means a channel move; the member list updated but clients
-  did not show the join notification.
+- **Withdrawn.** Sent every `notifycliententerview` with `reasonid=0`, including
+  the client's own row. A 3.6.2 client asserts (`clientID != m_clientID`) and
+  crashes on connect; use `server-v0.1.19`.
 - Failed file transfers are a network matter on this deployment, not a server
   change: clients reach 9987 but the host does not accept TCP 30033 from the
   public address. The server-side listener works from localhost.

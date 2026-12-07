@@ -2013,7 +2013,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "litespeak"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "litespeak-client",
  "log",
@@ -2023,7 +2023,7 @@ dependencies = [
 
 [[package]]
 name = "litespeak-account-demo"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "litespeak-client",
  "serde_json",
@@ -2031,7 +2031,7 @@ dependencies = [
 
 [[package]]
 name = "litespeak-cli"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "litespeak-client",
  "serde_json",
@@ -2039,7 +2039,7 @@ dependencies = [
 
 [[package]]
 name = "litespeak-client"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "aes-gcm 0.10.3",
  "anyhow",
@@ -2080,7 +2080,7 @@ dependencies = [
 
 [[package]]
 name = "litespeak-jni"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "android_logger",
  "jni 0.21.1",
@@ -2093,14 +2093,14 @@ dependencies = [
 
 [[package]]
 name = "litespeak-music-bot"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "litespeak-client",
 ]
 
 [[package]]
 name = "litespeak-server"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "base64 0.22.1",
  "curve25519-dalek-ng",
@@ -2129,7 +2129,7 @@ dependencies = [
 
 [[package]]
 name = "litespeak-web-demo"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "litespeak-client",
  "serde_json",
