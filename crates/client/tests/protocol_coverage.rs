@@ -341,8 +341,7 @@ fn every_reason_is_verified_against_its_source() {
 
     // The StreamItem variants tsclientlib defines and the core handles.
     let tsclientlib = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../client-session/src/lib.rs"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../client-session/src/lib.rs"),
     )
     .expect("read tsclientlib");
     let stream_item_body = tsclientlib
@@ -369,8 +368,7 @@ fn every_reason_is_verified_against_its_source() {
     // tsproto consumes the handshake commands as raw bytes, before any
     // `InMessage` exists, so those anchors live in its client.
     let tsproto_client = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../protocol/tsproto/src/client.rs"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol/tsproto/src/client.rs"),
     )
     .expect("read tsproto client");
 
