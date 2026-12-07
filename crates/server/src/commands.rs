@@ -6523,8 +6523,11 @@ impl Dispatcher {
             Err(code) => return code,
         };
         if entries.is_empty() {
-            // A stock query answers an empty directory with `ok` and no rows.
-            return 0;
+            // A stock server answers an empty directory with
+            // `database_empty_result` (0x0501), not `ok`. The TeamSpeak 3 file
+            // browser treats that code as "the listing is empty" and opens the
+            // folder; a success reply makes it wait for rows forever.
+            return ERROR_DATABASE_EMPTY_RESULT;
         }
 
         if client_id == 0 {
@@ -6546,27 +6549,38 @@ impl Dispatcher {
             return 0;
         }
 
-        let mut cmd = new_command("notifyfilelist");
-        // The reply echoes the directory, not each entry's path; the client
-        // joins them. Sending the entry path here doubles the name.
+        // The rows travel as `notifyfilelist` events, and the desktop client
+        // correlates them with the request's `return_code`: a stock 3.13.9 puts
+        // it on the first row (`notifyfilelist cid=… path=…
+        // return_code=1:15 name=…`). Without it a TeamSpeak 3 client receives
+        // the rows but never matches them to the folder it opened.
+        let return_code = command.text("return_code");
+        let mut listed = new_command("notifyfilelist");
         for (i, entry) in entries.iter().enumerate() {
             if i > 0 {
-                cmd.start_new_part();
+                listed.start_new_part();
             }
-            cmd.arg("cid", channel);
-            cmd.arg("path", &path);
-            cmd.arg("name", &entry.name);
-            cmd.arg("size", entry.size);
-            cmd.arg("datetime", entry.datetime);
-            cmd.arg("type", u32::from(entry.is_file));
+            listed.arg("cid", channel);
+            listed.arg("path", &path);
+            if i == 0 && !return_code.is_empty() {
+                listed.arg("return_code", &return_code);
+            }
+            listed.arg("name", &entry.name);
+            listed.arg("size", entry.size);
+            listed.arg("datetime", entry.datetime);
+            listed.arg("type", u32::from(entry.is_file));
         }
-        out.push(cmd.into_packet());
+        out.push(listed.into_packet());
 
         // The protocol ends a listing with a second message; without it the
-        // client keeps waiting for more rows.
+        // client keeps waiting for more rows. It carries the request's
+        // `return_code` as well.
         let mut finished = new_command("notifyfilelistfinished");
         finished.arg("cid", channel);
         finished.arg("path", &path);
+        if !return_code.is_empty() {
+            finished.arg("return_code", &return_code);
+        }
         out.push(finished.into_packet());
         0
     }
