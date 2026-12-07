@@ -27,6 +27,9 @@ account.json
 myteamspeak-sync.json
 *.json.tmp
 
+# The server's default file-transfer root when run from the repository.
+/files/
+
 # Editors / OS
 .idea/
 .vscode/
