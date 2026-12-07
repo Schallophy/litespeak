@@ -592,7 +592,37 @@ fn state_changing_commands_have_an_effect() {
 
         assert_ok_with(&run(&d, id, "ftcreatedir cid=1 dirname=docs"), "error id=0");
         std::fs::write(dir.join("virtualserver_1/channel_1/a.txt"), b"abcd").expect("write");
-        assert_ok_with(&run(&d, id, "ftgetfilelist cid=1 cpw= path=/"), "notifyfilelist");
+        let listed_plain = run(&d, id, "ftgetfilelist cid=1 cpw= path=/");
+        assert!(
+            listed_plain.contains("notifyfilelist"),
+            "the file list is missing: {listed_plain}"
+        );
+        assert_eq!(error_code(&listed_plain), Some(0), "{listed_plain}");
+        // A stock server correlates the rows with the request's `return_code`; a
+        // TeamSpeak 3 client ignores an uncorrelated list and the browser never
+        // opens, while TS6 tolerates it.
+        let listed = run(&d, id, "ftgetfilelist cid=1 cpw path=/ return_code=1:6");
+        assert!(
+            listed.contains("return_code=1:6"),
+            "the file list is not correlated with its request: {listed}"
+        );
+        // An empty directory is `database_empty_result` (0x0501), not success.
+        // A successful reply makes the TeamSpeak 3 browser wait for rows that
+        // never arrive and never opens the folder.
+        let empty = run(
+            &d,
+            id,
+            "ftgetfilelist cid=1 cpw path=/empty return_code=1:7",
+        );
+        assert_eq!(error_code(&empty), Some(0x0501), "{empty}");
+        assert!(
+            !empty.contains("notifyfilelist"),
+            "an empty directory must not send a list message: {empty}"
+        );
+        assert!(
+            empty.contains("return_code=1:7"),
+            "the empty result is not correlated with its request: {empty}"
+        );
         assert_ok_with(
             &run(&d, id, "ftgetfileinfo cid=1 cpw= name=/a.txt"),
             "notifyfileinfo",
