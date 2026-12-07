@@ -1,8 +1,12 @@
 # Vendored: tsclientlib
 
 Upstream: <https://github.com/ReSpeak/tsclientlib> at
-`ee3bc6f45a7137db7793ba5593a321df400d53e5` (master, 2026-07-22). Copied here in
-upstream's own workspace layout, with upstream's licenses.
+`ee3bc6f45a7137db7793ba5593a321df400d53e5` (master, 2026-07-22). It lives in
+this tree as workspace members: the protocol crates under `crates/protocol`,
+with upstream's own layout preserved, and the client session under
+`crates/client-session`. Upstream's licences and formatting configuration
+sit in `crates/protocol`; `crates/client-session` carries copies of those it
+needs as a package of its own.
 
 ## Why it is in the tree
 
@@ -34,22 +38,22 @@ Every edit is marked `Local change (litespeak)` in the source.
 
 | file | change |
 |---|---|
-| `tsproto/src/connection.rs` | `ConnectedParams::shared_iv` and its constructor take the negotiated length instead of `[u8; 64]`; the test constructor in `tsproto/src/client.rs` passes `vec![0; 64]` to match |
-| `tsproto/src/algorithms.rs` | `compute_iv_mac` takes `beta: &[u8]` and returns `Vec<u8>`; `create_key_nonce`, `encrypt` and `decrypt` take `&[u8]` |
-| `tsproto/src/client.rs` | the `beta` parse accepts 10 or 54 instead of only 54 |
-| `utils/tsproto-structs/declarations/Messages.toml` | `ClientInit` gains six attributes and six `Field` entries (`myTeamspeakId`, `acTime`, `userPubKey`, `authSign`, `pubSign`, `pubSignCert`), so the generated struct carries them |
-| `utils/tsproto-structs/declarations/Book.toml` | `Client.SignedBadges` (optional string) keeps `client_signed_badges`, which upstream parses and then drops — the book only had the integration list (`Badges`), so no shell could draw the badges a client announced |
-| `utils/ts-bookkeeping/build/MessageDeclarations.tt` | `InMessage::new_response` parses a reply that arrived with no command name, as a type the caller names |
-| `utils/tsproto-structs/declarations/Messages.toml` | `ClientFind`, `PermGet`, `ServerInfoResponse` and `ServerSnapshotCreateResponse` gain declarations; `ServerInfo` was declared with no attributes, so its reply parsed to an empty struct |
-| `tsclientlib/src/lib.rs` | `Connection::send_expecting` records the reply type against the `return_code` it writes, and the receive path parses a nameless packet only when a matching request is outstanding |
-| `utils/tsproto-packets/src/packets.rs`, `commands.rs` | the escape table gains `\a` (bell) and `\b` (backspace) in both directions. Writing one used to emit a raw control byte the server reads as a token boundary; reading one back turned `\a` into the letter `a`, which corrupted a name silently |
-| `tsclientlib/src/lib.rs` | `ConnectOptions` gains a `MytsProvider` (an `Arc` of `Fn(&[u8]) -> Option<MytsParams>`) called with the IV while `clientinit` is assembled; `MytsParams` and its hand-written `Debug` live here, including `signed_badges` (the account's `CONFIG` badge UUIDs) which fills `client_signed_badges`. It also gains `version_text`/`platform_text` test hooks (unused in production) and `default_token`, which fills the `client_default_token` field upstream hardcoded to `""` |
-| `utils/tsproto-structs/declarations/Messages.toml` | `VersionResponse`, `HostInfoResponse`, `InstanceInfoResponse`, `ServerIdGetByPortResponse`, `PermIdByNameResponse` and `BindingListResponse` gain nameless declarations, plus the fields they use (`version@version`, `build`, `platform`, `instance_uptime`, `host_timestamp_utc`, `virtualservers_*`, `server_id`, `serverinstance_database_version`, `serverinstance_permissions_version`). Without these the replies were parsed nowhere and dropped while the `command_ok` still arrived, so `version`, `hostinfo`, `instanceinfo`, `serveridgetbyport`, `permidgetbyname` and `bindinglist` looked like they worked and produced nothing |
-| `tsproto/src/connection.rs`, `tsproto/src/packet_codec.rs` | a server's first incoming command window starts at 0, because the official client sends its first command as id 0 while tsproto's own client sends id 1; the codec accepts the first 1 as an in-order start so both clients work |
-| `tsproto/src/packet_codec.rs` | a voice packet that already carries `Flags::UNENCRYPTED` is sent plaintext even when the connection's `voice_encryption` is on. Upstream chose encryption only from the connection-wide flag, so a server could not relay voice unencrypted in a channel whose codec policy says to |
-| `tsproto/src/packet_codec.rs` | client id 0 is treated as unassigned: a stock TeamSpeak 3.6.2 client keeps stamping it after `initserver` assigned another id, so its acks for the first server packets were refused as `wrong client id` and the server retransmitted until timeout. A wrong non-zero id is still refused |
-| `utils/tsproto-types/src/crypto.rs` | `from_tomcrypt`/`from_short` accept the DER shapes a positive coordinate or scalar can take: a 33rd leading `0x00` is stripped and a short value is left-padded to 32 bytes. Previously a random key whose public coordinate had its high bit set failed `from_ts`, and the server silently generated a new identity on the next restart instead of loading the stored one |
-| `tsclientlib/src/resolver.rs` | the optional nickname lookup uses `ureq` on a blocking thread instead of `reqwest`, so the vendored crate no longer pulls hyper, tower or an async TLS stack into every shell. tsDNS now sends the hostname (not `host:port`), expands `$PORT` from the requested port, and treats `NORESPONSE` like `404` |
+| `crates/protocol/tsproto/src/connection.rs` | `ConnectedParams::shared_iv` and its constructor take the negotiated length instead of `[u8; 64]`; the test constructor in `crates/protocol/tsproto/src/client.rs` passes `vec![0; 64]` to match |
+| `crates/protocol/tsproto/src/algorithms.rs` | `compute_iv_mac` takes `beta: &[u8]` and returns `Vec<u8>`; `create_key_nonce`, `encrypt` and `decrypt` take `&[u8]` |
+| `crates/protocol/tsproto/src/client.rs` | the `beta` parse accepts 10 or 54 instead of only 54 |
+| `crates/protocol/utils/tsproto-structs/declarations/Messages.toml` | `ClientInit` gains six attributes and six `Field` entries (`myTeamspeakId`, `acTime`, `userPubKey`, `authSign`, `pubSign`, `pubSignCert`), so the generated struct carries them |
+| `crates/protocol/utils/tsproto-structs/declarations/Book.toml` | `Client.SignedBadges` (optional string) keeps `client_signed_badges`, which upstream parses and then drops — the book only had the integration list (`Badges`), so no shell could draw the badges a client announced |
+| `crates/protocol/utils/ts-bookkeeping/build/MessageDeclarations.tt` | `InMessage::new_response` parses a reply that arrived with no command name, as a type the caller names |
+| `crates/protocol/utils/tsproto-structs/declarations/Messages.toml` | `ClientFind`, `PermGet`, `ServerInfoResponse` and `ServerSnapshotCreateResponse` gain declarations; `ServerInfo` was declared with no attributes, so its reply parsed to an empty struct |
+| `crates/client-session/src/lib.rs` | `Connection::send_expecting` records the reply type against the `return_code` it writes, and the receive path parses a nameless packet only when a matching request is outstanding |
+| `crates/protocol/utils/tsproto-packets/src/packets.rs`, `commands.rs` | the escape table gains `\a` (bell) and `\b` (backspace) in both directions. Writing one used to emit a raw control byte the server reads as a token boundary; reading one back turned `\a` into the letter `a`, which corrupted a name silently |
+| `crates/client-session/src/lib.rs` | `ConnectOptions` gains a `MytsProvider` (an `Arc` of `Fn(&[u8]) -> Option<MytsParams>`) called with the IV while `clientinit` is assembled; `MytsParams` and its hand-written `Debug` live here, including `signed_badges` (the account's `CONFIG` badge UUIDs) which fills `client_signed_badges`. It also gains `version_text`/`platform_text` test hooks (unused in production) and `default_token`, which fills the `client_default_token` field upstream hardcoded to `""` |
+| `crates/protocol/utils/tsproto-structs/declarations/Messages.toml` | `VersionResponse`, `HostInfoResponse`, `InstanceInfoResponse`, `ServerIdGetByPortResponse`, `PermIdByNameResponse` and `BindingListResponse` gain nameless declarations, plus the fields they use (`version@version`, `build`, `platform`, `instance_uptime`, `host_timestamp_utc`, `virtualservers_*`, `server_id`, `serverinstance_database_version`, `serverinstance_permissions_version`). Without these the replies were parsed nowhere and dropped while the `command_ok` still arrived, so `version`, `hostinfo`, `instanceinfo`, `serveridgetbyport`, `permidgetbyname` and `bindinglist` looked like they worked and produced nothing |
+| `crates/protocol/tsproto/src/connection.rs`, `crates/protocol/tsproto/src/packet_codec.rs` | a server's first incoming command window starts at 0, because the official client sends its first command as id 0 while tsproto's own client sends id 1; the codec accepts the first 1 as an in-order start so both clients work |
+| `crates/protocol/tsproto/src/packet_codec.rs` | a voice packet that already carries `Flags::UNENCRYPTED` is sent plaintext even when the connection's `voice_encryption` is on. Upstream chose encryption only from the connection-wide flag, so a server could not relay voice unencrypted in a channel whose codec policy says to |
+| `crates/protocol/tsproto/src/packet_codec.rs` | client id 0 is treated as unassigned: a stock TeamSpeak 3.6.2 client keeps stamping it after `initserver` assigned another id, so its acks for the first server packets were refused as `wrong client id` and the server retransmitted until timeout. A wrong non-zero id is still refused |
+| `crates/protocol/utils/tsproto-types/src/crypto.rs` | `from_tomcrypt`/`from_short` accept the DER shapes a positive coordinate or scalar can take: a 33rd leading `0x00` is stripped and a short value is left-padded to 32 bytes. Previously a random key whose public coordinate had its high bit set failed `from_ts`, and the server silently generated a new identity on the next restart instead of loading the stored one |
+| `crates/client-session/src/resolver.rs` | the optional nickname lookup uses `ureq` on a blocking thread instead of `reqwest`, so the vendored crate no longer pulls hyper, tower or an async TLS stack into every shell. tsDNS now sends the hostname (not `host:port`), expands `$PORT` from the requested port, and treats `NORESPONSE` like `404` |
 
 The nameless-reply change is not about myTeamSpeak, but it is the same kind of
 gap: upstream's generator only emits parse arms for messages that carry a
@@ -135,8 +139,10 @@ handshake_contract.rs` parses a captured `initserver` body from each version and
 asserts every attribute declared required appears in it.
 
 Nothing else was touched, so a future rebase onto a newer upstream is a small
-merge rather than a rewrite. `Cargo.toml` of `tsclientlib` itself is unchanged:
-the `unstable` feature is enabled from our root `Cargo.toml`.
+merge rather than a rewrite. There is no upstream workspace manifest any more:
+these crates are members of this workspace, and only their `path` entries were
+adjusted for the layout. The `unstable` feature is enabled from our root
+`Cargo.toml`.
 
 ## Evidence that it works
 
@@ -154,11 +160,15 @@ ignores the proof.
 
 ```sh
 SRC=$(ls -d ~/.cargo/git/checkouts/tsclientlib-*/<rev>)
-rm -rf vendor/tsclientlib
-cp -r "$SRC"/{tsclientlib,tsproto,utils,Cargo.toml,LICENSE-APACHE,LICENSE-MIT,README.md} vendor/tsclientlib/
+rm -rf crates/protocol/tsproto crates/protocol/utils crates/client-session
+cp -r "$SRC"/tsproto "$SRC"/utils crates/protocol/
+cp -r "$SRC"/tsclientlib crates/client-session/
+cp "$SRC"/{LICENSE-APACHE,LICENSE-MIT,.rustfmt.toml,.gitattributes} crates/protocol/
 ```
 
 Then re-apply the changes above (all marked `Local change (litespeak)` in the
-source). `tools/fmt.sh` deliberately formats only our own crates: upstream uses
-hard tabs and compressed parameters, and rewriting its style would make every
-future rebase conflict in every file.
+source), redo the `path` entries in the manifests, and copy `.rustfmt.toml`,
+`.gitattributes` and the licences into `crates/client-session`. Upstream's
+own workspace `Cargo.toml` is not copied: these crates are members of this
+workspace. Upstream uses hard tabs and compressed parameters; its `.rustfmt.toml`
+travels with the crates so a future re-vendor does not conflict in every file.

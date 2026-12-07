@@ -14,7 +14,7 @@ use litespeak_server::permissions;
 /// The CSV rows, as `(permid, name)`, from the vendored declarations.
 fn csv_rows() -> Vec<(u32, String)> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../vendor/tsclientlib/utils/tsproto-structs/declarations/Permissions.csv");
+        .join("../protocol/utils/tsproto-structs/declarations/Permissions.csv");
     let text = std::fs::read_to_string(&path).expect("the permission declarations");
 
     text.lines()

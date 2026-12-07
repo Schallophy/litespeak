@@ -22,7 +22,7 @@ use tsclientlib::messages::s2c::InMessage;
 use tsproto_packets::packets::{Direction, Flags, OutPacket, PacketType};
 
 /// `initserver` as 3.11.0 sends it, copied from the fixture in
-/// `vendor/tsclientlib/tsclientlib/src/tests.rs`.
+/// `crates/client-session/src/tests.rs`.
 ///
 /// That fixture ends in `virtualserver_icon_id={}` because it is a `format!`
 /// template for the icon-id tests. On the wire the field is a number, so the
@@ -62,7 +62,7 @@ fn wire_name(attribute: &str) -> String {
 /// The attributes `InitServer` declares, split into required and optional.
 fn init_server_attributes() -> (BTreeSet<String>, BTreeSet<String>) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../vendor/tsclientlib/utils/tsproto-structs/declarations/Messages.toml");
+        .join("../protocol/utils/tsproto-structs/declarations/Messages.toml");
     let text = std::fs::read_to_string(path).expect("declarations");
     let start = text
         .find("{ name=\"InitServer\"")

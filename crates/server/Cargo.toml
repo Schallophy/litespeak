@@ -60,4 +60,4 @@ rusqlite.workspace = true
 # The message declarations, so a reply can be checked against the same parser
 # the client uses before it goes on the wire. Test-only: the server does not
 # depend on the client's bookkeeping to produce packets.
-ts-bookkeeping = { path = "../../vendor/tsclientlib/utils/ts-bookkeeping" }
+ts-bookkeeping = { path = "../protocol/utils/ts-bookkeeping" }

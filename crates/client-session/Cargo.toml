@@ -8,6 +8,7 @@ readme = "README.md"
 keywords = ["teamspeak3", "ts3", "voip"]
 categories = ["multimedia"]
 license = "MIT OR Apache-2.0"
+publish = false
 edition = "2018"
 include = [
 	"/Cargo.toml",
@@ -45,10 +46,10 @@ tokio-stream = "0.1"
 tracing = "0.1"
 hickory-net = "0.26"
 hickory-resolver = "0.26"
-ts-bookkeeping = { path = "../utils/ts-bookkeeping", version = "0.1" }
-tsproto = { path = "../tsproto", version = "0.2" }
-tsproto-packets = { path = "../utils/tsproto-packets", version = "0.1" }
-tsproto-types = { path = "../utils/tsproto-types", version = "0.1" }
+ts-bookkeeping = { path = "../protocol/utils/ts-bookkeeping", version = "0.1" }
+tsproto = { path = "../protocol/tsproto", version = "0.2" }
+tsproto-packets = { path = "../protocol/utils/tsproto-packets", version = "0.1" }
+tsproto-types = { path = "../protocol/utils/tsproto-types", version = "0.1" }
 url = "2"
 
 [dev-dependencies]
