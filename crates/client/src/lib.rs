@@ -25,6 +25,8 @@
 // `unwrap()` in a test points the failure at the right line; in this library it
 // would be a panic in the session thread, so it is a build error instead.
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
+// Needed for the future combinators in the folded upstream session.
+#![recursion_limit = "128"]
 
 pub mod account;
 mod audio;
@@ -38,6 +40,13 @@ mod recording;
 pub mod state;
 pub mod version;
 
+/// The internal protocol session: connection state machine, protocol parsing,
+/// audio queues and name resolution. This is the vendored upstream
+/// `tsclientlib` folded into this crate. It is **not** the stable shell API:
+/// shells and `docs/` refer to the types in [`crate`] instead, and this module
+/// may change as upstream does.
+pub mod session;
+
 use std::sync::Arc;
 
 pub use crate::audio::Position;
@@ -47,9 +56,9 @@ pub use crate::state::{ChannelEntry, FileEntry, ServerEntry, Snapshot, UserEntry
 pub use crate::version::{ResolvedVersion, VersionChoice, VersionEntry};
 
 /// Re-exported so a shell (and the tests) can build an identity from a stored
-/// string in the same format [`identity_to_ts_str`] emits, without depending on
-/// `tsclientlib` directly.
-pub use tsclientlib::Identity;
+/// string in the same format [`identity_to_ts_str`] emits, without reaching into
+/// the internal session module.
+pub use session::Identity;
 
 /// Builds the six myTeamSpeak `clientinit` parameters from a connection's
 /// handshake IV.
@@ -58,7 +67,7 @@ pub use tsclientlib::Identity;
 /// per-connection challenge: the IV does not exist until the handshake finishes.
 /// [`Session::myts_provider`] produces one from a signed-in session.
 pub type MytsProvider =
-    std::sync::Arc<dyn Fn(&[u8]) -> Option<tsclientlib::MytsParams> + Send + Sync>;
+    std::sync::Arc<dyn Fn(&[u8]) -> Option<crate::session::MytsParams> + Send + Sync>;
 
 /// The upstream revision this library was built against.
 ///
@@ -253,7 +262,7 @@ impl Session {
         let signed_badges = signed_badges.join(",");
         Some(std::sync::Arc::new(move |iv: &[u8]| {
             let params = identity.params(iv);
-            Some(tsclientlib::MytsParams {
+            Some(crate::session::MytsParams {
                 my_teamspeak_id: params.my_teamspeak_id,
                 ac_time: params.ac_time,
                 user_pub_key: params.user_pub_key,
@@ -399,7 +408,7 @@ impl Session {
 /// settings database, so a string produced here can be pasted into a running
 /// client's `unique_identity` and vice versa. Verified byte-for-byte against two
 /// live identities: decode → re-encode reproduces the stored string exactly.
-pub fn identity_to_ts_str(identity: &tsclientlib::Identity) -> String {
+pub fn identity_to_ts_str(identity: &crate::session::Identity) -> String {
     format!(
         "{}V{}",
         identity.counter(),

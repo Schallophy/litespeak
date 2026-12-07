@@ -339,12 +339,11 @@ fn every_reason_is_verified_against_its_source() {
         }
     }
 
-    // The StreamItem variants tsclientlib defines and the core handles.
-    let tsclientlib = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../client-session/src/lib.rs"),
-    )
-    .expect("read tsclientlib");
-    let stream_item_body = tsclientlib
+    // The StreamItem variants the session defines and the core handles.
+    let session_source =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/session/mod.rs"))
+            .expect("read session source");
+    let stream_item_body = session_source
         .split("pub enum StreamItem {")
         .nth(1)
         .expect("StreamItem enum");
@@ -352,8 +351,8 @@ fn every_reason_is_verified_against_its_source() {
         .lines()
         .take_while(|line| *line != "}")
         .filter_map(|line| {
-            let rest = line.strip_prefix('\t')?;
-            if rest.starts_with('\t') {
+            let rest = line.trim_start();
+            if rest.starts_with('#') || rest.starts_with("//") {
                 return None;
             }
             let name: String = rest
@@ -420,7 +419,7 @@ fn every_reason_is_verified_against_its_source() {
                 }
             }
             Reason::HandledByLibrary => {
-                if !tsclientlib.contains(&format!("InMessage::{name}")) {
+                if !session_source.contains(&format!("InMessage::{name}")) {
                     failures.push(format!(
                         "{name}: claims the library handles it, but lib.rs never matches it"
                     ));

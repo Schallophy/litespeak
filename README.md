@@ -107,7 +107,7 @@ Nothing else needs to be installed on the target machine.
 
 | Path | What it is |
 |---|---|
-| `crates/protocol`, `crates/client-session` | Upstream `tsproto` and `tsclientlib`, vendored so the handshake IV can be made variable — see [its VENDORING.md](crates/protocol/VENDORING.md). Every local change is marked `Local change (litespeak)` and listed there; the rest is upstream verbatim. |
+| `crates/protocol`, `crates/client/src/session` | Upstream `tsproto` and `tsclientlib` (the latter folded into `litespeak-client` as an internal module), vendored so the handshake IV can be made variable — see [its VENDORING.md](crates/protocol/VENDORING.md). Every local change is marked `Local change (litespeak)` and listed there; the rest is upstream verbatim. |
 | `docs/events.md` | Event names and fields — the cross-language contract. |
 | `docs/identity.md` | The `counterVkey` identity string: format, obfuscation, DER, UID, golden value. |
 | `docs/myteamspeak.md` | myTeamSpeak account side: key chain, sync items and what may be written. |
@@ -190,7 +190,7 @@ cargo run -p litespeak-cli -- host 20  # connect with no FFI, print events + sna
 cargo build --release -p litespeak-server   # the server binary
 cargo test --lib \
   -p tsproto -p tsproto-packets -p tsproto-types \
-  -p tsproto-structs -p ts-bookkeeping -p tsclientlib   # protocol fork unit tests
+  -p tsproto-structs -p ts-bookkeeping   # protocol fork unit tests
 
 cd shells/android
 ./gradlew :app:assembleDebug          # debug APK; compiles the JNI library with cargo-ndk

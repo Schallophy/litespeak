@@ -19,10 +19,10 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::session::audio::AudioHandler;
+use crate::session::{ClientId, Connection};
 use audiopus::coder::Encoder;
 use audiopus::{Application, Bitrate, Channels, SampleRate};
-use tsclientlib::audio::AudioHandler;
-use tsclientlib::{ClientId, Connection};
 use tsproto_packets::packets::{AudioData, CodecType, InAudioBuf, OutAudio, OutPacket};
 
 use crate::handle::{Inner, FRAME_SAMPLES};

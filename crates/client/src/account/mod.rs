@@ -2172,7 +2172,7 @@ impl AccountEngine {
         // Parse before writing: a malformed string stored in the account would
         // come back as a broken session on the next install, and the error here
         // is the only place that can say why.
-        let parsed = tsclientlib::Identity::new_from_ts_str(identity)
+        let parsed = crate::session::Identity::new_from_ts_str(identity)
             .map_err(|e| format!("the supplied identity does not parse: {e}"))?;
         let normalized = crate::identity_to_ts_str(&parsed);
 

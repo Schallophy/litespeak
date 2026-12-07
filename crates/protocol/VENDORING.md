@@ -1,12 +1,12 @@
 # Vendored: tsclientlib
 
 Upstream: <https://github.com/ReSpeak/tsclientlib> at
-`ee3bc6f45a7137db7793ba5593a321df400d53e5` (master, 2026-07-22). It lives in
-this tree as workspace members: the protocol crates under `crates/protocol`,
-with upstream's own layout preserved, and the client session under
-`crates/client-session`. Upstream's licences and formatting configuration
-sit in `crates/protocol`; `crates/client-session` carries copies of those it
-needs as a package of its own.
+`ee3bc6f45a7137db7793ba5593a321df400d53e5` (master, 2026-07-22). The protocol
+crates live under `crates/protocol`, with upstream's own layout preserved. The
+client session is folded into the product crate as an internal module at
+`crates/client/src/session/`; it is not a package of its own any more. Upstream's
+licences and formatting configuration sit in `crates/protocol`, which is the
+one copy in the tree.
 
 ## Why it is in the tree
 
@@ -45,15 +45,15 @@ Every edit is marked `Local change (litespeak)` in the source.
 | `crates/protocol/utils/tsproto-structs/declarations/Book.toml` | `Client.SignedBadges` (optional string) keeps `client_signed_badges`, which upstream parses and then drops — the book only had the integration list (`Badges`), so no shell could draw the badges a client announced |
 | `crates/protocol/utils/ts-bookkeeping/build/MessageDeclarations.tt` | `InMessage::new_response` parses a reply that arrived with no command name, as a type the caller names |
 | `crates/protocol/utils/tsproto-structs/declarations/Messages.toml` | `ClientFind`, `PermGet`, `ServerInfoResponse` and `ServerSnapshotCreateResponse` gain declarations; `ServerInfo` was declared with no attributes, so its reply parsed to an empty struct |
-| `crates/client-session/src/lib.rs` | `Connection::send_expecting` records the reply type against the `return_code` it writes, and the receive path parses a nameless packet only when a matching request is outstanding |
+| `crates/client/src/session/mod.rs` | `Connection::send_expecting` records the reply type against the `return_code` it writes, and the receive path parses a nameless packet only when a matching request is outstanding |
 | `crates/protocol/utils/tsproto-packets/src/packets.rs`, `commands.rs` | the escape table gains `\a` (bell) and `\b` (backspace) in both directions. Writing one used to emit a raw control byte the server reads as a token boundary; reading one back turned `\a` into the letter `a`, which corrupted a name silently |
-| `crates/client-session/src/lib.rs` | `ConnectOptions` gains a `MytsProvider` (an `Arc` of `Fn(&[u8]) -> Option<MytsParams>`) called with the IV while `clientinit` is assembled; `MytsParams` and its hand-written `Debug` live here, including `signed_badges` (the account's `CONFIG` badge UUIDs) which fills `client_signed_badges`. It also gains `version_text`/`platform_text` test hooks (unused in production) and `default_token`, which fills the `client_default_token` field upstream hardcoded to `""` |
+| `crates/client/src/session/mod.rs` | `ConnectOptions` gains a `MytsProvider` (an `Arc` of `Fn(&[u8]) -> Option<MytsParams>`) called with the IV while `clientinit` is assembled; `MytsParams` and its hand-written `Debug` live here, including `signed_badges` (the account's `CONFIG` badge UUIDs) which fills `client_signed_badges`. It also gains `version_text`/`platform_text` test hooks (unused in production) and `default_token`, which fills the `client_default_token` field upstream hardcoded to `""` |
 | `crates/protocol/utils/tsproto-structs/declarations/Messages.toml` | `VersionResponse`, `HostInfoResponse`, `InstanceInfoResponse`, `ServerIdGetByPortResponse`, `PermIdByNameResponse` and `BindingListResponse` gain nameless declarations, plus the fields they use (`version@version`, `build`, `platform`, `instance_uptime`, `host_timestamp_utc`, `virtualservers_*`, `server_id`, `serverinstance_database_version`, `serverinstance_permissions_version`). Without these the replies were parsed nowhere and dropped while the `command_ok` still arrived, so `version`, `hostinfo`, `instanceinfo`, `serveridgetbyport`, `permidgetbyname` and `bindinglist` looked like they worked and produced nothing |
 | `crates/protocol/tsproto/src/connection.rs`, `crates/protocol/tsproto/src/packet_codec.rs` | a server's first incoming command window starts at 0, because the official client sends its first command as id 0 while tsproto's own client sends id 1; the codec accepts the first 1 as an in-order start so both clients work |
 | `crates/protocol/tsproto/src/packet_codec.rs` | a voice packet that already carries `Flags::UNENCRYPTED` is sent plaintext even when the connection's `voice_encryption` is on. Upstream chose encryption only from the connection-wide flag, so a server could not relay voice unencrypted in a channel whose codec policy says to |
 | `crates/protocol/tsproto/src/packet_codec.rs` | client id 0 is treated as unassigned: a stock TeamSpeak 3.6.2 client keeps stamping it after `initserver` assigned another id, so its acks for the first server packets were refused as `wrong client id` and the server retransmitted until timeout. A wrong non-zero id is still refused |
 | `crates/protocol/utils/tsproto-types/src/crypto.rs` | `from_tomcrypt`/`from_short` accept the DER shapes a positive coordinate or scalar can take: a 33rd leading `0x00` is stripped and a short value is left-padded to 32 bytes. Previously a random key whose public coordinate had its high bit set failed `from_ts`, and the server silently generated a new identity on the next restart instead of loading the stored one |
-| `crates/client-session/src/resolver.rs` | the optional nickname lookup uses `ureq` on a blocking thread instead of `reqwest`, so the vendored crate no longer pulls hyper, tower or an async TLS stack into every shell. tsDNS now sends the hostname (not `host:port`), expands `$PORT` from the requested port, and treats `NORESPONSE` like `404` |
+| `crates/client/src/session/resolver.rs` | the optional nickname lookup uses `ureq` on a blocking thread instead of `reqwest`, so the vendored crate no longer pulls hyper, tower or an async TLS stack into every shell. tsDNS now sends the hostname (not `host:port`), expands `$PORT` from the requested port, and treats `NORESPONSE` like `404` |
 
 The nameless-reply change is not about myTeamSpeak, but it is the same kind of
 gap: upstream's generator only emits parse arms for messages that carry a
@@ -162,31 +162,38 @@ The protocol crates are workspace members so there is one lockfile, one
 `target/`, and one dependency graph, but they are not held to the product
 tooling yet:
 
-- `tools/fmt.sh` formats the product crates only. Running rustfmt over the fork
-  with a different configuration would rewrite every file and make the next
-  upstream comparison unreadable.
-- CI lints the product packages with `--no-deps`; the fork's examples, benches
-  and build scripts are not part of that lint.
-- CI runs the fork's library tests with `--lib`. Its examples and benches need
-  `cpal`/ALSA and Criterion, which the product build does not.
+- `tools/fmt.sh` formats the product crates only. Running rustfmt over the
+  protocol fork with a different configuration would rewrite every file and
+  make the next upstream comparison unreadable. The client session moved into
+  `crates/client`, so it is product code now and is formatted with our style.
+- CI lints the product packages with `--no-deps`; the protocol fork's examples,
+  benches and build scripts are not part of that lint.
+- CI runs the protocol fork's library tests with `--lib`. Its examples and
+  benches need Criterion, which the product build does not.
 - `resolver::test::resolve_splamy_de` is `#[ignore]`d: it pins a third-party
   server IP and needs internet access, so it is not a reliable test.
-- `crates/client-session` is a temporary package name. It will be folded into
-  `crates/client` once its public surface stops needing to be shared.
+- The client session is an internal module (`litespeak_client::session`), not a
+  separate package. No crate outside `litespeak-client` depends on it; its unit
+  tests run with `cargo test -p litespeak-client`.
 
 ## Re-vendoring
 
 ```sh
 SRC=$(ls -d ~/.cargo/git/checkouts/tsclientlib-*/<rev>)
-rm -rf crates/protocol/tsproto crates/protocol/utils crates/client-session
+rm -rf crates/protocol/tsproto crates/protocol/utils crates/client/src/session
 cp -r "$SRC"/tsproto "$SRC"/utils crates/protocol/
-cp -r "$SRC"/tsclientlib crates/client-session/
+# The client session becomes the module's source directory; upstream's lib.rs
+# is renamed to mod.rs so `session/lib.rs` does not turn into a second crate root.
+cp -r "$SRC"/tsclientlib/src crates/client/src/session
+mv crates/client/src/session/lib.rs crates/client/src/session/mod.rs
 cp "$SRC"/{LICENSE-APACHE,LICENSE-MIT,.rustfmt.toml,.gitattributes} crates/protocol/
 ```
 
 Then re-apply the changes above (all marked `Local change (litespeak)` in the
-source), redo the `path` entries in the manifests, and copy `.rustfmt.toml`,
-`.gitattributes` and the licences into `crates/client-session`. Upstream's
-own workspace `Cargo.toml` is not copied: these crates are members of this
-workspace. Upstream uses hard tabs and compressed parameters; its `.rustfmt.toml`
-travels with the crates so a future re-vendor does not conflict in every file.
+source), redo the `path` entries in the manifests, and add any new session
+dependency or feature to `crates/client/Cargo.toml`. Upstream's own workspace
+`Cargo.toml`, examples, README and licence copies are not copied: the protocol
+crates are members of this workspace, and the session's attribution stays in
+`crates/protocol` and the root `NOTICE`. The protocol fork keeps upstream's
+hard tabs and compressed parameters, and its `.rustfmt.toml` travels with it so
+a future re-vendor does not conflict in every file.
