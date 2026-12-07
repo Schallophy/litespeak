@@ -183,7 +183,13 @@ async fn the_join_pushes_the_channel_tree_in_the_official_order() {
     let names: Vec<&str> = snapshot.channels.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(
         names,
-        vec!["SpongeBob", "Squidwar", "Sandy", "Patrick Star", "Bikini Bottom"],
+        vec![
+            "SpongeBob",
+            "Squidwar",
+            "Sandy",
+            "Patrick Star",
+            "Bikini Bottom"
+        ],
         "the client's own channel list is not sorted by id"
     );
 }

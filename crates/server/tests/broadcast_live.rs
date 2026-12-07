@@ -262,8 +262,12 @@ fn a_channel_switch_is_broadcast_once() {
         (id, db)
     });
     let watcher = world.with_state(|state| {
-        let (id, db) =
-            state.add_client("watcher".into(), "watcher".into(), String::new(), String::new());
+        let (id, db) = state.add_client(
+            "watcher".into(),
+            "watcher".into(),
+            String::new(),
+            String::new(),
+        );
         state.database.insert(
             "watcher".into(),
             litespeak_server::store::StoredClient {

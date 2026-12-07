@@ -89,7 +89,8 @@ async fn spawn_server_with(
             let transfers = transfers.clone();
             tokio::spawn(async move {
                 let _ = litespeak_server::session::serve_with_files(
-                    udp, peer, address, incoming, world, config, files, transfers, None, None, 1, None,
+                    udp, peer, address, incoming, world, config, files, transfers, None, None, 1,
+                    None,
                 )
                 .await;
                 let _ = finished.send(true);
@@ -252,10 +253,7 @@ async fn a_unicode_filename_round_trips() {
         .expect("a valid command"),
     );
 
-    let target = files
-        .join("virtualserver_1")
-        .join("channel_1")
-        .join(remote);
+    let target = files.join("virtualserver_1").join("channel_1").join(remote);
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while std::time::Instant::now() < deadline {
         for _ in handle.drain_events() {}
@@ -306,7 +304,11 @@ async fn a_unicode_filename_round_trips() {
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while std::time::Instant::now() < deadline {
         for _ in handle.drain_events() {}
-        if std::fs::metadata(&destination).map(|m| m.len()).unwrap_or(0) > 0 {
+        if std::fs::metadata(&destination)
+            .map(|m| m.len())
+            .unwrap_or(0)
+            > 0
+        {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));

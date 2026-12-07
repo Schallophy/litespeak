@@ -196,8 +196,8 @@ pub fn admit(
     // The minimum client build. `virtualserver_min_client_version` is a build
     // number, not a version string, so it is compared against the `[Build: N]`
     // the client announced. `0` means no minimum. A client that announces no
-     // build is treated as build 0 and refused when a minimum is set, which is
-     // what an unparseable version should not quietly pass.
+    // build is treated as build 0 and refused when a minimum is set, which is
+    // what an unparseable version should not quietly pass.
     let minimum = state.settings.min_client_version;
     if minimum > 0 && build_of(&request.version) < minimum {
         return Err(Refused(error::VERSION_OUTDATED));
@@ -259,10 +259,7 @@ pub fn admit(
         let clones = state
             .clients
             .values()
-            .filter(|c| {
-                c.uid == request.uid
-                    && !c.nickname.eq_ignore_ascii_case(&request.nickname)
-            })
+            .filter(|c| c.uid == request.uid && !c.nickname.eq_ignore_ascii_case(&request.nickname))
             .count();
         if clones as i32 >= max_clones {
             return Err(Refused(error::CLIENT_LIMIT_REACHED));
@@ -286,9 +283,10 @@ pub fn admit(
     // given. Suffixing it is what produced `name1`, `name11`, `name111` — the
     // client was handed `name1`, connected again with it, was handed `name11`,
     // and so on until the name stopped being usable.
-    let own_connection_with_this_name = state.clients.values().any(|c| {
-        c.uid == request.uid && c.nickname.eq_ignore_ascii_case(&request.nickname)
-    });
+    let own_connection_with_this_name = state
+        .clients
+        .values()
+        .any(|c| c.uid == request.uid && c.nickname.eq_ignore_ascii_case(&request.nickname));
     let own_stored_name = state
         .database
         .get(&request.uid)
@@ -523,7 +521,6 @@ pub fn redeem_token(state: &mut State, uid: &str, token: &str) -> Result<String,
     }
     Ok(grant.token)
 }
-
 
 /// The build number inside a `client_version` such as
 /// `"3.6.3 [Build: 1701166057]"`, or 0 when it carries none.
@@ -766,11 +763,7 @@ mod tests {
         let (clone_id, _) =
             state.add_client("uid".into(), "probe1".into(), String::new(), String::new());
         // The clone's row now holds `probe1`.
-        state
-            .database
-            .get_mut("uid")
-            .expect("the row")
-            .nickname = "probe1".into();
+        state.database.get_mut("uid").expect("the row").nickname = "probe1".into();
 
         // The clone leaves; the client returns with the name it was given.
         state.clients.remove(&clone_id);
@@ -797,11 +790,7 @@ mod tests {
 
         // The client was given `probe1` by an earlier clone, and its stored row
         // now says so. Its old connection has gone.
-        state
-            .database
-            .get_mut("uid")
-            .expect("the row")
-            .nickname = "probe1".into();
+        state.database.get_mut("uid").expect("the row").nickname = "probe1".into();
 
         let mut req = request("probe1");
         req.uid = "uid".into();
@@ -851,14 +840,20 @@ mod tests {
         guest.uid = "guest".into();
         let admitted = admit(&mut state, &guest, |_| false).expect("the guest joins");
         assert!(!admitted.became_operator);
-        assert!(!state.operator_claimed(), "a guest claimed the operator slot");
+        assert!(
+            !state.operator_claimed(),
+            "a guest claimed the operator slot"
+        );
 
         let admin_group = state.admin_group();
         state.settings.default_server_group = admin_group;
         let mut admin = request("admin");
         admin.uid = "admin".into();
         let admitted = admit(&mut state, &admin, |_| false).expect("the admin joins");
-        assert!(admitted.became_operator, "the admin did not get the overlay");
+        assert!(
+            admitted.became_operator,
+            "the admin did not get the overlay"
+        );
     }
 
     #[test]
@@ -886,12 +881,7 @@ mod tests {
         let mut req = request("probe");
         req.uid = "uid".into();
         admit(&mut state, &req, |_| false).expect("first");
-        state.add_client(
-            "uid".into(),
-            "probe".into(),
-            String::new(),
-            String::new(),
-        );
+        state.add_client("uid".into(), "probe".into(), String::new(), String::new());
 
         let second = admit(&mut state, &req, |_| false).expect("the clone joins");
         assert_eq!(second.nickname, "probe1");
@@ -904,12 +894,7 @@ mod tests {
         let mut req = request("probe");
         req.uid = "uid".into();
         admit(&mut state, &req, |_| false).expect("first");
-        state.add_client(
-            "uid".into(),
-            "probe".into(),
-            String::new(),
-            String::new(),
-        );
+        state.add_client("uid".into(), "probe".into(), String::new(), String::new());
         state.add_client(
             "other".into(),
             "probe1".into(),
@@ -929,18 +914,10 @@ mod tests {
         let mut req = request("probe");
         req.uid = "uid".into();
         admit(&mut state, &req, |_| false).expect("first");
-        let (base_id, _) = state.add_client(
-            "uid".into(),
-            "probe".into(),
-            String::new(),
-            String::new(),
-        );
-        let (clone_id, _) = state.add_client(
-            "uid".into(),
-            "probe1".into(),
-            String::new(),
-            String::new(),
-        );
+        let (base_id, _) =
+            state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+        let (clone_id, _) =
+            state.add_client("uid".into(), "probe1".into(), String::new(), String::new());
         state.clients.remove(&base_id);
         state.clients.remove(&clone_id);
         state.add_client(

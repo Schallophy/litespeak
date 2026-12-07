@@ -447,12 +447,18 @@ mod tests {
         std::fs::write(outside.join("secret"), b"private").expect("write");
         symlink(&outside, files.root().join("escape")).expect("symlink");
 
-        assert_eq!(files.resolve("/escape/secret"), Err(error::FILE_INVALID_NAME));
+        assert_eq!(
+            files.resolve("/escape/secret"),
+            Err(error::FILE_INVALID_NAME)
+        );
         assert!(matches!(
             files.open_read("/escape/secret"),
             Err(error::FILE_INVALID_NAME)
         ));
-        assert!(matches!(files.info("/escape"), Err(error::FILE_INVALID_NAME)));
+        assert!(matches!(
+            files.info("/escape"),
+            Err(error::FILE_INVALID_NAME)
+        ));
         assert!(matches!(
             files.open_write("/escape/new"),
             Err(error::FILE_INVALID_NAME)

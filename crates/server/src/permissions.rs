@@ -282,8 +282,8 @@ pub const NAMES: &[&str] = &[
 /// for one permission is then displayed as another (the force-push-to-talk
 /// notice was the visible symptom).
 pub const CATEGORY_ENDS: [u32; 26] = [
-    0, 6, 12, 20, 23, 23, 35, 51, 81, 86, 87, 106, 127, 133, 144, 152, 161,
-    163, 171, 173, 190, 197, 215, 227, 232, 248,
+    0, 6, 12, 20, 23, 23, 35, 51, 81, 86, 87, 106, 127, 133, 144, 152, 161, 163, 171, 173, 190,
+    197, 215, 227, 232, 248,
 ];
 
 /// The last id in the client-facing table.
@@ -307,7 +307,9 @@ pub fn description(name: &str) -> &'static str {
 }
 
 /// `true` when `id` names a real permission.
-pub fn is_known(id: u32) -> bool { (id as usize) < NAMES.len() }
+pub fn is_known(id: u32) -> bool {
+    (id as usize) < NAMES.len()
+}
 
 /// `true` when the official 3.13.9 permission table has this internal id.
 ///

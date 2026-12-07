@@ -250,7 +250,9 @@ pub fn encode(state: &State, config: &ServerConfig) -> String {
     let mut first = true;
     for channel in state.channels.values() {
         for (&permid, grant) in &channel.permissions {
-            let Some(name) = permission_name(permid) else { continue };
+            let Some(name) = permission_name(permid) else {
+                continue;
+            };
             let prefix = if first {
                 first = false;
                 "channel_flat "
@@ -321,7 +323,9 @@ fn write_groups(parts: &mut Vec<String>, marker: &str, groups: &[crate::world::G
         let mut rows: Vec<String> = Vec::new();
         let mut header_has_grant = false;
         for (permid, grant) in &group.permissions {
-            let Some(name) = permission_name(*permid) else { continue };
+            let Some(name) = permission_name(*permid) else {
+                continue;
+            };
             let args = format!(
                 "permid={} permvalue={} permskip={} permnegated={}",
                 name,
@@ -389,8 +393,12 @@ fn import_clients(state: &mut State, parts: &[&str]) -> BTreeMap<i64, i64> {
             crate::store::StoredClient {
                 database_id,
                 uid,
-                nickname: get(&row, "client_nickname").map(unescape).unwrap_or_default(),
-                description: get(&row, "client_description").map(unescape).unwrap_or_default(),
+                nickname: get(&row, "client_nickname")
+                    .map(unescape)
+                    .unwrap_or_default(),
+                description: get(&row, "client_description")
+                    .map(unescape)
+                    .unwrap_or_default(),
                 icon_id: 0,
                 name_phonetic: String::new(),
                 server_groups: Vec::new(),
@@ -412,7 +420,6 @@ fn import_clients(state: &mut State, parts: &[&str]) -> BTreeMap<i64, i64> {
     mapping
 }
 
-
 /// Decode an official payload. `None` when it is not base64+zstd (the legacy
 /// text snapshot this server used before).
 pub fn decode_payload(data: &str) -> Option<String> {
@@ -422,11 +429,7 @@ pub fn decode_payload(data: &str) -> Option<String> {
 }
 
 /// Deploy an official snapshot text. Returns the `(old, new)` channel-id pairs.
-pub fn deploy(
-    state: &mut State,
-    text: &str,
-    _config: &ServerConfig,
-) -> Vec<(u64, u64)> {
+pub fn deploy(state: &mut State, text: &str, _config: &ServerConfig) -> Vec<(u64, u64)> {
     let parts: Vec<&str> = text.split('|').collect();
     // The snapshot carries the client database; restore it before the relation
     // rows that reference the snapshot's client ids.
@@ -450,13 +453,19 @@ pub fn deploy(
     if let Some(value) = get(&header, "virtualserver_password") {
         state.password = unescape(value);
     }
-    if let Some(value) = get(&header, "virtualserver_default_server_group").and_then(|v| v.parse().ok()) {
+    if let Some(value) =
+        get(&header, "virtualserver_default_server_group").and_then(|v| v.parse().ok())
+    {
         state.settings.default_server_group = value;
     }
-    if let Some(value) = get(&header, "virtualserver_default_channel_group").and_then(|v| v.parse().ok()) {
+    if let Some(value) =
+        get(&header, "virtualserver_default_channel_group").and_then(|v| v.parse().ok())
+    {
         state.settings.default_channel_group = value;
     }
-    if let Some(value) = get(&header, "virtualserver_default_channel_admin_group").and_then(|v| v.parse().ok()) {
+    if let Some(value) =
+        get(&header, "virtualserver_default_channel_admin_group").and_then(|v| v.parse().ok())
+    {
         state.settings.default_channel_admin_group = value;
     }
     let default_channel = parts
@@ -475,12 +484,18 @@ pub fn deploy(
 
     let mut channels: BTreeMap<u64, Channel> = BTreeMap::new();
     let mut mapping = Vec::new();
-    for part in parts.iter().skip(1).take_while(|p| !p.starts_with("end_channels")) {
+    for part in parts
+        .iter()
+        .skip(1)
+        .take_while(|p| !p.starts_with("end_channels"))
+    {
         let row = pairs(part);
         let Some(id) = get(&row, "channel_id").and_then(|v| v.parse::<u64>().ok()) else {
             continue;
         };
-        let parent = get(&row, "channel_pid").and_then(|v| v.parse().ok()).unwrap_or(0);
+        let parent = get(&row, "channel_pid")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
         let name = get(&row, "channel_name")
             .map(unescape)
             .unwrap_or_else(|| format!("Channel {id}"));
@@ -490,13 +505,27 @@ pub fn deploy(
             parent,
             name,
             topic: get(&row, "channel_topic").map(unescape).unwrap_or_default(),
-            description: get(&row, "channel_description").map(unescape).unwrap_or_default(),
-            order: get(&row, "channel_order").and_then(|v| v.parse().ok()).unwrap_or(0),
-            codec: get(&row, "channel_codec").and_then(|v| v.parse().ok()).unwrap_or(5),
-            codec_quality: get(&row, "channel_codec_quality").and_then(|v| v.parse().ok()).unwrap_or(10),
-            max_clients: get(&row, "channel_maxclients").and_then(|v| v.parse().ok()).unwrap_or(-1),
-            max_family_clients: get(&row, "channel_maxfamilyclients").and_then(|v| v.parse().ok()).unwrap_or(-1),
-            needed_talk_power: get(&row, "channel_needed_talk_power").and_then(|v| v.parse().ok()).unwrap_or(0),
+            description: get(&row, "channel_description")
+                .map(unescape)
+                .unwrap_or_default(),
+            order: get(&row, "channel_order")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
+            codec: get(&row, "channel_codec")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(5),
+            codec_quality: get(&row, "channel_codec_quality")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(10),
+            max_clients: get(&row, "channel_maxclients")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(-1),
+            max_family_clients: get(&row, "channel_maxfamilyclients")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(-1),
+            needed_talk_power: get(&row, "channel_needed_talk_power")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
             is_default: get(&row, "channel_flag_default") == Some("1"),
             is_private: get(&row, "channel_flag_private") == Some("1"),
             is_permanent: get(&row, "channel_flag_permanent") != Some("0"),
@@ -505,11 +534,19 @@ pub fn deploy(
             is_unencrypted: get(&row, "channel_codec_is_unencrypted")
                 .map(|v| v != "0")
                 .unwrap_or(true),
-            password: get(&row, "channel_password").map(unescape).unwrap_or_default(),
+            password: get(&row, "channel_password")
+                .map(unescape)
+                .unwrap_or_default(),
             created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
-            delete_delay: get(&row, "channel_delete_delay").and_then(|v| v.parse().ok()).unwrap_or(0),
-            name_phonetic: get(&row, "channel_name_phonetic").map(unescape).unwrap_or_default(),
-            unique_identifier: get(&row, "channel_unique_identifier").map(unescape).unwrap_or_default(),
+            delete_delay: get(&row, "channel_delete_delay")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
+            name_phonetic: get(&row, "channel_name_phonetic")
+                .map(unescape)
+                .unwrap_or_default(),
+            unique_identifier: get(&row, "channel_unique_identifier")
+                .map(unescape)
+                .unwrap_or_default(),
             forced_silence: false,
         };
         if channel.is_default || default_channel == Some(id) {
@@ -591,11 +628,20 @@ pub fn deploy(
             }) else {
                 continue;
             };
-            let value = get(&row, "permvalue").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let value = get(&row, "permvalue")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
             let negated = get(&row, "permnegated") == Some("1");
             let skip = get(&row, "permskip") == Some("1");
             if let Some(channel) = state.channels.get_mut(&id1) {
-                channel.permissions.insert(permid, Grant { value, negated, skip });
+                channel.permissions.insert(
+                    permid,
+                    Grant {
+                        value,
+                        negated,
+                        skip,
+                    },
+                );
             }
         }
     }
@@ -611,7 +657,9 @@ fn add_permission(row: &[(&str, &str)], grants: &mut Vec<(u32, Grant)>) {
     }) else {
         return;
     };
-    let value = get(row, "permvalue").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let value = get(row, "permvalue")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     grants.push((
         permid,
         Grant {
@@ -622,10 +670,7 @@ fn add_permission(row: &[(&str, &str)], grants: &mut Vec<(u32, Grant)>) {
     ));
 }
 
-fn finish_group(
-    state: &mut State,
-    group: Option<PendingGroup>,
-) {
+fn finish_group(state: &mut State, group: Option<PendingGroup>) {
     let Some((channel_group, id, name, grants)) = group else {
         return;
     };
@@ -664,8 +709,7 @@ mod tests {
     /// group's right to hand permissions out.
     #[test]
     fn a_grant_power_survives_the_snapshot_name_mapping() {
-        let key =
-            crate::world::grant_power_key("i_group_needed_modify_power").expect("key");
+        let key = crate::world::grant_power_key("i_group_needed_modify_power").expect("key");
         let name = permission_name(key).expect("official name");
         assert_eq!(name, "i_needed_modify_power_group_needed_modify_power");
         assert_eq!(crate::world::grant_power_key(&name), Some(key));
@@ -675,7 +719,10 @@ mod tests {
     fn the_payload_declares_its_uncompressed_size() {
         // A stock 3.13.9 rejects a frame without a content-size field as
         // `invalid parameter` before parsing any row, so this is load-bearing.
-        let payload = encode(&State::from_stored(&Stored::fresh(0)), &ServerConfig::default());
+        let payload = encode(
+            &State::from_stored(&Stored::fresh(0)),
+            &ServerConfig::default(),
+        );
         let bytes = BASE64_STANDARD.decode(payload).expect("base64");
         assert_eq!(&bytes[..4], &[0x28, 0xb5, 0x2f, 0xfd], "zstd magic");
         assert_ne!((bytes[4] >> 6) & 0x3, 0, "frame has no content size");
@@ -694,7 +741,11 @@ mod tests {
         deploy(&mut target, &decoded, &ServerConfig::default());
         assert_eq!(target.name, source.name);
         assert_eq!(target.channels.len(), source.channels.len());
-        let default = target.channels.values().find(|c| c.is_default).expect("default");
+        let default = target
+            .channels
+            .values()
+            .find(|c| c.is_default)
+            .expect("default");
         assert_eq!(default.id, source.channels.values().next().unwrap().id);
     }
 

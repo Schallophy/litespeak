@@ -90,15 +90,14 @@ async fn a_join_time_command_is_answered_as_the_joining_client() {
             // The server sends an uncorrelated `error id=512` for this failure,
             // so it does not necessarily arrive as `command_error`; look at
             // every event that carries a numeric code.
-            let code = event
-                .data
-                .iter()
-                .find(|(name, _)| name == "code")
-                .and_then(|(_, value)| match value {
-                    litespeak_core::Value::Int(code) => Some(i64::from(*code)),
-                    litespeak_core::Value::Long(code) => Some(*code),
-                    _ => None,
-                });
+            let code =
+                event.data.iter().find(|(name, _)| name == "code").and_then(
+                    |(_, value)| match value {
+                        litespeak_core::Value::Int(code) => Some(i64::from(*code)),
+                        litespeak_core::Value::Long(code) => Some(*code),
+                        _ => None,
+                    },
+                );
             if let Some(code) = code {
                 let message = event
                     .data
@@ -126,13 +125,15 @@ async fn a_join_time_command_is_answered_as_the_joining_client() {
 
     assert!(sent, "the client never reached `initserver`");
     let logs = LOGS.lock().unwrap().clone();
-    let refused = logs.iter().any(|line| {
-        line.contains("invalid clientID") || line.contains("invalid\\sclientID")
-    });
+    let refused = logs
+        .iter()
+        .any(|line| line.contains("invalid clientID") || line.contains("invalid\\sclientID"));
     assert!(
         !refused,
         "the server refused a join-time command as an invalid clientID: {:?}",
-        logs.iter().filter(|l| l.contains("S2C error")).collect::<Vec<_>>()
+        logs.iter()
+            .filter(|l| l.contains("S2C error"))
+            .collect::<Vec<_>>()
     );
     // 0x0200 is `client_invalid_id`; a timeout would be 0 and arrive much later
     // than the 8 s window here.
