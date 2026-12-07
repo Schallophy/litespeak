@@ -167,11 +167,12 @@ impl Channel {
     }
 }
 
-/// The connection statistics a client measures about itself.
+/// The connection statistics the server knows about one client.
 ///
-/// The protocol's `setconnectioninfo` carries these and `getconnectioninfo`
-/// answers with them; the values are the client's own measurements, so the
-/// server stores what it is told rather than inventing a number.
+/// The protocol's `setconnectioninfo` carries what the client measured, and
+/// `getconnectioninfo` answers with it. Packet loss is split by direction: the
+/// server measures what it receives (client→server), while server→client loss
+/// can only be measured by the client, so its report is stored as-is.
 #[derive(Debug, Clone, Default)]
 pub struct ConnectionStats {
     pub ping: f32,
@@ -192,6 +193,10 @@ pub struct ConnectionStats {
     pub packetloss_s2c_keepalive: f32,
     pub packetloss_s2c_control: f32,
     pub packetloss_s2c_total: f32,
+    pub packetloss_c2s_speech: f32,
+    pub packetloss_c2s_keepalive: f32,
+    pub packetloss_c2s_control: f32,
+    pub packetloss_c2s_total: f32,
     pub bandwidth_sent_second_speech: u64,
     pub bandwidth_sent_second_keepalive: u64,
     pub bandwidth_sent_second_control: u64,

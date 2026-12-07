@@ -15,6 +15,24 @@
   `cldbid`), matching the declared order. With the id last the group editor
   could not attach the rows to the group, which showed up as
   "This group will be set as: Unknown".
+- The ping the client shows is real again. A `Pong` triggered by the client's
+  `Ping` sat in the outgoing queue until the next packet or timer woke the
+  connection, so the client measured that wait and a loopback connection showed
+  100 ms or more. Queued acks and pongs are flushed before the connection
+  sleeps.
+- Connection info reports `connection_ping` and `connection_ping_deviation` as
+  whole milliseconds; the stock client prints the value without rounding, so the
+  transport's four-decimal float looked like false precision.
+- Packet loss is reported per direction. Client→server loss now comes from the
+  server's own packet-id gaps; server→client loss stays whatever the client
+  measured and reported. Previously both fields carried the client's report,
+  and the periodic statistics sync also cleared it.
+- The server-wide connection counters and loss totals are filled in.
+  `serverrequestconnectioninfo` sums packets, bytes and bandwidth over the
+  connections and reports the instance uptime; `serverinfo` and
+  `notifyserverupdated` report average packet loss and ping over the voice
+  clients instead of `0.0000`, leaving ServerQuery connections out of the
+  average.
 
 ## server-v0.1.15 — 2026-12-07
 
