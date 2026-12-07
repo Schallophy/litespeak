@@ -1,5 +1,27 @@
 # Changelog
 
+## server-v0.1.17 — 2026-12-07
+
+- A stock client no longer disconnects with `invalid channelID` when it joins
+  while another client is in a different channel. The server replayed member
+  enter views before the rest of the channel tree, so the joining client knew
+  only the landing channel and rejected the member's `ctid`. Members are now
+  announced after the full tree, pinned by a `join_order` regression test.
+- The connection pane finishes an empty file list. A stock server answers an
+  empty `ftgetfilelist` with `database_empty_result`, not with an empty
+  `ftlistfinished`; the client now turns that answer into `file_list_finished`
+  instead of a `command_error` and a file pane that never stops loading.
+- Connection statistics use the server's explicit per-connection outgoing
+  packet loss, including a real zero, and report ping from the client's own
+  Ping/Pong samples rather than from command acknowledgements that waited for a
+  retransmission. A lossy link no longer looks slow.
+- Internal: the repository is organized as `crates/client`, `crates/protocol`
+  and `crates/server`. The protocol fork is in the workspace instead of a
+  separate `vendor` workspace, the client session is folded into
+  `litespeak-client` as `src/session/`, and `litespeak-core` is renamed to
+  `litespeak-client` (a breaking package rename for out-of-tree consumers). The
+  Android Kotlin package and its JNI symbols are unchanged.
+
 ## server-v0.1.16 — 2026-12-07
 
 - The group permission editor saves every permission it sends. The stock client
