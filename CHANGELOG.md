@@ -1,5 +1,15 @@
 # Changelog
 
+## server-v0.1.18 — 2026-12-07
+
+- A client joining the server is announced with `reasonid=0`, the value a stock
+  3.13.9 and its ServerQuery events use for "entered the server". The server
+  reused `2`, which means a channel move; the member list updated but clients
+  did not show the join notification.
+- Failed file transfers are a network matter on this deployment, not a server
+  change: clients reach 9987 but the host does not accept TCP 30033 from the
+  public address. The server-side listener works from localhost.
+
 ## server-v0.1.17 — 2026-12-07
 
 - A stock client no longer disconnects with `invalid channelID` when it joins

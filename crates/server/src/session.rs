@@ -866,7 +866,10 @@ impl JoinExperiment {
     fn from_env() -> Self {
         let raw = std::env::var("LITESPEAK_EXPERIMENT").unwrap_or_default();
         let mut experiment = Self {
-            reason: 2,
+            // A live 3.13.9 (and a ServerQuery capture) sends `reasonid=0` for a
+            // client entering the server. `2` is a channel move and belongs in
+            // `notifyclientmoved`.
+            reason: 0,
             ..Default::default()
         };
         for part in raw.split(',') {
@@ -884,8 +887,8 @@ impl JoinExperiment {
                 experiment.groups = Some(value.to_string());
             } else if token == "cid=after" {
                 experiment.cid_after = true;
-            } else if token == "reason=0" {
-                experiment.reason = 0;
+            } else if let Some(value) = token.strip_prefix("reason=") {
+                experiment.reason = value.parse().unwrap_or(experiment.reason);
             } else if token == "welcome=1" {
                 experiment.welcome = true;
             } else if token == "defaults=official" {
@@ -1016,8 +1019,9 @@ fn enter_packet(
             }
         }
         if *name == "reasonid" {
-            // A live 3.13.9 sends `reasonid=2` for a client entering the server;
-            // `client_enter_view` writes 0, which is a different action.
+            // A live 3.13.9 (and a ServerQuery capture) sends `reasonid=0` for a
+            // client entering the server. `2` is a channel move, which is
+            // `notifyclientmoved`, not this enter view.
             body.push(' ');
             body.push_str(&format!("reasonid={}", experiment.reason));
             continue;
@@ -1949,6 +1953,26 @@ mod tests {
         assert!(
             body.contains("client_signed_badges=1,2,3"),
             "the badges were not kept: {body}"
+        );
+    }
+
+    /// The enter view reports a server join, not a channel move.
+    #[test]
+    fn an_enter_view_reports_a_server_enter() {
+        let world = crate::world::World::new();
+        let packet = world.with_state(|state| {
+            let (id, _) = state.add_client(
+                "AAAA".into(),
+                "probe".into(),
+                "3.6.3".into(),
+                "Windows".into(),
+            );
+            enter_packet(&state.clients[&id], "", "", false)
+        });
+        let body = String::from_utf8_lossy(packet.content()).into_owned();
+        assert!(
+            body.contains("reasonid=0"),
+            "a stock server reports a join with reasonid=0: {body}"
         );
     }
 }
