@@ -1102,6 +1102,15 @@ fn sync_connection_stats(world: &Arc<World>, client_id: u16, connection: &Connec
         bytes_received_speech: stats.total_bytes[in_speech],
         bytes_received_keepalive: stats.total_bytes[in_keepalive],
         bytes_received_control: stats.total_bytes[in_control],
+        // The resender's `s2c` getters count packets that arrived on this
+        // endpoint. On a server those are the client's packets, so the same
+        // numbers are the client→server loss; the server→client direction is
+        // whatever the client reported in `setconnectioninfo` and is preserved
+        // below.
+        packetloss_c2s_speech: stats.get_packetloss_s2c_speech(),
+        packetloss_c2s_keepalive: stats.get_packetloss_s2c_keepalive(),
+        packetloss_c2s_control: stats.get_packetloss_s2c_control(),
+        packetloss_c2s_total: stats.get_packetloss_s2c_total(),
         bandwidth_sent_second_speech: u64::from(second[out_speech]),
         bandwidth_sent_second_keepalive: u64::from(second[out_keepalive]),
         bandwidth_sent_second_control: u64::from(second[out_control]),
@@ -1118,6 +1127,16 @@ fn sync_connection_stats(world: &Arc<World>, client_id: u16, connection: &Connec
     };
     world.with_state(|state| {
         if let Some(client) = state.clients.get_mut(&client_id) {
+            // Replacing the whole struct would drop the server→client loss the
+            // client reported; only this direction is measured here.
+            let reported = &client.connection;
+            let counters = crate::world::ConnectionStats {
+                packetloss_s2c_speech: reported.packetloss_s2c_speech,
+                packetloss_s2c_keepalive: reported.packetloss_s2c_keepalive,
+                packetloss_s2c_control: reported.packetloss_s2c_control,
+                packetloss_s2c_total: reported.packetloss_s2c_total,
+                ..counters
+            };
             client.connection = counters;
         }
     });
