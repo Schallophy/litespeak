@@ -21,7 +21,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CSV = os.path.join(
-    ROOT, "vendor/tsclientlib/utils/tsproto-structs/declarations/Permissions.csv"
+    ROOT, "crates/protocol/utils/tsproto-structs/declarations/Permissions.csv"
 )
 SRC = os.path.join(ROOT, "crates/server/src")
 
