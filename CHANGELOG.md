@@ -33,6 +33,19 @@
   `notifyserverupdated` report average packet loss and ping over the voice
   clients instead of `0.0000`, leaving ServerQuery connections out of the
   average.
+- The client's periodic `connectioninfoautoupdate` is applied instead of only
+  acknowledged. The stock client reports its measured server→client loss there
+  once a minute; ignoring the body discarded the only measurement of that
+  direction, so the connection pane's incoming loss did not reflect the packets
+  the client saw missing.
+- `notifyconnectioninfo` reports the client's real UDP source port. It was
+  hard-coded to `0`, so the stock connection pane showed `127.0.0.1:0` as the
+  client address.
+- The reported ping now comes from the server's own Ping/Pong samples instead of
+  every command acknowledgement. On a lossy connection a command ack waits for
+  the retransmission of an earlier packet, and averaging those samples showed
+  seconds of ping on a link with a few milliseconds of latency. The keepalive
+  Ping is now registered, so its Pong is the sample that updates the value.
 
 ## server-v0.1.15 — 2026-12-07
 

@@ -159,6 +159,14 @@ pub struct ConnectionStats {
 	pub rtt: Duration,
 	/// Deviation of the rtt.
 	pub rtt_dev: Duration,
+	/// Round Trip Time of Ping/Pong only.
+	///
+	/// Local addition: the server reports this as the connection ping. Command
+	/// acknowledgements are delayed by retransmission when packets are lost, so
+	/// mixing them into `rtt` makes a lossy connection look like a slow one.
+	pub ping_rtt: Duration,
+	/// Deviation of the ping rtt.
+	pub ping_rtt_dev: Duration,
 	/// Total count of packets since start of the connection. Indexed by `PacketStat`.
 	pub total_packets: [u64; 6],
 	/// Total count of bytes since start of the connection. Indexed by `PacketStat`.
@@ -222,6 +230,11 @@ pub struct Resender {
 	state: ResenderState,
 	/// A list of the last sent pings that were not yet acknowledged.
 	last_pings: Vec<Ping>,
+	/// Pings sent by the session layer to measure the reported ping.
+	///
+	/// Local addition: these must not take part in `last_pings`' timeout logic,
+	/// and they are not cleared when any packet arrives.
+	report_pings: Vec<Ping>,
 	/// In progress counters.
 	stats_counter: ConnectionStatsCounter,
 	/// Current up to date statistics.
@@ -390,6 +403,7 @@ impl Default for Resender {
 			config: Default::default(),
 			state: ResenderState::Connecting,
 			last_pings: Default::default(),
+			report_pings: Default::default(),
 			stats: Default::default(),
 			stats_counter: Default::default(),
 
@@ -412,6 +426,22 @@ impl Default for Resender {
 }
 
 impl Resender {
+	/// Send a Ping and track it, so the Pong updates the reported ping.
+	///
+	/// Local addition: the server sends its own keepalive Ping, and without
+	/// registering it here the Pong had nothing to match and the connection's
+	/// ping stayed at zero.
+	pub fn send_ping(con: &mut Connection) -> Result<()> {
+		let dir = if con.is_client { Direction::C2S } else { Direction::S2C };
+		let packet = OutPacket::new_with_dir(dir, Flags::empty(), PacketType::Ping);
+		let id = con.send_packet(packet)?;
+		con.resender.report_pings.push(Ping { id: id.part, sent: Instant::now() });
+		if con.resender.report_pings.len() > PING_COUNT {
+			con.resender.report_pings.remove(0);
+		}
+		Ok(())
+	}
+
 	fn packet_type_to_index(t: PacketType) -> usize {
 		match t {
 			PacketType::Init => 0,
@@ -473,10 +503,19 @@ impl Resender {
 	}
 
 	pub fn ack_ping(con: &mut Connection, p_id: u16) {
+		let now = Instant::now();
 		if let Ok(i) = con.resender.last_pings.binary_search_by_key(&p_id, |p| p.id.packet_id) {
 			let ping = con.resender.last_pings.remove(i);
-			let now = Instant::now();
-			con.resender.update_srtt(now - ping.sent);
+			let rtt = now - ping.sent;
+			con.resender.update_srtt(rtt);
+			con.resender.update_ping_rtt(rtt);
+			return;
+		}
+		// A Ping sent by the session layer is not in `last_pings`: it is only a
+		// sample for the reported ping, not part of the transport's timeout logic.
+		if let Some(i) = con.resender.report_pings.iter().position(|p| p.id.packet_id == p_id) {
+			let ping = con.resender.report_pings.remove(i);
+			con.resender.update_ping_rtt(now - ping.sent);
 		}
 	}
 
@@ -630,6 +669,17 @@ impl Resender {
 		} else {
 			res as u16
 		}
+	}
+
+	/// Add another ping/pong duration to the reported ping.
+	///
+	/// Local addition: kept apart from `update_srtt`, because command acks that
+	/// waited for a retransmission are not a measure of the link's latency.
+	fn update_ping_rtt(&mut self, rtt: Duration) {
+		let diff =
+			if rtt > self.stats.ping_rtt { rtt - self.stats.ping_rtt } else { self.stats.ping_rtt - rtt };
+		self.stats.ping_rtt_dev = self.stats.ping_rtt_dev * 3 / 4 + diff / 4;
+		self.stats.ping_rtt = self.stats.ping_rtt / 2 + rtt / 2;
 	}
 
 	/// Add another duration to the stored smoothed rtt.
@@ -1011,6 +1061,8 @@ impl Default for ConnectionStats {
 		Self {
 			rtt: Duration::from_millis(0),
 			rtt_dev: Duration::from_millis(0),
+			ping_rtt: Duration::from_millis(0),
+			ping_rtt_dev: Duration::from_millis(0),
 			total_packets: Default::default(),
 			total_bytes: Default::default(),
 			packet_loss: Default::default(),
@@ -1025,6 +1077,8 @@ impl fmt::Debug for ConnectionStats {
 		f.debug_struct("ConnectionStats")
 			.field("rtt", &self.rtt)
 			.field("rtt_dev", &self.rtt_dev)
+			.field("ping_rtt", &self.ping_rtt)
+			.field("ping_rtt_dev", &self.ping_rtt_dev)
 			.field("total_packets", &self.total_packets)
 			.field("total_bytes", &self.total_bytes)
 			.field("packet_loss", &self.packet_loss)
