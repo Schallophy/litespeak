@@ -184,11 +184,13 @@ knowing before writing a shell:
 
 ```sh
 cargo build --release                 # host platform: liblitespeak.{so,dylib} / litespeak.dll
-cargo test --workspace                # ABI tests, event contract test
+cargo test -p litespeak-client -p litespeak-server   # ABI tests, event contract, server suite
 cargo run -p litespeak-cli -- host 20  # connect with no FFI, print events + snapshots
 
 cargo build --release -p litespeak-server   # the server binary
-cargo test -p litespeak-server -p litespeak-client   # the server's own suite
+cargo test --lib \
+  -p tsproto -p tsproto-packets -p tsproto-types \
+  -p tsproto-structs -p ts-bookkeeping -p tsclientlib   # protocol fork unit tests
 
 cd shells/android
 ./gradlew :app:assembleDebug          # debug APK; compiles the JNI library with cargo-ndk
@@ -263,8 +265,8 @@ Seven jobs, because the things that break here break in different places:
 
 | job | what it proves |
 |---|---|
-| `lint` | `cargo fmt --check` and `cargo clippy --all-targets` clean under `-D warnings` |
-| `test` | `cargo test --workspace --all-targets` on ubuntu, macOS **and** Windows; that is the only cross-platform compile check |
+| `lint` | `cargo fmt --check` on the product crates and `cargo clippy --all-targets --no-deps` clean under `-D warnings` |
+| `test` | product tests plus the protocol fork's library tests on ubuntu, macOS **and** Windows; that is the only cross-platform compile check |
 | `c-abi` | the shared library builds, the C smoke test links and runs against it, and the exported symbols equal `include/litespeak.h` (Linux; the Windows export table is a documented superset) |
 | `android` | the arm64 JNI `.so` cross-compiles and its exported functions equal what `crates/jni` declares |
 | `android-unit` | the JVM tests: the event table, the ABI number and the JNI symbol names against this checkout, plus the licence texts |
