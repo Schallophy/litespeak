@@ -97,16 +97,19 @@ jobs:
       # `--all-targets` matters: a lint in a test file is still a lint in this
       # repository.
       #
+      # `--no-deps` and the explicit package list keep upstream's protocol fork
+      # out of this lint. It is a workspace member now, so `--workspace` would
+      # lint its examples, benches and build scripts as first-party code; they
+      # use upstream's style and are not held to our warning policy yet.
       # `-D warnings` is passed *after* `--` rather than through `RUSTFLAGS`, so
-      # it applies to this workspace's own crates only. `RUSTFLAGS` would reach
-      # every path dependency too, including `vendor/tsclientlib` -- upstream
-      # code that this project does not maintain and should not be held to this
-      # lint standard. (Registry dependencies are capped with
-      # `--cap-lints allow` by cargo, but path dependencies are not, which makes
-      # the difference real rather than theoretical.) Bonus: no `RUSTFLAGS`
-      # change means no dependency rebuild.
+      # it applies to these packages only.
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: >-
+          cargo clippy
+          -p litespeak-client -p litespeak-server -p litespeak-cli
+          -p litespeak-music-bot -p litespeak -p litespeak-jni
+          -p litespeak-account-demo -p litespeak-web-demo
+          --all-targets --no-deps -- -D warnings
 
   test:
     name: test (${{ matrix.os }})
@@ -133,8 +136,30 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install cmake ninja
 
-      - name: cargo test
-        run: cargo test --workspace --all-targets
+      # `cpal` (a dev-dependency of the upstream client session) wants ALSA's
+      # headers on Linux even when only its library tests run.
+      - name: ALSA headers (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+
+      # Product crates only. `--workspace --all-targets` would also build the
+      # protocol fork's examples (`cpal`/ALSA) and Criterion benches.
+      - name: cargo test (products)
+        run: >-
+          cargo test
+          -p litespeak-client -p litespeak-server -p litespeak-cli
+          -p litespeak-music-bot -p litespeak -p litespeak-jni
+          -p litespeak-account-demo -p litespeak-web-demo
+          --all-targets
+
+      # The fork keeps its own unit tests. `--lib` deliberately skips its
+      # examples and benches; the one upstream resolver test that pins a
+      # third-party server IP is `#[ignore]`d.
+      - name: protocol library tests
+        run: >-
+          cargo test --lib
+          -p tsproto -p tsproto-packets -p tsproto-types
+          -p tsproto-structs -p ts-bookkeeping -p tsclientlib
 
   c-abi:
     name: c abi (${{ matrix.os }})

@@ -156,6 +156,24 @@ The control run — the same path with one byte of `authSign` flipped — produc
 `rejecting myteamspeakid: invalid signature`, so the server verifies rather than
 ignores the proof.
 
+## Workspace integration
+
+The protocol crates are workspace members so there is one lockfile, one
+`target/`, and one dependency graph, but they are not held to the product
+tooling yet:
+
+- `tools/fmt.sh` formats the product crates only. Running rustfmt over the fork
+  with a different configuration would rewrite every file and make the next
+  upstream comparison unreadable.
+- CI lints the product packages with `--no-deps`; the fork's examples, benches
+  and build scripts are not part of that lint.
+- CI runs the fork's library tests with `--lib`. Its examples and benches need
+  `cpal`/ALSA and Criterion, which the product build does not.
+- `resolver::test::resolve_splamy_de` is `#[ignore]`d: it pins a third-party
+  server IP and needs internet access, so it is not a reliable test.
+- `crates/client-session` is a temporary package name. It will be folded into
+  `crates/client` once its public surface stops needing to be shared.
+
 ## Re-vendoring
 
 ```sh
