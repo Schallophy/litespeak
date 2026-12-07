@@ -83,15 +83,14 @@ jobs:
           shared-key: lint
 
       # `cargo fmt --all` is the wrong command here, and not subtly: `--all`
-      # reaches through path dependencies into `vendor/tsclientlib`, which is
-      # upstream's code with upstream's `.rustfmt.toml` (hard tabs, compressed
-      # expressions) and is intentionally *not* reformatted -- rewriting it would
-      # turn every future re-vendor into a conflict in every file. That produced
-      # 194 diffs in the vendor tree and a red lint job while our own code was
-      # already clean.
+      # reaches through path dependencies into the protocol fork in
+      # `crates/protocol` and `crates/client-session`, which keeps upstream's
+      # `.rustfmt.toml` (hard tabs, compressed expressions) and is intentionally
+      # *not* reformatted -- rewriting it would turn every future upstream
+      # comparison into a conflict in every file.
       #
-      # `tools/fmt.sh` is the repository's own answer: it runs rustfmt over our
-      # five crates only. `cargo fmt --package` accepts `--check` the same way.
+      # `tools/fmt.sh` is the repository's own answer: it runs rustfmt over the
+      # product crates only. `cargo fmt --package` accepts `--check` the same way.
       - name: cargo fmt --check
         run: sh tools/fmt.sh --check
 
