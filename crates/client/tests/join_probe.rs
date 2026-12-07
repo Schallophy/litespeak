@@ -7,12 +7,12 @@
 //!
 //! ```text
 //! LITESPEAK_PROBE_SERVER=127.0.0.1:29487 \
-//!   cargo test -p litespeak-core --test join_probe -- --ignored --nocapture
+//!   cargo test -p litespeak-client --test join_probe -- --ignored --nocapture
 //! ```
 
 use std::time::{Duration, Instant};
 
-use litespeak_core::{ConnectParams, Handle};
+use litespeak_client::{ConnectParams, Handle};
 
 #[test]
 #[ignore]

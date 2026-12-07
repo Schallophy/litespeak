@@ -11,7 +11,7 @@ import java.io.File
  * Pins the event contract between litespeak and this model.
  *
  * `ServerEvent.from` is the only place a native event map becomes a typed value,
- * and its keys are a cross-repo contract: litespeak's `crates/core` emits them,
+ * and its keys are a cross-repo contract: litespeak's `crates/client` emits them,
  * `docs/events.md` documents them, and this file consumes them. A rename on
  * either side used to fail silently in one direction only — the event still
  * arrived, every field just read as its default, and the UI showed a blank

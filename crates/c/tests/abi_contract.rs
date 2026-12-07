@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 
 const HEADER: &str = include_str!("../../../include/litespeak.h");
 const IMPL: &str = include_str!("../src/lib.rs");
-const CORE: &str = include_str!("../../core/src/lib.rs");
+const CORE: &str = include_str!("../../client/src/lib.rs");
 
 fn header_functions() -> BTreeSet<String> {
     const MARKER: &str = "LITESPEAK_CALL ";
@@ -87,11 +87,11 @@ fn abi_version_matches_the_header() {
         .nth(1)
         .and_then(|rest| rest.split(';').next())
         .and_then(|value| value.trim().parse::<u32>().ok())
-        .expect("ABI_VERSION in crates/core/src/lib.rs");
+        .expect("ABI_VERSION in crates/client/src/lib.rs");
 
     // `crates/c` must be re-exporting it rather than keeping a private copy.
     assert!(
-        IMPL.contains("pub use litespeak_core::ABI_VERSION;"),
+        IMPL.contains("pub use litespeak_client::ABI_VERSION;"),
         "crates/c must re-export the core's ABI_VERSION, not define its own"
     );
 
@@ -135,7 +135,7 @@ fn the_swift_wrapper_expects_the_same_abi() {
         .expect("litespeakAbiVersion in swift/Sources/LiteSpeak/LiteSpeak.swift");
 
     assert_eq!(
-        litespeak_core::ABI_VERSION,
+        litespeak_client::ABI_VERSION,
         expected,
         "swift/Sources/LiteSpeak/LiteSpeak.swift expects a different ABI than the \
          core defines; `Bridge.init` would reject every library this crate builds"
@@ -150,7 +150,7 @@ fn every_place_that_names_the_abi_agrees() {
     // library it checks would always agree with itself. `tools/bump-abi.sh`
     // writes all four from the core; this test is what notices when someone
     // edits one by hand.
-    let core = litespeak_core::ABI_VERSION;
+    let core = litespeak_client::ABI_VERSION;
     let header = HEADER
         .split("#define LITESPEAK_ABI_VERSION ")
         .nth(1)

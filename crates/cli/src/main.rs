@@ -10,12 +10,12 @@
 //! hunting for an audio bug in the wrong place.
 //!
 //! It also demonstrates the shape a Rust desktop UI would use if the Windows or
-//! Linux frontend ends up being egui or Tauri: link `litespeak-core` directly, no
+//! Linux frontend ends up being egui or Tauri: link `litespeak-client` directly, no
 //! C ABI, no dynamic library.
 
 use std::time::{Duration, Instant};
 
-use litespeak_core::{QueuedEvent, Session, SessionConfig, Value};
+use litespeak_client::{QueuedEvent, Session, SessionConfig, Value};
 
 fn main() {
     let mut args = std::env::args().skip(1);

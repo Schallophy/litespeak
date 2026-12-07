@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 use tsproto_packets::packets::{AudioData, CodecType, Direction, Flags, InPacket};
 
-use litespeak_core::{ConnectParams, Handle};
+use litespeak_client::{ConnectParams, Handle};
 use litespeak_server::commands::{Dispatcher, ServerConfig};
 use litespeak_server::session::{relay_audio, relay_audio_with_flags};
 use litespeak_server::world::{Channel, World, DEFAULT_CHANNEL};
@@ -514,7 +514,7 @@ fn mode_zero_follows_the_channel_policy() {
 // ── live probe ──────────────────────────────────────────────────────────────
 //
 // The unit tests above pin the relay's decision. These drive two real
-// `litespeak-core` sessions against an in-process server and read the actual
+// `litespeak-client` sessions against an in-process server and read the actual
 // datagrams on their way to the listener, so the flag is checked after the
 // encoder has run rather than only where it was set.
 
@@ -635,7 +635,7 @@ async fn wait_joined(handles: &[&Handle]) {
 /// One 20 ms frame of a 440 Hz sine, the tone a decoded voice packet should
 /// still contain.
 fn sine_frame(offset: usize) -> Vec<i16> {
-    (0..litespeak_core::FRAME_SAMPLES)
+    (0..litespeak_client::FRAME_SAMPLES)
         .map(|index| {
             let seconds = (offset + index) as f32 / 48_000.0;
             let sample = (seconds * 440.0 * std::f32::consts::TAU).sin();
@@ -654,7 +654,7 @@ async fn probe(mode: u32, channel_unencrypted: bool, expect_unencrypted: bool) {
 
     wait_joined(&[&speaker, &listener]).await;
 
-    let mut samples = vec![0i16; litespeak_core::FRAME_SAMPLES];
+    let mut samples = vec![0i16; litespeak_client::FRAME_SAMPLES];
     let mut offset = 0usize;
     let mut sent = 0usize;
     let mut total = 0usize;
@@ -666,7 +666,7 @@ async fn probe(mode: u32, channel_unencrypted: bool, expect_unencrypted: bool) {
     loop {
         if sent < 40 {
             speaker.inner().push_capture(&sine_frame(offset));
-            offset += litespeak_core::FRAME_SAMPLES;
+            offset += litespeak_client::FRAME_SAMPLES;
             sent += 1;
         }
 
@@ -702,7 +702,7 @@ async fn probe(mode: u32, channel_unencrypted: bool, expect_unencrypted: bool) {
 ///
 /// Mode 1 must relay plaintext (flag set), mode 2 must relay ciphertext (flag
 /// clear), and mode 0 must follow each channel's `is_unencrypted`. The listener
-/// is a real `litespeak-core` session, so a wrong flag also shows up as audio
+/// is a real `litespeak-client` session, so a wrong flag also shows up as audio
 /// the client refuses to play.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn codec_encryption_mode_is_enforced_on_the_wire() {

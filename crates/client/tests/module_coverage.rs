@@ -21,7 +21,7 @@
 //! their tables through functions, so calling them is more reliable than
 //! parsing.
 
-use litespeak_core::version::VersionChoice;
+use litespeak_client::version::VersionChoice;
 
 /// Every platform the signed table carries must be reachable by name.
 ///
@@ -83,7 +83,7 @@ fn an_unknown_platform_yields_no_choices() {
 /// across the whole range.
 #[test]
 fn the_panning_model_keeps_its_documented_bounds() {
-    use litespeak_core::Position;
+    use litespeak_client::Position;
 
     // Constant power across the full circle: the two gains square to 1 whenever
     // no distance attenuation applies.
@@ -144,7 +144,7 @@ fn suggestions_stay_within_the_platform() {
 
 /// Every core entry point the shells can call has a C symbol, or a reason.
 ///
-/// The shells are the only consumers of `litespeak_core`, so an entry point with
+/// The shells are the only consumers of `litespeak_client`, so an entry point with
 /// no symbol is a feature no shell can reach. The reverse matters too: a symbol
 /// with no core function behind it would not link.
 #[test]

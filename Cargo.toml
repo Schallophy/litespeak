@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/core",
+    "crates/client",
     "crates/c",
     "crates/jni",
     "crates/cli",
@@ -12,7 +12,7 @@ members = [
 ]
 # `vendor/tsclientlib` is its own workspace (upstream's layout, unchanged). It is
 # excluded here so cargo does not try to adopt it, and referenced by path from
-# `crates/core` instead: the protocol stack has to be editable, because the
+# `crates/client` instead: the protocol stack has to be editable, because the
 # myTeamSpeak ID signature depends on a handshake value upstream hardcodes.
 exclude = ["vendor/tsclientlib"]
 # `vendor/tsclientlib` keeps upstream's own formatting (hard tabs, compressed
@@ -72,7 +72,7 @@ tsproto-packets = { path = "vendor/tsclientlib/utils/tsproto-packets" }
 # Also the source of the identity key type for `identity_to_ts_str`.
 tsproto-types = { path = "vendor/tsclientlib/utils/tsproto-types" }
 # The TeamSpeak-published version table (CSV), decoded into signed
-# (platform, version text, signature) rows. litespeak-core reads it to resolve a
+# (platform, version text, signature) rows. litespeak-client reads it to resolve a
 # shell's version choice to a signed tuple; it is already in the tree (tsproto-types
 # builds against it), so this adds no new dependency to resolve.
 tsproto-structs = { path = "vendor/tsclientlib/utils/tsproto-structs" }

@@ -3,7 +3,7 @@
 The library speaks JSON in both directions. This file is the contract: the type
 strings and field names below are shared by Kotlin, Swift and any C caller, so
 renaming one silently breaks a feature in exactly one client. Change the code in
-`crates/core` and this file in the same commit.
+`crates/client` and this file in the same commit.
 
 Values are limited to `string`, `integer`, `boolean` (and `null` where noted) —
 the set every target language can read out of a decoded object without a schema.
@@ -369,7 +369,7 @@ is *rejected* before it starts (one is already running, or the arguments are
 wrong) returns an error string from `exec` and emits no event — that is a shell
 bug, not a user-facing message.
 
-`crates/core/tests/event_contract.rs` has a test that pins this list in both
+`crates/client/tests/event_contract.rs` has a test that pins this list in both
 directions: it fails if a name is emitted but undocumented, and also if a row
 here has no emitter (a contract that promises something that never happens).
 That is the cheapest possible guard against a silent rename.

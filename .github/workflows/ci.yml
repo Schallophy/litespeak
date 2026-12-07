@@ -13,7 +13,7 @@ name: CI
 #            only part of this library standard JVM code can see
 #   android-unit  the JVM half: Kotlin tests that pin the event table, the ABI
 #            number and the JNI symbol names against this checkout
-#   android-apk   the real integration: `assembleDebug` compiles the core with
+#   android-apk   the real integration: `assembleDebug` compiles the client library with
 #            cargo-ndk and packages it, then proves the APK carries that `.so`
 #
 # Deliberately absent: a macOS job that produces the XCFramework. Nothing

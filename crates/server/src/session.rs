@@ -1713,7 +1713,7 @@ fn refusal_message(code: u32) -> &'static str {
 /// id — the client uses it to recognise itself in later book events, and
 /// without it the connection is refused with `NoClientId`.
 ///
-/// The field set is pinned by `crates/core/tests/handshake_contract.rs`, which
+/// The field set is pinned by `crates/client/tests/handshake_contract.rs`, which
 /// parses bodies captured from 3.11 and 3.13 servers.
 fn log_outgoing(packet: &tsproto_packets::packets::OutPacket) {
     let content = String::from_utf8_lossy(packet.content());

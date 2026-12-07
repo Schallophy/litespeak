@@ -27,15 +27,15 @@
 //!
 //! ```text
 //! LITESPEAK_TEST_SERVER=127.0.0.1:9987 \
-//!   cargo test -p litespeak-core --test live_parallel -- --ignored
+//!   cargo test -p litespeak-client --test live_parallel -- --ignored
 //! ```
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use litespeak_core::command;
-use litespeak_core::{ConnectParams, Handle, QueuedEvent, Value};
+use litespeak_client::command;
+use litespeak_client::{ConnectParams, Handle, QueuedEvent, Value};
 
 /// How long one command gets before it is called unanswered.
 ///

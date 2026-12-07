@@ -33,7 +33,7 @@
 //!
 //! ```text
 //! LITESPEAK_TEST_SERVER=127.0.0.1:9987 \
-//!   cargo test -p litespeak-core --test live_server -- --ignored --test-threads=1
+//!   cargo test -p litespeak-client --test live_server -- --ignored --test-threads=1
 //! ```
 //!
 //! They need an account that may change instance settings for the `instanceedit`
@@ -42,8 +42,8 @@
 
 use std::time::{Duration, Instant};
 
-use litespeak_core::command;
-use litespeak_core::{ConnectParams, Handle, QueuedEvent};
+use litespeak_client::command;
+use litespeak_client::{ConnectParams, Handle, QueuedEvent};
 
 /// How long to wait for an answer before calling it a failure.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -138,7 +138,7 @@ fn run(handle: &Handle, name: &str, args: &str, done: &[&str]) -> Vec<QueuedEven
     );
 }
 
-fn field<'a>(event: &'a QueuedEvent, key: &str) -> Option<&'a litespeak_core::Value> {
+fn field<'a>(event: &'a QueuedEvent, key: &str) -> Option<&'a litespeak_client::Value> {
     event
         .data
         .iter()
@@ -204,7 +204,7 @@ fn a_snapshot_is_created() {
     let Some(event) = created.iter().find(|e| e.kind == "server_snapshot") else {
         panic!("no snapshot in {created:?}");
     };
-    let Some(litespeak_core::Value::Str(snapshot)) = field(event, "snapshot") else {
+    let Some(litespeak_client::Value::Str(snapshot)) = field(event, "snapshot") else {
         panic!("the snapshot event carries no text: {:?}", event.data);
     };
     assert!(
@@ -247,7 +247,7 @@ fn instance_edit_is_understood() {
     // property name or it did not.
     if let Some(event) = events.iter().find(|e| e.kind == "command_error") {
         let message = match field(event, "message") {
-            Some(litespeak_core::Value::Str(text)) => text.clone(),
+            Some(litespeak_client::Value::Str(text)) => text.clone(),
             _ => String::new(),
         };
         let lower = message.to_lowercase();
@@ -285,7 +285,7 @@ fn newer_list_options_are_accepted() {
         let events = run(&handle, name, args, &[]);
         for event in events.iter().filter(|e| e.kind == "command_error") {
             let message = match field(event, "message") {
-                Some(litespeak_core::Value::Str(text)) => text.clone(),
+                Some(litespeak_client::Value::Str(text)) => text.clone(),
                 _ => String::new(),
             };
             let lower = message.to_lowercase();
@@ -360,7 +360,7 @@ fn a_channel_message_arrives() {
                 continue;
             }
             let message = match field(&event, "message") {
-                Some(litespeak_core::Value::Str(text)) => text.clone(),
+                Some(litespeak_client::Value::Str(text)) => text.clone(),
                 _ => String::new(),
             };
             if message != "live-server-chat" {

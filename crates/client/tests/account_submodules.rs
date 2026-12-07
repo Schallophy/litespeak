@@ -31,7 +31,7 @@ fn account_dir() -> PathBuf {
 
 /// Every Rust source in the workspace, for the caller search.
 ///
-/// Not just `core/src`: `default_baseline_file` is called by `account-demo`, and
+/// Not just `client/src`: `default_baseline_file` is called by `account-demo`, and
 /// a function used only by a shell is still used.
 fn crate_sources() -> String {
     fn scan(path: &Path, out: &mut String) {
@@ -52,7 +52,7 @@ fn crate_sources() -> String {
         }
     }
     let mut out = String::new();
-    // `CARGO_MANIFEST_DIR` is `crates/core`; its siblings are the shells.
+    // `CARGO_MANIFEST_DIR` is `crates/client`; its siblings are the shells.
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for dir in ["crates", "src", "tests"] {
         scan(&workspace.join(dir), &mut out);

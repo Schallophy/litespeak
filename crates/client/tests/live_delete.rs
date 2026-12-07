@@ -15,12 +15,12 @@
 //!
 //! ```text
 //! LITESPEAK_TEST_SERVER=127.0.0.1:9987 LITESPEAK_TEST_DESTRUCTIVE=1 \
-//!   cargo test -p litespeak-core --test live_delete -- --ignored --test-threads=1
+//!   cargo test -p litespeak-client --test live_delete -- --ignored --test-threads=1
 //! ```
 
 use std::time::{Duration, Instant};
 
-use litespeak_core::{command, ConnectParams, Handle, QueuedEvent, Value};
+use litespeak_client::{command, ConnectParams, Handle, QueuedEvent, Value};
 
 fn connect(nickname: &str) -> Handle {
     let handle = Handle::create(ConnectParams {

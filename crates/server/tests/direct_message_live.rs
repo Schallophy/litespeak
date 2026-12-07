@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use tokio::net::UdpSocket;
 
-use litespeak_core::{ConnectParams, Handle};
+use litespeak_client::{ConnectParams, Handle};
 use litespeak_server::commands::ServerConfig;
 use litespeak_server::world::World;
 
@@ -111,7 +111,7 @@ async fn a_direct_message_reaches_only_its_target() {
 
     let target_id = client_id_of(&sender, "target").expect("the target is known");
     sender.send(
-        litespeak_core::command::parse(
+        litespeak_client::command::parse(
             "send_text",
             &format!(r#"{{"target":"client","clientId":{target_id},"message":"psst"}}"#),
         )
@@ -126,7 +126,7 @@ async fn a_direct_message_reaches_only_its_target() {
         for event in target.drain_events() {
             if event.kind == "text_message"
                 && event.data.iter().any(
-                    |(name, value)| matches!(value, litespeak_core::Value::Str(text) if name == "message" && text == "psst"),
+                    |(name, value)| matches!(value, litespeak_client::Value::Str(text) if name == "message" && text == "psst"),
                 )
             {
                 delivered = true;
@@ -147,7 +147,7 @@ async fn a_direct_message_reaches_only_its_target() {
     let leaked = bystander.drain_events().into_iter().any(|event| {
         event.kind == "text_message"
             && event.data.iter().any(
-                |(name, value)| matches!(value, litespeak_core::Value::Str(text) if name == "message" && text == "psst"),
+                |(name, value)| matches!(value, litespeak_client::Value::Str(text) if name == "message" && text == "psst"),
             )
     });
     assert!(!leaked, "the direct message leaked to a bystander");

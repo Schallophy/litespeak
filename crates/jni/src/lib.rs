@@ -1,4 +1,4 @@
-//! JNI shim over `litespeak-core`.
+//! JNI shim over `litespeak-client`.
 //!
 //! This crate exists only to turn the platform-neutral core into the symbols
 //! Android's `io.github.schallophy.litespeak.core.Native` expects. Anything Android-specific
@@ -26,7 +26,7 @@ use jni::sys::{jboolean, jint, jlong, jobjectArray, jstring};
 use jni::JNIEnv;
 use jni::JavaVM;
 
-use litespeak_core::{Session, Value};
+use litespeak_client::{Session, Value};
 
 #[unsafe(no_mangle)]
 pub extern "system" fn JNI_OnLoad(vm: JavaVM, _class: JClass) -> jint {
@@ -42,7 +42,7 @@ pub extern "system" fn JNI_OnLoad(vm: JavaVM, _class: JClass) -> jint {
             .unwrap_or_else(|| "unknown location".to_string());
         log::error!(
             "RUST PANIC at {location}: {}",
-            litespeak_core::panic_message(info.payload())
+            litespeak_client::panic_message(info.payload())
         );
     }));
 
@@ -160,7 +160,7 @@ fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
         Err(payload) => {
             log::error!(
                 "JNI call panicked: {}",
-                litespeak_core::panic_message(&*payload)
+                litespeak_client::panic_message(&*payload)
             );
             fallback
         }
@@ -188,7 +188,7 @@ pub extern "system" fn Java_io_github_schallophy_litespeak_core_Native_nativeAbi
 ) -> jint {
     // The one export that cannot fail: it reads a constant, and a shell calls it
     // before it trusts anything else. No `guard` needed, and no logging.
-    litespeak_core::ABI_VERSION as jint
+    litespeak_client::ABI_VERSION as jint
 }
 
 #[unsafe(no_mangle)]
@@ -211,7 +211,7 @@ pub extern "system" fn Java_io_github_schallophy_litespeak_core_Native_nativeCre
             log::error!("nativeCreate called without an address");
             return 0;
         };
-        let config = litespeak_core::SessionConfig {
+        let config = litespeak_client::SessionConfig {
             address,
             identity: read_string(&mut env, &identity_ini).unwrap_or_default(),
             nickname: read_string(&mut env, &nickname).unwrap_or_default(),
@@ -257,7 +257,7 @@ pub extern "system" fn Java_io_github_schallophy_litespeak_core_Native_nativeCre
                 .filter(|text| !text.trim().is_empty())
                 .map(std::path::PathBuf::from)
         };
-        let config = litespeak_core::account::AccountConfig {
+        let config = litespeak_client::account::AccountConfig {
             // Never probed: importing another client's settings.db is only ever
             // an explicit user action, and Android has no such file to read.
             legacy_db: None,
@@ -303,7 +303,7 @@ pub extern "system" fn Java_io_github_schallophy_litespeak_core_Native_nativeCre
             log::error!("nativeCreateWithAccount called without an address");
             return 0;
         };
-        let config = litespeak_core::SessionConfig {
+        let config = litespeak_client::SessionConfig {
             address,
             identity: read_string(&mut env, &identity_ini).unwrap_or_default(),
             nickname: read_string(&mut env, &nickname).unwrap_or_default(),
@@ -572,7 +572,7 @@ pub extern "system" fn Java_io_github_schallophy_litespeak_core_Native_nativeAud
 /// data class cannot desynchronize the two sides at runtime.
 fn to_java_array(
     env: &mut JNIEnv,
-    events: Vec<litespeak_core::QueuedEvent>,
+    events: Vec<litespeak_client::QueuedEvent>,
 ) -> jni::errors::Result<jobjectArray> {
     let map_class = env.find_class("java/util/HashMap")?;
     let array = env.new_object_array(events.len() as i32, &map_class, JObject::null())?;
@@ -633,13 +633,13 @@ fn version_choice(
     env: &mut JNIEnv,
     version: &JString,
     platform: &JString,
-) -> litespeak_core::VersionChoice {
+) -> litespeak_client::VersionChoice {
     let version = read_string(env, version).unwrap_or_default();
     let platform = read_string(env, platform).unwrap_or_default();
     if version.trim().is_empty() || platform.trim().is_empty() {
-        litespeak_core::VersionChoice::default()
+        litespeak_client::VersionChoice::default()
     } else {
-        litespeak_core::VersionChoice::new(version, platform)
+        litespeak_client::VersionChoice::new(version, platform)
     }
 }
 
@@ -653,7 +653,7 @@ pub extern "system" fn Java_io_github_schallophy_litespeak_core_Native_nativeVer
     _class: JClass,
 ) -> jstring {
     guard(std::ptr::null_mut(), || {
-        let joined = litespeak_core::VersionChoice::platforms().join(",");
+        let joined = litespeak_client::VersionChoice::platforms().join(",");
         match env.new_string(joined) {
             Ok(s) => s.into_raw(),
             Err(e) => {
@@ -677,7 +677,7 @@ pub extern "system" fn Java_io_github_schallophy_litespeak_core_Native_nativeVer
     guard(std::ptr::null_mut(), || {
         let prefix = read_string(&mut env, &prefix).unwrap_or_default();
         let platform = read_string(&mut env, &platform).unwrap_or_default();
-        let joined = litespeak_core::VersionChoice::suggest(&prefix, &platform).join(",");
+        let joined = litespeak_client::VersionChoice::suggest(&prefix, &platform).join(",");
         match env.new_string(joined) {
             Ok(s) => s.into_raw(),
             Err(e) => {
@@ -701,7 +701,7 @@ pub extern "system" fn Java_io_github_schallophy_litespeak_core_Native_nativeVer
 ) -> jstring {
     guard(std::ptr::null_mut(), || {
         let platform = read_string(&mut env, &platform).unwrap_or_default();
-        let joined = litespeak_core::VersionChoice::choices(&platform).join(",");
+        let joined = litespeak_client::VersionChoice::choices(&platform).join(",");
         match env.new_string(joined) {
             Ok(s) => s.into_raw(),
             Err(e) => {
@@ -726,7 +726,7 @@ pub extern "system" fn Java_io_github_schallophy_litespeak_core_Native_nativeVer
     guard(std::ptr::null_mut(), || {
         let version = read_string(&mut env, &version).unwrap_or_default();
         let platform = read_string(&mut env, &platform).unwrap_or_default();
-        let text = litespeak_core::VersionChoice::new(version, platform)
+        let text = litespeak_client::VersionChoice::new(version, platform)
             .resolve()
             .map(|r| format!("{} · {}", r.platform, r.version))
             .unwrap_or_default();
