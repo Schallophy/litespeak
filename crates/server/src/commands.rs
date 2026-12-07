@@ -1561,10 +1561,12 @@ impl Dispatcher {
             // back as `client_signed_badges` / `client_badges`; the certificate
             // itself is not validated (see `update_myts_data`).
             b"updatemytsdata" => self.update_myts_data(client_id, command),
-            // The stock client asks for its connection statistics once a
-            // minute. A stock server answers `ok`; `command not found` here
-            // leaves the client's stats pane without data.
-            b"connectioninfoautoupdate" => 0,
+            // The stock client reports its measured server-to-client loss once
+            // a minute; store it like `setconnectioninfo`. Answering `ok` but
+            // ignoring the body discarded the client's measurement, so the
+            // connection pane's incoming loss stayed at the server's copy
+            // instead of what the client saw.
+            b"connectioninfoautoupdate" => self.set_connection_info(client_id, command),
             b"servergrouplist" => self.server_group_list(client_id == 0, out),
             b"channelgrouplist" => self.channel_group_list(client_id == 0, out),
             b"clientupdate" => self.client_update(client_id, command, out),
@@ -2095,7 +2097,7 @@ impl Dispatcher {
             ((now - client.connected_at).max(0) * 1000) as u64
         });
         cmd.arg("connection_client_ip", &client.ip);
-        cmd.arg("connection_client_port", 0);
+        cmd.arg("connection_client_port", client.port);
         for (field, value) in [
             ("connection_packets_sent_speech", stats.packets_sent_speech),
             (
@@ -12602,6 +12604,7 @@ mod tests {
         let id = world.with_state(|state| {
             let (id, _) =
                 state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            state.clients.get_mut(&id).unwrap().port = 4242;
             id
         });
         let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
@@ -12624,6 +12627,37 @@ mod tests {
             "the reported ping did not come back as a whole millisecond: {body}"
         );
         assert!(body.contains("connection_packets_sent_speech=7"), "{body}");
+        assert!(
+            body.contains("connection_client_port=4242"),
+            "the peer port was not reported: {body}"
+        );
+    }
+
+    /// The periodic `connectioninfoautoupdate` carries the client's measured
+    /// server-to-client loss and must be stored, not just acknowledged.
+    #[test]
+    fn connectioninfo_autoupdate_stores_the_client_report() {
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, _) =
+                state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            id
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        world.with_state(|state| state.promote_to_admin(1));
+        dispatcher.handle(
+            id,
+            b"connectioninfoautoupdate connection_server2client_packetloss_speech=0.25 \
+              connection_server2client_packetloss_total=0.375",
+        );
+
+        let stats = world.with_state(|state| state.clients[&id].connection.clone());
+        assert!((stats.packetloss_s2c_speech - 0.25).abs() < f32::EPSILON);
+        assert!((stats.packetloss_s2c_total - 0.375).abs() < f32::EPSILON);
+        assert_eq!(
+            stats.packetloss_c2s_total, 0.0,
+            "an autoupdate only reports the client's direction"
+        );
     }
 
     /// Each direction of packet loss has its own source.

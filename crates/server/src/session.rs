@@ -318,6 +318,7 @@ pub async fn serve_with_files(
                             // records it so an IP ban from the member list is a
                             // real IP ban, not a uid-only one.
                             client.ip = peer.ip().to_string();
+                            client.port = peer.port();
                             // Resolve talk power from the groups and channel
                             // this client actually has, before the first move
                             // check can read it.
@@ -1088,8 +1089,8 @@ fn sync_connection_stats(world: &Arc<World>, client_id: u16, connection: &Connec
     let second = stats.get_last_second_bytes();
     let minute = stats.get_last_minute_bytes();
     let counters = crate::world::ConnectionStats {
-        ping: stats.rtt.as_secs_f32() * 1000.0,
-        ping_deviation: stats.rtt_dev.as_secs_f32() * 1000.0,
+        ping: stats.ping_rtt.as_secs_f32() * 1000.0,
+        ping_deviation: stats.ping_rtt_dev.as_secs_f32() * 1000.0,
         packets_sent_speech: stats.total_packets[out_speech],
         packets_sent_keepalive: stats.total_packets[out_keepalive],
         packets_sent_control: stats.total_packets[out_control],
@@ -1171,12 +1172,10 @@ async fn run_command_loop(
     loop {
         let item = tokio::select! {
             _ = keepalive.tick() => {
-                let ping = OutPacket::new_with_dir(
-                    Direction::S2C,
-                    Flags::empty(),
-                    PacketType::Ping,
-                );
-                connection.send_packet(ping)?;
+                // Tracked, so the client's Pong can update the ping that
+                // `notifyconnectioninfo` reports. A plain `send_packet` sends
+                // the Ping but leaves no record to match the Pong against.
+                tsproto::resend::Resender::send_ping(connection)?;
                 continue;
             }
             _ = stats_tick.tick() => {
