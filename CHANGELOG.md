@@ -1,5 +1,12 @@
 # Changelog
 
+## server-v0.1.15 — 2026-12-07
+
+- The TeamSpeak 3 file browser opens on an empty folder. `ftgetfilelist` rows
+  now carry the request's `return_code`, and an empty directory is answered with
+  `database_empty_result` (0x0501) like a stock 3.13.9 instead of `ok`; a TS3
+  client waits for rows forever on a success reply. TS6 was not affected.
+
 ## server-v0.1.14 — 2026-12-07
 
 - TeamSpeak 6 clients show their myTeamSpeak badges again. A TS6 client uploads
