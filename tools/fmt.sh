@@ -1,7 +1,13 @@
 #!/usr/bin/env sh
-# Format our crates only. The vendored tsclientlib is upstream's code with
-# upstream's formatting, and rewriting it would make every future rebase a
-# merge conflict in every file.
+# Format this workspace's members only.
+#
+# `cargo fmt --all` would reach through path dependencies into
+# `vendor/tsclientlib`, which is upstream's own workspace with upstream's
+# formatting (hard tabs, compressed expressions). Reformatting it would turn
+# every future re-vendor into a conflict in every file. `cargo fmt` without
+# `--all` stays inside this workspace, and new members are picked up
+# automatically — the old `-p` allowlist missed `litespeak-server` and
+# `litespeak-music-bot`.
 set -eu
 cd "$(dirname "$0")/.."
-cargo fmt -p litespeak-core -p litespeak -p litespeak-jni -p litespeak-cli -p litespeak-account-demo "$@"
+cargo fmt "$@"
