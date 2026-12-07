@@ -1,5 +1,21 @@
 # Changelog
 
+## server-v0.1.16 — 2026-12-07
+
+- The group permission editor saves every permission it sends. The stock client
+  batches an edit into one `|`-separated command whose later parts carry only
+  `permid`; the server applied only the first part and answered `ok`, so a
+  checked option reverted on Reload. Every part of the `addperm`/`delperm`
+  commands for channel, server, client and channel-client groups now lands.
+- A permission list with no rows no longer sends a packet with no parts. A TS3
+  client parses that as `parameter not found` and drops the connection; a voice
+  client now gets `ok`, while ServerQuery still gets `database_empty_result`
+  (0x0501). The same empty-result split applies to `permoverview`.
+- Permission-list notifications lead with the owner id (`cgid`/`sgid`/`cid`/
+  `cldbid`), matching the declared order. With the id last the group editor
+  could not attach the rows to the group, which showed up as
+  "This group will be set as: Unknown".
+
 ## server-v0.1.15 — 2026-12-07
 
 - The TeamSpeak 3 file browser opens on an empty folder. `ftgetfilelist` rows
