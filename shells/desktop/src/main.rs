@@ -4,9 +4,13 @@ use std::time::Duration;
 
 use gpui::{
     App, Application, Bounds, Context, FocusHandle, KeyBinding, Menu, MenuItem, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Task, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, actions, canvas, div, point, prelude::*, px, rgb, rgba,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Task, TextRun, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, actions, canvas, div, point, prelude::*, px, rgb, rgba,
 };
+
+mod i18n;
+mod typography;
+use i18n::Language;
 
 actions!(desktop, [Quit, CloseWindow]);
 
@@ -16,6 +20,14 @@ const CONTENT_MIN: f32 = 360.0;
 const DIVIDER_HIT: f32 = 8.0;
 const HEADER_HEIGHT: f32 = 52.0;
 
+#[derive(Clone, Copy, Debug)]
+struct DebugRect {
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+}
+
 struct Desktop {
     focus_handle: FocusHandle,
     sidebar_width: f32,
@@ -23,6 +35,12 @@ struct Desktop {
     window_drag: Option<(f64, f64)>,
     drag_task: Option<Task<()>>,
     show_drag_region: bool,
+    show_alignment_debug: bool,
+    language: Language,
+    status_top: f32,
+    status_baseline: f32,
+    status_metrics: Option<typography::Metrics>,
+    traffic_light_rect: Option<DebugRect>,
 }
 
 impl Desktop {
@@ -47,6 +65,21 @@ impl Render for Desktop {
         } else {
             rgba(0x00000000)
         };
+        let status = i18n::not_connected(self.language);
+        let traffic_light_rect = self
+            .traffic_light_rect
+            .filter(|_| self.show_alignment_debug);
+        let status_ink = if self.show_alignment_debug {
+            self.status_metrics.map(|metrics| DebugRect {
+                left: 96.,
+                top: self.status_top + metrics.ink_top_from_line_top(self.status_baseline),
+                width: metrics.width,
+                height: metrics.ink_height,
+            })
+        } else {
+            None
+        };
+        let centre_line = traffic_light_rect.map(|rect| rect.top + rect.height / 2.);
         let entity = cx.entity();
 
         div()
@@ -114,6 +147,15 @@ impl Render for Desktop {
                     .w(px((sidebar_width - DIVIDER_HIT).max(0.)))
                     .h(px(HEADER_HEIGHT))
                     .bg(header_bg)
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(96.))
+                            .top(px(self.status_top))
+                            .text_sm()
+                            .text_color(rgb(0x8F9B96))
+                            .child(status),
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -220,6 +262,35 @@ impl Render for Desktop {
                         }),
                     ),
             )
+            .children(traffic_light_rect.map(|rect| {
+                div()
+                    .absolute()
+                    .left(px(rect.left))
+                    .top(px(rect.top))
+                    .w(px(rect.width))
+                    .h(px(rect.height))
+                    .border_1()
+                    .border_color(rgba(0xFFC000CC))
+            }))
+            .children(status_ink.map(|rect| {
+                div()
+                    .absolute()
+                    .left(px(rect.left))
+                    .top(px(rect.top))
+                    .w(px(rect.width))
+                    .h(px(rect.height))
+                    .border_1()
+                    .border_color(rgba(0x66CCFFCC))
+            }))
+            .children(centre_line.map(|y| {
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(y))
+                    .w_full()
+                    .h(px(1.))
+                    .bg(rgba(0xFF4444CC))
+            }))
     }
 }
 
@@ -228,6 +299,15 @@ impl Render for Desktop {
 fn show_drag_region() -> bool {
     matches!(
         std::env::var("LITESPEAK_DEBUG_DRAG_REGION").ok().as_deref(),
+        Some("1" | "true" | "on")
+    )
+}
+
+/// `LITESPEAK_DEBUG_ALIGNMENT=1` draws the traffic-light box, the text ink
+/// box, and a horizontal centre line through the header.
+fn show_alignment_debug() -> bool {
+    matches!(
+        std::env::var("LITESPEAK_DEBUG_ALIGNMENT").ok().as_deref(),
         Some("1" | "true" | "on")
     )
 }
@@ -313,6 +393,78 @@ fn native_window(window: &Window) -> Option<cocoa::base::id> {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[allow(unexpected_cfgs)]
+fn traffic_light_rect(window: &Window) -> Option<DebugRect> {
+    use cocoa::appkit::{NSWindow, NSWindowButton};
+    use cocoa::base::nil;
+    use cocoa::foundation::NSRect;
+    use objc::{msg_send, sel, sel_impl};
+
+    let native_window = native_window(window)?;
+    let buttons = [
+        NSWindowButton::NSWindowCloseButton,
+        NSWindowButton::NSWindowMiniaturizeButton,
+        NSWindowButton::NSWindowZoomButton,
+    ];
+
+    let mut left = f64::MAX;
+    let mut right = f64::MIN;
+    let mut top = f64::MAX;
+    let mut bottom = f64::MIN;
+    // The button frames are a bit smaller than the drawn glyph.
+    const PAD: f64 = 1.0;
+
+    unsafe {
+        for kind in buttons {
+            let button = NSWindow::standardWindowButton_(native_window, kind);
+            if button == nil {
+                continue;
+            }
+            let frame: NSRect = msg_send![button, frame];
+            let superview: cocoa::base::id = msg_send![button, superview];
+            let superview_frame: NSRect = msg_send![superview, frame];
+
+            left = left.min(frame.origin.x - PAD);
+            right = right.max(frame.origin.x + frame.size.width + PAD);
+            let from_top = superview_frame.size.height - (frame.origin.y + frame.size.height);
+            top = top.min(from_top - PAD);
+            bottom = bottom.max(from_top + frame.size.height + PAD);
+        }
+    }
+
+    (left <= right && top <= bottom).then(|| DebugRect {
+        left: left as f32,
+        top: top as f32,
+        width: (right - left) as f32,
+        height: (bottom - top) as f32,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn traffic_light_rect(_window: &Window) -> Option<DebugRect> {
+    None
+}
+
+fn gpui_baseline_offset(window: &Window, text: &str, font_size: f32) -> f32 {
+    let run = TextRun {
+        len: text.len(),
+        font: gpui::font(".SystemUIFont"),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line =
+        window
+            .text_system()
+            .shape_line(text.to_string().into(), px(font_size), &[run], None);
+    let ascent: f32 = line.ascent.into();
+    let descent: f32 = line.descent.into();
+    let line_height = font_size * 1.618034;
+    (line_height - ascent - descent) / 2. + ascent
+}
+
 fn open_window(cx: &mut App) {
     let bounds = Bounds::centered(None, gpui::size(px(1000.), px(700.)), cx);
     cx.open_window(
@@ -332,7 +484,15 @@ fn open_window(cx: &mut App) {
         },
         |window, cx| {
             let show_drag_region = show_drag_region();
-            cx.new(move |cx| {
+            let show_alignment_debug = show_alignment_debug();
+            let language = Language::from_env();
+            let status_text = i18n::not_connected(language);
+            let status_baseline = gpui_baseline_offset(window, status_text, 14.);
+            let status_metrics = typography::measure(status_text, 14.);
+            let status_top = status_metrics
+                .map(|metrics| metrics.top_for_center(27., status_baseline))
+                .unwrap_or(17.);
+            let entity = cx.new(|cx| {
                 let focus_handle = cx.focus_handle();
                 focus_handle.focus(window);
                 Desktop {
@@ -342,8 +502,31 @@ fn open_window(cx: &mut App) {
                     window_drag: None,
                     drag_task: None,
                     show_drag_region,
+                    show_alignment_debug,
+                    language,
+                    status_top,
+                    status_baseline,
+                    status_metrics,
+                    traffic_light_rect: None,
                 }
-            })
+            });
+            let update = entity.clone();
+            window.on_next_frame(move |window, cx| {
+                if let Some(rect) = traffic_light_rect(window)
+                    && rect.top > 4.
+                    && rect.top < 100.
+                {
+                    update.update(cx, |this, cx| {
+                        if let Some(metrics) = this.status_metrics {
+                            this.status_top = metrics
+                                .top_for_center(rect.top + rect.height / 2., this.status_baseline);
+                        }
+                        this.traffic_light_rect = Some(rect);
+                        cx.notify();
+                    });
+                }
+            });
+            entity
         },
     )
     .unwrap();
