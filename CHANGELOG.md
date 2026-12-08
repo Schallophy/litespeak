@@ -1,5 +1,20 @@
 # Changelog
 
+## server-v0.1.25 — 2026-12-08
+
+- Redeeming a privilege key no longer requires a reconnect. The server updated
+  the client's group list but not the cached permission table the stock client
+  uses to enable its dialogs, so "Set Server Group" stayed disabled until the
+  next join. The effective permissions are now sent again after a token use,
+  and all live connections of the same identity are updated.
+- A server- or channel-group change is now broadcast to every client instead of
+  only the target. The acting client's user list updates immediately; the stock
+  client still has no popup for a group change, which is expected. A group
+  change also refreshes the target's permission cache.
+- `setchannelgroup` used to change the row and the live client without telling
+  anyone, so even the target kept the old group until it reconnected. It now
+  sends `notifyclientupdated` and the permission table.
+
 ## server-v0.1.24 — 2026-12-08
 
 - The live **Server Admin** group keeps its `b_group_is_permanent` grant, so a
