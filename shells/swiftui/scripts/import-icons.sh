@@ -3,11 +3,11 @@
 #
 #   ./scripts/import-icons.sh
 #
-# The pack (`shells/android/iconpack/dark.ts3_iconpack`) is the single source of
-# truth: the Android shell converts it to VectorDrawables at build time, and this
-# shell copies the handful of files it uses into its resource bundle. Copying
-# rather than referencing keeps the SwiftPM package self-contained, and this
-# script is what keeps the copies honest — rerun it instead of hand-editing.
+# The pack (`shells/icons/teamspeak-dark/dark.ts3_iconpack`) is the single source
+# of truth: the Android shell converts it to VectorDrawables at build time, and
+# this shell copies the handful of files it uses into its resource bundle.
+# Copying rather than referencing keeps the SwiftPM package self-contained, and
+# this script is what keeps the copies honest — rerun it instead of hand-editing.
 #
 # The files are the published release artifact, unmodified:
 #   randomhost/teamspeak-dark v1.0.1, BSD-3-Clause, see Resources/LICENSE-TEAMSPEAK-ICONS
@@ -16,12 +16,12 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-PACK="../android/iconpack/dark.ts3_iconpack"
+PACK="../icons/teamspeak-dark/dark.ts3_iconpack"
 OUT="Sources/LiteSpeakDesktop/Resources/Icons"
 
 if [[ ! -f "$PACK" ]]; then
     echo "missing $PACK" >&2
-    echo "the pack lives in shells/android/iconpack; this script does not download it" >&2
+    echo "the pack lives in shells/icons/teamspeak-dark; this script does not download it" >&2
     exit 1
 fi
 
@@ -63,7 +63,7 @@ for name in "${ICONS[@]}"; do
     cp "$src" "$OUT/$name.svg"
 done
 
-cp ../android/app/src/main/assets/licenses/LICENSE-TEAMSPEAK-ICONS \
+cp ../icons/teamspeak-dark/LICENSE-TEAMSPEAK-ICONS \
     Sources/LiteSpeakDesktop/Resources/LICENSE-TEAMSPEAK-ICONS
 
 echo "imported ${#ICONS[@]} icons into $OUT"

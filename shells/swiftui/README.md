@@ -207,13 +207,14 @@ controls.
   hard-coded except one accent: a muted amber that reads as a voice client and
   resolves per appearance. Selection, the speaking ring and the send button use
   it; everything else is `.primary`, `.secondary` and the system materials.
-- **The icons are the Android shell's icons.** Both shells draw the TeamSpeak
-  icon pack (`dark.ts3_iconpack`, BSD-3-Clause), not SF Symbols: `mic.slash` and
-  `speaker.slash` are one silhouette in two tints, while the pack's grey
-  microphone, red cross and blue ball are distinct marks for distinct states. The
-  SVGs are copied out of the Android shell's release artifact by
-  `scripts/import-icons.sh`; the mute marks sit on the same fixed dark plate the
-  Android mic bar uses, because the pack was drawn for a dark client.
+- **The icons are the shared TeamSpeak icon pack.** Both shells draw the
+  TeamSpeak icon pack (`dark.ts3_iconpack`, BSD-3-Clause), not SF Symbols:
+  `mic.slash` and `speaker.slash` are one silhouette in two tints, while the
+  pack's grey microphone, red cross and blue ball are distinct marks for distinct
+  states. The SVGs are copied out of the pack at
+  `shells/icons/teamspeak-dark/dark.ts3_iconpack` by `scripts/import-icons.sh`;
+  the mute marks sit on the same fixed dark plate the Android mic bar uses,
+  because the pack was drawn for a dark client.
 - **The member row is the Android shell's row.** People are listed under their
   channel, and the left slot holds one status mark, not an avatar: away, then the
   speaker, then the microphone, with a switched-off device outranking the mute
@@ -285,9 +286,9 @@ it is saved as soon as the core reports it.
 ## Icons and badges
 
 The status marks are the TeamSpeak icon pack, not SF Symbols. The source of
-truth is the Android shell's release artifact
-(`shells/android/iconpack/dark.ts3_iconpack`), and this shell copies the files it
-draws out of it:
+truth is the shared release artifact
+(`shells/icons/teamspeak-dark/dark.ts3_iconpack`), and this shell copies the files
+it draws out of it:
 
 ```sh
 ./scripts/import-icons.sh     # after changing the icon list

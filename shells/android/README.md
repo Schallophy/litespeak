@@ -61,7 +61,6 @@ litespeak/
 │   ├── SessionViewModel.kt     session state machine, owns both handles
 │   └── ui/                     connect, session (3 tabs), settings, account
 ├── app/libs/                   the Java half of rustls-platform-verifier (see below)
-├── iconpack/                   dark.ts3_iconpack, the upstream release asset
 └── tools/                      svg2vector.py, per-icon overrides, icon converter inputs
 ```
 
@@ -88,8 +87,11 @@ and `crates/jni` (the Android shim).
 
 ### The icons
 
-`iconpack/dark.ts3_iconpack` is the upstream release artifact (v1.0.1), committed
-verbatim; `iconpack/README.md` records its sha256 and URL. The build converts it
+The icon pack lives outside this project, at
+`shells/icons/teamspeak-dark/dark.ts3_iconpack`, because the SwiftUI and desktop
+shells draw the same file. It is the upstream release artifact (v1.0.1), committed
+verbatim; `shells/icons/teamspeak-dark/README.md` records its sha256 and URL. The
+build converts it
 — `:app:buildIconpackDebug` / `Release` — into
 `build/generated/res/buildIconpack<variant>/drawable/icon_*.xml`. The only file
 under `app/src/main/res/drawable` is the Logout glyph the notification action
