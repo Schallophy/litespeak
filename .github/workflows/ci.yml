@@ -220,6 +220,11 @@ jobs:
       - name: Set up MSVC (Windows)
         if: runner.os == 'Windows'
         uses: TheMrMilchmann/setup-msvc-dev@v4
+        with:
+          # This fork refuses to run without at least one target selection; the
+          # old `ilammy/msvc-dev-cmd` defaulted to the host architecture. The
+          # runner is x64 and the crate builds natively, so say so explicitly.
+          arch: x64
 
       - name: Compile and run the smoke test (Windows)
         if: runner.os == 'Windows'
