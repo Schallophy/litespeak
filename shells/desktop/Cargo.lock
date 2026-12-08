@@ -2965,7 +2965,10 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 name = "litespeak-desktop"
 version = "0.1.0"
 dependencies = [
+ "cocoa 0.26.0",
  "gpui",
+ "objc",
+ "raw-window-handle",
 ]
 
 [[package]]
