@@ -91,10 +91,14 @@ impl PacketCodec {
 					return Ok(());
 				}
 
-				// If it is the first ack packet of a client, try to fake
-				// decrypt it.
-				let new_content = if (p_type == PacketType::Ack && id <= 1 && con.is_client)
-					|| con.params.is_none()
+				// The first ack of a client is fake-encrypted, and it can
+				// arrive after `clientek` installed the shared parameters:
+				// the two are separate datagrams and may be reordered. Try
+				// the fake key for that ack on the server side too, not only
+				// while the parameters are still missing; a real decrypt is
+				// the fallback.
+				let first_ack = p_type == PacketType::Ack && id <= 1;
+				let new_content = if first_ack || con.params.is_none()
 				{
 					match algs::decrypt_fake(&packet).or_else(|_| {
 						if let Some(params) = &mut con.params {
@@ -578,5 +582,30 @@ mod tests {
 		let mut con = server();
 		ack(&mut con, 2);
 		assert_eq!(wrong_client_id(&con), Some(2));
+	}
+
+	fn wrong_mac(con: &Connection) -> bool {
+		con.stream_items
+			.iter()
+			.any(|item| matches!(item, StreamItem::Error(Error::WrongMac { .. })))
+	}
+
+	/// A client's first ack is fake-encrypted. It can arrive after `clientek`
+	/// installed the shared parameters, because the two are separate
+	/// datagrams; a real decrypt then drops the session with a wrong MAC.
+	#[test]
+	fn a_fake_encrypted_first_ack_is_accepted_after_the_params_are_known() {
+		let rt = runtime();
+		let _guard = rt.enter();
+		let mut con = server();
+		let waker = noop_waker();
+		let mut cx = Context::from_waker(&waker);
+		let mut packet = OutAck::new(Direction::C2S, PacketType::Command, 0);
+		crate::algorithms::encrypt_fake(&mut packet).unwrap();
+		PacketCodec::handle_udp_packet(&mut con, &mut cx, packet.into_vec()).unwrap();
+		assert!(
+			!wrong_mac(&con),
+			"a fake-encrypted first ack was real-decrypted after clientek"
+		);
 	}
 }
