@@ -1,24 +1,59 @@
 //! LiteSpeak desktop shell — GPUI front end.
 
+use std::borrow::Cow;
 use std::time::Duration;
 
 use gpui::{
-    App, Application, Bounds, Context, FocusHandle, KeyBinding, Menu, MenuItem, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Task, TextRun, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, actions, canvas, div, point, prelude::*, px, rgb, rgba,
+    App, Application, AssetSource, Bounds, Context, Div, FocusHandle, KeyBinding, Menu, MenuItem,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, SharedString, Task, TextRun,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, anchored, canvas, deferred, div,
+    point, prelude::*, px, rgb, rgba, svg,
 };
 
 mod i18n;
 mod typography;
 use i18n::Language;
 
-actions!(desktop, [Quit, CloseWindow]);
+actions!(
+    desktop,
+    [
+        Quit,
+        CloseWindow,
+        OpenSettings,
+        SetLanguageZh,
+        SetLanguageEn
+    ]
+);
+
+struct LanguagePreference(Language);
+impl gpui::Global for LanguagePreference {}
+
+struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        Ok(match path {
+            "chevron-down.svg" => Some(Cow::Borrowed(include_bytes!("../assets/chevron-down.svg"))),
+            "chevron-up.svg" => Some(Cow::Borrowed(include_bytes!("../assets/chevron-up.svg"))),
+            _ => None,
+        })
+    }
+
+    fn list(&self, _path: &str) -> anyhow::Result<Vec<SharedString>> {
+        Ok(Vec::new())
+    }
+}
 
 const SIDEBAR_MIN: f32 = 220.0;
 const SIDEBAR_MAX: f32 = 420.0;
 const CONTENT_MIN: f32 = 360.0;
 const DIVIDER_HIT: f32 = 8.0;
 const HEADER_HEIGHT: f32 = 52.0;
+const SETTINGS_PAD: f32 = 24.0;
+const SETTINGS_TITLE_H: f32 = 32.0;
+const SETTINGS_GAP: f32 = 28.0;
+const SETTINGS_LABEL_H: f32 = 23.0;
+const COMBO_WIDTH: f32 = 200.0;
 
 #[derive(Clone, Copy, Debug)]
 struct DebugRect {
@@ -41,6 +76,8 @@ struct Desktop {
     status_baseline: f32,
     status_metrics: Option<typography::Metrics>,
     traffic_light_rect: Option<DebugRect>,
+    show_settings: bool,
+    language_dropdown_open: bool,
 }
 
 impl Desktop {
@@ -48,6 +85,118 @@ impl Desktop {
         let max = SIDEBAR_MAX.min(viewport_width - CONTENT_MIN);
         self.sidebar_width = width.clamp(SIDEBAR_MIN, max.max(SIDEBAR_MIN));
         cx.notify();
+    }
+
+    fn recompute_status(&mut self, window: &Window) {
+        let text = i18n::not_connected(self.language);
+        self.status_baseline = gpui_baseline_offset(window, text, 14.);
+        self.status_metrics = typography::measure(text, 14.);
+        let center = self
+            .traffic_light_rect
+            .map(|rect| rect.top + rect.height / 2.)
+            .unwrap_or(27.);
+        self.status_top = self
+            .status_metrics
+            .map(|metrics| metrics.top_for_center(center, self.status_baseline))
+            .unwrap_or(center - 10.);
+    }
+
+    fn render_settings(&self, cx: &mut Context<Self>) -> Div {
+        let language = self.language;
+        let current = match language {
+            Language::ZhHans => "简体中文",
+            Language::En => "English",
+        };
+        let chevron = svg()
+            .path(if self.language_dropdown_open {
+                "chevron-up.svg"
+            } else {
+                "chevron-down.svg"
+            })
+            .w(px(10.))
+            .h(px(10.))
+            .text_color(rgb(0x8F9B96));
+
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .bg(rgb(0x222222))
+            .flex()
+            .flex_col()
+            .pt(px(SETTINGS_PAD))
+            .px(px(SETTINGS_PAD))
+            .pb(px(SETTINGS_PAD))
+            .child(
+                div()
+                    .h(px(SETTINGS_TITLE_H))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_lg()
+                            .text_color(rgb(0xE7E0D2))
+                            .child(i18n::settings_title(language)),
+                    )
+                    .child(
+                        div()
+                            .id("settings-close")
+                            .cursor_pointer()
+                            .px(px(8.))
+                            .py(px(2.))
+                            .rounded_md()
+                            .text_lg()
+                            .text_color(rgb(0x8F9B96))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_settings = false;
+                                cx.notify();
+                            }))
+                            .child("×"),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(SETTINGS_GAP))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .h(px(SETTINGS_LABEL_H))
+                            .flex()
+                            .items_center()
+                            .text_sm()
+                            .text_color(rgb(0x8F9B96))
+                            .child(i18n::language_label(language)),
+                    )
+                    .child(
+                        div()
+                            .id("language-combo")
+                            .h(px(32.))
+                            .w(px(COMBO_WIDTH))
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .rounded_md()
+                            .bg(rgb(0x1B1B1B))
+                            .border_1()
+                            .border_color(rgb(0x333333))
+                            .cursor_pointer()
+                            .text_sm()
+                            .text_color(rgb(0xE7E0D2))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.language_dropdown_open = !this.language_dropdown_open;
+                                    cx.notify();
+                                }),
+                            )
+                            .child(current)
+                            .child(chevron),
+                    ),
+            )
     }
 }
 
@@ -80,6 +229,14 @@ impl Render for Desktop {
             None
         };
         let centre_line = traffic_light_rect.map(|rect| rect.top + rect.height / 2.);
+        let right_pane = if self.show_settings {
+            self.render_settings(cx)
+        } else {
+            div().flex_1().min_w(px(0.)).h_full().bg(rgb(0x222222))
+        };
+        let dropdown_open = self.show_settings && self.language_dropdown_open;
+        let dropdown_top = SETTINGS_PAD + SETTINGS_TITLE_H + SETTINGS_GAP + 32. + 2.;
+        let menu_x = (viewport_width - SETTINGS_PAD - COMBO_WIDTH).max(0.);
         let entity = cx.entity();
 
         div()
@@ -88,9 +245,22 @@ impl Render for Desktop {
             .bg(rgb(0x222222))
             .track_focus(&self.focus_handle)
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
+                this.show_settings = true;
+                cx.notify();
+            }))
             .child(div().w(px(sidebar_width)).h_full().bg(rgb(0x1B1B1B)))
             .child(div().id("splitter").w(px(1.)).h_full().bg(rgb(0x333333)))
-            .child(div().flex_1().min_w(px(0.)).h_full().bg(rgb(0x222222)))
+            .children(dropdown_open.then(|| {
+                div().absolute().top_0().left_0().size_full().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.language_dropdown_open = false;
+                        cx.notify();
+                    }),
+                )
+            }))
+            .child(right_pane)
             .child(
                 canvas(
                     |_, _, _| (),
@@ -193,7 +363,7 @@ impl Render for Desktop {
                         }),
                     ),
             )
-            .child(
+            .children((!self.show_settings).then(|| {
                 div()
                     .id("header-right")
                     .absolute()
@@ -237,8 +407,8 @@ impl Render for Desktop {
                                 this.drag_task = None;
                             }
                         }),
-                    ),
-            )
+                    )
+            }))
             .child(
                 // Sole owner of the splitter hit area: no header overlaps it.
                 div()
@@ -290,6 +460,72 @@ impl Render for Desktop {
                     .w_full()
                     .h(px(1.))
                     .bg(rgba(0xFF4444CC))
+            }))
+            .children(dropdown_open.then(|| {
+                let selected = self.language;
+                let menu = div()
+                    .w(px(COMBO_WIDTH))
+                    .bg(rgb(0x1B1B1B))
+                    .border_1()
+                    .border_color(rgb(0x333333))
+                    .rounded_md()
+                    .overflow_hidden()
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .id("language-option-zh")
+                            .w_full()
+                            .px(px(8.))
+                            .py(px(6.))
+                            .cursor_pointer()
+                            .text_sm()
+                            .text_color(if selected == Language::ZhHans {
+                                rgb(0xE7E0D2)
+                            } else {
+                                rgb(0x8F9B96)
+                            })
+                            .when(selected == Language::ZhHans, |this| this.bg(rgb(0x333333)))
+                            .hover(|this| this.bg(rgb(0x2A2A2A)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.language_dropdown_open = false;
+                                cx.update_global::<LanguagePreference, _>(|preference, _| {
+                                    preference.0 = Language::ZhHans;
+                                });
+                                cx.notify();
+                            }))
+                            .child("简体中文"),
+                    )
+                    .child(
+                        div()
+                            .id("language-option-en")
+                            .w_full()
+                            .px(px(8.))
+                            .py(px(6.))
+                            .cursor_pointer()
+                            .text_sm()
+                            .text_color(if selected == Language::En {
+                                rgb(0xE7E0D2)
+                            } else {
+                                rgb(0x8F9B96)
+                            })
+                            .when(selected == Language::En, |this| this.bg(rgb(0x333333)))
+                            .hover(|this| this.bg(rgb(0x2A2A2A)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.language_dropdown_open = false;
+                                cx.update_global::<LanguagePreference, _>(|preference, _| {
+                                    preference.0 = Language::En;
+                                });
+                                cx.notify();
+                            }))
+                            .child("English"),
+                    );
+                deferred(
+                    anchored()
+                        .snap_to_window_with_margin(px(8.))
+                        .position(point(px(menu_x), px(dropdown_top)))
+                        .child(div().occlude().child(menu)),
+                )
+                .with_priority(1)
             }))
     }
 }
@@ -485,7 +721,7 @@ fn open_window(cx: &mut App) {
         |window, cx| {
             let show_drag_region = show_drag_region();
             let show_alignment_debug = show_alignment_debug();
-            let language = Language::from_env();
+            let language = cx.global::<LanguagePreference>().0;
             let status_text = i18n::not_connected(language);
             let status_baseline = gpui_baseline_offset(window, status_text, 14.);
             let status_metrics = typography::measure(status_text, 14.);
@@ -495,7 +731,7 @@ fn open_window(cx: &mut App) {
             let entity = cx.new(|cx| {
                 let focus_handle = cx.focus_handle();
                 focus_handle.focus(window);
-                Desktop {
+                let desktop = Desktop {
                     focus_handle,
                     sidebar_width: 280.,
                     resizing: false,
@@ -508,7 +744,21 @@ fn open_window(cx: &mut App) {
                     status_baseline,
                     status_metrics,
                     traffic_light_rect: None,
-                }
+                    show_settings: false,
+                    language_dropdown_open: false,
+                };
+                cx.observe_global_in::<LanguagePreference>(
+                    window,
+                    |this: &mut Desktop, window, cx| {
+                        this.language = cx.global::<LanguagePreference>().0;
+                        this.language_dropdown_open = false;
+                        cx.set_menus(app_menus(this.language));
+                        this.recompute_status(window);
+                        cx.notify();
+                    },
+                )
+                .detach();
+                desktop
             });
             let update = entity.clone();
             window.on_next_frame(move |window, cx| {
@@ -517,11 +767,8 @@ fn open_window(cx: &mut App) {
                     && rect.top < 100.
                 {
                     update.update(cx, |this, cx| {
-                        if let Some(metrics) = this.status_metrics {
-                            this.status_top = metrics
-                                .top_for_center(rect.top + rect.height / 2., this.status_baseline);
-                        }
                         this.traffic_light_rect = Some(rect);
+                        this.recompute_status(window);
                         cx.notify();
                     });
                 }
@@ -532,29 +779,51 @@ fn open_window(cx: &mut App) {
     .unwrap();
 }
 
+fn app_menus(language: Language) -> Vec<Menu> {
+    vec![Menu {
+        name: "LiteSpeak".into(),
+        items: vec![
+            MenuItem::action(i18n::settings_menu(language), OpenSettings),
+            MenuItem::separator(),
+            MenuItem::submenu(Menu {
+                name: i18n::language_menu(language).into(),
+                items: vec![
+                    MenuItem::action("简体中文", SetLanguageZh),
+                    MenuItem::action("English", SetLanguageEn),
+                ],
+            }),
+            MenuItem::separator(),
+            MenuItem::action(i18n::quit_app(language), Quit),
+        ],
+    }]
+}
+
 fn main() {
-    let application = Application::new();
+    let application = Application::new().with_assets(Assets);
     application.on_reopen(|cx| {
         if cx.windows().is_empty() {
             open_window(cx);
         }
     });
     application.run(|cx: &mut App| {
+        cx.set_global(LanguagePreference(Language::from_env()));
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-w", CloseWindow, None),
+            KeyBinding::new("cmd-,", OpenSettings, None),
         ]);
-        cx.set_menus(vec![
-            Menu {
-                name: "LiteSpeak".into(),
-                items: vec![MenuItem::action("Quit LiteSpeak", Quit)],
-            },
-            Menu {
-                name: "Window".into(),
-                items: vec![MenuItem::action("Close Window", CloseWindow)],
-            },
-        ]);
+        cx.set_menus(app_menus(cx.global::<LanguagePreference>().0));
         cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &SetLanguageZh, cx| {
+            cx.update_global::<LanguagePreference, _>(|preference, _| {
+                preference.0 = Language::ZhHans;
+            });
+        });
+        cx.on_action(|_: &SetLanguageEn, cx| {
+            cx.update_global::<LanguagePreference, _>(|preference, _| {
+                preference.0 = Language::En;
+            });
+        });
 
         open_window(cx);
         cx.activate(true);
