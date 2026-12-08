@@ -42,7 +42,7 @@ jobs:
             asset: windows-x86_64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -57,11 +57,16 @@ jobs:
           shared-key: server-release
           cache-on-failure: true
           save-if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' }}
+          # The five server targets build the same dependency graph. Keeping the
+          # workspace crates too means a dispatch that only bumps the version
+          # relinks the server instead of recompiling every crate; the extra
+          # size is bounded because only main and a dispatch ever save.
+          cache-workspace-crates: true
 
       - name: Build
         run: cargo build --release -p litespeak-server --bin litespeak-server
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -101,7 +106,7 @@ jobs:
           fi
           ls -l dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: server-${{ matrix.asset }}
           path: dist/*
@@ -114,11 +119,11 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: CHANGELOG.md
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           pattern: server-*
