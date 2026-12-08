@@ -10,8 +10,8 @@ import SwiftUI
 /// difference the pack exists to make — so the shell ships the pack's own SVGs
 /// and draws them at their own colours.
 ///
-/// The files come from `shells/android/iconpack/dark.ts3_iconpack` via
-/// `scripts/import-icons.sh`; both shells therefore show the same marks for the
+/// The files come from `shells/icons/teamspeak-dark/dark.ts3_iconpack` via
+/// `scripts/import-icons.sh`; every shell therefore shows the same marks for the
 /// same state. Do not add a hand-drawn icon here: a close approximation next to
 /// the real ones reads as a mistake.
 enum PackIcon: String, CaseIterable {

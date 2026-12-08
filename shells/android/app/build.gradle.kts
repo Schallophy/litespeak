@@ -23,13 +23,15 @@ plugins {
 }
 
 /**
- * Converts `iconpack/dark.ts3_iconpack` into VectorDrawables under `build/generated`.
+ * Converts the shared TeamSpeak dark icon pack into VectorDrawables under
+ * `build/generated`.
  *
- * The pack is the upstream release artifact, committed verbatim, so the
- * repository carries the source rather than 197 generated XMLs and the archive
- * can be compared byte for byte against the release. Conversion is part of the
- * build: a pack change cannot leave a stale icon behind, and the generated
- * files never appear in a diff.
+ * The pack lives at `shells/icons/teamspeak-dark/dark.ts3_iconpack` because the
+ * SwiftUI and desktop shells draw the same file. It is the upstream release
+ * artifact, committed verbatim, so the repository carries the source rather than
+ * 197 generated XMLs and the archive can be compared byte for byte against the
+ * release. Conversion is part of the build: a pack change cannot leave a stale
+ * icon behind, and the generated files never appear in a diff.
  *
  * `svg2vector.py` refuses shapes it cannot express exactly (a radial gradient, a
  * rounded rect, a stroked path) instead of approximating them, so a conversion
@@ -669,8 +671,8 @@ android {
             val suffix = variant.name.replaceFirstChar { it.uppercase() }
             val iconpack = tasks.register<IconpackTask>("buildIconpack$suffix") {
                 group = "build"
-                description = "Converts iconpack/dark.ts3_iconpack into VectorDrawables."
-                pack.from(rootProject.layout.projectDirectory.file("iconpack/dark.ts3_iconpack"))
+                description = "Converts shells/icons/teamspeak-dark/dark.ts3_iconpack into VectorDrawables."
+                pack.from(rootProject.file("../icons/teamspeak-dark/dark.ts3_iconpack"))
                 converter.from(rootProject.layout.projectDirectory.file("tools/svg2vector.py"))
                 overrides.from(rootProject.layout.projectDirectory.dir("tools/iconpack-overrides"))
             }
