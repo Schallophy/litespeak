@@ -509,8 +509,14 @@ async fn a_port_move_takes_effect_for_the_next_transfer() {
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while std::time::Instant::now() < deadline {
         for _ in handle.drain_events() {}
-        if target.exists() {
-            assert_eq!(std::fs::read(&target).expect("read"), b"moved");
+        // Wait for the *contents*, not just the path. The server creates the
+        // file before it writes the body, and on Windows `exists()` can be true
+        // while the write is still in flight — reading then sees an empty file
+        // and the test fails on a race, not on a bug.
+        if std::fs::read(&target)
+            .map(|data| data == b"moved")
+            .unwrap_or(false)
+        {
             return;
         }
         std::thread::sleep(Duration::from_millis(50));
