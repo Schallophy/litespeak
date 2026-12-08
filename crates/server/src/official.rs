@@ -517,6 +517,11 @@ fn read_server_groups(
     // `Normal`). Read the template's grants once per template id, then fall
     // back to them when the live group carries none of its own.
     let mut template_cache: HashMap<i64, BTreeMap<u32, Grant>> = HashMap::new();
+    // A client can be listed under a *template* group (`server_id = 0`) rather
+    // than its live counterpart: the stock server treats the two as the same
+    // group, but their ids differ (6 vs 211, say). Remember which live group a
+    // template maps to, so a membership that names the template id resolves.
+    let mut template_to_live: HashMap<i64, u64> = HashMap::new();
 
     let mut statement = connection.prepare(
         "select group_id, name, type, server_id, org_group_id from groups_server \
@@ -545,6 +550,11 @@ fn read_server_groups(
             next += 1;
         }
         map.insert(official_id, target_id);
+        // A live group names its template; record the reverse so a membership
+        // stored under the template id can be resolved to this live group.
+        if let Some(template) = org_group_id {
+            template_to_live.insert(template, target_id);
+        }
         let mut permissions =
             read_permissions(connection, "perm_server_group", group_server, official_id)?;
         // A live group (`type = 1`) inherits from its template when its own
@@ -598,6 +608,14 @@ fn read_server_groups(
             .iter()
             .map(StoredGroup::from)
             .collect();
+    }
+    // A membership can name a template id. Point it at the live group that
+    // inherits from it, so the client keeps the group the stock server meant
+    // instead of importing with no group at all. This overrides the template's
+    // own entry: a client is never meaningfully "in" a template group, and the
+    // stock server resolves such a row through `org_group_id`.
+    for (template, live) in template_to_live {
+        map.insert(template, live);
     }
     Ok((groups, map))
 }

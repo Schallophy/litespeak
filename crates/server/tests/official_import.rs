@@ -258,6 +258,24 @@ fn create_database(path: &Path) {
             [],
         )
         .unwrap();
+    // Bob is listed under the *template* group 4 (`Normal`), not the live 212.
+    // A stock server treats the two as one group; an import that only mapped
+    // live ids dropped this membership and left him with no permissions.
+    connection
+        .execute(
+            "insert into clients (client_id, server_id, client_unique_id, client_nickname, \
+             client_lastconnected, client_totalconnections, client_month_upload, \
+             client_month_download, client_total_upload, client_total_download) \
+             values (43, 1, 'uid-43', 'Bob', 101, 1, 0, 0, 0, 0)",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "insert into group_server_to_client (group_id, server_id, id1, id2) values (4, 1, 43, 0)",
+            [],
+        )
+        .unwrap();
     connection
         .execute(
             "insert into group_channel_to_client (group_id, server_id, id1, id2) values (201, 1, 42, 198)",
@@ -477,6 +495,19 @@ fn imports_channels_groups_clients_and_blocks() {
     assert!(
         alice.server_groups.contains(&212),
         "Normal keeps its official id"
+    );
+    // Bob is stored under template group 4, which the stock server treats as
+    // `Normal`. The import has to resolve it to the live group, or he joins
+    // with no server group and every permission resolves to 0.
+    let bob = stored
+        .clients
+        .iter()
+        .find(|c| c.database_id == 43)
+        .expect("Bob");
+    assert_eq!(
+        bob.server_groups,
+        vec![212],
+        "a template-group membership must resolve to its live group"
     );
     // Normal's own permission table is empty in the fixture, exactly like a real
     // 3.13.7 database; its grants come from template 4 through `org_group_id`.
