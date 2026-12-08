@@ -78,3 +78,27 @@ pub fn measure(text: &str, font_size: f32) -> Option<Metrics> {
 pub fn measure(_text: &str, _font_size: f32) -> Option<Metrics> {
     None
 }
+
+/// Baseline offset from the top of a GPUI text element, including the
+/// extra leading introduced by the default line height.
+pub fn line_baseline_offset(window: &gpui::Window, text: &str, font_size: f32) -> f32 {
+    use gpui::{TextRun, px};
+
+    let run = TextRun {
+        len: text.len(),
+        font: gpui::font(".SystemUIFont"),
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line =
+        window
+            .text_system()
+            .shape_line(text.to_string().into(), px(font_size), &[run], None);
+    let ascent: f32 = line.ascent.into();
+    let descent: f32 = line.descent.into();
+    // TextStyle::default uses the golden ratio for line height.
+    let line_height = font_size * 1.618034;
+    (line_height - ascent - descent) / 2. + ascent
+}
