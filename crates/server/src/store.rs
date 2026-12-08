@@ -315,9 +315,23 @@ pub struct Stored {
     pub welcome_message: String,
     #[serde(default = "default_max_clients")]
     pub max_clients: u16,
-    /// Empty means no server password.
+    /// The server password, as the official schema stores it.
+    ///
+    /// Empty means no password. A non-empty value is
+    /// `base64(SHA-1(base64(SHA-1(plaintext)) + keypair))` — the official
+    /// salted form, so a stock server can be started on this database and the
+    /// same password still works. A legacy JSON state wrote the plaintext
+    /// here instead; `password_hashed` says which one this is.
     #[serde(default)]
     pub password: String,
+    /// Whether `password` is already the official salted hash.
+    ///
+    /// `false` means a state written by an older build, which stored the
+    /// plaintext; [`State::from_stored`] converts it once. The default is
+    /// `false` because that is what such a file contains, while the official
+    /// import and the snapshot deploy set it explicitly.
+    #[serde(default)]
+    pub password_hashed: bool,
     /// The instance-level file-transfer port, so a switch back to the official
     /// server advertises the port this one actually bound.
     #[serde(default = "default_ft_port")]
@@ -528,6 +542,7 @@ impl Stored {
                     .to_string(),
             max_clients: 32,
             password: String::new(),
+            password_hashed: true,
             filetransfer_port: default_ft_port(),
             channels: vec![StoredChannel::from(&channel)],
             clients: Vec::new(),
@@ -584,6 +599,22 @@ pub fn password_hash(text: &str) -> String {
     use base64::Engine;
     use sha1::{Digest, Sha1};
     BASE64_STANDARD.encode(Sha1::digest(text.as_bytes()))
+}
+
+/// The official salted server/channel password hash.
+///
+/// The stock server stores `base64(SHA-1(base64(SHA-1(plaintext)) + keypair))`,
+/// where the keypair is the server's `virtualserver_keypair`. A client sends the
+/// inner `base64(SHA-1(plaintext))` in `client_server_password`, so the check
+/// appends the keypair and hashes once more; it never sees the plaintext.
+pub fn salted_password_hash(inner: &str, keypair: &str) -> String {
+    use base64::prelude::BASE64_STANDARD;
+    use base64::Engine;
+    use sha1::{Digest, Sha1};
+    let mut data = Vec::with_capacity(inner.len() + keypair.len());
+    data.extend_from_slice(inner.as_bytes());
+    data.extend_from_slice(keypair.as_bytes());
+    BASE64_STANDARD.encode(Sha1::digest(&data))
 }
 
 /// Reads and writes the state.

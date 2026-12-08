@@ -24,10 +24,14 @@ use litespeak_server::world::World;
 
 /// Starts a server on an ephemeral port and returns its address.
 async fn spawn_server() -> SocketAddr {
+    spawn_server_with(World::new()).await
+}
+
+/// The same, on a world prepared by the test.
+async fn spawn_server_with(world: Arc<World>) -> SocketAddr {
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
     let addr = socket.local_addr().expect("local addr");
     let local = addr;
-    let world = World::new();
     let config = ServerConfig::default();
 
     let udp = socket.clone();
@@ -50,6 +54,57 @@ async fn spawn_server() -> SocketAddr {
     });
 
     addr
+}
+
+/// A server imported from an official database accepts the real password.
+///
+/// The stock schema stores `base64(SHA-1(base64(SHA-1(plaintext)) + keypair))`
+/// while the client sends only the inner hash, so a join has to append the
+/// keypair and hash once more. The old code compared the two directly, which
+/// could never match: every client that typed the right password was refused
+/// with `invalid server password`. This drives the real client through
+/// `clientinit`, where the password travels.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_imported_server_password_accepts_the_plaintext() {
+    let _ = env_logger::builder().is_test(true).try_init();
+
+    let stored = litespeak_server::store::Stored::fresh(9987);
+    let mut state = litespeak_server::world::State::from_stored(&stored);
+    let inner = litespeak_server::store::password_hash("letmein");
+    state.password = litespeak_server::store::salted_password_hash(&inner, &state.keypair);
+    state.password_hashed = true;
+    let world = World::from_stored(&state.to_stored(&stored));
+    let addr = spawn_server_with(world).await;
+
+    // The right password gets in.
+    let handle = litespeak_client::Handle::create(litespeak_client::ConnectParams {
+        address: addr.to_string(),
+        identity: String::new(),
+        nickname: "probe".to_string(),
+        server_password: Some("letmein".to_string()),
+        ..Default::default()
+    })
+    .expect("the handle starts");
+    wait_connected(&handle).await;
+
+    // The wrong one is refused, so the hash is actually checked and not skipped.
+    let refused = litespeak_client::Handle::create(litespeak_client::ConnectParams {
+        address: addr.to_string(),
+        identity: String::new(),
+        nickname: "wrong".to_string(),
+        server_password: Some("not-the-password".to_string()),
+        ..Default::default()
+    })
+    .expect("the handle starts");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        for _ in refused.drain_events() {}
+        assert!(
+            !refused.is_connected(),
+            "a wrong password was accepted against the stored hash"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// The client connects, and says so itself.

@@ -121,6 +121,13 @@ fn create_database(path: &Path) {
         ("virtualserver_hostmessage", "maintenance"),
         ("virtualserver_reserved_slots", "3"),
         ("virtualserver_machine_id", "machine-1"),
+        // The keypair salts the password hash. This synthetic pair is not from a
+        // live server; `testpass` below stores the deterministic value it produces.
+        (
+            "virtualserver_keypair",
+            "MG8DAgeAAgEgAiA33ENQ3dIFKmfV7EVpzGFHvbdX8fCDKtuIGj6F57X1wAIhANUx5aN3YNodxYEszRYaVo1aDVp5eNdOBHxdDch/EsLgAiEAlYV4d/B195OPae8tUu0vx3hR/uja7pNw25/E8M9g4Os=",
+        ),
+        ("virtualserver_password", "lxncq34yg4KNdWk2DfhKuWOBQlg="),
     ];
     for (ident, value) in props {
         connection
@@ -354,6 +361,17 @@ fn imports_channels_groups_clients_and_blocks() {
     assert_eq!(stored.settings.hostmessage, "maintenance");
     assert_eq!(stored.settings.reserved_slots, 3);
     assert_eq!(stored.settings.machine_id, "machine-1");
+    // The official schema stores the salted hash; the import keeps it as-is and
+    // marks it, so a join hashes the client's value with the same keypair.
+    assert!(stored.password_hashed, "the hash was taken for plaintext");
+    assert_eq!(
+        stored.password,
+        litespeak_server::store::salted_password_hash(
+            &litespeak_server::store::password_hash("testpass"),
+            &stored.identity,
+        ),
+        "the imported password is not the stock salted hash"
+    );
 
     // The stock default channel is 198; a joining client lands on this server's
     // channel 1, so the import has to move it.
@@ -623,6 +641,24 @@ fn export_round_trips_through_the_official_schema() {
         )
         .unwrap();
     assert_eq!(key, first.identity);
+    // The password is written back as the salted hash the stock server expects.
+    let stored_password: String = connection
+        .query_row(
+            "select value from server_properties where server_id = 1 and ident = 'virtualserver_password'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_password, first.password);
+    assert!(first.password_hashed);
+    assert_eq!(
+        litespeak_server::store::salted_password_hash(
+            &litespeak_server::store::password_hash("testpass"),
+            &first.identity,
+        ),
+        stored_password,
+        "the export must keep the stock salted hash"
+    );
     let uid: String = connection
         .query_row(
             "select value from server_properties where server_id = 1 and ident = 'virtualserver_unique_identifier'",

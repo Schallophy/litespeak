@@ -723,7 +723,20 @@ pub struct State {
     /// The welcome message shown on connect.
     pub welcome_message: String,
     /// The server password; empty means open.
+    ///
+    /// Stored as the official salted hash
+    /// `base64(SHA-1(base64(SHA-1(plaintext)) + keypair))`, so the value can be
+    /// written back to an official database unchanged. A legacy JSON state
+    /// holds the plaintext until [`State::from_stored`] converts it.
     pub password: String,
+    /// Whether `password` is already the official salted hash rather than
+    /// plaintext from an older JSON state.
+    pub password_hashed: bool,
+    /// The server's `virtualserver_keypair`, which salts the password hash.
+    ///
+    /// Kept here so a join can verify a password without reaching into the
+    /// store; the identity is fixed for the life of the world.
+    pub keypair: String,
     /// The client limit; 0 means unlimited.
     pub max_clients: u32,
     /// Everything else `serveredit` can change and `serverinfo` reports.
@@ -947,6 +960,23 @@ impl State {
             stored.channel_groups.iter().map(Group::from).collect()
         };
 
+        // The official schema stores the password as
+        // `base64(SHA-1(base64(SHA-1(plaintext)) + keypair))`. A JSON state
+        // written by an older build stored the plaintext instead, so convert it
+        // here once; after that the field is always the salted hash and the
+        // value can be written straight back to an official database.
+        let (password, password_hashed) = if stored.password.is_empty() {
+            (String::new(), true)
+        } else if stored.password_hashed {
+            (stored.password.clone(), true)
+        } else {
+            let inner = crate::store::password_hash(&stored.password);
+            (
+                crate::store::salted_password_hash(&inner, &stored.identity),
+                true,
+            )
+        };
+
         Self {
             channels,
             clients: BTreeMap::new(),
@@ -962,7 +992,9 @@ impl State {
             bans: stored.bans.clone(),
             name: stored.name.clone(),
             welcome_message: stored.welcome_message.clone(),
-            password: stored.password.clone(),
+            password,
+            password_hashed,
+            keypair: stored.identity.clone(),
             max_clients: u32::from(stored.max_clients),
             settings: stored.settings.clone(),
             bytes_uploaded: 0,
@@ -1536,19 +1568,24 @@ impl State {
         before - self.bans.len()
     }
 
-    /// Whether `password` is a temporary password whose window is open.
+    /// Whether `inner` — a client's `base64(SHA-1(plaintext))` — is a
+    /// temporary password whose window is open.
     ///
     /// The window is checked here rather than when the entry is written: a
     /// password that was valid when created must stop working on its own, with
-    /// no timer and no cleanup job that could fail.
-    pub fn temp_password_matches(&self, password: &str) -> bool {
-        if password.is_empty() {
+    /// no timer and no cleanup job that could fail. Entries keep the plaintext
+    /// (an operator reads them back with `servertemppasswordlist`), so each one
+    /// is hashed for the comparison rather than the client's value.
+    pub fn temp_password_matches(&self, inner: &str) -> bool {
+        if inner.is_empty() {
             return false;
         }
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
-        self.temp_passwords
-            .iter()
-            .any(|entry| entry.password == password && entry.start <= now && now < entry.end)
+        self.temp_passwords.iter().any(|entry| {
+            crate::store::password_hash(&entry.password) == inner
+                && entry.start <= now
+                && now < entry.end
+        })
     }
 
     /// Adds a privilege key that grants a server group, and returns it.
@@ -1609,6 +1646,7 @@ impl State {
         stored.name = self.name.clone();
         stored.welcome_message = self.welcome_message.clone();
         stored.password = self.password.clone();
+        stored.password_hashed = self.password_hashed;
         stored.max_clients = self.max_clients.min(u32::from(u16::MAX)) as u16;
         stored.settings = self.settings.clone();
         stored.next_client_id = self.next_client_id;
