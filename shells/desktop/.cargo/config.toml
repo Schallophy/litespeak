@@ -1,0 +1,5 @@
+[build]
+# Keep this shell's artifacts under the repository `target/`, where
+# `tools/prune-target.py` can clear them along with the main workspace.
+# A local `shells/desktop/target/` would be invisible to that script.
+target-dir = "../../target/gpui-desktop"
