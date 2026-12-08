@@ -511,8 +511,15 @@ fn read_server_groups(
     let mut map = HashMap::new();
     let mut next = 1u64;
 
+    // A live group inherits its grants from the template group named by
+    // `org_group_id`; the official schema often leaves the live group's own
+    // `perm_server_group` rows empty (a stock 3.13.7 database has none for
+    // `Normal`). Read the template's grants once per template id, then fall
+    // back to them when the live group carries none of its own.
+    let mut template_cache: HashMap<i64, BTreeMap<u32, Grant>> = HashMap::new();
+
     let mut statement = connection.prepare(
-        "select group_id, name, type, server_id from groups_server \
+        "select group_id, name, type, server_id, org_group_id from groups_server \
          where server_id = ?1 or (?2 and server_id = 0) order by server_id, group_id",
     )?;
     let rows = statement.query_map(rusqlite::params![sid, include_instance], |row| {
@@ -521,10 +528,11 @@ fn read_server_groups(
             row.get::<_, String>(1)?,
             row.get::<_, i64>(2)?,
             row.get::<_, i64>(3)?,
+            row.get::<_, Option<i64>>(4)?,
         ))
     })?;
     for row in rows {
-        let (official_id, name, kind, group_server) = row?;
+        let (official_id, name, kind, group_server, org_group_id) = row?;
         // Keep the official id: scripts, clients and tooling expect the same
         // server group numbers after a migration. Only a duplicate or a zero
         // id has to move.
@@ -539,6 +547,27 @@ fn read_server_groups(
         map.insert(official_id, target_id);
         let mut permissions =
             read_permissions(connection, "perm_server_group", group_server, official_id)?;
+        // A live group (`type = 1`) inherits from its template when its own
+        // table is empty. The stock server resolves permissions through
+        // `org_group_id`, and its live `Normal` group has no rows of its own, so
+        // importing only the live rows left every Normal member with no
+        // permissions at all — `i_client_max_channel_subscriptions` resolved to
+        // 0 and `channelsubscribe` was refused. Copy the template's grants when
+        // the live group has none.
+        if permissions.is_empty() {
+            if let Some(template) = org_group_id {
+                let grants = match template_cache.get(&template) {
+                    Some(grants) => grants.clone(),
+                    None => {
+                        let grants =
+                            read_permissions(connection, "perm_server_group", 0, template)?;
+                        template_cache.insert(template, grants.clone());
+                        grants
+                    }
+                };
+                permissions = grants;
+            }
+        }
         // The server's own minimum grants are merged under the official set:
         // a stock Server Admin often carries more, but this server checks a few
         // names the official table may not include.
@@ -546,6 +575,7 @@ fn read_server_groups(
             match name.as_str() {
                 "Guest" => Some(perm::guest_grants()),
                 "Server Admin" => Some(perm::admin_grants()),
+                "Normal" => Some(perm::from_rows(crate::stock_groups::normal())),
                 _ => None,
             }
         } else {
@@ -2502,7 +2532,12 @@ fn write_server_groups(
                  values (?1, ?2, 0, ?3, ?4, ?5, ?6)",
                 rusqlite::params![
                     group_sid,
-                    group.id as i64,
+                    // The mapped official id, not the internal one: the row has
+                    // to point at the group this export just wrote, and the two
+                    // differ whenever a group moved off a taken id. Writing the
+                    // internal id left a re-import with no grants for that
+                    // group.
+                    group_id as i64,
                     name,
                     value,
                     if negated { 1 } else { 0 },
