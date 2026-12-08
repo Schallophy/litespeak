@@ -784,7 +784,10 @@ What is carried both ways:
   servers. A live group inherits its template's grants through `org_group_id`
   when its own `perm_server_group` rows are empty, which is the normal layout
   for a stock database; without that the live `Normal` group imported with no
-  permissions and its members were refused `channelsubscribe` on join;
+  permissions and its members were refused `channelsubscribe` on join. A
+  membership stored under a *template* group resolves to the live group that
+  inherits from it, because the stock server treats the two as one group and
+  the ids differ;
 - client identities (database id, UID, nickname, description, icon, phonetic
   name), server-group memberships, channel group and client permissions;
 - privilege keys, bans, offline messages, complaints and temporary passwords;
