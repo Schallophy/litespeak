@@ -1,5 +1,16 @@
 # Changelog
 
+## server-v0.1.23 — 2026-12-08
+
+- A stock TeamSpeak 3.6.2 client can complete the handshake again when its
+  `clientek` and its acknowledgement of `initivexpand2` arrive in that order.
+  The acknowledgement is fake-encrypted; once `clientek` had installed the
+  shared key the server tried to real-decrypt it, failed the MAC check, and
+  dropped the session with `Ack Packet 0:0 has a wrong mac` — the client showed
+  `failed to connect to server`. The first acknowledgement is now tried with the
+  fake key on either side, with a real decrypt as the fallback, so the packet
+  order no longer decides whether a connection succeeds.
+
 ## server-v0.1.22 — 2026-12-08
 
 - A client that is listed under a *template* group keeps its group after the
