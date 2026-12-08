@@ -786,7 +786,12 @@ What is carried both ways:
   name), server-group memberships, channel group and client permissions;
 - privilege keys, bans, offline messages, complaints and temporary passwords;
 - the server private key (`virtualserver_keypair`), so the UID does not change
-  and client bookmarks keep working.
+  and client bookmarks keep working;
+- the server password. The official schema stores
+  `base64(SHA-1(base64(SHA-1(plaintext)) + virtualserver_keypair))`, and a client
+  sends only the inner hash, so a join appends the keypair and hashes once more.
+  `serveredit virtualserver_password=` stores that same salted value, so a stock
+  server started on this database keeps the password.
 
 Fields this server does not model are carried through instead of being
 overwritten: client login name/password, traffic counters, last IP, channel
