@@ -223,7 +223,22 @@ pub fn admit(
         )
     {
         let given = request.server_password.as_deref().unwrap_or("");
-        if given != state.password && !state.temp_password_matches(given) {
+        // The client sends `base64(SHA-1(plaintext))` in `client_server_password`.
+        // The stock server stores `base64(SHA-1(that + keypair))`, so the same
+        // one more hash is what the comparison needs. A JSON state from an older
+        // build stored the plaintext and is converted on load, so by now
+        // `password` is always the salted hash.
+        let matches = if state.password_hashed {
+            crate::store::salted_password_hash(given, &state.keypair) == state.password
+        } else {
+            // Unconverted legacy value: compare the inner hash directly.
+            given == state.password
+        };
+        // A temporary password is stored in the clear (it is a short-lived
+        // guest password an operator reads off), but the client still sends
+        // `base64(SHA-1(plaintext))`, so each entry is hashed for the compare.
+        let temp = state.temp_password_matches(given);
+        if !matches && !temp {
             return Err(Refused(error::INVALID_SERVER_PASSWORD));
         }
     }
@@ -916,7 +931,12 @@ mod tests {
     #[test]
     fn a_wrong_server_password_is_refused() {
         let mut state = state();
-        state.password = "secret".into();
+        // `state.password` holds the official salted hash and a client sends the
+        // inner `base64(SHA-1(plaintext))`, so the fixture builds both the way
+        // the join does.
+        let inner = crate::store::password_hash("secret");
+        state.password = crate::store::salted_password_hash(&inner, &state.keypair);
+        state.password_hashed = true;
         let mut req = request("probe");
         req.uid = "uid".into();
         assert_eq!(
@@ -924,8 +944,33 @@ mod tests {
             Err(Refused(error::INVALID_SERVER_PASSWORD))
         );
 
-        req.server_password = Some("secret".into());
+        req.server_password = Some(inner.clone());
         admit(&mut state, &req, |_| false).expect("the right password is accepted");
+    }
+
+    /// The stock server stores `base64(SHA-1(base64(SHA-1(plaintext)) + keypair))`.
+    /// The client sends only the inner hash, so the check appends the keypair and
+    /// hashes once more. The vector below is a synthetic fixture: with
+    /// its keypair, `testpass` stores as `lxncq34yg4KNdWk2DfhKuWOBQlg=`.
+    #[test]
+    fn the_server_password_matches_the_official_salted_hash() {
+        const KEYPAIR: &str = "MG8DAgeAAgEgAiA33ENQ3dIFKmfV7EVpzGFHvbdX8fCDKtuIGj6F57X1wAIhANUx5aN3YNodxYEszRYaVo1aDVp5eNdOBHxdDch/EsLgAiEAlYV4d/B195OPae8tUu0vx3hR/uja7pNw25/E8M9g4Os=";
+        let inner = crate::store::password_hash("testpass");
+        assert_eq!(
+            crate::store::salted_password_hash(&inner, KEYPAIR),
+            "lxncq34yg4KNdWk2DfhKuWOBQlg=",
+            "the salted hash does not match the stock server's stored value"
+        );
+
+        let mut state = state();
+        state.password = "lxncq34yg4KNdWk2DfhKuWOBQlg=".into();
+        state.password_hashed = true;
+        state.keypair = KEYPAIR.into();
+
+        let mut req = request("probe");
+        req.uid = "uid".into();
+        req.server_password = Some(inner);
+        admit(&mut state, &req, |_| false).expect("the plaintext password is accepted");
     }
 
     #[test]
@@ -1121,7 +1166,9 @@ mod tests {
     #[test]
     fn a_temporary_password_opens_a_locked_server() {
         let mut state = state_with_admin();
-        state.password = "real".into();
+        let inner = crate::store::password_hash("real");
+        state.password = crate::store::salted_password_hash(&inner, &state.keypair);
+        state.password_hashed = true;
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         state.temp_passwords.push(crate::world::TempPassword {
             password: "guest".into(),
@@ -1135,13 +1182,14 @@ mod tests {
         let mut req = request("probe");
         req.uid = "uid".into();
 
-        req.server_password = Some("guest".into());
+        // The client sends `base64(SHA-1(plaintext))`, never the plaintext.
+        req.server_password = Some(crate::store::password_hash("guest"));
         admit(&mut state, &req, |_| false).expect("a live temporary password is accepted");
 
-        req.server_password = Some("real".into());
+        req.server_password = Some(inner.clone());
         admit(&mut state, &req, |_| false).expect("the real password still works");
 
-        req.server_password = Some("wrong".into());
+        req.server_password = Some(crate::store::password_hash("wrong"));
         assert_eq!(
             admit(&mut state, &req, |_| false),
             Err(Refused(error::INVALID_SERVER_PASSWORD))
@@ -1149,7 +1197,7 @@ mod tests {
 
         // The same password, one second after its window closes.
         state.temp_passwords[0].end = now - 1;
-        req.server_password = Some("guest".into());
+        req.server_password = Some(crate::store::password_hash("guest"));
         assert_eq!(
             admit(&mut state, &req, |_| false),
             Err(Refused(error::INVALID_SERVER_PASSWORD))

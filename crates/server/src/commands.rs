@@ -6244,7 +6244,19 @@ impl Dispatcher {
                 state.max_clients = u32::from(limit);
             }
             if let Some(password) = password {
-                state.password = password;
+                // `serveredit` from a query carries the plaintext (a voice
+                // client never sets this field). Store the official salted
+                // hash, exactly what a stock server writes: one SHA-1 for the
+                // client's `client_server_password`, then one more with the
+                // keypair, so a switch back to the stock server keeps the
+                // password and a join can verify it.
+                if password.is_empty() {
+                    state.password.clear();
+                } else {
+                    let inner = crate::store::password_hash(&password);
+                    state.password = crate::store::salted_password_hash(&inner, &state.keypair);
+                }
+                state.password_hashed = true;
             }
             // Only a property that was actually sent changes: `serveredit`
             // sets what it names and leaves the rest alone, which is why every

@@ -279,6 +279,31 @@ fn serveredit_password_needs_the_password_permission() {
     );
 }
 
+/// `serveredit` from a query carries the plaintext, and the stock schema stores
+/// `base64(SHA-1(base64(SHA-1(plaintext)) + keypair))`. The server has to store
+/// that same salted hash, or a join could never match it and a stock server
+/// started on this database would not accept the password either.
+#[test]
+fn serveredit_stores_the_official_salted_hash() {
+    let (world, d, id) = admin_world();
+    let reply = d.handle(id, b"serveredit virtualserver_password=secret");
+    assert_ne!(error_id(&reply), Some(2568), "{}", body(&reply));
+    let (password, hashed, keypair) = world.with_state(|state| {
+        (
+            state.password.clone(),
+            state.password_hashed,
+            state.keypair.clone(),
+        )
+    });
+    assert!(hashed, "the password was stored as plaintext");
+    let inner = litespeak_server::store::password_hash("secret");
+    assert_eq!(
+        password,
+        litespeak_server::store::salted_password_hash(&inner, &keypair),
+        "the stored value is not the official salted hash"
+    );
+}
+
 #[test]
 fn serveredit_maxclients_needs_the_maxclients_permission() {
     let (world, d, id) = admin_world();
