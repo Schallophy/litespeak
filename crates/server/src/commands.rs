@@ -2844,8 +2844,19 @@ impl Dispatcher {
         let mut out = Vec::new();
         self.channel_group_list(false, &mut out);
         self.server_group_list(false, &mut out);
+        if let Some(packet) = self.needed_permissions(client_id) {
+            out.push(packet);
+        }
+        out
+    }
 
-        // The client's effective permission values, in the official numbering.
+    /// The client's effective permission values, in the official numbering.
+    ///
+    /// A stock client caches this table from `notifyclientneededpermissions`
+    /// and uses it to decide which dialogs and context-menu entries are
+    /// enabled. Sending it again after a token or a group change is what makes
+    /// the new rights usable without a reconnect.
+    fn needed_permissions(&self, client_id: u16) -> Option<OutPacket> {
         let rows = self.world.with_state(|state| {
             let mut rows = Vec::new();
             for (name, wire) in crate::official_ids::OFFICIAL_IDS {
@@ -2861,19 +2872,18 @@ impl Dispatcher {
             }
             rows
         });
-        if !rows.is_empty() {
-            let mut cmd = new_command("notifyclientneededpermissions");
-            for (i, (wire, value)) in rows.iter().enumerate() {
-                if i > 0 {
-                    cmd.start_new_part();
-                }
-                cmd.arg("permid", wire);
-                cmd.arg("permvalue", value);
-            }
-            let p = cmd.into_packet();
-            out.push(p);
+        if rows.is_empty() {
+            return None;
         }
-        out
+        let mut cmd = new_command("notifyclientneededpermissions");
+        for (i, (wire, value)) in rows.iter().enumerate() {
+            if i > 0 {
+                cmd.start_new_part();
+            }
+            cmd.arg("permid", wire);
+            cmd.arg("permvalue", value);
+        }
+        Some(cmd.into_packet())
     }
 
     fn client_update(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
@@ -5906,41 +5916,37 @@ impl Dispatcher {
         let Some(uid) = uid else {
             return ERROR_CLIENT_INVALID_ID;
         };
-        let (result, groups) = self.world.with_state(|state| {
+        let (result, database_id) = self.world.with_state(|state| {
             let redeemed = crate::admission::redeem_token(state, &uid, &token);
-            let mut groups = None;
+            let mut database_id = None;
             if redeemed.is_ok() {
-                // The live connection carries its own copy of the groups;
+                // The live connections carry their own copy of the groups;
                 // without this the client holds the new group only after a
-                // reconnect.
+                // reconnect. Update every connection of the same identity, not
+                // just the one that redeemed the key.
                 let row = state
                     .database
                     .get(&uid)
-                    .map(|row| (row.server_groups.clone(), row.channel_group));
-                if let (Some((server_groups, channel_group)), Some(client)) =
-                    (row, state.clients.get_mut(&client_id))
-                {
-                    client.server_groups = server_groups.clone();
-                    client.channel_group = channel_group;
-                    groups = Some((server_groups, channel_group));
+                    .map(|row| (row.database_id, row.server_groups.clone(), row.channel_group));
+                if let Some((db_id, server_groups, channel_group)) = row {
+                    database_id = Some(db_id);
+                    for client in state.clients.values_mut().filter(|c| c.uid == uid) {
+                        client.server_groups = server_groups.clone();
+                        client.channel_group = channel_group;
+                    }
                 }
                 state.refresh_talk_power();
             }
-            (redeemed, groups)
+            (redeemed, database_id)
         });
         let Ok(token) = result else {
             return result.err().map(|r| r.0).unwrap_or(ERROR_OK);
         };
-        if let Some((server_groups, channel_group)) = groups {
-            // A connected client has to learn its new groups: the book was built
-            // from the `clientlist` sent at connect, and nothing else updates
-            // `client_servergroups`. Without this the group is granted on the
-            // server and the client still shows the old list.
-            let mut cmd = new_command("notifyclientupdated");
-            cmd.arg("clid", client_id);
-            cmd.arg("client_servergroups", join_ids(&server_groups));
-            cmd.arg("client_channel_group_id", channel_group);
-            self.world.send_to(client_id, &cmd.into_packet());
+        if let Some(database_id) = database_id {
+            // Groups, the permission cache and every client's user list; the
+            // stock client only enables the group dialogs from the values in
+            // `notifyclientneededpermissions`.
+            self.announce_groups(database_id);
         }
         // `notifytokenused` is what a real server answers, and it names the
         // client the key was redeemed for.
@@ -6138,6 +6144,7 @@ impl Dispatcher {
         if !found {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
+        self.announce_channel_group(database_id);
         let _ = out;
         0
     }
@@ -8978,11 +8985,11 @@ impl Dispatcher {
     /// group added or removed on the server is invisible to the client until it
     /// reconnects, which looks like the command did nothing.
     fn announce_groups(&self, database_id: i64) {
-        let target = self.world.with_state(|state| {
+        let targets = self.world.with_state(|state| {
             state
                 .clients
                 .values()
-                .find(|c| c.database_id == database_id)
+                .filter(|c| c.database_id == database_id)
                 .map(|c| {
                     (
                         c.id,
@@ -8992,18 +8999,61 @@ impl Dispatcher {
                         c.uid.clone(),
                     )
                 })
+                .collect::<Vec<_>>()
         });
-        let Some((id, server_groups, channel_group, nickname, uid)) = target else {
-            return;
-        };
-        let mut cmd = new_command("notifyclientupdated");
-        cmd.arg("clid", id);
-        cmd.arg("invokerid", id);
-        cmd.arg("invokername", &nickname);
-        cmd.arg("invokeruid", &uid);
-        cmd.arg("client_servergroups", join_ids(&server_groups));
-        cmd.arg("client_channel_group_id", channel_group);
-        self.world.send_to(id, &cmd.into_packet());
+        for (id, server_groups, channel_group, nickname, uid) in targets {
+            let mut cmd = new_command("notifyclientupdated");
+            cmd.arg("clid", id);
+            cmd.arg("invokerid", id);
+            cmd.arg("invokername", &nickname);
+            cmd.arg("invokeruid", &uid);
+            cmd.arg("client_servergroups", join_ids(&server_groups));
+            cmd.arg("client_channel_group_id", channel_group);
+            // Every client's book holds this client's groups. Sending the
+            // notification only to the target left the acting client's user
+            // list showing the old set until it reconnected.
+            self.world.broadcast(None, &cmd.into_packet());
+            if let Some(packet) = self.needed_permissions(id) {
+                self.world.send_to(id, &packet);
+            }
+        }
+    }
+
+    /// The channel-group counterpart of [`Self::announce_groups`].
+    ///
+    /// `setchannelgroup` used to change the database row and the live client
+    /// without telling anyone, so even the target kept the old group until it
+    /// reconnected.
+    fn announce_channel_group(&self, database_id: i64) {
+        let targets = self.world.with_state(|state| {
+            state
+                .clients
+                .values()
+                .filter(|c| c.database_id == database_id)
+                .map(|c| {
+                    (
+                        c.id,
+                        c.channel_group,
+                        c.channel,
+                        c.nickname.clone(),
+                        c.uid.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+        for (id, channel_group, channel, nickname, uid) in targets {
+            let mut cmd = new_command("notifyclientupdated");
+            cmd.arg("clid", id);
+            cmd.arg("invokerid", id);
+            cmd.arg("invokername", &nickname);
+            cmd.arg("invokeruid", &uid);
+            cmd.arg("client_channel_group_id", channel_group);
+            cmd.arg("client_channel_group_inherited_channel_id", channel);
+            self.world.broadcast(None, &cmd.into_packet());
+            if let Some(packet) = self.needed_permissions(id) {
+                self.world.send_to(id, &packet);
+            }
+        }
     }
 
     /// Tells a connected client how many messages are still unread.
