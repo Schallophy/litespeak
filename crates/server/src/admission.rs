@@ -416,7 +416,13 @@ pub fn admit(
         }
     };
 
-    let (server_groups, channel_group) = state
+    // A row can exist with no server group: an official database may list a
+    // client only under a *template* group (`server_id = 0`), which the import
+    // cannot map onto a live group, so the membership is dropped. Such a client
+    // would otherwise join with no permissions at all and be refused
+    // `channelsubscribe` (i_client_max_channel_subscriptions resolves to 0).
+    // Give it the default group rather than an empty set.
+    let (mut server_groups, channel_group) = state
         .database
         .get(&request.uid)
         .map(|row| {
@@ -429,6 +435,14 @@ pub fn admit(
             vec![state.settings.default_server_group],
             state.settings.default_channel_group,
         ));
+    if server_groups.is_empty() {
+        server_groups.push(state.settings.default_server_group);
+        // Persist it too, so a later save does not write the empty set back and
+        // the next join does not repeat this.
+        if let Some(row) = state.database.get_mut(&request.uid) {
+            row.server_groups = server_groups.clone();
+        }
+    }
 
     Ok(Admission {
         database_id,
@@ -1111,6 +1125,53 @@ mod tests {
         let second = admit(&mut state, &req, |_| false).expect("second");
         assert_eq!(first.database_id, second.database_id);
         assert_eq!(state.database.get("uid").expect("row").total_connections, 2);
+    }
+
+    /// A row with no server group gets the default one.
+    ///
+    /// An official database can list a client only under a template group,
+    /// which the import used to drop, leaving the row's `server_groups` empty.
+    /// The client then joined with no permissions at all and was refused
+    /// `channelsubscribe` because `i_client_max_channel_subscriptions` resolved
+    /// to 0. The join must not leave such a client powerless.
+    #[test]
+    fn a_row_without_a_server_group_gets_the_default() {
+        // An existing admin keeps this join from claiming Server Admin, so the
+        // default group is the stock Guest one and the assertion is about the
+        // fallback, not about the first-join promotion.
+        let mut state = state_with_admin();
+        state.database.insert(
+            "uid".into(),
+            crate::store::StoredClient {
+                database_id: 7,
+                uid: "uid".into(),
+                nickname: "probe".into(),
+                description: String::new(),
+                icon_id: 0,
+                name_phonetic: String::new(),
+                server_groups: Vec::new(),
+                channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                first_connected: 0,
+                last_connected: 0,
+                total_connections: 1,
+                permissions: Vec::new(),
+            },
+        );
+
+        let mut req = request("probe");
+        req.uid = "uid".into();
+        let admitted = admit(&mut state, &req, |_| false).expect("the client joins");
+        assert_eq!(
+            admitted.server_groups,
+            vec![state.settings.default_server_group],
+            "a client with no group joined with no permissions"
+        );
+        // And the row is repaired, so the next save does not write the empty set
+        // back.
+        assert_eq!(
+            state.database.get("uid").expect("row").server_groups,
+            vec![state.settings.default_server_group]
+        );
     }
 
     #[test]
