@@ -1,5 +1,23 @@
 # Changelog
 
+## server-v0.1.21 — 2026-12-08
+
+- A member of the stock **Normal** group can subscribe to channels again. A
+  real 3.13.7 database leaves the live group's `perm_server_group` rows empty
+  and resolves them through `org_group_id`; the import read only the live rows,
+  so `Normal` arrived with no grants, `i_client_max_channel_subscriptions`
+  resolved to 0, and joining a server failed with `insufficient client
+  permissions (failed on i_client_max_channel_subscriptions)`. A live group now
+  copies its template's grants when it has none of its own, and `Normal` gets
+  the stock baseline like `Guest` and `Server Admin`.
+- The export wrote each group's grants under its internal id instead of the
+  mapped official one, so a group whose ids differed lost its permissions on
+  the next import. `Server Admin` and `Guest` kept theirs only because the two
+  ids happen to match; `Normal` did not. The export now uses the mapped id, and
+  a re-import keeps every group's set.
+- `server-v0.1.20` already carries the two fixes below; use this release, which
+  includes them and the group fix.
+
 ## server-v0.1.20 — 2026-12-08
 
 - The server password works again. A client sends `base64(SHA-1(plaintext))` in
