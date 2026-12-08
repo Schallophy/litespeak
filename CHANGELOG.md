@@ -1,5 +1,16 @@
 # Changelog
 
+## server-v0.1.24 — 2026-12-08
+
+- The live **Server Admin** group keeps its `b_group_is_permanent` grant, so a
+  stock client no longer appends "(Temp)" to it in the "Set Server Group"
+  menu. The live-group table was transcribed without the row even though the
+  template table has it; the import's baseline merge added the rest of the
+  stock set but not this flag, the live group reported `savedb=0`, and the
+  client drew it as a temporary group. The live Server Admin grants now carry
+  the row, which also repairs an imported database on the next start, and a
+  regression test pins it.
+
 ## server-v0.1.23 — 2026-12-08
 
 - A stock TeamSpeak 3.6.2 client can complete the handshake again when its
