@@ -210,6 +210,7 @@ fn create_database(path: &Path) {
         (212, "Normal", 1, 1),
         (213, "Guest", 1, 1),
         (3, "Server Admin", 0, 0),
+        (4, "Normal", 0, 0),
     ] {
         connection
             .execute(
@@ -218,6 +219,23 @@ fn create_database(path: &Path) {
             )
             .unwrap();
     }
+    // The live groups inherit from their templates through `org_group_id`, the
+    // way a stock server does; a real database often leaves the live group's own
+    // permission rows empty.
+    for (live, template) in [(211i64, 3i64), (212, 4), (213, 5)] {
+        connection
+            .execute(
+                "update groups_server set org_group_id = ?1 where group_id = ?2",
+                (template, live),
+            )
+            .unwrap();
+    }
+    connection
+        .execute(
+            "insert into groups_server (group_id, server_id, name, type) values (5, 0, 'Guest', 0)",
+            [],
+        )
+        .unwrap();
     for (id, name, kind, server) in [
         (199i64, "Channel Admin", 1i64, 1i64),
         (200, "Operator", 1, 1),
@@ -247,16 +265,20 @@ fn create_database(path: &Path) {
         )
         .unwrap();
 
+    // The live groups inherit these from their templates; a real database leaves
+    // the live group's own rows empty. `Normal`'s grant lives only on template 4,
+    // and a template row is instance-wide (`server_id = 0`).
     for (group, perm) in [
-        (212i64, "b_client_is_sticky"),
-        (213, "b_virtualserver_client_list"),
-        (211, "b_virtualserver_modify_name"),
-        (211, "i_needed_modify_power_virtualserver_info_view"),
+        (4i64, "b_client_is_sticky"),
+        (5, "b_virtualserver_client_list"),
+        (3, "b_virtualserver_modify_name"),
+        (3, "i_needed_modify_power_virtualserver_info_view"),
+        (4, "i_client_max_channel_subscriptions"),
     ] {
         connection
             .execute(
                 "insert into perm_server_group (server_id, id1, id2, perm_id, perm_value, perm_negated, perm_skip) \
-                 values (1, ?1, 0, ?2, 1, 0, 0)",
+                 values (0, ?1, 0, ?2, 1, 0, 0)",
                 (group, perm),
             )
             .unwrap();
@@ -456,6 +478,28 @@ fn imports_channels_groups_clients_and_blocks() {
         alice.server_groups.contains(&212),
         "Normal keeps its official id"
     );
+    // Normal's own permission table is empty in the fixture, exactly like a real
+    // 3.13.7 database; its grants come from template 4 through `org_group_id`.
+    // Missing that inheritance left every Normal member with no permissions and
+    // `i_client_max_channel_subscriptions` at 0, which refused `channelsubscribe`
+    // on join.
+    let normal = stored
+        .server_groups
+        .iter()
+        .find(|g| g.id == 212)
+        .expect("Normal group");
+    assert!(
+        normal.permissions.iter().any(|(id, _, _, _)| *id
+            == litespeak_server::perm::known::i_client_max_channel_subscriptions()),
+        "Normal did not inherit i_client_max_channel_subscriptions from its template"
+    );
+    assert!(
+        normal
+            .permissions
+            .iter()
+            .any(|(id, _, _, _)| *id == litespeak_server::perm::known::b_client_is_sticky()),
+        "Normal did not inherit the template's grants"
+    );
     assert_eq!(alice.channel_group, 201, "Voice keeps its official id");
     assert_eq!(alice.total_connections, 4);
     assert!(alice.permissions.iter().any(|(id, _, _, _)| {
@@ -603,6 +647,31 @@ fn export_round_trips_through_the_official_schema() {
     assert_eq!(first_client.server_groups, second_client.server_groups);
     assert_eq!(first_client.channel_group, second_client.channel_group);
     assert_eq!(first_client.permissions, second_client.permissions);
+
+    // A group's grants must survive the export even when its internal id differs
+    // from the official one it is written under; the export once wrote the
+    // internal id, so a re-import lost that group's permissions. Normal's live
+    // group is the case that surfaced it.
+    for name in ["Normal", "Server Admin", "Guest"] {
+        let a = first
+            .server_groups
+            .iter()
+            .find(|g| g.name == name && g.kind == 1)
+            .expect(name);
+        let b = second
+            .server_groups
+            .iter()
+            .find(|g| g.name == name && g.kind == 1)
+            .expect(name);
+        assert!(
+            !a.permissions.is_empty(),
+            "{name} lost its grants on import"
+        );
+        assert_eq!(
+            a.permissions, b.permissions,
+            "{name} lost its grants on the export round trip"
+        );
+    }
 
     assert_eq!(first.tokens.len(), second.tokens.len());
     assert_eq!(
