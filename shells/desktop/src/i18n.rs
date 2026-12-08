@@ -1,7 +1,7 @@
 //! Text lookups. One place to add languages later; callers use functions
 //! rather than hard-coded literals.
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Language {
     #[default]
     ZhHans,
@@ -23,5 +23,40 @@ pub fn not_connected(language: Language) -> &'static str {
     match language {
         Language::ZhHans => "未连接",
         Language::En => "Not connected",
+    }
+}
+
+pub fn language_menu(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "语言",
+        Language::En => "Language",
+    }
+}
+
+pub fn quit_app(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "退出 LiteSpeak",
+        Language::En => "Quit LiteSpeak",
+    }
+}
+
+pub fn settings_menu(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "设置…",
+        Language::En => "Settings…",
+    }
+}
+
+pub fn settings_title(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "设置",
+        Language::En => "Settings",
+    }
+}
+
+pub fn language_label(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "语言",
+        Language::En => "Language",
     }
 }

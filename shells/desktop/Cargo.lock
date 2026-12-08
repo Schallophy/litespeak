@@ -2965,6 +2965,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 name = "litespeak-desktop"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "cocoa 0.26.0",
  "core-foundation 0.10.0",
  "core-graphics 0.24.0",
