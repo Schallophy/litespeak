@@ -1,0 +1,32 @@
+version: 2
+updates:
+  # GitHub's own runners have moved to Node.js 24, and an action still built
+  # for Node.js 20 makes every job print a deprecation warning. Grouping the
+  # actions into one PR keeps that current without a dozen separate bumps.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "ci"
+
+  # The Rust dependencies. Minor and patch bumps are grouped; a major bump
+  # stays its own PR because it usually needs a code change.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      cargo-minor:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    commit-message:
+      prefix: "build"
