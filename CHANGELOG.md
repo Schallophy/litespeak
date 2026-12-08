@@ -1,5 +1,16 @@
 # Changelog
 
+## server-v0.1.22 — 2026-12-08
+
+- A client that is listed under a *template* group keeps its group after the
+  import. A stock database lists some clients under the instance-level
+  template (`server_id = 0`) rather than the live group that inherits from it,
+  and the import mapped only the live ids, so the membership was dropped and
+  the client joined with no permissions at all — refused with `insufficient
+  client permissions (failed on i_client_max_channel_subscriptions)`. The
+  membership now resolves to the live group, and a client whose row has no
+  group gets the default one at join time instead of joining powerless.
+
 ## server-v0.1.21 — 2026-12-08
 
 - A member of the stock **Normal** group can subscribe to channels again. A
