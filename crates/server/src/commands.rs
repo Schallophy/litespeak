@@ -2973,27 +2973,15 @@ impl Dispatcher {
         let updated = self.world.with_state(|state| {
             // A rename to a name another live client holds would make the
             // member list ambiguous, and the other client's own book update
-            // would fail on the duplicate.
-            //
-            // The database counts too. A name that is only stored is still
-            // that client's name, and it comes back when they reconnect; a
-            // rename onto it now would collide with the stored row. Ignoring
-            // the stored names let a client rename itself to `name1`, find
-            // that taken on the next attempt, and rename itself to `name11` —
-            // the suffix grew on every attempt.
+            // would fail on the duplicate. Only live connections count: a name
+            // that is merely stored belongs to an offline client and does not
+            // reserve it, matching the join path.
             if let Some(nickname) = nickname.as_ref() {
                 if !nickname.is_empty() {
-                    let own_uid = state
+                    let taken = state
                         .clients
-                        .get(&client_id)
-                        .map(|client| client.uid.clone())
-                        .unwrap_or_default();
-                    let taken =
-                        state.clients.values().any(|c| {
-                            c.id != client_id && c.nickname.eq_ignore_ascii_case(nickname)
-                        }) || state.database.values().any(|row| {
-                            row.uid != own_uid && row.nickname.eq_ignore_ascii_case(nickname)
-                        });
+                        .values()
+                        .any(|c| c.id != client_id && c.nickname.eq_ignore_ascii_case(nickname));
                     if taken {
                         return Err(crate::admission::error::NICKNAME_IN_USE);
                     }
