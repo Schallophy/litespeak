@@ -8,3 +8,12 @@ publish = false
 
 [dependencies]
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+cocoa = "0.26"
+objc = "0.2"
+raw-window-handle = "0.6"
+
+[[bin]]
+name = "LiteSpeak"
+path = "src/main.rs"
