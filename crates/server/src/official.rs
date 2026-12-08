@@ -282,6 +282,10 @@ fn read_server(
     }
     if let Some(value) = properties.get("virtualserver_password") {
         stored.password = value.clone();
+        // The official schema stores the salted hash; keep it as-is. An empty
+        // value means no password. A database written by an older build of this
+        // server holds the plaintext, which the load path converts.
+        stored.password_hashed = true;
     }
     read_settings(&mut stored, &properties);
     {
@@ -1884,6 +1888,9 @@ fn write_properties(
         "virtualserver_maxclients",
         &server.max_clients.to_string(),
     )?;
+    // `server.password` is already the official salted hash; write it back
+    // unchanged so a stock server started on this database keeps the same
+    // password. An old JSON state was converted on load.
     set_property(tx, sid, "virtualserver_password", &server.password)?;
     set_property(
         tx,

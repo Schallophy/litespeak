@@ -452,6 +452,9 @@ pub fn deploy(state: &mut State, text: &str, _config: &ServerConfig) -> Vec<(u64
     }
     if let Some(value) = get(&header, "virtualserver_password") {
         state.password = unescape(value);
+        // The snapshot text is the official format, so the value is already the
+        // salted hash.
+        state.password_hashed = true;
     }
     if let Some(value) =
         get(&header, "virtualserver_default_server_group").and_then(|v| v.parse().ok())
