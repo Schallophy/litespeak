@@ -417,8 +417,9 @@ pub fn default_server_groups() -> Vec<Group> {
             name: "Normal".to_string(),
             kind: 1,
             icon_id: 0,
-            // A stock 3.13.9 gives Normal `b_group_is_permanent=1`, so its
-            // `savedb` is 1 while Server Admin and Guest report 0.
+            // A stock 3.13.9 gives Server Admin and Normal
+            // `b_group_is_permanent=1`, so their `savedb` is 1; Guest is
+            // temporary.
             permissions: normal_permissions(),
         },
         Group {
