@@ -781,7 +781,10 @@ What is carried both ways:
   199–202) and the instance-level query groups/templates (1/2 and 3–5). A fresh
   JSON server now uses the same ids and the same template/query groups, so a
   stock client and tool see the numbers it expects on both fresh and migrated
-  servers;
+  servers. A live group inherits its template's grants through `org_group_id`
+  when its own `perm_server_group` rows are empty, which is the normal layout
+  for a stock database; without that the live `Normal` group imported with no
+  permissions and its members were refused `channelsubscribe` on join;
 - client identities (database id, UID, nickname, description, icon, phonetic
   name), server-group memberships, channel group and client permissions;
 - privilege keys, bans, offline messages, complaints and temporary passwords;
