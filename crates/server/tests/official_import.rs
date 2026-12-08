@@ -480,6 +480,22 @@ fn imports_channels_groups_clients_and_blocks() {
         .server_groups
         .iter()
         .any(|g| g.id == 3 && g.kind == 0 && g.name == "Server Admin"));
+    // The live Server Admin group must be permanent. Without the flag the
+    // stock client shows `savedb=0` as a temporary group and appends "(Temp)"
+    // to the entry in the "Set Server Group" menu.
+    let live_admin = stored
+        .server_groups
+        .iter()
+        .find(|g| g.id == 211 && g.kind == 1)
+        .expect("live Server Admin");
+    let permanent = litespeak_server::permissions::id("b_group_is_permanent").unwrap();
+    assert!(
+        live_admin
+            .permissions
+            .iter()
+            .any(|(id, value, _, _)| *id == permanent && *value == 1),
+        "the live Server Admin group lost its permanent flag"
+    );
     assert!(stored
         .channel_groups
         .iter()

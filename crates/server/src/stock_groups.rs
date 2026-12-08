@@ -415,6 +415,7 @@ pub fn server_admin() -> &'static [Row] {
         ("b_client_create_modify_serverquery_login", 1, false, false),
         ("b_ft_ignore_password", 1, false, false),
         ("b_ft_transfer_list", 1, false, false),
+        ("b_group_is_permanent", 1, false, false),
         ("i_ft_file_upload_power", 75, false, false),
         ("i_ft_file_download_power", 75, false, false),
         ("i_ft_file_delete_power", 75, false, false),
