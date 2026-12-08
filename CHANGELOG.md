@@ -1,5 +1,29 @@
 # Changelog
 
+## server-v0.1.20 — 2026-12-08
+
+- The server password works again. A client sends `base64(SHA-1(plaintext))` in
+  `client_server_password`, and a stock server stores
+  `base64(SHA-1(that + virtualserver_keypair))`; the join compared the two
+  directly, which can never match. Every client that typed the right password
+  was refused with `invalid server password` (0x0404), and only identities
+  holding `b_virtualserver_join_ignore_password` could join. The check now
+  appends the keypair and hashes once more, `serveredit
+  virtualserver_password=` stores that same salted hash, and the official
+  import/export and the snapshot carry it unchanged, so a stock server started
+  on the same database keeps the password. A JSON state from an older build
+  stored the plaintext and is converted on load.
+- Temporary passwords were checked the same wrong way: the client's hash was
+  compared to the stored plaintext. A live temporary password now opens a
+  locked server.
+- A nickname is reserved only by a live connection, the way a stock server
+  checks it. An offline client's database row no longer blocks the name, so a
+  new identity no longer takes `name1` on its first connection just because an
+  older row still holds `name`. The suffix now appears only while another
+  connection is actually online with that name, and a rename follows the same
+  rule. `server-v0.1.19` also reserved stored names, which left `Bob1`,
+  `Eve1` and `Alice2` stuck in the database.
+
 ## server-v0.1.19 — 2026-12-07
 
 - `notifycliententerview` now carries the reason a stock server uses. The
