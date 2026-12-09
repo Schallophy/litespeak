@@ -150,3 +150,43 @@ pub fn close_button_rect(window: &Window) -> Option<DebugRect> {
 pub fn close_button_rect(_window: &Window) -> Option<DebugRect> {
     None
 }
+
+/// The native NSWindow pointer as an integer, so it can cross the GPUI
+/// window-builder closure.
+#[cfg(target_os = "macos")]
+#[allow(unexpected_cfgs)]
+pub fn native_window_id(window: &Window) -> Option<usize> {
+    native_window(window).map(|window| window as usize)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn native_window_id(_window: &Window) -> Option<usize> {
+    None
+}
+
+/// Order `child` directly above `parent` without making it an AppKit child.
+///
+/// This keeps the child draggable as an ordinary window while still putting it
+/// back over the main window whenever the main window is clicked.
+#[cfg(target_os = "macos")]
+#[allow(unexpected_cfgs)]
+pub fn raise_window_above(child: &Window, parent: usize) {
+    use cocoa::base::id;
+    use objc::{msg_send, sel, sel_impl};
+
+    let Some(child_window) = native_window(child) else {
+        return;
+    };
+    let parent_window = parent as id;
+    if parent_window.is_null() {
+        return;
+    }
+    unsafe {
+        let parent_number: i64 = msg_send![parent_window, windowNumber];
+        // NSWindowAbove = 1.
+        let _: () = msg_send![child_window, orderWindow: 1 relativeTo: parent_number];
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn raise_window_above(_child: &Window, _parent: usize) {}

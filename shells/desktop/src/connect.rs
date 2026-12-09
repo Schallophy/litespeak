@@ -369,12 +369,21 @@ impl Desktop {
             is_minimizable: false,
             ..Default::default()
         };
-        cx.open_window(options, move |window, cx| {
+        let desktop_for_handle = desktop.clone();
+        let window_task = cx.open_window(options, move |window, cx| {
             crate::window::hide_minimize_and_zoom(window);
             let content = cx.new(|cx| ConnectWindow::new(window, cx, desktop.clone(), language));
             cx.new(|_cx| WindowRoot::new(content))
+        });
+        cx.spawn(async move |_this, cx| {
+            if let Ok(handle) = window_task.await {
+                let _ = desktop_for_handle.update(cx, |this, cx| {
+                    this.connect_window = Some(handle.into());
+                    cx.notify();
+                });
+            }
         })
-        .detach_and_log_err(cx);
+        .detach();
     }
 
     pub(crate) fn start_connection(
