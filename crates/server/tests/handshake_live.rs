@@ -448,6 +448,64 @@ async fn wait_connected(handle: &litespeak_client::Handle) {
     panic!("the client never connected");
 }
 
+/// A requested disconnect is a clean goodbye, not a stream error.
+///
+/// A stock client ends the teardown only when it sees its own `clid` in a
+/// `notifyclientleftview`. If the server just goes silent, the client waits out
+/// its five-second disconnect timeout and reports "connection lost" for a
+/// disconnect the user asked for. The server has to send the left view back to
+/// the leaving session before it ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_requested_disconnect_is_a_clean_goodbye() {
+    let _ = env_logger::builder().is_test(true).try_init();
+    let addr = spawn_server().await;
+    let session = litespeak_client::Session::connect(litespeak_client::SessionConfig {
+        address: addr.to_string(),
+        nickname: "goodbye-probe".to_string(),
+        ..Default::default()
+    })
+    .expect("the session starts");
+    wait_session_connected(&session).await;
+    // `is_connected` flips on `initserver`, while the server is still inside
+    // its 100 ms join window. Let the join finish so the command loop, not the
+    // join replay, is what handles the goodbye.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    session.disconnect();
+    // The server's teardown timeout for a client that stops answering is five
+    // seconds. This has to finish well before that, on the left view alone.
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let mut disconnected = false;
+    while std::time::Instant::now() < deadline {
+        for event in session.drain_events() {
+            if event.kind == "disconnected" {
+                disconnected = true;
+            }
+            if event.kind == "error" {
+                let kind = event
+                    .data
+                    .iter()
+                    .find(|(key, _)| key == "kind")
+                    .and_then(|(_, value)| match value {
+                        litespeak_client::Value::Str(kind) => Some(kind.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                assert!(
+                    kind != "stream" && kind != "poll",
+                    "a requested goodbye was reported as a stream error: {:?}",
+                    event.data
+                );
+            }
+        }
+        if disconnected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the requested disconnect produced no disconnected event");
+}
+
 /// The client-info event carries the official avatar file name.
 ///
 /// `client_base64HashClientUID` is the `a..p` nibble encoding of the UID and
