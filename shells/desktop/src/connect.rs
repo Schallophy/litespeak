@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use gpui::{
     App, Context, Entity, MouseButton, Render, WeakEntity, Window, WindowBounds, WindowOptions,
-    div, point, prelude::*, px, rgb, rgba, size,
+    canvas, div, point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_kit::component::input::{Input, InputState};
 use litespeak_client::SessionConfig;
@@ -20,6 +20,10 @@ use crate::theme::*;
 pub(crate) struct ConnectWindow {
     desktop: WeakEntity<Desktop>,
     language: Language,
+    title_baseline: f32,
+    title_metrics: Option<crate::typography::Metrics>,
+    debug_alignment: bool,
+    content_height: f32,
     address: Entity<InputState>,
     nickname: Entity<InputState>,
     password: Entity<InputState>,
@@ -33,6 +37,7 @@ impl ConnectWindow {
         desktop: WeakEntity<Desktop>,
         language: Language,
     ) -> Self {
+        let debug_alignment = crate::debug::show_alignment_debug();
         let address =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::address_label(language)));
         let nickname =
@@ -42,14 +47,51 @@ impl ConnectWindow {
         password.update(cx, |state, cx| state.set_masked(true, window, cx));
         address.update(cx, |state, cx| state.focus(window, cx));
 
-        Self {
+        let mut this = Self {
+            title_baseline: 0.,
+            title_metrics: None,
+            debug_alignment,
+            content_height: 0.,
             desktop,
             language,
             address,
             nickname,
             password,
             error: None,
+        };
+        this.refresh_text_metrics(window);
+
+        // The traffic-light position is applied after the window exists; the
+        // first frame is when the close button has its final frame.
+        let entity = cx.entity();
+        window.on_next_frame(move |window, cx| {
+            entity.update(cx, |this, cx| {
+                this.refresh_text_metrics(window);
+                cx.notify();
+            });
+        });
+        this
+    }
+
+    fn refresh_text_metrics(&mut self, window: &Window) {
+        let layout = crate::typography::center_on(
+            window,
+            i18n::connections_menu(self.language),
+            14.,
+            HEADER_HEIGHT / 2.,
+        );
+        self.title_baseline = layout.baseline;
+        self.title_metrics = layout.metrics;
+    }
+
+    fn fit_content(&mut self, content_height: f32, window: &mut Window, cx: &mut Context<Self>) {
+        if (self.content_height - content_height).abs() < 0.5 {
+            return;
         }
+        self.content_height = content_height;
+        let width = window.viewport_size().width;
+        window.resize(size(width, px(HEADER_HEIGHT + content_height)));
+        cx.notify();
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -92,63 +134,212 @@ impl ConnectWindow {
 }
 
 impl Render for ConnectWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let language = self.language;
+        let close_rect = crate::window::close_button_rect(window);
+        let close_center = close_rect
+            .map(|rect| rect.top + rect.height / 2.)
+            .unwrap_or(HEADER_HEIGHT / 2.);
+        let title_top = self
+            .title_metrics
+            .map(|metrics| metrics.top_for_center(close_center, self.title_baseline))
+            .unwrap_or(close_center - 10.);
+        let close = close_rect.filter(|_| self.debug_alignment);
+        let title_ink = if self.debug_alignment {
+            let width: f32 = window.viewport_size().width.into();
+            self.title_metrics.map(|metrics| crate::window::DebugRect {
+                left: (width - metrics.width) / 2.,
+                top: title_top + metrics.ink_top_from_line_top(self.title_baseline),
+                width: metrics.width,
+                height: metrics.ink_height,
+            })
+        } else {
+            None
+        };
+        let centre_y = close.map(|rect| rect.top + rect.height / 2.);
+
+        let error = self.error.as_deref().unwrap_or("");
+        let window_height: f32 = window.viewport_size().height.into();
+        let window_width: f32 = window.viewport_size().width.into();
+        let row_top = window_height - SETTINGS_PAD - CONTROL_HEIGHT;
+        let row_center = row_top + CONTROL_HEIGHT / 2.;
+        let error_ink = if self.debug_alignment && !error.is_empty() {
+            let layout = crate::typography::center_on(window, error, 14., row_center);
+            layout.metrics.map(|metrics| crate::window::DebugRect {
+                left: SETTINGS_PAD,
+                top: layout.top + metrics.ink_top_from_line_top(layout.baseline),
+                width: metrics.width,
+                height: metrics.ink_height,
+            })
+        } else {
+            None
+        };
+        let button_rect = self.debug_alignment.then_some(crate::window::DebugRect {
+            left: window_width - SETTINGS_PAD - 120.,
+            top: row_top,
+            width: 120.,
+            height: CONTROL_HEIGHT,
+        });
+        let row_line = self.debug_alignment.then_some(row_center);
+
         div()
+            .relative()
             .size_full()
             .bg(rgb(BG))
             .flex()
             .flex_col()
             .child(
                 div()
+                    .relative()
                     .h(px(52.))
                     .w_full()
-                    .flex()
-                    .items_center()
-                    .pl(px(88.))
-                    .text_sm()
-                    .text_color(rgb(MUTED))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-                    .child(i18n::connections_menu(language)),
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top(px(title_top))
+                            .text_center()
+                            .text_sm()
+                            .text_color(rgb(MUTED))
+                            .child(i18n::connections_menu(language)),
+                    ),
             )
             .child(
                 div()
-                    .flex_1()
+                    .relative()
                     .px(px(SETTINGS_PAD))
+                    .pt(px(8.))
                     .pb(px(SETTINGS_PAD))
                     .flex()
                     .flex_col()
-                    .gap_4()
+                    .gap_3()
+                    .child(
+                        canvas(
+                            {
+                                let entity = cx.entity();
+                                let known_height = self.content_height;
+                                move |bounds, window, _cx| {
+                                    let height: f32 = bounds.size.height.into();
+                                    if (height - known_height).abs() < 0.5 {
+                                        return;
+                                    }
+                                    window.on_next_frame(move |window, cx| {
+                                        entity.update(cx, |this, cx| {
+                                            this.fit_content(height, window, cx);
+                                        });
+                                    });
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    )
                     .child(field(i18n::address_label(language), &self.address))
                     .child(field(i18n::nickname_label(language), &self.nickname))
                     .child(field(i18n::password_label(language), &self.password))
                     .child(
                         div()
-                            .id("connect-submit")
-                            .w(px(120.))
                             .h(px(CONTROL_HEIGHT))
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .rounded_md()
-                            .bg(rgb(SELECTED))
-                            .border_1()
-                            .border_color(rgb(HAIRLINE))
-                            .cursor_pointer()
-                            .text_sm()
-                            .text_color(rgb(TEXT))
-                            .hover(|this| this.bg(rgb(HOVER)))
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
-                            .child(i18n::connect_button(language)),
-                    )
-                    .child(
-                        div()
-                            .h(px(20.))
-                            .text_sm()
-                            .text_color(rgba(0xE06C6CFF))
-                            .child(self.error.clone().unwrap_or_default()),
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(rgba(0xE06C6CFF))
+                                    .child(self.error.clone().unwrap_or_default()),
+                            )
+                            .child(
+                                div()
+                                    .id("connect-submit")
+                                    .w(px(120.))
+                                    .h(px(CONTROL_HEIGHT))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_md()
+                                    .bg(rgb(SELECTED))
+                                    .border_1()
+                                    .border_color(rgb(HAIRLINE))
+                                    .cursor_pointer()
+                                    .text_sm()
+                                    .text_color(rgb(TEXT))
+                                    .hover(|this| this.bg(rgb(HOVER)))
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.submit(window, cx)),
+                                    )
+                                    .child(i18n::connect_button(language)),
+                            ),
                     ),
             )
+            .children(close.map(|rect| {
+                div()
+                    .absolute()
+                    .left(px(rect.left))
+                    .top(px(rect.top))
+                    .w(px(rect.width))
+                    .h(px(rect.height))
+                    .border_1()
+                    .border_color(rgba(0xFFC000CC))
+            }))
+            .children(title_ink.map(|rect| {
+                div()
+                    .absolute()
+                    .left(px(rect.left))
+                    .top(px(rect.top))
+                    .w(px(rect.width))
+                    .h(px(rect.height))
+                    .border_1()
+                    .border_color(rgba(0x66CCFFCC))
+            }))
+            .children(centre_y.map(|y| {
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(y))
+                    .w_full()
+                    .h(px(1.))
+                    .bg(rgba(0xFF4444CC))
+            }))
+            .children(error_ink.map(|rect| {
+                div()
+                    .absolute()
+                    .left(px(rect.left))
+                    .top(px(rect.top))
+                    .w(px(rect.width))
+                    .h(px(rect.height))
+                    .border_1()
+                    .border_color(rgba(0x66CCFFCC))
+            }))
+            .children(button_rect.map(|rect| {
+                div()
+                    .absolute()
+                    .left(px(rect.left))
+                    .top(px(rect.top))
+                    .w(px(rect.width))
+                    .h(px(rect.height))
+                    .border_1()
+                    .border_color(rgba(0xFFC000CC))
+            }))
+            .children(row_line.map(|y| {
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(y))
+                    .w_full()
+                    .h(px(1.))
+                    .bg(rgba(0x44FF88CC))
+            }))
     }
 }
 
@@ -157,11 +348,11 @@ impl Desktop {
         let desktop = cx.entity().downgrade();
         let language = self.language;
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(520.), px(430.)), cx)),
+            window_bounds: Some(WindowBounds::centered(None, size(px(520.), px(280.)), cx)),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some(i18n::connections_menu(language).into()),
                 appears_transparent: true,
-                traffic_light_position: Some(point(px(14.), px(14.))),
+                traffic_light_position: Some(point(px(18.), px(20.))),
             }),
             is_movable: true,
             app_owns_titlebar_drag: true,
@@ -256,12 +447,18 @@ impl Desktop {
 fn field(label: &'static str, state: &Entity<InputState>) -> impl IntoElement {
     div()
         .flex()
-        .flex_col()
-        .gap_1()
-        .child(div().text_sm().text_color(rgb(MUTED)).child(label))
+        .items_center()
+        .gap_3()
         .child(
             div()
-                .w_full()
+                .w(px(96.))
+                .text_sm()
+                .text_color(rgb(MUTED))
+                .child(label),
+        )
+        .child(
+            div()
+                .flex_1()
                 .on_mouse_down(MouseButton::Left, {
                     let state = state.clone();
                     move |_, window, cx| {

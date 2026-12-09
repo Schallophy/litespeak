@@ -112,3 +112,41 @@ pub fn hide_minimize_and_zoom(window: &Window) {
 
 #[cfg(not(target_os = "macos"))]
 pub fn hide_minimize_and_zoom(_window: &Window) {}
+
+/// Bounds of the red close button only.
+///
+/// `traffic_light_rect` covers all three buttons; the connect window hides the
+/// other two, so the alignment overlay needs just this one.
+#[cfg(target_os = "macos")]
+#[allow(unexpected_cfgs)]
+pub fn close_button_rect(window: &Window) -> Option<DebugRect> {
+    use cocoa::appkit::{NSWindow, NSWindowButton};
+    use cocoa::base::nil;
+    use cocoa::foundation::NSRect;
+    use objc::{msg_send, sel, sel_impl};
+
+    let native_window = native_window(window)?;
+    unsafe {
+        let button =
+            NSWindow::standardWindowButton_(native_window, NSWindowButton::NSWindowCloseButton);
+        if button == nil {
+            return None;
+        }
+        let frame: NSRect = msg_send![button, frame];
+        let superview: cocoa::base::id = msg_send![button, superview];
+        let superview_frame: NSRect = msg_send![superview, frame];
+        const PAD: f64 = 1.0;
+        let from_top = superview_frame.size.height - (frame.origin.y + frame.size.height);
+        Some(DebugRect {
+            left: (frame.origin.x - PAD) as f32,
+            top: (from_top - PAD) as f32,
+            width: (frame.size.width + 2. * PAD) as f32,
+            height: (frame.size.height + 2. * PAD) as f32,
+        })
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn close_button_rect(_window: &Window) -> Option<DebugRect> {
+    None
+}
