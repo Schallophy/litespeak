@@ -289,7 +289,7 @@ has no case for, and silently discarding it is how a shipped feature goes quiet.
 | `client_db_list_count` | `count` int64 — only when `client_db_list` was called with `count` |
 | `client_db_entry` | `client_db_id` int64, `uid` str, `nickname` str, `created` int64, `last_connected` int64, `connections` int64, `description` str |
 | `client_db_list_done` | — |
-| `client_db_info` | `client_db_id` int64, `uid` str, `nickname` str, `description` str, `avatar_hash` str, `created` int64 |
+| `client_db_info` | `client_db_id` int64, `uid` str, `nickname` str, `description` str, `avatar_hash` str, `base64_hash_client_uid` str, `created` int64 |
 | `client_db_found` | `client_db_id` int64, `uid` str, `nickname` str, `last_connected` int64, `connections` int64 |
 | `client_db_find_done` | — |
 | `recording_started` | `path` str |
@@ -322,7 +322,7 @@ has no case for, and silently discarding it is how a shipped feature goes quiet.
 | `token_listed` | `token` str, `token_kind` str, `group_id` int64, `channel_id` int64, `created` int64, `description` str |
 | `token_list_done` | — |
 | `token_used` | `token` str, `custom_set` str, `group_id` str, `channel_id` str, `client_id` int, `client_db_id` int64, `uid` str |
-| `client_info` | `client_id` int (only when the request was recorded), `client_db_id` int64, `uid` str, `nickname` str, `channel_id` int64, `platform` str, `version` str, `version_sign` str, `login_name` str, `ip` str, `country` str, `description` str, `avatar_hash` str, `icon_id` int64, `badges` str, `idle_time` int64, `connected_time` int64, `packets_sent` int64, `packets_received` int64, `bytes_sent` int64, `bytes_received` int64, `filetransfer_bytes_sent` int64, `filetransfer_bytes_received` int64, `client_type` int, `recording` bool, `away` bool, `away_message` str, `talk_power` int, `channel_group_id` int64 |
+| `client_info` | `client_id` int (only when the request was recorded), `client_db_id` int64, `uid` str, `nickname` str, `channel_id` int64, `platform` str, `version` str, `version_sign` str, `login_name` str, `ip` str, `country` str, `description` str, `avatar_hash` str, `base64_hash_client_uid` str, `my_teamspeak_id` str, `integrations` str, `icon_id` int64, `badges` str, `idle_time` int64, `connected_time` int64, `packets_sent` int64, `packets_received` int64, `bytes_sent` int64, `bytes_received` int64, `filetransfer_bytes_sent` int64, `filetransfer_bytes_received` int64, `client_type` int, `recording` bool, `away` bool, `away_message` str, `talk_power` int, `channel_group_id` int64 |
 | `channel_info` | `parent_id` int64, `name` str, `topic` str, `description` str, `has_password` bool, `codec` str, `codec_quality` int, `max_clients` int, `max_family_clients` int, `order` int64, `is_permanent` bool, `is_default` bool, `needed_talk_power` int, `forced_silence` bool, `icon_id` int64, `delete_delay` int64 |
 | `channel_found` | `channel_id` int64, `name` str |
 | `channel_find_done` | — |
