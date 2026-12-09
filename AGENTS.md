@@ -66,10 +66,15 @@ Repository-specific rules for agents working in `litespeak`.
   keeps the next build at zero recompiles; `--keep 1` frees more (about 870 MB
   here) at the cost of recompiling roughly 160 units once. `--apply` deletes; the
   default is a dry run; `--min-age 7d` only touches copies older than that.
-- `tools/prune-target.py` is the heavier reset: it drops all incremental caches
-  and runs `cargo clean` once the tree exceeds `--max-gb` (default 20). It
-  refuses to run while `cargo` or `rustc` is active; `--dry-run` shows the
-  current size; `--clean` forces the reset.
+- `tools/prune-target.py` is the heavier reset, and the backstop. It drops the
+  `incremental` caches — cheap to regenerate, never shared between builds, and
+  about 2.6 GB here — and runs `cargo clean` once the tree exceeds `--max-gb`
+  (default 20). It refuses to run while `cargo` or `rustc` is active;
+  `--dry-run` shows the current size; `--clean` forces the reset.
+- Run `prune-fingerprints.py` first and `prune-target.py` only when the tree is
+  still too big. The order matters: `prune-fingerprints.py` is the cheap daily
+  collection that keeps the build cache warm, while `cargo clean` throws the
+  cache away and costs a full rebuild.
 - Do not delete old files from `target/` by modification time. Cargo does not
   always notice that a build script's output disappeared and the next build
   fails on a missing generated file; `cargo clean` is the safe reset.
