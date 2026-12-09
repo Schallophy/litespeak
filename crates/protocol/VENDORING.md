@@ -1,23 +1,40 @@
-# Vendored: tsclientlib
+# Provenance: the protocol stack
 
-Upstream: <https://github.com/ReSpeak/tsclientlib> at
-`ee3bc6f45a7137db7793ba5593a321df400d53e5` (master, 2026-07-22). The protocol
-crates live under `crates/protocol`, with upstream's own layout preserved. The
-client session is folded into the product crate as an internal module at
-`crates/client/src/session/`; it is not a package of its own any more. Upstream's
-licences and formatting configuration sit in `crates/protocol`, which is the
-one copy in the tree.
+The crates under `crates/protocol` (`tsproto`, `ts-bookkeeping`,
+`tsproto-packets`, `tsproto-structs`, `tsproto-types`) and the client session at
+`crates/client/src/session/` started as a copy of
+[tsclientlib](https://github.com/ReSpeak/tsclientlib). They are **first-party
+code now**: they are maintained in this repository, formatted and linted with
+the product tooling, and are no longer tracked against upstream.
 
-## Why it is in the tree
+Upstream provenance:
 
-Three things the myTeamSpeak ID proof needs are not reachable from outside:
+- Repository: <https://github.com/ReSpeak/tsclientlib>
+- Commit: `ee3bc6f45a7137db7793ba5593a321df400d53e5` (master, 2026-07-22)
+- Last upstream code push: 2026-07-22. The repository is not archived; it is
+  simply no longer followed, and no newer code had been pushed when this fork
+  was adopted.
+- The client session was folded into `litespeak-client` as the internal module
+  `crates/client/src/session/`. The protocol crates are workspace members under
+  `crates/protocol`; their package names, crate names and public APIs are kept.
+- Licence: MIT OR Apache-2.0. Upstream's `LICENSE-APACHE` and `LICENSE-MIT` stay
+  in `crates/protocol`, and the attribution is repeated in the root `NOTICE`.
+
+The table below records the changes made while the copy was still described as
+a vendored fork. It is a historical import record, not a diff against upstream:
+later commits are ordinary repository history. The `Local change (litespeak)`
+markers in the source point at the initial divergences.
+
+## Why it was brought in-tree
+
+Three things the myTeamSpeak ID proof needs were not reachable from outside:
 
 1. **The connection's shared IV.** Upstream gates `get_tsproto_client()` behind
    its `unstable` feature; that is the only way to read the value the proof is
    signed over.
 2. **That IV's length.** The IV is `alpha ‖ beta`, and `beta` is whatever the
    server negotiates: 10 bytes on the AES-128/SHA-256 handshake, 54 on the
-   other. Upstream hardcodes 54 everywhere (`compute_iv_mac`,
+   other. Upstream hardcoded 54 everywhere (`compute_iv_mac`,
    `ConnectedParams`, the `beta` parse), so on a 10-byte server the IV is 20
    bytes and the proof can never match.
 3. **The parameters have to ride on `clientinit`.** The proof signs
@@ -29,10 +46,11 @@ Three things the myTeamSpeak ID proof needs are not reachable from outside:
    `invalid signature`. `clientinit` is built inside this crate, so a provider
    hook is the only way in from outside.
 
-A git dependency cannot be edited; a fork would be a second repository to keep in
-step. A path dependency is the only form where a fix sits next to its reason.
+A git dependency cannot be edited; a fork would have been a second repository to
+keep in step. Keeping the protocol in the tree put the fix next to its reason,
+and that is why it became first-party code.
 
-## What was changed, and where
+## What was changed at import
 
 Every edit is marked `Local change (litespeak)` in the source.
 
@@ -158,42 +176,30 @@ ignores the proof.
 
 ## Workspace integration
 
-The protocol crates are workspace members so there is one lockfile, one
-`target/`, and one dependency graph, but they are not held to the product
-tooling yet:
+The protocol crates are ordinary workspace members: one lockfile, one `target/`,
+one dependency graph. They are first-party and held to the repository tooling:
 
-- `tools/fmt.sh` formats the product crates only. Running rustfmt over the
-  protocol fork with a different configuration would rewrite every file and
-  make the next upstream comparison unreadable. The client session moved into
-  `crates/client`, so it is product code now and is formatted with our style.
-- CI lints the product packages with `--no-deps`; the protocol fork's examples,
-  benches and build scripts are not part of that lint.
-- CI runs the protocol fork's library tests with `--lib`. Its examples and
-  benches need Criterion, which the product build does not.
+- Their manifests use edition 2024 and `rust-version.workspace = true` (the
+  workspace MSRV is 1.85). They were migrated from 2018 in two steps
+  (2018 → 2021 → 2024) with `cargo fix --edition`.
+- `tools/fmt.sh` formats them with the repository's default rustfmt style. The
+  upstream `.rustfmt.toml` (hard tabs, compressed expressions, nightly-only
+  options) was removed when they were adopted.
+- CI lints them with the product packages under `-D warnings`, including their
+  examples, benches and build scripts (`--all-targets --no-deps`).
+- CI still runs their library tests with `--lib`; their examples and benches
+  need Criterion, which is a dev-dependency and is not built in the product
+  test job.
 - `resolver::test::resolve_splamy_de` is `#[ignore]`d: it pins a third-party
   server IP and needs internet access, so it is not a reliable test.
 - The client session is an internal module (`litespeak_client::session`), not a
   separate package. No crate outside `litespeak-client` depends on it; its unit
   tests run with `cargo test -p litespeak-client`.
 
-## Re-vendoring
+## Upstream relationship
 
-```sh
-SRC=$(ls -d ~/.cargo/git/checkouts/tsclientlib-*/<rev>)
-rm -rf crates/protocol/tsproto crates/protocol/utils crates/client/src/session
-cp -r "$SRC"/tsproto "$SRC"/utils crates/protocol/
-# The client session becomes the module's source directory; upstream's lib.rs
-# is renamed to mod.rs so `session/lib.rs` does not turn into a second crate root.
-cp -r "$SRC"/tsclientlib/src crates/client/src/session
-mv crates/client/src/session/lib.rs crates/client/src/session/mod.rs
-cp "$SRC"/{LICENSE-APACHE,LICENSE-MIT,.rustfmt.toml,.gitattributes} crates/protocol/
-```
-
-Then re-apply the changes above (all marked `Local change (litespeak)` in the
-source), redo the `path` entries in the manifests, and add any new session
-dependency or feature to `crates/client/Cargo.toml`. Upstream's own workspace
-`Cargo.toml`, examples, README and licence copies are not copied: the protocol
-crates are members of this workspace, and the session's attribution stays in
-`crates/protocol` and the root `NOTICE`. The protocol fork keeps upstream's
-hard tabs and compressed parameters, and its `.rustfmt.toml` travels with it so
-a future re-vendor does not conflict in every file.
+There is no re-vendoring workflow and no automatic upstream tracking. If a
+future upstream commit is ever inspected, compare it against the recorded
+commit above and port fixes as normal, reviewed commits. Do not copy upstream's
+`.rustfmt.toml` back: the crates are formatted with the repository's default
+style, and reformatting churn is not a reason to preserve upstream's layout.

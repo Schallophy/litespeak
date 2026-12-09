@@ -1,15 +1,12 @@
 #!/usr/bin/env sh
-# Format the product crates only.
+# Format every workspace crate with the repository's default rustfmt style.
 #
-# `cargo fmt --all` reaches through path dependencies into the protocol fork
-# (`crates/protocol`), which keeps upstream's `.rustfmt.toml`: hard tabs,
-# compressed expressions and nightly-only options. Reformatting it would turn
-# every future upstream comparison into a conflict in every file, so it is
-# intentionally left alone here. The folded client session now lives in
-# `crates/client/src/session/` and is formatted with this crate's style.
-#
-# The package list has to be explicit because a plain `cargo fmt` formats every
-# workspace member, including the protocol fork.
+# The protocol crates under `crates/protocol` were imported from upstream
+# tsclientlib with upstream's own `.rustfmt.toml` (hard tabs and nightly-only
+# options). They are first-party now, so that configuration is gone and they
+# are formatted like the rest of the tree. The package list stays explicit so a
+# new crate is added here deliberately rather than silently pulled in by
+# `cargo fmt --all`.
 set -eu
 cd "$(dirname "$0")/.."
 set -- \
@@ -21,5 +18,10 @@ set -- \
     -p litespeak-jni \
     -p litespeak-account-demo \
     -p litespeak-web-demo \
+    -p tsproto \
+    -p ts-bookkeeping \
+    -p tsproto-packets \
+    -p tsproto-structs \
+    -p tsproto-types \
     "$@"
 cargo fmt "$@"
