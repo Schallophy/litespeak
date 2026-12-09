@@ -448,6 +448,56 @@ async fn wait_connected(handle: &litespeak_client::Handle) {
     panic!("the client never connected");
 }
 
+/// The client-info event carries the official avatar file name.
+///
+/// `client_base64HashClientUID` is the `a..p` nibble encoding of the UID and
+/// the name of the `/avatar_<encoded>` file. The protocol type had it, but the
+/// client event dropped it, so a shell could not construct the avatar path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn client_info_exposes_the_avatar_file_name() {
+    let _ = env_logger::builder().is_test(true).try_init();
+    let addr = spawn_server().await;
+    let handle = litespeak_client::Handle::create(litespeak_client::ConnectParams {
+        address: addr.to_string(),
+        identity: String::new(),
+        nickname: "avatar-probe".to_string(),
+        ..Default::default()
+    })
+    .expect("the handle starts");
+    wait_connected(&handle).await;
+
+    let own_id = handle.snapshot().own_client_id.expect("the own client id");
+    let command = format!(r#"{{"clientId":{own_id}}}"#);
+    handle.send(
+        litespeak_client::command::parse("client_info", &command).expect("a valid client info"),
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        for event in handle.drain_events() {
+            if event.kind == "client_info" {
+                let encoded = event
+                    .data
+                    .iter()
+                    .find(|(key, _)| key == "base64_hash_client_uid")
+                    .and_then(|(_, value)| match value {
+                        litespeak_client::Value::Str(text) => Some(text.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                assert!(
+                    !encoded.is_empty(),
+                    "client_info did not carry the avatar file name: {:?}",
+                    event.data
+                );
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("client_info never answered");
+}
+
 /// Drives a `Session` until it reports connected.
 async fn wait_session_connected(session: &litespeak_client::Session) {
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
