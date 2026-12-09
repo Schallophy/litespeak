@@ -60,3 +60,31 @@ pub fn language_label(language: Language) -> &'static str {
         Language::En => "Language",
     }
 }
+
+pub fn connections_menu(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "连接",
+        Language::En => "Connections",
+    }
+}
+
+pub fn connect_menu(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "连接…",
+        Language::En => "Connect…",
+    }
+}
+
+pub fn disconnect_menu(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "断开",
+        Language::En => "Disconnect",
+    }
+}
+
+pub fn no_connected_servers(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "无已连接服务器",
+        Language::En => "No connected servers",
+    }
+}
