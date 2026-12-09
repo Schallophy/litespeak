@@ -193,6 +193,7 @@ fn session_config(json: &str) -> Result<litespeak_client::SessionConfig, String>
         server_password: config.password.filter(|p| !p.is_empty()),
         channel: config.channel.filter(|c| !c.is_empty()),
         channel_password: config.channel_password.filter(|p| !p.is_empty()),
+        hardware_id: None,
         version: match (config.version, config.platform) {
             (Some(version), Some(platform))
                 if !version.trim().is_empty() && !platform.trim().is_empty() =>

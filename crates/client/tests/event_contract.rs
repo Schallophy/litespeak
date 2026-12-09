@@ -106,7 +106,8 @@ fn every_emitted_event_is_in_the_documented_contract() {
         "server_query_login_password",
         "chat_composing",
         "file_list_finished",
-        "missing_permission",
+        "effective_permission",
+        "permission_table_done",
         "channel_changed",
         "channel_password_changed",
         "plugin_command",
@@ -196,7 +197,7 @@ fn every_emitted_event_is_in_the_documented_contract() {
 
     // The count is pinned so adding an event without updating this test and
     // docs/events.md fails here rather than drifting silently.
-    assert_eq!(emitted.len(), 122, "event count drifted: {emitted:?}");
+    assert_eq!(emitted.len(), 123, "event count drifted: {emitted:?}");
 }
 
 #[test]
