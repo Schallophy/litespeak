@@ -2,7 +2,7 @@
 
 use gpui::Window;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DebugRect {
     pub left: f32,
     pub top: f32,
