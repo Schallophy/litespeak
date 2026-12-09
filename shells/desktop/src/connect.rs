@@ -22,6 +22,7 @@ pub(crate) struct ConnectWindow {
     language: Language,
     title_baseline: f32,
     title_metrics: Option<crate::typography::Metrics>,
+    close_rect: Option<crate::window::DebugRect>,
     debug_alignment: bool,
     content_height: f32,
     address: Entity<InputState>,
@@ -50,6 +51,7 @@ impl ConnectWindow {
         let mut this = Self {
             title_baseline: 0.,
             title_metrics: None,
+            close_rect: None,
             debug_alignment,
             content_height: 0.,
             desktop,
@@ -61,15 +63,11 @@ impl ConnectWindow {
         };
         this.refresh_text_metrics(window);
 
-        // The traffic-light position is applied after the window exists; the
-        // first frame is when the close button has its final frame.
+        // The traffic-light position is applied after the window exists. Poll
+        // it for a few frames, update only when the frame actually changes,
+        // then keep the settled rect.
         let entity = cx.entity();
-        window.on_next_frame(move |window, cx| {
-            entity.update(cx, |this, cx| {
-                this.refresh_text_metrics(window);
-                cx.notify();
-            });
-        });
+        check_close_position(window, entity, 6);
         this
     }
 
@@ -82,6 +80,16 @@ impl ConnectWindow {
         );
         self.title_baseline = layout.baseline;
         self.title_metrics = layout.metrics;
+    }
+
+    fn sync_close_rect(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let current = crate::window::close_button_rect(window);
+        if self.close_rect == current {
+            return false;
+        }
+        self.close_rect = current;
+        cx.notify();
+        true
     }
 
     fn fit_content(&mut self, content_height: f32, window: &mut Window, cx: &mut Context<Self>) {
@@ -136,15 +144,15 @@ impl ConnectWindow {
 impl Render for ConnectWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let language = self.language;
-        let close_rect = crate::window::close_button_rect(window);
-        let close_center = close_rect
+        let close_center = self
+            .close_rect
             .map(|rect| rect.top + rect.height / 2.)
             .unwrap_or(HEADER_HEIGHT / 2.);
         let title_top = self
             .title_metrics
             .map(|metrics| metrics.top_for_center(close_center, self.title_baseline))
             .unwrap_or(close_center - 10.);
-        let close = close_rect.filter(|_| self.debug_alignment);
+        let close = self.close_rect.filter(|_| self.debug_alignment);
         let title_ink = if self.debug_alignment {
             let width: f32 = window.viewport_size().width.into();
             self.title_metrics.map(|metrics| crate::window::DebugRect {
@@ -467,4 +475,16 @@ fn field(label: &'static str, state: &Entity<InputState>) -> impl IntoElement {
                 })
                 .child(Input::new(state)),
         )
+}
+
+fn check_close_position(window: &mut Window, entity: Entity<ConnectWindow>, remaining: usize) {
+    if remaining == 0 {
+        return;
+    }
+    window.on_next_frame(move |window, cx| {
+        let changed = entity.update(cx, |this, cx| this.sync_close_rect(window, cx));
+        if changed {
+            check_close_position(window, entity.clone(), remaining - 1);
+        }
+    });
 }
