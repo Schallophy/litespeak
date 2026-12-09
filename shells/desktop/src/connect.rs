@@ -3,10 +3,10 @@
 use std::time::Duration;
 
 use gpui::{
-    App, Context, Entity, MouseButton, Render, WeakEntity, Window, WindowBounds, WindowOptions,
-    canvas, div, point, prelude::*, px, rgb, rgba, size,
+    App, Context, Entity, KeyDownEvent, MouseButton, Render, WeakEntity, Window, WindowBounds,
+    WindowOptions, canvas, div, point, prelude::*, px, rgb, rgba, size,
 };
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use litespeak_client::SessionConfig;
 
 use crate::Connections;
@@ -40,11 +40,33 @@ impl ConnectWindow {
         language: Language,
     ) -> Self {
         let debug_alignment = crate::debug::show_alignment_debug();
+        let saved = crate::persist::load();
         let address = cx.new(|cx| InputState::new(window, cx));
         let nickname = cx.new(|cx| InputState::new(window, cx));
         let password = cx.new(|cx| InputState::new(window, cx));
         password.update(cx, |state, cx| state.set_masked(true, window, cx));
+        if !saved.address.is_empty() {
+            address.update(cx, |state, cx| {
+                state.set_value(saved.address.clone(), window, cx);
+            });
+        }
+        if !saved.nickname.is_empty() {
+            nickname.update(cx, |state, cx| {
+                state.set_value(saved.nickname.clone(), window, cx);
+            });
+        }
+        if !saved.password.is_empty() {
+            password.update(cx, |state, cx| {
+                state.set_value(saved.password.clone(), window, cx);
+            });
+        }
         address.update(cx, |state, cx| state.focus(window, cx));
+        cx.subscribe_in(&address, window, Self::on_input_event)
+            .detach();
+        cx.subscribe_in(&nickname, window, Self::on_input_event)
+            .detach();
+        cx.subscribe_in(&password, window, Self::on_input_event)
+            .detach();
 
         let mut this = Self {
             title_baseline: 0.,
@@ -100,6 +122,18 @@ impl ConnectWindow {
         cx.notify();
     }
 
+    fn on_input_event(
+        &mut self,
+        _: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(event, InputEvent::PressEnter { .. }) {
+            self.submit(window, cx);
+        }
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let address = self.address.read(cx).value().to_string();
         if address.trim().is_empty() {
@@ -115,12 +149,18 @@ impl ConnectWindow {
             nickname
         };
         let password = self.password.read(cx).value().to_string();
+        let stored_password = password.clone();
         let config = SessionConfig {
             address: address.clone(),
-            nickname,
+            nickname: nickname.clone(),
             server_password: (!password.is_empty()).then_some(password),
             ..SessionConfig::default()
         };
+        crate::persist::save(&crate::persist::SavedConnection {
+            address: address.clone(),
+            nickname,
+            password: stored_password,
+        });
 
         match self
             .desktop
@@ -194,6 +234,20 @@ impl Render for ConnectWindow {
             .bg(rgb(BG))
             .flex()
             .flex_col()
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key != "tab" {
+                    return;
+                }
+                if event.keystroke.modifiers.shift {
+                    window.focus_prev(cx);
+                } else if !event.keystroke.modifiers.modified() {
+                    window.focus_next(cx);
+                } else {
+                    return;
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }))
             .child(
                 div()
                     .relative()
@@ -391,6 +445,7 @@ impl Desktop {
         let address = config.address.clone();
         let connection = Connection::connect(1, config, address)?;
         self.connection = Some(connection);
+        self.seen_log_revision = 0;
         self.sync_connections(cx);
         self.start_poll(cx);
         cx.notify();
@@ -417,6 +472,14 @@ impl Desktop {
             } else {
                 connection.snapshot.server.name.clone()
             }
+        } else if connection.failed {
+            if connection.was_connected {
+                i18n::connection_lost(self.language).to_string()
+            } else {
+                i18n::connection_failed(self.language).to_string()
+            }
+        } else if connection.ended {
+            i18n::not_connected(self.language).to_string()
         } else {
             i18n::connecting(self.language).to_string()
         }
@@ -431,6 +494,13 @@ impl Desktop {
                 label: connection.label(),
             })
             .collect();
+        // A snapshot changes many times per second. Re-setting the native
+        // menus for each of them closes one the user just opened, so only
+        // rebuild them when the connection list (and therefore the Disconnect
+        // submenu) actually changed.
+        if cx.global::<Connections>().0 == entries {
+            return;
+        }
         cx.set_global(Connections(entries.clone()));
         let language = cx.global::<LanguagePreference>().0;
         cx.set_menus(app_menus(language, &entries));
@@ -446,7 +516,8 @@ impl Desktop {
                     let Some(connection) = &mut this.connection else {
                         return false;
                     };
-                    if connection.poll() {
+                    let changed = connection.poll();
+                    if changed {
                         this.sync_connections(cx);
                         cx.notify();
                     }

@@ -1,9 +1,12 @@
 //! LiteSpeak desktop shell — GPUI front end.
 
 mod app;
+mod channels;
 mod connect;
 mod debug;
 mod i18n;
+mod log_pane;
+mod persist;
 mod session;
 mod settings;
 mod theme;
@@ -31,7 +34,7 @@ actions!(
 );
 
 /// One entry in the Connections > Disconnect menu.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ConnectionSummary {
     pub id: u64,
     pub label: String,
@@ -39,7 +42,7 @@ pub(crate) struct ConnectionSummary {
 
 /// The connections the shell currently owns. Empty until the session layer
 /// creates one; the menu is already built from this list.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Connections(pub Vec<ConnectionSummary>);
 impl gpui::Global for Connections {}
 

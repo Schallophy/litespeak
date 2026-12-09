@@ -1,0 +1,119 @@
+//! The right-column connection log: connection lifecycle and failures.
+
+use gpui::{Context, Div, div, prelude::*, px, rgb};
+use gpui_kit::component::scroll::Scrollbar;
+
+use crate::app::Desktop;
+use crate::i18n;
+use crate::session::LogLevel;
+use crate::theme::*;
+
+impl Desktop {
+    pub(crate) fn render_connection_log(&mut self, _cx: &mut Context<Self>) -> Div {
+        let (language, address, entries, revision) = match &self.connection {
+            Some(connection) => (
+                self.language,
+                connection.address.clone(),
+                connection
+                    .log
+                    .iter()
+                    .map(|entry| (entry.at, entry.kind.text(self.language), entry.kind.level()))
+                    .collect::<Vec<_>>(),
+                connection.log_revision,
+            ),
+            None => return div().flex_1().min_w(px(0.)).h_full().bg(rgb(BG)),
+        };
+
+        if revision != self.seen_log_revision {
+            self.seen_log_revision = revision;
+            self.log_scroll.scroll_to_bottom();
+        }
+
+        let mut rows = div().flex().flex_col().py(px(6.));
+        for (at, text, level) in entries {
+            let color = match level {
+                LogLevel::Info => MUTED,
+                LogLevel::Success => SUCCESS,
+                LogLevel::Error => DANGER,
+            };
+            let stamp = format!("{:.1}s", at.as_secs_f32());
+            rows = rows.child(log_row(stamp, text, color));
+        }
+
+        div()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .bg(rgb(BG))
+            .pt(px(HEADER_HEIGHT))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .h(px(40.))
+                    .px(px(16.))
+                    .border_b_1()
+                    .border_color(rgb(HAIRLINE))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_sm()
+                            .text_color(rgb(MUTED))
+                            .child(i18n::connection_log_title(language)),
+                    )
+                    .child(
+                        div().flex_1().min_w(px(0.)).flex().justify_end().child(
+                            div()
+                                .truncate()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child(address),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(
+                        div()
+                            .id("connection-log")
+                            .size_full()
+                            .track_scroll(&self.log_scroll)
+                            .overflow_y_scroll()
+                            .child(rows),
+                    )
+                    .child(Scrollbar::vertical(&self.log_scroll)),
+            )
+    }
+}
+
+fn log_row(stamp: String, text: String, color: u32) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .gap_3()
+        .pl(px(16.))
+        .pr(px(24.))
+        .py(px(5.))
+        .child(
+            div()
+                .w(px(44.))
+                .flex_none()
+                .text_xs()
+                .text_color(rgb(MUTED))
+                .child(stamp),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .text_sm()
+                .text_color(rgb(color))
+                .child(text),
+        )
+}
