@@ -2828,6 +2828,35 @@ impl Dispatcher {
         0
     }
 
+    /// Sends the full server-group list to the caller and every other client.
+    ///
+    /// A group changed outside the join book: a create, rename, copy or delete.
+    /// The caller already gets the list in `out`; the other clients need the
+    /// same full list or their book keeps a deleted group forever. The message
+    /// is a notification (`notifyservergrouplist`), so it needs no return code.
+    fn announce_server_group_list(&self, client_id: u16, out: &mut Vec<OutPacket>) {
+        let mut packets = Vec::new();
+        self.server_group_list(false, &mut packets);
+        if client_id != 0 {
+            for packet in &packets {
+                self.world.broadcast(Some(client_id), packet);
+            }
+        }
+        out.append(&mut packets);
+    }
+
+    /// The channel-group counterpart of [`Self::announce_server_group_list`].
+    fn announce_channel_group_list(&self, client_id: u16, out: &mut Vec<OutPacket>) {
+        let mut packets = Vec::new();
+        self.channel_group_list(false, &mut packets);
+        if client_id != 0 {
+            for packet in &packets {
+                self.world.broadcast(Some(client_id), packet);
+            }
+        }
+        out.append(&mut packets);
+    }
+
     /// The book data a stock server pushes right after `channellistfinished`.
     ///
     /// The stock client does not request the group tables or its own permission
@@ -7655,7 +7684,7 @@ impl Dispatcher {
         } else {
             // A client's book consumes the whole list and emits "created" from
             // the diff; a one-row reply leaves it thinking nothing was added.
-            self.server_group_list(false, out);
+            self.announce_server_group_list(client_id, out);
         }
         0
     }
@@ -7708,7 +7737,7 @@ impl Dispatcher {
         }
         if client_id != 0 {
             // The updated list, so the book drops the group and emits the removal.
-            self.server_group_list(false, out);
+            self.announce_server_group_list(client_id, out);
         }
         0
     }
@@ -7734,7 +7763,7 @@ impl Dispatcher {
             return ERROR_DATABASE_EMPTY_RESULT;
         }
         if client_id != 0 {
-            self.server_group_list(false, out);
+            self.announce_server_group_list(client_id, out);
         }
         0
     }
@@ -7785,7 +7814,7 @@ impl Dispatcher {
             cmd.arg("sgid", id);
             out.push(cmd.into_packet());
         } else {
-            self.server_group_list(false, out);
+            self.announce_server_group_list(client_id, out);
         }
         0
     }
@@ -7992,7 +8021,7 @@ impl Dispatcher {
         } else {
             // The same shape as `servergroupadd`: the full list, which is what
             // the client's book consumes.
-            self.channel_group_list(false, out);
+            self.announce_channel_group_list(client_id, out);
         }
         0
     }
@@ -8047,7 +8076,7 @@ impl Dispatcher {
             return ERROR_INVALID_GROUP_ID;
         }
         if client_id != 0 {
-            self.channel_group_list(false, out);
+            self.announce_channel_group_list(client_id, out);
         }
         0
     }
@@ -8073,7 +8102,7 @@ impl Dispatcher {
             return ERROR_INVALID_GROUP_ID;
         }
         if client_id != 0 {
-            self.channel_group_list(false, out);
+            self.announce_channel_group_list(client_id, out);
         }
         0
     }
@@ -8126,7 +8155,7 @@ impl Dispatcher {
             cmd.arg("cgid", id);
             out.push(cmd.into_packet());
         } else {
-            self.channel_group_list(false, out);
+            self.announce_channel_group_list(client_id, out);
         }
         0
     }

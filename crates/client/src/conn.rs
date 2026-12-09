@@ -3090,12 +3090,12 @@ fn handle_command(
                 force,
             };
             send_message(inner, connection, part, "servergroupdel");
-            // `servergroupdel` answers `-> void` and `ServerGroupList` only
-            // inserts, so the book would keep this group for the life of the
-            // connection and the snapshot would draw a title nobody can hold.
-            // The sender is the only party that knows the delete went out, so it
-            // is the sender that tells the book.
-            connection.forget_server_group(ServerGroupId(group_id.max(0) as u64));
+            // The server answers with a full `ServerGroupList` (and broadcasts
+            // it to the other clients). The book clears the old table before
+            // folding that list in, so the deleted group disappears only after
+            // the server accepted the command. Do not forget it locally before
+            // the acknowledgement: a refused delete would otherwise still
+            // remove it from this client's view.
         }
 
         Command::ServerGroupRename { group_id, name } => {
@@ -3145,8 +3145,8 @@ fn handle_command(
                 force,
             };
             send_message(inner, connection, part, "channelgroupdel");
-            // See `ServerGroupDelete`.
-            connection.forget_channel_group(ChannelGroupId(group_id.max(0) as u64));
+            // See `ServerGroupDelete`: wait for the full list after the
+            // server's acknowledgement instead of dropping it locally.
         }
 
         Command::ChannelGroupRename { group_id, name } => {

@@ -106,6 +106,15 @@ impl Connection {
     }
 
     pub fn handle_command(&mut self, msg: &s2c::InMessage) -> Result<(Vec<Event>, bool)> {
+        // `servergrouplist` / `channelgrouplist` are full snapshots, not deltas:
+        // a deleted group has no row to update, so the book has to start from an
+        // empty table or the removed group stays available for the life of the
+        // connection. The generated handler only inserts rows.
+        match msg {
+            InMessage::ServerGroupList(_) => self.server_groups.clear(),
+            InMessage::ChannelGroupList(_) => self.channel_groups.clear(),
+            _ => {}
+        }
         // Returns if it handled the message so we can warn if a message is
         // unhandled.
         let (mut handled, mut events) = self.handle_command_generated(msg)?;
