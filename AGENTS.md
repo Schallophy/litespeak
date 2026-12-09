@@ -50,7 +50,7 @@ Repository-specific rules for agents working in `litespeak`.
   Allowed types: `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`,
   `refactor`, `revert`, `style`, `test`.
 - Use a scope when it names the area: `server`, `core`, `query`, `voice`,
-  `files`, `android`, `swift`, `desktop`, `protocol`, `release`, `deps`, `ci`,
+  `files`, `android`, `desktop`, `protocol`, `release`, `deps`, `ci`,
   `docs`, `tests`. Omit the scope when no single area fits.
 - The subject is imperative, lowercase after the colon, has no trailing period
   and stays within 72 characters. `fix(server): reject a read-only database`

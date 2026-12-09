@@ -94,10 +94,10 @@ async fn a_kicked_client_is_disconnected() {
             .find(|u| u.nickname == "guest")
             .map(|u| u.id);
         let guest_sees_self = guest.snapshot().users.iter().any(|u| u.nickname == "guest");
-        if let Some(id) = admin_sees {
-            if guest_sees_self {
-                break id;
-            }
+        if let Some(id) = admin_sees
+            && guest_sees_self
+        {
+            break id;
         }
         assert!(
             std::time::Instant::now() < deadline,

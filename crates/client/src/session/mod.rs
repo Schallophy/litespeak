@@ -43,9 +43,9 @@ use time::OffsetDateTime;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::oneshot;
-use tracing::{debug, info, info_span, warn, Instrument, Span};
-use ts_bookkeeping::messages::c2s;
+use tracing::{Instrument, Span, debug, info, info_span, warn};
 use ts_bookkeeping::messages::OutMessageTrait;
+use ts_bookkeeping::messages::c2s;
 use tsproto::client;
 use tsproto::connection::StreamItem as ProtoStreamItem;
 use tsproto::resend::ResenderState;
@@ -68,8 +68,8 @@ mod tests;
 pub use ts_bookkeeping::messages::s2c::InMessage;
 // TODO This is bad because it re-exports ConnectOptions
 pub use ts_bookkeeping::*;
-pub use tsproto::resend::{ConnectionStats, PacketStat};
 pub use tsproto::Identity;
+pub use tsproto::resend::{ConnectionStats, PacketStat};
 pub use tsproto_types::errors::Error as TsError;
 
 /// Wait this time for initserver, in seconds.
@@ -121,9 +121,7 @@ pub enum Error {
     IdentityCreate(#[source] tsproto::Error),
     #[error("The server needs an identity of level {0}, please increase your identity level")]
     IdentityLevel(u8),
-    #[error(
-        "The server requested an identity of level {needed}, but we already have level {have}"
-    )]
+    #[error("The server requested an identity of level {needed}, but we already have level {have}")]
     IdentityLevelCorrupted { needed: u8, have: u8 },
     #[error("Failed to increase identity level: Thread died")]
     IdentityLevelIncreaseFailedThread,

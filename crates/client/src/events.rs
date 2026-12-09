@@ -1,6 +1,6 @@
 //! Semantic events, and their JSON shape.
 //!
-//! Every shell (Kotlin, Swift, C) sees the same flat object: a `"type"` key
+//! Every shell (Kotlin, C) sees the same flat object: a `"type"` key
 //! plus type-specific keys. **Both the type strings and the field keys are
 //! public API** — renaming one silently breaks a feature in one client only,
 //! which is the hardest kind of bug to notice. `docs/events.md` lists the same
@@ -64,7 +64,7 @@ impl QueuedEvent {
 ///
 /// Flattened rather than `{"type":..,"data":{..}}` because the Kotlin side has
 /// always read it that way, and because one nesting level is one thing less for
-/// a Swift `Codable` struct to get wrong.
+/// a typed client wrapper to get wrong.
 impl Serialize for QueuedEvent {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(Some(1 + self.data.len()))?;

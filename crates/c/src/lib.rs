@@ -29,7 +29,7 @@
 // `litespeak_create` — is documented per function and in the header.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::ffi::{c_char, CStr, CString};
+use std::ffi::{CStr, CString, c_char};
 use std::sync::OnceLock;
 
 use litespeak_client::Session;
@@ -160,14 +160,14 @@ fn out_string(value: String) -> *mut c_char {
 
 /// ABI version of the loaded library. Compare against the version the shell was
 /// built with and refuse to run on a mismatch.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn litespeak_abi_version() -> u32 {
     ABI_VERSION
 }
 
 /// Library and protocol versions as JSON: `{"abi":2,"core":"0.1.0",…}`.
 /// Meant for crash reports and support tickets, not for logic.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn litespeak_info_json() -> *mut c_char {
     guard(std::ptr::null_mut(), || {
         let info = serde_json::json!({
@@ -209,7 +209,7 @@ fn session_config(json: &str) -> Result<litespeak_client::SessionConfig, String>
 /// Opens a session from a JSON config (see [`Config`]). Returns null if the
 /// config is malformed; connection failures arrive as `error` events instead,
 /// because connecting happens on the worker thread.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn litespeak_create(config_json: *const c_char) -> *mut LiteSpeakSession {
     guard(std::ptr::null_mut(), || {
         // Safety: the header requires a NUL-terminated string here, and `c_str`
@@ -242,7 +242,7 @@ pub extern "C" fn litespeak_create(config_json: *const c_char) -> *mut LiteSpeak
 /// `account_config` command accepts (`legacyDb`, `backupDir`, `credentialFile`,
 /// `rememberLogin`, `baselineFile`, all optional); null or empty means "no
 /// paths, nothing remembered".
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn litespeak_create_account(config_json: *const c_char) -> *mut LiteSpeakSession {
     guard(std::ptr::null_mut(), || {
         // Safety: the header requires a NUL-terminated string here, and `c_str`
@@ -272,7 +272,7 @@ pub extern "C" fn litespeak_create_account(config_json: *const c_char) -> *mut L
 /// returned connection keeps the proof it needs, so the account handle may be
 /// destroyed afterwards. An account without a myTS identity also connects
 /// normally — a missing badge is not a reason to refuse to join.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn litespeak_create_with_account(
     account: *const LiteSpeakSession,
     config_json: *const c_char,
@@ -313,7 +313,7 @@ pub extern "C" fn litespeak_create_with_account(
 }
 
 /// Closes the session and frees the handle. Safe to call with null.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn litespeak_destroy(handle: *mut LiteSpeakSession) {
     guard((), || {
         if handle.is_null() {
@@ -327,7 +327,7 @@ pub extern "C" fn litespeak_destroy(handle: *mut LiteSpeakSession) {
     })
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn litespeak_is_connected(handle: *const LiteSpeakSession) -> bool {
     guard(false, || {
         // Safety: `handle` is 0 or a pointer from `litespeak_create*` that the caller
@@ -338,7 +338,7 @@ pub extern "C" fn litespeak_is_connected(handle: *const LiteSpeakSession) -> boo
 
 /// The whole state as JSON. Unchanged revisions return a cached string, so a
 /// 50 Hz caller is cheap. `null` when `handle` is null.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn litespeak_snapshot_json(handle: *const LiteSpeakSession) -> *mut c_char {
     guard(std::ptr::null_mut(), || {
         // Safety: `handle` is 0 or a pointer from `litespeak_create*` that the caller
@@ -351,7 +351,7 @@ pub extern "C" fn litespeak_snapshot_json(handle: *const LiteSpeakSession) -> *m
 }
 
 /// Drains queued events as a JSON array (`[]` when there are none).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn litespeak_poll_events_json(handle: *const LiteSpeakSession) -> *mut c_char {
     guard(std::ptr::null_mut(), || {
         // Safety: `handle` is 0 or a pointer from `litespeak_create*` that the caller
@@ -373,7 +373,7 @@ pub extern "C" fn litespeak_poll_events_json(handle: *const LiteSpeakSession) ->
 }
 
 /// Runs one named command. Returns "" on success, or the error text.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn litespeak_exec(
     handle: *const LiteSpeakSession,
     name: *const c_char,
@@ -400,7 +400,7 @@ pub extern "C" fn litespeak_exec(
 /// The identity in TS3 `counterVkey` form, for the shell to persist. `null`
 /// until the session has started. Pass it back as `"identity"` in the next
 /// config, or the server sees a new UID every launch.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn litespeak_identity(handle: *const LiteSpeakSession) -> *mut c_char {
     guard(std::ptr::null_mut(), || {
         // Safety: `handle` is 0 or a pointer from `litespeak_create*` that the caller
@@ -417,7 +417,7 @@ pub extern "C" fn litespeak_identity(handle: *const LiteSpeakSession) -> *mut c_
 
 /// Asks the session to stop. Waits for the server to close the socket rather
 /// than dropping it mid-write, so the client does not linger as "online".
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn litespeak_disconnect(handle: *mut LiteSpeakSession) {
     guard((), || {
         // Safety: `handle` is 0 or a pointer from `litespeak_create*` that the caller
@@ -435,7 +435,7 @@ pub extern "C" fn litespeak_disconnect(handle: *mut LiteSpeakSession) {
 
 /// Queues `len` captured PCM16 samples for transmission. Returns how many were
 /// taken (0 when the session is null or the buffer is null).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn litespeak_audio_write(
     handle: *mut LiteSpeakSession,
     samples: *const i16,
@@ -458,7 +458,7 @@ pub extern "C" fn litespeak_audio_write(
 
 /// Fills `out` with at most `len` decoded PCM16 samples and returns the count.
 /// Starved queues return 0 rather than blocking.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn litespeak_audio_read(
     handle: *mut LiteSpeakSession,
     out: *mut i16,
@@ -481,7 +481,7 @@ pub extern "C" fn litespeak_audio_read(
 
 /// Drops buffered audio so the next session does not start with the previous
 /// one's tail.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn litespeak_audio_reset(handle: *mut LiteSpeakSession) {
     guard((), || {
         // Safety: `handle` is 0 or a pointer from `litespeak_create*` that the caller
@@ -495,7 +495,7 @@ pub extern "C" fn litespeak_audio_reset(handle: *mut LiteSpeakSession) {
 // ── plumbing ────────────────────────────────────────────────────────────────
 
 /// Releases a string returned by this library. Passing null is allowed.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn litespeak_string_free(value: *mut c_char) {
     guard((), || {
         if value.is_null() {
@@ -508,7 +508,7 @@ pub extern "C" fn litespeak_string_free(value: *mut c_char) {
 
 /// Installs (or swaps) the log sink. Call before `litespeak_create` to see the
 /// connection log. Idempotent: the `log` logger is registered once per process.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn litespeak_set_log_callback(callback: Option<LogCallback>) {
     let sink = LOG_CALLBACK.get_or_init(|| {
         // If another library already installed a logger, this fails; that is

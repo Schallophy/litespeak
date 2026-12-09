@@ -10,7 +10,7 @@ does not have — what to say, and in what order. It can take over an official
 server's `ts3server.sqlitedb` and `files/` unchanged.
 
 The **client** side is a platform-neutral session (`crates/client`) with shells on top:
-Android, a GPUI desktop app and a SwiftUI macOS app. The client library holds the
+Android and a GPUI desktop app. The client library holds the
 protocol stack, the connection, the state, the Opus codec and the file
 transfers, and has no UI and no platform dependency.
 
@@ -98,11 +98,9 @@ Nothing else needs to be installed on the target machine.
 | `crates/music-bot` | A client that joins a server and plays a file into its channel, so the far end can be checked for audibility. |
 | `shells/android` | The Android client: Compose UI in Kotlin over the JNI shim, plus the Gradle tasks that compile the client library for arm64. |
 | `shells/desktop` | The GPUI desktop client: links `litespeak-client` directly and currently provides the two-column window, settings page and live language switching. |
-| `shells/swiftui` | The SwiftUI macOS client: a SwiftPM executable over the `swift/` package, native split-view window, no Xcode project. |
 | `crates/account-demo` | Local web page for trying the account side by hand: log in, read bookmarks, back up. Links the client library exactly as a shell does. |
 | `crates/web-demo` | Local web page for trying the session window's layout against a real server. The content of the window, not its chrome — see below. |
 | `include/litespeak.h` | The C contract, with the JSON shapes documented inline. |
-| `swift/` | SwiftPM package that wraps the dylib for SwiftUI. |
 
 ### Shared
 
@@ -196,12 +194,6 @@ cargo test --lib \
 cd shells/android
 ./gradlew :app:assembleDebug          # debug APK; compiles the JNI library with cargo-ndk
 ./gradlew :app:testDebugUnitTest      # JVM tests; no NDK, no device
-
-./tools/build-macos.sh                # produces swift/Vendor/litespeak.xcframework
-cd shells/swiftui
-swift test                            # chat routing + icon pack, no server needed
-swift run                             # SwiftUI shell, straight from SwiftPM
-./scripts/build-app.sh                # or a signed-for-local .app bundle
 ```
 
 `release` is the shipping profile (fat LTO). For a local optimised build use
@@ -237,7 +229,6 @@ Platform packaging:
 ```sh
 ./tools/build-android.ps1              # arm64 .so into out/android/
 ./tools/build-linux.sh                # x86_64 + aarch64, soname liblitespeak.so.1
-./tools/build-macos.sh                # universal dylib -> Vendor/litespeak.xcframework
 ./tools/smoke.ps1 [-Release]          # C ABI smoke test (Windows, MSVC)
 ```
 
@@ -274,10 +265,9 @@ Seven jobs, because the things that break here break in different places:
 | `android-apk` | `assembleDebug` compiles the client library with cargo-ndk and the packaged `.so` is byte-identical to what Gradle built |
 | `server-smoke` | the server binary starts, answers a ServerQuery login, and reports its own name and state |
 
-`rust-toolchain.toml` pins the compiler (`1.97.1`), so a green CI run and a
-working laptop mean the same toolchain judged the code. There is no job that
-publishes an XCFramework: `tools/build-macos.sh` runs locally, and a CI artifact
-would need a release process nothing consumes yet.
+`rust-toolchain.toml` pins the compiler (`1.100.1`) and the workspace uses
+edition 2024, so a green CI run and a working laptop mean the same toolchain
+judged the code.
 
 ## Use from C
 
@@ -296,22 +286,6 @@ Every returned `char *` belongs to the library and is released with
 `litespeak_string_free`; `free()` would be a heap mismatch. The complete
 signature list is in `include/litespeak.h`, which is the ABI — `LITESPEAK_ABI_VERSION`
 is checked at startup by every well-behaved shell.
-
-## Use from Swift
-
-The Swift package is only meaningful after `tools/build-macos.sh` has produced
-`swift/Vendor/litespeak.xcframework` (it is a build artifact, not checked in).
-
-```swift
-import LiteSpeak
-
-let session = try Bridge(config: BridgeConfig(address: "ts.example.com", nickname: "ann"))
-for event in session.pollEvents() { print(event) }
-```
-
-`Bridge` owns the handle and frees it in `deinit`; it is the only place a
-returned C string is touched, so a 50 Hz poll loop cannot leak. The raw C API is
-also importable (`import litespeak`) if a caller would rather do it by hand.
 
 ## Android
 
