@@ -267,6 +267,23 @@ pub struct Client {
     pub country: String,
     pub badges: String,
     pub signed_badges: String,
+    /// The verified myTeamSpeak account ID (`client_myteamspeak_id`).
+    ///
+    /// Only set when `clientinit` carried a `authSign` that verified against
+    /// this connection's shared IV. The raw field a client may send on its own
+    /// is not trusted for display.
+    pub myteamspeak_id: String,
+    /// The account avatar (`client_myteamspeak_avatar`), opaque to the server.
+    ///
+    /// A TeamSpeak 6 client sends it with `clientinit` or `updatemytsdata`; the
+    /// value is relayed so another client can show it. No network fetch is done
+    /// here, and an empty value means the client named none (or had no verified
+    /// account ID).
+    pub myteamspeak_avatar: String,
+    /// `client_integrations` from the client's myTeamSpeak account.
+    pub integrations: String,
+    /// `client_active_integrations_info` from the client's myTeamSpeak account.
+    pub active_integrations_info: String,
     pub version: String,
     pub platform: String,
     pub connected_at: i64,
@@ -338,6 +355,10 @@ impl Client {
             country: String::new(),
             badges: String::new(),
             signed_badges: String::new(),
+            myteamspeak_id: String::new(),
+            myteamspeak_avatar: String::new(),
+            integrations: String::new(),
+            active_integrations_info: String::new(),
             version,
             platform,
             connected_at: time::OffsetDateTime::now_utc().unix_timestamp(),

@@ -1122,11 +1122,14 @@ channel id is `invalid channelID`), and terminates with
 reaches `Connection established` and stays connected. The client's myTeamSpeak ID is verified locally: `clientinit` carries
 `myTeamspeakId`, `userPubKey` and `authSign`, the server rebuilds the challenge
 from the connection's `shared_iv`, checks the standard Ed25519 signature and
-sends the ID back in `initserver`/`notifycliententerview`. That is why a
+stores the ID on the connection. `initserver`, `clientinfo`, `clientdbinfo`
+and the enter view report it together with the account avatar, the client
+integrations and `client_active_integrations_info` the client sent; the avatar
+and integrations are only stored when that proof verified. That is why a
 signed-in client shows no "could not validate your myTeamSpeak ID" warning
-against this server, matching a stock unlicensed 3.13.9. Revocation-list
-checking is the only external part and is not done, which makes the server more
-permissive rather than protocol-breaking. The server sends an S2C `Ping` every 20 seconds; without it the stock client
+against this server, matching a stock unlicensed 3.13.9. Revocation-list and
+public-signature certificate checking are the external parts and are not done,
+which makes the server more permissive rather than protocol-breaking. The server sends an S2C `Ping` every 20 seconds; without it the stock client
 drops a healthy session after about 30 seconds. `servervariables` answers the
 named `notifyserverupdated`, `clientgetvariables` answers
 `notifyclientupdated`, and `channellistfinished` is bare, so the client log has
@@ -1247,9 +1250,15 @@ in [TODO.md](../TODO.md) tracks the work.
   imported database in a given run, receives the Admin Server Query verbs as a
   row overlay; the Server Admin group itself is the stock table and a guest
   cannot claim the overlay.
-- Voice, file-transfer edge cases, myTeamSpeak avatars/badges/integrations and
-  licence accounting have live smoke coverage but not an exhaustive official
+- Voice, file-transfer edge cases, myTeamSpeak account state and licence
+  accounting have live smoke coverage but not an exhaustive official
   conformance matrix.
+- The myTeamSpeak account avatar is relayed from the client
+  (`client_myteamspeak_avatar` on `clientinit`/`updatemytsdata`) after its
+  `authSign` proof verifies. The server neither fetches it from myTeamSpeak nor
+  validates the certificate chain that binds `myTeamspeakId` to `userPubKey`;
+  a client that sends no value leaves the field empty for the other clients to
+  resolve by account ID.
 - With `--config`, the official SQLite database is the live state. After three
   consecutive save failures the process stops rather than serving edits it
   cannot persist; kill-during-export and disk-full are still tested manually.

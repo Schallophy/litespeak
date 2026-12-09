@@ -3109,12 +3109,17 @@ impl Dispatcher {
         0
     }
 
-    /// Stores the badges a client uploaded with `updatemytsdata`.
+    /// Stores the myTeamSpeak data a client uploaded with `updatemytsdata`.
     ///
     /// A TeamSpeak 6 client sends its signed badge blob here rather than in
     /// `clientinit`. The blob carries the badge UUIDs; a stock 3.13.9 extracts
     /// them and reports `client_signed_badges=<uuid,list>` and
     /// `client_badges=badges=<uuid,list>`, which is what the client draws.
+    ///
+    /// The same command carries `myts_avatar`, mapped to
+    /// `client_myteamspeak_avatar`. It is accepted only for a connection whose
+    /// account ID verified in `clientinit`; an unverified client cannot paint
+    /// itself with someone else's account avatar.
     ///
     /// The certificate that accompanies the blob is not verified. Verifying it
     /// needs TeamSpeak's myTeamSpeak certificate chain, which this server does
@@ -3123,33 +3128,47 @@ impl Dispatcher {
     fn update_myts_data(&self, client_id: u16, command: &Command) -> u32 {
         let mut saw_blob = false;
         let mut ids: Vec<String> = Vec::new();
+        let mut saw_avatar = false;
+        let mut avatar = String::new();
         for (name, value) in &command.args {
-            if name != b"myts_signed_badge" {
-                continue;
-            }
-            saw_blob = true;
-            for id in myts_badge_ids(value) {
-                if !ids.contains(&id) {
-                    ids.push(id);
+            match *name {
+                b"myts_signed_badge" => {
+                    saw_blob = true;
+                    for id in myts_badge_ids(value) {
+                        if !ids.contains(&id) {
+                            ids.push(id);
+                        }
+                    }
                 }
+                b"myts_avatar" => {
+                    saw_avatar = true;
+                    avatar = String::from_utf8_lossy(value).into_owned();
+                }
+                _ => {}
             }
         }
-        // No blob means the client did not speak about badges; leave whatever
-        // was stored alone. An empty blob is a real "no badges".
-        if !saw_blob {
-            return 0;
-        }
-        let joined = ids.join(",");
         self.world.with_state(|state| {
-            if let Some(client) = state.clients.get_mut(&client_id) {
+            let Some(client) = state.clients.get_mut(&client_id) else {
+                return;
+            };
+            // No blob means the client did not speak about badges; leave
+            // whatever was stored alone. An empty blob is a real "no badges".
+            if saw_blob {
+                let joined = ids.join(",");
                 client.signed_badges = joined.clone();
                 client.badges = format!("badges={joined}");
+            }
+            // An empty `myts_avatar` is a real "no avatar"; an absent one leaves
+            // the stored value alone. Both are only meaningful for a verified
+            // account.
+            if saw_avatar && !client.myteamspeak_id.is_empty() {
+                client.myteamspeak_avatar = avatar;
             }
         });
         0
     }
 
-    /// Tells every client that this client's badge set changed.
+    /// Tells every client that this client's myTeamSpeak data changed.
     ///
     /// The uploading client is told directly as well as broadcast; the
     /// broadcast reaches it through the session channel, which may not be
@@ -3166,6 +3185,8 @@ impl Dispatcher {
         cmd.arg("invokerid", client.id);
         cmd.arg("invokername", &client.nickname);
         cmd.arg("invokeruid", &client.uid);
+        cmd.arg("client_myteamspeak_id", &client.myteamspeak_id);
+        cmd.arg("client_myteamspeak_avatar", &client.myteamspeak_avatar);
         cmd.arg("client_badges", &client.badges);
         cmd.arg("client_signed_badges", &client.signed_badges);
         let packet = cmd.into_packet();
@@ -4191,8 +4212,27 @@ impl Dispatcher {
         let traffic = self
             .world
             .with_state(|state| state.client_traffic.get(&row.database_id).cloned());
+        // The account id is per connection, not part of the stored row; a
+        // client that is offline has no live value to report.
+        let myts_id = self.world.with_state(|state| {
+            state
+                .clients
+                .values()
+                .find(|client| {
+                    client.database_id == database_id && !client.myteamspeak_id.is_empty()
+                })
+                .map(|client| client.myteamspeak_id.clone())
+                .unwrap_or_default()
+        });
         let mut cmd = nameless();
-        write_client_db_info_part(&mut cmd, &row, true, traffic.as_ref(), &self.avatar_files());
+        write_client_db_info_part(
+            &mut cmd,
+            &row,
+            true,
+            traffic.as_ref(),
+            &self.avatar_files(),
+            &myts_id,
+        );
         out.push(cmd.into_packet());
         0
     }
@@ -6642,6 +6682,14 @@ impl Dispatcher {
         };
         let traffic = self.world.with_state(|state| state.client_traffic.clone());
         let avatars = self.avatar_files();
+        let myts = self.world.with_state(|state| {
+            state
+                .clients
+                .values()
+                .filter(|client| !client.myteamspeak_id.is_empty())
+                .map(|client| (client.database_id, client.myteamspeak_id.clone()))
+                .collect::<BTreeMap<_, _>>()
+        });
         for (i, row) in rows.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
@@ -6652,6 +6700,9 @@ impl Dispatcher {
                 client_id == 0,
                 traffic.get(&row.database_id),
                 &avatars,
+                myts.get(&row.database_id)
+                    .map(String::as_str)
+                    .unwrap_or_default(),
             );
         }
         out.push(cmd.into_packet());
@@ -10201,6 +10252,7 @@ fn write_client_db_info_part(
     query: bool,
     traffic: Option<&crate::store::StoredTraffic>,
     avatars: &crate::files::AvatarFiles,
+    myts_id: &str,
 ) {
     let traffic = traffic.cloned().unwrap_or_default();
     // The official field is the avatar's file name, not a hash of the uid; an
@@ -10222,6 +10274,9 @@ fn write_client_db_info_part(
         cmd.arg("client_month_bytes_downloaded", traffic.month_download);
         cmd.arg("client_total_bytes_uploaded", traffic.total_upload);
         cmd.arg("client_total_bytes_downloaded", traffic.total_download);
+        // The TS6 `ClientDatabaseInfo` carries the account id; the classic
+        // avatar name follows it, as in the live query order.
+        cmd.arg("client_myteamspeak_id", myts_id);
         cmd.arg("client_base64HashClientUID", &avatar_name);
         cmd.arg("client_lastip", "");
     } else {
@@ -10610,9 +10665,13 @@ fn write_client_info_query_part(
     cmd.arg("client_country", &client.country);
     cmd.arg("client_channel_group_inherited_channel_id", client.channel);
     cmd.arg("client_badges", &client.badges);
-    cmd.arg("client_myteamspeak_id", "");
-    cmd.arg("client_integrations", "");
-    cmd.arg("client_myteamspeak_avatar", "");
+    cmd.arg("client_myteamspeak_id", &client.myteamspeak_id);
+    cmd.arg("client_integrations", &client.integrations);
+    cmd.arg(
+        "client_active_integrations_info",
+        &client.active_integrations_info,
+    );
+    cmd.arg("client_myteamspeak_avatar", &client.myteamspeak_avatar);
     cmd.arg("client_signed_badges", &client.signed_badges);
     cmd.arg("client_base64HashClientUID", &avatar_name);
     cmd.arg("connection_filetransfer_bandwidth_sent", 0);
@@ -10813,6 +10872,14 @@ fn write_client_info_part(
     cmd.arg("client_is_sticky", bool_int(client.is_sticky));
     cmd.arg("client_country", &client.country);
     cmd.arg("client_badges", &client.badges);
+    cmd.arg("client_myteamspeak_id", &client.myteamspeak_id);
+    cmd.arg("client_integrations", &client.integrations);
+    cmd.arg(
+        "client_active_integrations_info",
+        &client.active_integrations_info,
+    );
+    cmd.arg("client_myteamspeak_avatar", &client.myteamspeak_avatar);
+    cmd.arg("client_signed_badges", &client.signed_badges);
     let created = row
         .map(|row| row.first_connected)
         .unwrap_or(client.connected_at);
@@ -10972,8 +11039,13 @@ pub fn client_enter_view_with_avatar(client: &Client, avatar_hash: &str) -> OutP
     cmd.arg("client_is_sticky", bool_int(client.is_sticky));
     cmd.arg("client_country", &client.country);
     cmd.arg("client_badges", &client.badges);
-    cmd.arg("client_myteamspeak_id", "");
-    cmd.arg("client_integrations", "");
+    cmd.arg("client_myteamspeak_id", &client.myteamspeak_id);
+    cmd.arg("client_integrations", &client.integrations);
+    cmd.arg(
+        "client_active_integrations_info",
+        &client.active_integrations_info,
+    );
+    cmd.arg("client_myteamspeak_avatar", &client.myteamspeak_avatar);
     cmd.arg("client_signed_badges", &client.signed_badges);
     cmd.into_packet()
 }
@@ -11876,6 +11948,102 @@ mod tests {
         assert!(
             body.contains("invalid\\sgroup\\sID"),
             "the grant was silently dropped: {body}"
+        );
+    }
+
+    /// The myTeamSpeak fields travel on the official client rows once the
+    /// connection's account ID verified; an absent account leaves them bare.
+    #[test]
+    fn client_rows_carry_the_verified_account_fields() {
+        let world = World::new();
+        let (self_id, self_dbid, other_id) = world.with_state(|state| {
+            let (self_id, self_dbid) = state.add_client(
+                "self-uid".into(),
+                "self".into(),
+                String::new(),
+                String::new(),
+            );
+            let client = state.clients.get_mut(&self_id).expect("client");
+            client.myteamspeak_id = "account-id=".into();
+            client.myteamspeak_avatar = "avatar-value".into();
+            client.integrations = "twitch".into();
+            client.active_integrations_info = "subscription".into();
+            client.signed_badges = "badge-one".into();
+            state.database.insert(
+                "self-uid".into(),
+                crate::store::StoredClient {
+                    database_id: self_dbid,
+                    uid: "self-uid".into(),
+                    nickname: "self".into(),
+                    description: String::new(),
+                    icon_id: 0,
+                    name_phonetic: String::new(),
+                    server_groups: vec![crate::world::GUEST_SERVER_GROUP],
+                    channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                    first_connected: 0,
+                    last_connected: 0,
+                    total_connections: 1,
+                    permissions: Vec::new(),
+                },
+            );
+            state.promote_to_admin(self_dbid);
+            let (other_id, _) = state.add_client(
+                "other-uid".into(),
+                "other".into(),
+                String::new(),
+                String::new(),
+            );
+            (self_id, self_dbid, other_id)
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        let first =
+            |packets: Vec<OutPacket>| String::from_utf8_lossy(packets[0].content()).into_owned();
+
+        // The row is the same for the account holder and for someone else.
+        for viewer in [self_id, other_id] {
+            let body =
+                first(dispatcher.handle(viewer, format!("clientinfo clid={self_id}").as_bytes()));
+            for field in [
+                "client_myteamspeak_id=account-id=",
+                "client_myteamspeak_avatar=avatar-value",
+                "client_integrations=twitch",
+                "client_active_integrations_info=subscription",
+                "client_signed_badges=badge-one",
+            ] {
+                assert!(body.contains(field), "{field} missing from {body}");
+            }
+        }
+
+        // A client without a verified account keeps the fields empty.
+        let body =
+            first(dispatcher.handle(other_id, format!("clientinfo clid={other_id}").as_bytes()));
+        for field in [
+            "client_myteamspeak_id",
+            "client_myteamspeak_avatar",
+            "client_integrations",
+            "client_active_integrations_info",
+        ] {
+            assert!(
+                body.contains(&format!(" {field} ")),
+                "an empty {field} is not the bare name: {body}"
+            );
+            assert!(
+                !body.contains(&format!("{field}=")),
+                "an empty {field} was written with `=`: {body}"
+            );
+        }
+
+        // `clientdbinfo` carries the account id but not the per-connection
+        // avatar/integrations, matching its official row.
+        let body =
+            first(dispatcher.handle(0, format!("clientdbinfo cldbid={self_dbid}").as_bytes()));
+        assert!(
+            body.contains("client_myteamspeak_id=account-id="),
+            "the account id is missing from clientdbinfo: {body}"
+        );
+        assert!(
+            !body.contains("client_myteamspeak_avatar="),
+            "clientdbinfo invented an avatar field: {body}"
         );
     }
 
