@@ -264,11 +264,7 @@ impl std::fmt::Debug for Account {
 }
 
 fn redacted(secret: &str) -> &'static str {
-    if secret.is_empty() {
-        ""
-    } else {
-        "<redacted>"
-    }
+    if secret.is_empty() { "" } else { "<redacted>" }
 }
 
 /// How to sign in again, kept in memory only.
@@ -1649,7 +1645,7 @@ impl AccountEngine {
                     "{uuid} is a {} item, not {}",
                     item.class.name(),
                     class.name()
-                ))
+                ));
             }
             Some(class) => class,
             None => item.class,
@@ -1736,7 +1732,7 @@ impl AccountEngine {
                         "no baseline file is configured; pass a baseline path or set one with \
                          account_config"
                             .to_string(),
-                    )
+                    );
                 }
             }
         } else {
@@ -2510,7 +2506,7 @@ async fn login_with_supplied_key(
                 "a credential hash or a password is required (a login from an existing client \
                  profile supplies the hash; otherwise the password is hashed here)"
                     .to_string(),
-            )
+            );
         }
     };
 
@@ -3858,7 +3854,7 @@ pub fn resolve_remembered_login(
                 "no credential was supplied and none is remembered in {}; sign in with an \
                  email and password, or enable remembering a login",
                 path.display()
-            ))
+            ));
         }
     };
     log::info!(
@@ -4251,7 +4247,7 @@ mod tests {
 
 #[cfg(test)]
 mod preferred_identity_tests {
-    use super::{preferred_identity, ItemClass, SyncState};
+    use super::{ItemClass, SyncState, preferred_identity};
     use crate::account::proto::{field_bytes, field_string, field_varint};
     use crate::account::sync::Item;
 

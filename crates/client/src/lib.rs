@@ -51,7 +51,7 @@ use std::sync::Arc;
 
 pub use crate::audio::Position;
 pub use crate::events::{QueuedEvent, Value};
-pub use crate::handle::{panic_message, ConnectParams, Handle, Inner, TextTarget, FRAME_SAMPLES};
+pub use crate::handle::{ConnectParams, FRAME_SAMPLES, Handle, Inner, TextTarget, panic_message};
 pub use crate::state::{ChannelEntry, FileEntry, ServerEntry, Snapshot, UserEntry};
 pub use crate::version::{ResolvedVersion, VersionChoice, VersionEntry};
 
@@ -305,8 +305,8 @@ impl Session {
 
     /// The snapshot as a typed value.
     ///
-    /// [`Session::snapshot_json`] exists because Kotlin, Swift and C can only
-    /// cross a JSON string. A Rust shell linked to this crate should not have to
+    /// [`Session::snapshot_json`] exists because Kotlin and C can only cross a
+    /// JSON string. A Rust shell linked to this crate should not have to
     /// pay for that: serialising the whole member list and parsing it back to
     /// reach a field defeats the point of the crate, and it is the one thing a
     /// JSON boundary makes worse rather than better.

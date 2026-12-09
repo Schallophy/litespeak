@@ -10,8 +10,8 @@ use litespeak_client::account::crypto;
 use litespeak_client::account::proto::{self, Message};
 use litespeak_client::account::sqlite::{Cell, Database};
 use litespeak_client::account::sync::{
-    self, Capability, Item, ItemCipher, ItemClass, ItemFolder, ItemMeta, Sync, SyncState,
-    SyncStatus, ENVELOPE_LEN, HEADER_LEN,
+    self, Capability, ENVELOPE_LEN, HEADER_LEN, Item, ItemCipher, ItemClass, ItemFolder, ItemMeta,
+    Sync, SyncState, SyncStatus,
 };
 
 // ── crypto ──────────────────────────────────────────────────────────────────

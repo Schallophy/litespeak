@@ -21,8 +21,8 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 use serde::{Deserialize, Serialize};
 use tsproto_structs::versions::DATA;
 

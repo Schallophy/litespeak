@@ -292,7 +292,7 @@ pub fn decode_uid(value: &str) -> Option<String> {
         return None;
     }
     let mut bytes = Vec::with_capacity(value.len() / 2);
-    for pair in value.as_bytes().chunks_exact(2) {
+    for pair in value.as_bytes().as_chunks::<2>().0 {
         let high = pair[0].checked_sub(b'a')?;
         let low = pair[1].checked_sub(b'a')?;
         if high >= 16 || low >= 16 {
@@ -369,10 +369,10 @@ impl AvatarFiles {
 
     /// The file currently backing this uid: official first, then legacy.
     fn existing(&self, uid: &str) -> Option<PathBuf> {
-        if let Some(path) = self.path(uid) {
-            if path.is_file() {
-                return Some(path);
-            }
+        if let Some(path) = self.path(uid)
+            && path.is_file()
+        {
+            return Some(path);
         }
         let legacy = self.legacy_path(uid);
         legacy.is_file().then_some(legacy)
