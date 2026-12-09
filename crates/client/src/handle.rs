@@ -1120,6 +1120,22 @@ impl Inner {
         }
     }
 
+    /// Updates only the fields a later reply actually carried.
+    ///
+    /// `clientlist` supplies version/platform/times, `clientinfo` supplies the
+    /// avatar UID and myTeamSpeak fields; replacing the whole entry would make
+    /// whichever reply arrived second blank the other one's fields.
+    pub fn update_client_details(
+        &self,
+        client_id: i32,
+        update: impl FnOnce(&mut crate::state::ClientDetails),
+    ) {
+        match self.client_details.lock() {
+            Ok(mut map) => update(map.entry(client_id).or_default()),
+            Err(poisoned) => update(poisoned.into_inner().entry(client_id).or_default()),
+        }
+    }
+
     /// Drops the side tables for clients that are no longer on the server.
     ///
     /// Both maps are keyed by the connection id, and the server hands those out
@@ -2065,6 +2081,7 @@ mod tests {
                 platform: "Windows".into(),
                 connected_since: 1,
                 created: 2,
+                ..Default::default()
             },
         );
         inner.set_client_badges(4, vec!["badge".into()]);

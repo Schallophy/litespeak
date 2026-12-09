@@ -188,6 +188,12 @@ properties = [
 	{ name="CountryCode", type="str", doc="Like US, DE" },
 	{ name="InheritedChannelGroupFromChannel", type="ChannelId" },
 	{ name="Badges", type="str" },
+	# **Local change (litespeak):** the myTeamSpeak account fields. The server
+	# relays them; without these the book parsed and dropped the avatar and the
+	# integration list before the snapshot could expose them.
+	{ name="MyTeamSpeakId", type="str" },
+	{ name="Integrations", type="str" },
+	{ name="MyTeamSpeakAvatar", type="str", opt=true },
 	# **Local change (litespeak):** the myTeamSpeak badge UUIDs the client signed
 	# for (`client_signed_badges`). Upstream's property list stops at the
 	# integration list (`Badges`), so the artwork a client announced was parsed
