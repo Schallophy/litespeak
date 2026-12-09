@@ -2,8 +2,8 @@
 
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, FocusHandle, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, TitlebarOptions, Window, WindowBounds, WindowOptions, anchored,
-    canvas, deferred, div, point, prelude::*, px, rgb, rgba,
+    MouseMoveEvent, MouseUpEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, anchored, canvas, deferred, div, point, prelude::*, px, rgb, rgba,
 };
 
 use crate::Connections;
@@ -33,6 +33,8 @@ pub struct Desktop {
     pub(crate) connection: Option<crate::session::Connection>,
     pub(crate) poll_task: Option<gpui::Task<()>>,
     pub(crate) connect_window: Option<AnyWindowHandle>,
+    pub(crate) log_scroll: ScrollHandle,
+    pub(crate) seen_log_revision: u64,
 }
 
 impl Desktop {
@@ -89,9 +91,9 @@ impl Render for Desktop {
         };
         let centre_line = traffic_light_rect.map(|rect| rect.top + rect.height / 2.);
         let right_pane = if self.show_settings {
-            self.render_settings(cx)
+            self.render_settings(cx).into_any_element()
         } else {
-            div().flex_1().min_w(px(0.)).h_full().bg(rgb(BG))
+            self.render_connection_log(cx).into_any_element()
         };
         let dropdown_open = self.show_settings && self.language_dropdown_open;
         let dropdown_top = SETTINGS_PAD + SETTINGS_TITLE_H + SETTINGS_GAP + CONTROL_HEIGHT + 2.;
@@ -121,7 +123,7 @@ impl Render for Desktop {
                     }
                 }),
             )
-            .child(div().w(px(sidebar_width)).h_full().bg(rgb(SIDEBAR)))
+            .child(self.render_channels(cx))
             .child(div().id("splitter").w(px(1.)).h_full().bg(rgb(HAIRLINE)))
             .children(dropdown_open.then(|| {
                 div().absolute().top_0().left_0().size_full().on_mouse_down(
@@ -405,6 +407,8 @@ pub fn open_window(cx: &mut App) {
                     connection: None,
                     poll_task: None,
                     connect_window: None,
+                    log_scroll: ScrollHandle::new(),
+                    seen_log_revision: 0,
                 };
                 cx.observe_global_in::<LanguagePreference>(
                     window,

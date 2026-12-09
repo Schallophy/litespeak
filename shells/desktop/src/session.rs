@@ -1,27 +1,110 @@
-//! One live server connection and its polled snapshot.
+//! One live server connection, its polled snapshot and its event log.
 
-use litespeak_client::{Session, SessionConfig, Snapshot};
+use std::time::{Duration, Instant};
+
+use litespeak_client::{QueuedEvent, Session, SessionConfig, Snapshot, Value};
+
+use crate::i18n::{self, Language};
+
+/// How a log entry is drawn. Most events are informational; only failures
+/// stand out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LogLevel {
+    Info,
+    Success,
+    Error,
+}
+
+pub(crate) enum LogKind {
+    Connecting(String),
+    Connected {
+        name: String,
+        version: String,
+    },
+    Disconnected,
+    Reconnecting,
+    Error {
+        kind: String,
+        message: String,
+    },
+    CommandError {
+        code: i32,
+        message: String,
+        permission: String,
+    },
+}
+
+impl LogKind {
+    pub(crate) fn level(&self) -> LogLevel {
+        match self {
+            LogKind::Connected { .. } => LogLevel::Success,
+            LogKind::Error { .. } | LogKind::CommandError { .. } => LogLevel::Error,
+            _ => LogLevel::Info,
+        }
+    }
+
+    pub(crate) fn text(&self, language: Language) -> String {
+        match self {
+            LogKind::Connecting(address) => i18n::log_connecting(language, address),
+            LogKind::Connected { name, version } => i18n::log_connected(language, name, version),
+            LogKind::Disconnected => i18n::log_disconnected(language).to_string(),
+            LogKind::Reconnecting => i18n::log_reconnecting(language).to_string(),
+            LogKind::Error { kind, message } => i18n::log_error(language, kind, message),
+            LogKind::CommandError {
+                code,
+                message,
+                permission,
+            } => i18n::log_command_error(language, *code, message, permission),
+        }
+    }
+}
+
+pub(crate) struct LogEntry {
+    pub(crate) at: Duration,
+    pub(crate) kind: LogKind,
+}
+
+const MAX_LOG_ENTRIES: usize = 200;
 
 pub(crate) struct Connection {
     pub(crate) id: u64,
     pub(crate) address: String,
     pub(crate) session: Session,
     pub(crate) snapshot: Snapshot,
+    pub(crate) log: Vec<LogEntry>,
+    pub(crate) log_revision: u64,
+    pub(crate) ended: bool,
+    pub(crate) failed: bool,
+    pub(crate) was_connected: bool,
+    started: Instant,
 }
 
 impl Connection {
     pub(crate) fn connect(id: u64, config: SessionConfig, address: String) -> Result<Self, String> {
         let session = Session::connect(config)?;
-        Ok(Self {
+        let mut connection = Self {
             id,
             address,
             session,
             snapshot: Snapshot::default(),
-        })
+            log: Vec::new(),
+            log_revision: 0,
+            ended: false,
+            failed: false,
+            was_connected: false,
+            started: Instant::now(),
+        };
+        let address = connection.address.clone();
+        connection.push(LogKind::Connecting(address));
+        Ok(connection)
     }
 
     pub(crate) fn poll(&mut self) -> bool {
-        let mut changed = !self.session.drain_events().is_empty();
+        let events = self.session.drain_events();
+        let mut changed = !events.is_empty();
+        for event in events {
+            self.record_event(event);
+        }
         let snapshot = self.session.snapshot();
         if snapshot.rev != self.snapshot.rev {
             self.snapshot = snapshot;
@@ -45,4 +128,97 @@ impl Connection {
     pub(crate) fn disconnect(&self) {
         self.session.disconnect();
     }
+
+    fn record_event(&mut self, event: QueuedEvent) {
+        let kind = match event.kind.as_str() {
+            "connected" => {
+                self.ended = false;
+                self.failed = false;
+                self.was_connected = true;
+                LogKind::Connected {
+                    name: text_field(&event, "server_name"),
+                    version: text_field(&event, "server_version"),
+                }
+            }
+            "disconnected" => {
+                self.ended = true;
+                LogKind::Disconnected
+            }
+            "reconnecting" => {
+                self.ended = false;
+                self.failed = false;
+                LogKind::Reconnecting
+            }
+            "error" => {
+                if bool_field(&event, "terminal") {
+                    self.ended = true;
+                    self.failed = true;
+                }
+                let kind = text_field(&event, "kind");
+                // A stream failure is a connect failure before the handshake
+                // finished, and a lost connection afterwards.
+                let kind = match kind.as_str() {
+                    "stream" if self.was_connected => "poll".to_string(),
+                    "stream" => "connect".to_string(),
+                    _ => kind,
+                };
+                LogKind::Error {
+                    kind,
+                    message: text_field(&event, "message"),
+                }
+            }
+            "command_error" => LogKind::CommandError {
+                code: int_field(&event, "code"),
+                message: text_field(&event, "message"),
+                permission: text_field(&event, "missing_permission"),
+            },
+            _ => return,
+        };
+        self.push(kind);
+    }
+
+    fn push(&mut self, kind: LogKind) {
+        self.log.push(LogEntry {
+            at: self.started.elapsed(),
+            kind,
+        });
+        let excess = self.log.len().saturating_sub(MAX_LOG_ENTRIES);
+        if excess > 0 {
+            self.log.drain(..excess);
+        }
+        self.log_revision = self.log_revision.wrapping_add(1);
+    }
+}
+
+fn text_field(event: &QueuedEvent, key: &str) -> String {
+    event
+        .data
+        .iter()
+        .find(|(name, _)| name == key)
+        .and_then(|(_, value)| match value {
+            Value::Str(text) => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn int_field(event: &QueuedEvent, key: &str) -> i32 {
+    event
+        .data
+        .iter()
+        .find(|(name, _)| name == key)
+        .and_then(|(_, value)| match value {
+            Value::Int(number) => Some(*number),
+            Value::Long(number) => Some(*number as i32),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
+fn bool_field(event: &QueuedEvent, key: &str) -> bool {
+    event
+        .data
+        .iter()
+        .find(|(name, _)| name == key)
+        .is_some_and(|(_, value)| matches!(value, Value::Bool(true)))
 }

@@ -8,6 +8,8 @@ pub const MUTED: u32 = 0x8F9B96;
 pub const HOVER: u32 = 0x2A2A2A;
 pub const SELECTED: u32 = 0x333333;
 pub const INPUT: u32 = 0x1B1B1B;
+pub const SUCCESS: u32 = 0x9CC28A;
+pub const DANGER: u32 = 0xD98282;
 
 pub const SIDEBAR_MIN: f32 = 220.0;
 pub const SIDEBAR_MAX: f32 = 420.0;
