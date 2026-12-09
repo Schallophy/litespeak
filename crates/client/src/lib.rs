@@ -105,7 +105,7 @@ pub const ABI_VERSION: u32 = 8;
 /// The passwords and the channel are kept as separate fields on purpose: the
 /// server password unlocks the server, the channel password unlocks the channel
 /// the client lands in, and a server may require either, both, or neither.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct SessionConfig {
     /// `host`, `host:port`, or `host:port?channel=…` as tsclientlib parses it.
     pub address: String,
@@ -116,6 +116,14 @@ pub struct SessionConfig {
     pub server_password: Option<String>,
     pub channel: Option<String>,
     pub channel_password: Option<String>,
+    /// The hardware id sent as `hwid` on `clientinit`.
+    ///
+    /// `None` sends an empty value. The server treats a non-empty hwid as the
+    /// same installation for a fast reconnect; a shell that wants that
+    /// behaviour should pass the same stable value on both connections. An
+    /// empty value is a clone, which is the safe default for two independent
+    /// installations or two sessions that cannot prove they share a machine.
+    pub hardware_id: Option<String>,
     /// The version number + platform to announce. Resolved against the signed
     /// table at connect time to the full version text and its signature; the
     /// default (`3.6.3` + `Windows`) is what this library has always sent.
@@ -134,6 +142,26 @@ pub struct SessionConfig {
     /// client state, so the member list kept showing an open microphone while
     /// audio was already muted.
     pub start_muted: bool,
+}
+
+impl std::fmt::Debug for SessionConfig {
+    /// Redacts the identity, passwords, privilege key and hardware id: all of
+    /// them are secrets or stable machine fingerprints, and a shell that logs
+    /// its config must not leak them.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionConfig")
+            .field("address", &self.address)
+            .field("has_identity", &!self.identity.is_empty())
+            .field("nickname", &self.nickname)
+            .field("has_server_password", &self.server_password.is_some())
+            .field("channel", &self.channel)
+            .field("has_channel_password", &self.channel_password.is_some())
+            .field("version", &self.version)
+            .field("has_privilege_key", &!self.privilege_key.is_empty())
+            .field("start_muted", &self.start_muted)
+            .field("hardware_id", &self.hardware_id.as_ref().map(|_| "<set>"))
+            .finish()
+    }
 }
 
 /// One live session. Dropping it closes the connection and stops the thread.
@@ -225,7 +253,7 @@ impl Session {
             privilege_key: config.privilege_key,
             start_muted: config.start_muted,
             myts,
-            hardware_id: None,
+            hardware_id: config.hardware_id,
         })?;
         if let Some(engine) = account {
             handle.inner().set_account_engine(engine);
