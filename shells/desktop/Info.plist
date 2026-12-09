@@ -6,6 +6,8 @@
     <string>zh-Hans</string>
     <key>CFBundleExecutable</key>
     <string>LiteSpeak</string>
+    <key>CFBundleIconFile</key>
+    <string>LiteSpeak.icns</string>
     <key>CFBundleIdentifier</key>
     <string>io.github.schallophy.litespeak</string>
     <key>CFBundleInfoDictionaryVersion</key>
