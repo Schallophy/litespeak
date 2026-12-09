@@ -10092,7 +10092,7 @@ fn missing_permission_packet(permid: u32, return_code: &str) -> OutPacket {
 }
 
 /// The `error` packet that ends every reply.
-fn error_packet(code: u32, return_code: &str) -> OutPacket {
+pub(crate) fn error_packet(code: u32, return_code: &str) -> OutPacket {
     let mut cmd = new_command("error");
     cmd.arg("id", code);
     cmd.arg(
