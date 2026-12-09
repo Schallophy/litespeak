@@ -1466,6 +1466,12 @@ pub struct ConnectParams {
     /// first. `None` means the connection carries no identity, which is exactly
     /// what a client that is not signed in does.
     pub myts: Option<crate::MytsProvider>,
+    /// The hardware id sent as `hwid` on `clientinit`.
+    ///
+    /// `None` uses the stock value. A second connection from the same machine
+    /// replaces a stale session of the same account; a different value makes it
+    /// a clone, which is what a test or a deliberately separate install wants.
+    pub hardware_id: Option<String>,
     /// Which signed version tuple to announce. The default (`3.6.3` + `Windows`)
     /// is resolved against the signed table at connect time.
     pub version_profile: crate::VersionChoice,

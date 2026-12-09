@@ -146,6 +146,7 @@ pub async fn run(
         version_profile,
         privilege_key,
         start_muted,
+        hardware_id,
     } = params;
     let identity = if identity_input.trim().is_empty() {
         log::info!("No identity supplied; generating a new one for this session");
@@ -213,6 +214,9 @@ pub async fn run(
             // microphone while the audio path was already muted.
             .input_muted(start_muted)
             .output_muted(false);
+        if let Some(hwid) = hardware_id.as_ref() {
+            options = options.hardware_id(hwid.clone());
+        }
         // The six myTeamSpeak parameters go into `clientinit` itself, which is
         // what the official client does (verified: its ID is accepted by a local
         // 3.13.9 server). Sending them later on `updatemytsid` signs a challenge

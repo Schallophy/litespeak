@@ -69,6 +69,7 @@ fn connect() -> Option<Handle> {
         // bootstrap key so the probe is an admin, as the other write suites do.
         privilege_key: std::env::var("LITESPEAK_TEST_TOKEN").unwrap_or_default(),
         start_muted: true,
+        hardware_id: None,
     })
     .expect("connect");
 

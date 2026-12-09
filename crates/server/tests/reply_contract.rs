@@ -44,6 +44,7 @@ fn dispatcher() -> Dispatcher {
                 database_id: 1,
                 uid: "AAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
                 nickname: "probe".into(),
+                base_nickname: String::new(),
                 description: "hello".into(),
                 icon_id: 0,
                 name_phonetic: String::new(),

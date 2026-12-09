@@ -310,12 +310,75 @@ async fn a_client_with_a_taken_nickname_reconnects_under_another() {
     panic!("a client whose nickname was taken never reconnected under another");
 }
 
+/// A fast reconnect from the same machine replaces the stale session.
+///
+/// The old UDP peer is still registered when the client reconnects, so the
+/// server sees two live connections for the same uid and base name. The same
+/// non-empty hwid makes the new one a reconnect, not a clone: it keeps
+/// `holder`, and the member list has no `holder1`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_same_hwid_reconnect_keeps_the_base_name() {
+    let _ = env_logger::builder().is_test(true).try_init();
+    let addr = spawn_server().await;
+    let identity = litespeak_client::identity_to_ts_str(&litespeak_client::Identity::create());
+
+    let first = litespeak_client::Handle::create(litespeak_client::ConnectParams {
+        address: addr.to_string(),
+        identity: identity.clone(),
+        nickname: "holder".to_string(),
+        hardware_id: Some("machine-a".to_string()),
+        ..Default::default()
+    })
+    .expect("the first client starts");
+    wait_connected(&first).await;
+    // Give the server time to register the first member before reconnecting.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let second = litespeak_client::Handle::create(litespeak_client::ConnectParams {
+        address: addr.to_string(),
+        identity,
+        nickname: "holder".to_string(),
+        hardware_id: Some("machine-a".to_string()),
+        ..Default::default()
+    })
+    .expect("the reconnect starts");
+    wait_connected(&second).await;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
+        for _ in second.drain_events() {}
+        let snapshot = second.snapshot();
+        let own = snapshot
+            .users
+            .iter()
+            .find(|u| Some(u.id) == snapshot.own_client_id)
+            .map(|u| u.nickname.clone());
+        let holders = snapshot
+            .users
+            .iter()
+            .filter(|u| u.nickname == "holder")
+            .count();
+        if own.as_deref() == Some("holder") && holders == 1 {
+            assert!(
+                !snapshot.users.iter().any(|u| u.nickname == "holder1"),
+                "the fast reconnect was suffixed: {:?}",
+                snapshot.users
+            );
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the same-hwid reconnect did not keep the base name");
+}
+
 /// Two machines signed in as the same account must coexist.
 ///
-/// The server admits the clone as `name1` and leaves the first connection
-/// online, unlike the older behaviour where the second join replaced it. The
-/// assigned nickname comes back in `initserver`, so the client does not need
-/// to retry for the same identity.
+/// The two connections send different hardware ids, so the second is a real
+/// clone rather than the stale session a fast reconnect replaces. The server
+/// admits it as `name1` and leaves the first connection online, unlike the
+/// older behaviour where the second join replaced it. The assigned nickname
+/// comes back in `initserver`, so the client does not need to retry for the
+/// same identity.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_clients_with_the_same_identity_get_suffixed_names() {
     let _ = env_logger::builder().is_test(true).try_init();
@@ -326,6 +389,7 @@ async fn two_clients_with_the_same_identity_get_suffixed_names() {
         address: addr.to_string(),
         identity: identity.clone(),
         nickname: "holder".to_string(),
+        hardware_id: Some("machine-a".to_string()),
         ..Default::default()
     })
     .expect("the first client starts");
@@ -335,6 +399,7 @@ async fn two_clients_with_the_same_identity_get_suffixed_names() {
         address: addr.to_string(),
         identity,
         nickname: "holder".to_string(),
+        hardware_id: Some("machine-b".to_string()),
         ..Default::default()
     })
     .expect("the second client starts");
