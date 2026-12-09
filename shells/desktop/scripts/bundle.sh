@@ -24,6 +24,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/zh-Hans.lproj" "$APP/Contents/Resources/en.lproj"
 
 cp Info.plist "$APP/Contents/Info.plist"
+cp "$ROOT/shells/icons/litespeak/LiteSpeak.icns" "$APP/Contents/Resources/LiteSpeak.icns"
 cp "$BIN" "$APP/Contents/MacOS/LiteSpeak"
 printf '"CFBundleName" = "LiteSpeak";\n' > "$APP/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
 printf '"CFBundleName" = "LiteSpeak";\n' > "$APP/Contents/Resources/en.lproj/InfoPlist.strings"
