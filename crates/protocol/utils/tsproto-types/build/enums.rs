@@ -12,6 +12,8 @@ use tsproto_structs::{doc_comment, indent};
 pub struct Enums;
 
 impl Deref for Enums {
-	type Target = enums::Enums;
-	fn deref(&self) -> &Self::Target { &DATA }
+    type Target = enums::Enums;
+    fn deref(&self) -> &Self::Target {
+        &DATA
+    }
 }
