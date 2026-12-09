@@ -1086,6 +1086,20 @@ fn enter_packet(
     out
 }
 
+/// Reads one argument from a command body.
+fn command_arg(content: &[u8], wanted: &[u8]) -> String {
+    let (_, items) = CommandParser::new(content);
+    for item in items {
+        let tsproto_packets::commands::CommandItem::Argument(arg) = item else {
+            continue;
+        };
+        if arg.name() == wanted {
+            return arg.value().get_str().unwrap_or_default().to_string();
+        }
+    }
+    String::new()
+}
+
 /// Copies the transport's own packet/byte counters into the world.
 ///
 /// A stock server reports what it measured on the connection, not what the
@@ -1298,7 +1312,20 @@ async fn run_command_loop(
                     continue;
                 }
 
-                if name == b"clientdisconnect" || name == b"quit" {
+                if name == b"clientdisconnect" {
+                    // A stock client waits for the `error` reply to its
+                    // `clientdisconnect`. Closing the socket without it makes
+                    // the client report "connection lost" on a clean manual
+                    // disconnect, even though the server did exactly what was
+                    // asked. Flush the acknowledgement before ending.
+                    let return_code = command_arg(&content, b"return_code");
+                    let reply = crate::commands::error_packet(0, &return_code);
+                    connection.send_packet(reply)?;
+                    let mut next = connection.next();
+                    let _ = futures::poll!(&mut next);
+                    return Ok(());
+                }
+                if name == b"quit" {
                     return Ok(());
                 }
 
