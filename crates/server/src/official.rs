@@ -46,17 +46,6 @@ use crate::world::{default_channel_groups, default_server_groups};
 /// official-database round trip.
 pub const BASE_NICKNAME_PROPERTY: &str = "litespeak_base_nickname";
 
-/// One-time initialisation for the legacy row the old allocator mangled.
-///
-/// The pre-base policy appended a suffix to the name the client asked for, so a
-/// stored `Alice11` cannot be split back into `Alice` by a general
-/// rule: `Bob1` can be a legitimate base name. This recognises only the one
-/// production row known to have been produced by that bug. Every other row is
-/// left alone; an operator can set its property explicitly instead.
-fn legacy_base_nickname(database_id: i64, nickname: &str) -> Option<&'static str> {
-    (database_id == 1 && nickname == "Alice11").then_some("Alice")
-}
-
 /// What an official `ts3server.ini` says that this process needs.
 #[derive(Debug, Default, Clone)]
 pub struct OfficialConfig {
@@ -1087,7 +1076,6 @@ fn read_clients(
             base_nickname: properties
                 .get(BASE_NICKNAME_PROPERTY)
                 .cloned()
-                .or_else(|| legacy_base_nickname(database_id, &nickname).map(str::to_string))
                 .unwrap_or_default(),
             description: properties
                 .get("client_description")
@@ -2943,19 +2931,5 @@ mod tests {
         assert_eq!(config.db_path.unwrap(), dir.join("db/teamspeak.sqlitedb"));
         assert_eq!(config.files_dir.unwrap(), dir.join("files"));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Only the one known mangled row is initialised. A legitimate name that
-    /// happens to end in a digit, or the same name under another database id,
-    /// must keep its assigned value as the base.
-    #[test]
-    fn only_the_known_legacy_row_gets_a_base() {
-        assert_eq!(
-            legacy_base_nickname(1, "Alice11"),
-            Some("Alice")
-        );
-        assert_eq!(legacy_base_nickname(1, "Alice1"), None);
-        assert_eq!(legacy_base_nickname(2, "Alice11"), None);
-        assert_eq!(legacy_base_nickname(1, "Bob1"), None);
     }
 }

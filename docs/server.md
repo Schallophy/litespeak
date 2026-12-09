@@ -1103,16 +1103,21 @@ another uid allocates a free suffix instead and never impersonates.
 means no limit here, matching the stock Guest value).
 
 Rows written before the base existed have an empty base and use their assigned
-name as the base until one is set. The one production row known to have been
-mangled by the old allocator (`cldbid 1`, nickname `Alice11`) is
-initialised to base `Alice` on import. Every other legacy row is left
-alone, because stripping trailing digits would corrupt legitimate names such as
-`Bob1`; an operator can set a base explicitly:
+name as the base until one is set. The server deliberately does not guess a
+base by stripping trailing digits: a legitimate name can end in a digit, and
+the old allocator's suffix is indistinguishable from the name itself. A fresh
+client connection or rename sends the name from the client's bookmark and
+records it as the base; an operator can also set one explicitly:
 
 ```sql
 insert into client_properties (server_id, id, ident, value)
 values (1, <cldbid>, 'litespeak_base_nickname', '<base>');
 ```
+
+The old allocator left names such as `name1` in the database; a client that
+restarts from its `name` bookmark sends the real base once, and the server
+records it for future autoreconnects. No server-side nickname migration is
+performed.
 
 A `serversnapshotdeploy` does not carry the base property; it restores the
 assigned nickname, which becomes the base until it is corrected. The official
