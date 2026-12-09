@@ -50,16 +50,34 @@ Repository-specific rules for agents working in `litespeak`.
 
 ## Build cache
 
-- Cargo never garbage-collects `target/`. Editing a crate changes the metadata
-  hash of every test binary that links it, so every run leaves a new executable
-  and its object files behind; a week of work can reach tens of gigabytes.
-- Run `tools/prune-target.py` when `target/` grows. It drops all incremental
-  caches and runs `cargo clean` once the tree exceeds `--max-gb` (default 20).
-  It refuses to run while `cargo` or `rustc` is active; `--dry-run` shows the
+- Cargo 1.100 keeps every compilation unit's output — the `.rlib`, each test
+  executable and all its `.rcgu.o` files — under
+  `target/<profile>/build/<crate>/<hash>/out/`. The hash is the unit's
+  *configuration*: `RUSTFLAGS`, the profile, the feature set, whether clippy or
+  rustc is driving, and the dependency fingerprints. A new configuration means a
+  new directory, and Cargo never removes the old one. Adding and removing one
+  dependency left forty directories and several hundred megabytes behind on this
+  repository, and it only grows.
+- Run `tools/prune-fingerprints.py` first when `target/` grows. It keeps the
+  newest two copies of each compilation unit and deletes older ones: the copy in
+  use and the one before it. It does not try to guess which configuration is
+  "current" — that guess is what makes a wrong deletion expensive, because a
+  directory Cargo still wants costs a full recompile of that unit. Two copies
+  keeps the next build at zero recompiles; `--keep 1` frees more (about 870 MB
+  here) at the cost of recompiling roughly 160 units once. `--apply` deletes; the
+  default is a dry run; `--min-age 7d` only touches copies older than that.
+- `tools/prune-target.py` is the heavier reset: it drops all incremental caches
+  and runs `cargo clean` once the tree exceeds `--max-gb` (default 20). It
+  refuses to run while `cargo` or `rustc` is active; `--dry-run` shows the
   current size; `--clean` forces the reset.
 - Do not delete old files from `target/` by modification time. Cargo does not
   always notice that a build script's output disappeared and the next build
   fails on a missing generated file; `cargo clean` is the safe reset.
+  `prune-fingerprints.py` is the exception: it groups by the unit name Cargo
+  wrote into each fingerprint directory, not by mtime.
+- Building, checking and testing with different commands each create their own
+  configuration, so a clippy run and a `cargo test` run each keep a copy. That is
+  expected; use one command as the routine entry point where you can.
 - Do not commit `target/`.
 
 ## Commits
