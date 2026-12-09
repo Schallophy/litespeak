@@ -537,10 +537,16 @@ pub async fn serve_with_files(
                         // The self row is subscription data, not a live
                         // announcement: a 3.6.2 client asserts on its own row
                         // when it arrives with `reasonid=0`.
+                        let avatar_hash = crate::files::AvatarFiles::new(
+                            &dispatcher.files_dir,
+                            dispatcher.server_id,
+                        )
+                        .hash(&client.uid);
                         let enter = enter_packet(
                             &client,
                             request.myteamspeak_id.as_deref().unwrap_or(""),
                             request.signed_badges.as_deref().unwrap_or(""),
+                            &avatar_hash,
                             true,
                             ENTER_REASON_SUBSCRIPTION,
                         );
@@ -658,6 +664,7 @@ pub async fn serve_with_files(
                                 &client,
                                 request.myteamspeak_id.as_deref().unwrap_or(""),
                                 request.signed_badges.as_deref().unwrap_or(""),
+                                &avatar_hash,
                                 false,
                                 ENTER_REASON_LIVE,
                             );
@@ -699,8 +706,19 @@ pub async fn serve_with_files(
                             if skip_enter {
                                 continue;
                             }
-                            let other_enter =
-                                enter_packet(&other, "", "", false, ENTER_REASON_SUBSCRIPTION);
+                            let other_hash = crate::files::AvatarFiles::new(
+                                &dispatcher.files_dir,
+                                dispatcher.server_id,
+                            )
+                            .hash(&other.uid);
+                            let other_enter = enter_packet(
+                                &other,
+                                "",
+                                "",
+                                &other_hash,
+                                false,
+                                ENTER_REASON_SUBSCRIPTION,
+                            );
                             log_outgoing(&other_enter);
                             connection.send_packet(other_enter)?;
                         }
@@ -958,6 +976,7 @@ fn enter_packet(
     client: &crate::world::Client,
     myts_id: &str,
     signed_badges: &str,
+    avatar_hash: &str,
     include_meta: bool,
     reason: u8,
 ) -> OutPacket {
@@ -1004,11 +1023,11 @@ fn enter_packet(
     // The metadata blob travels only on the client's own enter view: a TS6
     // token must not be pushed to every other member.
     let packet = if include_meta {
-        crate::commands::client_enter_view(client)
+        crate::commands::client_enter_view_with_avatar(client, avatar_hash)
     } else {
         let mut public = client.clone();
         public.meta_data.clear();
-        crate::commands::client_enter_view(&public)
+        crate::commands::client_enter_view_with_avatar(&public, avatar_hash)
     };
     let text = String::from_utf8_lossy(packet.content()).into_owned();
     let mut tokens: Vec<&str> = text.split(' ').filter(|t| !t.is_empty()).collect();
@@ -1921,6 +1940,7 @@ mod tests {
                 &state.clients[&id],
                 "",
                 "",
+                "",
                 false,
                 ENTER_REASON_SUBSCRIPTION,
             )
@@ -1961,6 +1981,7 @@ mod tests {
                 &state.clients[&id],
                 "abc=",
                 "1,2,3",
+                "",
                 false,
                 ENTER_REASON_SUBSCRIPTION,
             )
@@ -1973,6 +1994,34 @@ mod tests {
         assert!(
             body.contains("client_signed_badges=1,2,3"),
             "the badges were not kept: {body}"
+        );
+    }
+
+    /// An avatar hash travels on the enter row, so a client can fetch the
+    /// picture without asking `clientinfo` first.
+    #[test]
+    fn an_enter_view_carries_the_avatar_hash() {
+        let world = crate::world::World::new();
+        let packet = world.with_state(|state| {
+            let (id, _) = state.add_client(
+                "AAAA".into(),
+                "probe".into(),
+                "3.6.3".into(),
+                "Windows".into(),
+            );
+            enter_packet(
+                &state.clients[&id],
+                "",
+                "",
+                "2652d15a18eede4aaa4b6ef6c5f6aa0b",
+                false,
+                ENTER_REASON_SUBSCRIPTION,
+            )
+        });
+        let body = String::from_utf8_lossy(packet.content()).into_owned();
+        assert!(
+            body.contains("client_flag_avatar=2652d15a18eede4aaa4b6ef6c5f6aa0b"),
+            "the enter row dropped the avatar hash: {body}"
         );
     }
 
@@ -1991,6 +2040,7 @@ mod tests {
             );
             enter_packet(
                 &state.clients[&id],
+                "",
                 "",
                 "",
                 false,
@@ -2016,7 +2066,7 @@ mod tests {
                 "3.6.3".into(),
                 "Windows".into(),
             );
-            enter_packet(&state.clients[&id], "", "", false, ENTER_REASON_LIVE)
+            enter_packet(&state.clients[&id], "", "", "", false, ENTER_REASON_LIVE)
         });
         let body = String::from_utf8_lossy(packet.content()).into_owned();
         assert!(

@@ -2271,6 +2271,7 @@ impl Dispatcher {
                 || state.client_allows(viewer, crate::perm::known::b_client_remoteaddress_view())
         });
         let mut cmd = nameless();
+        let avatars = self.avatar_files();
         for (i, client) in clients.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
@@ -2292,6 +2293,7 @@ impl Dispatcher {
                     show_addresses,
                     row.as_ref(),
                     traffic.as_ref(),
+                    &avatars,
                 );
             } else {
                 write_client_info_part(
@@ -2300,6 +2302,7 @@ impl Dispatcher {
                     show_addresses,
                     row.as_ref(),
                     traffic.as_ref(),
+                    &avatars,
                 );
             }
         }
@@ -4195,7 +4198,7 @@ impl Dispatcher {
             .world
             .with_state(|state| state.client_traffic.get(&row.database_id).cloned());
         let mut cmd = nameless();
-        write_client_db_info_part(&mut cmd, &row, true, traffic.as_ref());
+        write_client_db_info_part(&mut cmd, &row, true, traffic.as_ref(), &self.avatar_files());
         out.push(cmd.into_packet());
         0
     }
@@ -6643,11 +6646,18 @@ impl Dispatcher {
             new_command("notifyclientdbfind")
         };
         let traffic = self.world.with_state(|state| state.client_traffic.clone());
+        let avatars = self.avatar_files();
         for (i, row) in rows.iter().enumerate() {
             if i > 0 {
                 cmd.start_new_part();
             }
-            write_client_db_info_part(&mut cmd, row, client_id == 0, traffic.get(&row.database_id));
+            write_client_db_info_part(
+                &mut cmd,
+                row,
+                client_id == 0,
+                traffic.get(&row.database_id),
+                &avatars,
+            );
         }
         out.push(cmd.into_packet());
         0
@@ -6871,6 +6881,32 @@ impl Dispatcher {
         crate::files::IconFiles::new(self.files_base(), self.server_id)
     }
 
+    fn avatar_files(&self) -> crate::files::AvatarFiles {
+        crate::files::AvatarFiles::new(self.files_base(), self.server_id)
+    }
+
+    /// The uid whose avatar a channel-0 `path` names.
+    ///
+    /// The official `/avatar_<encoded>` form names it directly. The older bare
+    /// `/avatar` names the caller unless `targetuid` says otherwise, which is
+    /// how deleting someone else's avatar was already expressed.
+    fn avatar_target(
+        &self,
+        client_id: u16,
+        command: &Command,
+        path: &str,
+    ) -> Result<Option<String>, u32> {
+        match crate::files::avatar_path_target(path)? {
+            Some(Some(uid)) => Ok(Some(uid)),
+            Some(None) => {
+                let caller = self.caller_uid(client_id);
+                let target = command.text("targetuid");
+                Ok(Some(if target.is_empty() { caller } else { target }))
+            }
+            None => Ok(None),
+        }
+    }
+
     /// `ftgetfilelist` — the entries of one directory.
     fn file_list(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
         use crate::perm::known;
@@ -7021,6 +7057,32 @@ impl Dispatcher {
                 out.push(cmd.into_packet());
                 return 0;
             }
+            // An avatar is also a channel-0 file, named by the client uid
+            // rather than an icon id. The official `/avatar_<encoded>` path is
+            // what a client uses to look up someone else's picture.
+            match self.avatar_target(client_id, command, &path) {
+                Ok(Some(target)) => {
+                    let Some((size, datetime)) = self.avatar_files().info(&target) else {
+                        return ERROR_FILE_NOT_FOUND;
+                    };
+                    let mut cmd = if client_id == 0 {
+                        nameless()
+                    } else {
+                        new_command("notifyfileinfo")
+                    };
+                    cmd.arg("cid", 0);
+                    if client_id != 0 {
+                        cmd.arg("path", &path);
+                    }
+                    cmd.arg("name", path.trim_start_matches('/'));
+                    cmd.arg("size", size);
+                    cmd.arg("datetime", datetime);
+                    out.push(cmd.into_packet());
+                    return 0;
+                }
+                Ok(None) => {}
+                Err(code) => return code,
+            }
         }
         let files = self.channel_files(channel);
         let entry = match files.info(&path) {
@@ -7088,39 +7150,40 @@ impl Dispatcher {
             return ERROR_CHANNEL_INVALID_PASSWORD;
         }
         let path = command.text("name");
-        // An avatar is deleted at channel 0 as `/avatar`. Deleting *your own*
-        // avatar is part of editing yourself; deleting *someone else's* needs
-        // `b_client_avatar_delete_other`, which a stock Guest does not hold.
-        // `target_uid` is the protocol's way to name whose avatar: absent means
-        // your own.
-        if channel == 0 && path == "/avatar" {
-            let caller = self.caller_uid(client_id);
-            let target = command.text("targetuid");
-            let target = if target.is_empty() {
-                caller.clone()
-            } else {
-                target
+        // An avatar is deleted at channel 0 as `/avatar` (older clients) or as
+        // the official `/avatar_<encoded>`, which names the target directly.
+        // Deleting *your own* avatar is part of editing yourself; deleting
+        // *someone else's* needs `b_client_avatar_delete_other`, which a stock
+        // Guest does not hold. `targetuid` still names a target for the bare
+        // form.
+        if channel == 0 {
+            let target = match self.avatar_target(client_id, command, &path) {
+                Ok(Some(target)) => target,
+                Ok(None) => String::new(),
+                Err(code) => return code,
             };
-            if target != caller
-                && !self.world.with_state(|state| {
-                    state.client_allows(
-                        client_id,
+            if !target.is_empty() {
+                let caller = self.caller_uid(client_id);
+                if target != caller
+                    && !self.world.with_state(|state| {
+                        state.client_allows(
+                            client_id,
+                            crate::perm::known::b_client_avatar_delete_other(),
+                        )
+                    })
+                {
+                    out.push(missing_permission_packet(
                         crate::perm::known::b_client_avatar_delete_other(),
-                    )
-                })
-            {
-                out.push(missing_permission_packet(
-                    crate::perm::known::b_client_avatar_delete_other(),
-                    "",
-                ));
-                return ERROR_INSUFFICIENT_PERMISSIONS;
+                        "",
+                    ));
+                    return ERROR_INSUFFICIENT_PERMISSIONS;
+                }
+                return if self.avatar_files().remove(&target) {
+                    0
+                } else {
+                    ERROR_FILE_NOT_FOUND
+                };
             }
-            let avatars = crate::files::AvatarFiles::new(self.files_base(), self.server_id);
-            return if avatars.remove(&target) {
-                0
-            } else {
-                ERROR_FILE_NOT_FOUND
-            };
         }
         match self.channel_files(channel).delete(&path) {
             Ok(()) => 0,
@@ -7208,42 +7271,60 @@ impl Dispatcher {
         let size = command.number::<u64>("size").unwrap_or(0);
         let overwrite = command.flag("overwrite").unwrap_or(false);
 
-        // An avatar is uploaded to channel 0 at `/avatar`, capped by
+        // An avatar is uploaded to channel 0 at `/avatar` (older clients) or at
+        // the official `/avatar_<encoded>` path, capped by
         // `i_client_max_avatar_filesize`. A stock server grants 200000 bytes; 0
         // means no avatar at all. Checked before a key is issued, like the
         // quotas below.
-        if channel == 0 && path == "/avatar" {
-            let max = self.world.with_state(|state| {
-                state
-                    .effective_permission(
-                        client_id,
-                        crate::perm::known::i_client_max_avatar_filesize(),
-                    )
-                    .unwrap_or(0)
-            });
-            if max <= 0 || size > max as u64 {
-                out.push(missing_permission_packet(
-                    crate::perm::known::i_client_max_avatar_filesize(),
-                    "",
-                ));
-                return ERROR_INSUFFICIENT_PERMISSIONS;
-            }
-            let uid = self.caller_uid(client_id);
-            let Some((key, port)) =
-                self.transfers
-                    .open_upload(client_id, self.server_id, uid, 0, path.clone(), size)
-            else {
-                return ERROR_FILE_INVALID_TRANSFER_ID;
+        if channel == 0 {
+            let target = match self.avatar_target(client_id, command, &path) {
+                Ok(Some(target)) => target,
+                Ok(None) => String::new(),
+                Err(code) => return code,
             };
-            let clientftfid = command.number::<u32>("clientftfid").unwrap_or(0);
-            let mut cmd = new_command("notifystartupload");
-            cmd.arg("clientftfid", clientftfid);
-            cmd.arg("serverftfid", 1);
-            cmd.arg("ftkey", &key);
-            cmd.arg("port", port);
-            cmd.arg("seekpos", 0);
-            out.push(cmd.into_packet());
-            return 0;
+            if !target.is_empty() {
+                let caller = self.caller_uid(client_id);
+                // The official path names the uploader's own avatar. Refusing a
+                // other uid stops an upload from overwriting another client's
+                // picture; deleting someone else's is a separate permission.
+                if target != caller {
+                    return ERROR_FILE_INVALID_NAME;
+                }
+                let max = self.world.with_state(|state| {
+                    state
+                        .effective_permission(
+                            client_id,
+                            crate::perm::known::i_client_max_avatar_filesize(),
+                        )
+                        .unwrap_or(0)
+                });
+                if max <= 0 || size > max as u64 {
+                    out.push(missing_permission_packet(
+                        crate::perm::known::i_client_max_avatar_filesize(),
+                        "",
+                    ));
+                    return ERROR_INSUFFICIENT_PERMISSIONS;
+                }
+                let Some((key, port)) = self.transfers.open_upload(
+                    client_id,
+                    self.server_id,
+                    target,
+                    0,
+                    path.clone(),
+                    size,
+                ) else {
+                    return ERROR_FILE_INVALID_TRANSFER_ID;
+                };
+                let clientftfid = command.number::<u32>("clientftfid").unwrap_or(0);
+                let mut cmd = new_command("notifystartupload");
+                cmd.arg("clientftfid", clientftfid);
+                cmd.arg("serverftfid", 1);
+                cmd.arg("ftkey", &key);
+                cmd.arg("port", port);
+                cmd.arg("seekpos", 0);
+                out.push(cmd.into_packet());
+                return 0;
+            }
         }
         let files = self.channel_files(channel);
         if !overwrite && files.size(&path).is_some() {
@@ -7331,6 +7412,44 @@ impl Dispatcher {
             return ERROR_CHANNEL_INVALID_PASSWORD;
         }
         let path = command.text("name");
+        // A channel-0 avatar is keyed by the target uid, which the official
+        // `/avatar_<encoded>` path names. That uid goes into the transfer slot
+        // so the TCP half reads the right file, not the caller's own.
+        if channel == 0 {
+            match self.avatar_target(client_id, command, &path) {
+                Ok(Some(target)) => {
+                    let Some(size) = self.avatar_files().size(&target) else {
+                        return ERROR_FILE_NOT_FOUND;
+                    };
+                    let Some((key, port)) = self.transfers.open_download(
+                        client_id,
+                        self.server_id,
+                        target,
+                        0,
+                        path.clone(),
+                        size,
+                    ) else {
+                        return ERROR_FILE_INVALID_TRANSFER_ID;
+                    };
+                    self.log.record(
+                        crate::log::Category::FileTransfer,
+                        format!("download of `{path}` ({size} bytes) started in channel 0"),
+                    );
+                    let clientftfid = command.number::<u32>("clientftfid").unwrap_or(0);
+                    let mut cmd = new_command("notifystartdownload");
+                    cmd.arg("clientftfid", clientftfid);
+                    cmd.arg("serverftfid", 1);
+                    cmd.arg("ftkey", &key);
+                    cmd.arg("port", port);
+                    cmd.arg("size", size);
+                    cmd.arg("proto", 1);
+                    out.push(cmd.into_packet());
+                    return 0;
+                }
+                Ok(None) => {}
+                Err(code) => return code,
+            }
+        }
         let files = self.channel_files(channel);
         let Some(size) = files.size(&path) else {
             return ERROR_FILE_NOT_FOUND;
@@ -10094,8 +10213,15 @@ fn write_client_db_info_part(
     row: &crate::store::StoredClient,
     query: bool,
     traffic: Option<&crate::store::StoredTraffic>,
+    avatars: &crate::files::AvatarFiles,
 ) {
     let traffic = traffic.cloned().unwrap_or_default();
+    // The official field is the avatar's file name, not a hash of the uid; an
+    // identity that does not decode (the query login, a malformed uid) keeps it
+    // empty. `client_flag_avatar` is the file's MD5, also empty without a
+    // non-empty avatar.
+    let avatar_name = crate::files::encode_uid(&row.uid).unwrap_or_default();
+    let avatar_hash = avatars.hash(&row.uid);
     if query {
         cmd.arg("client_unique_identifier", &row.uid);
         cmd.arg("client_nickname", &row.nickname);
@@ -10103,20 +10229,20 @@ fn write_client_db_info_part(
         cmd.arg("client_created", row.first_connected);
         cmd.arg("client_lastconnected", row.last_connected);
         cmd.arg("client_totalconnections", row.total_connections);
-        cmd.arg("client_flag_avatar", "");
+        cmd.arg("client_flag_avatar", &avatar_hash);
         cmd.arg("client_description", &row.description);
         cmd.arg("client_month_bytes_uploaded", traffic.month_upload);
         cmd.arg("client_month_bytes_downloaded", traffic.month_download);
         cmd.arg("client_total_bytes_uploaded", traffic.total_upload);
         cmd.arg("client_total_bytes_downloaded", traffic.total_download);
-        cmd.arg("client_base64HashClientUID", "");
+        cmd.arg("client_base64HashClientUID", &avatar_name);
         cmd.arg("client_lastip", "");
     } else {
         cmd.arg("client_lastip", "");
         cmd.arg("client_unique_identifier", &row.uid);
         cmd.arg("client_database_id", row.database_id);
         cmd.arg("client_nickname", &row.nickname);
-        cmd.arg("client_flag_avatar", "");
+        cmd.arg("client_flag_avatar", &avatar_hash);
         cmd.arg("client_description", &row.description);
         cmd.arg("client_created", row.first_connected);
         cmd.arg("client_lastconnected", row.last_connected);
@@ -10125,7 +10251,7 @@ fn write_client_db_info_part(
         cmd.arg("client_month_bytes_downloaded", traffic.month_download);
         cmd.arg("client_total_bytes_uploaded", traffic.total_upload);
         cmd.arg("client_total_bytes_downloaded", traffic.total_download);
-        cmd.arg("client_base64HashClientUID", "");
+        cmd.arg("client_base64HashClientUID", &avatar_name);
     }
 }
 
@@ -10415,8 +10541,11 @@ fn write_client_info_query_part(
     show_address: bool,
     row: Option<&crate::store::StoredClient>,
     traffic: Option<&crate::store::StoredTraffic>,
+    avatars: &crate::files::AvatarFiles,
 ) {
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let avatar_name = crate::files::encode_uid(&client.uid).unwrap_or_default();
+    let avatar_hash = avatars.hash(&client.uid);
     cmd.arg("cid", client.channel);
     cmd.arg(
         "client_idle_time",
@@ -10463,7 +10592,7 @@ fn write_client_info_query_part(
     cmd.arg("client_away", bool_int(client.is_away));
     cmd.arg("client_away_message", &client.away_message);
     cmd.arg("client_type", client.client_type);
-    cmd.arg("client_flag_avatar", "");
+    cmd.arg("client_flag_avatar", &avatar_hash);
     cmd.arg("client_talk_power", client.talk_power);
     cmd.arg("client_talk_request", bool_int(client.talk_request));
     cmd.arg("client_talk_request_msg", &client.talk_request_message);
@@ -10498,7 +10627,7 @@ fn write_client_info_query_part(
     cmd.arg("client_integrations", "");
     cmd.arg("client_myteamspeak_avatar", "");
     cmd.arg("client_signed_badges", &client.signed_badges);
-    cmd.arg("client_base64HashClientUID", "");
+    cmd.arg("client_base64HashClientUID", &avatar_name);
     cmd.arg("connection_filetransfer_bandwidth_sent", 0);
     cmd.arg("connection_filetransfer_bandwidth_received", 0);
     cmd.arg(
@@ -10591,8 +10720,11 @@ fn write_client_info_part(
     show_address: bool,
     row: Option<&crate::store::StoredClient>,
     traffic: Option<&crate::store::StoredTraffic>,
+    avatars: &crate::files::AvatarFiles,
 ) {
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let avatar_name = crate::files::encode_uid(&client.uid).unwrap_or_default();
+    let avatar_hash = avatars.hash(&client.uid);
     cmd.arg(
         "client_idle_time",
         now.saturating_sub(client.last_activity).max(0) * 1000,
@@ -10711,8 +10843,8 @@ fn write_client_info_part(
     cmd.arg("client_month_bytes_downloaded", traffic.month_download);
     cmd.arg("client_total_bytes_uploaded", traffic.total_upload);
     cmd.arg("client_total_bytes_downloaded", traffic.total_download);
-    cmd.arg("client_base64HashClientUID", "");
-    cmd.arg("client_flag_avatar", "");
+    cmd.arg("client_base64HashClientUID", &avatar_name);
+    cmd.arg("client_flag_avatar", &avatar_hash);
     cmd.arg("client_description", &client.description);
     cmd.arg("client_icon_id", client.icon_id);
 }
@@ -10794,7 +10926,17 @@ pub fn client_left_view(client_id: u16, channel: u64, reason: u32, message: &str
     cmd.into_packet()
 }
 
+/// A `notifycliententerview` without the avatar hash.
+///
+/// Callers that know where avatars are stored use
+/// [`client_enter_view_with_avatar`] so a member's picture hash travels with the
+/// join row; the wrapper keeps the packet shape for callers that do not.
 pub fn client_enter_view(client: &Client) -> OutPacket {
+    client_enter_view_with_avatar(client, "")
+}
+
+/// A `notifycliententerview` carrying the official `client_flag_avatar` MD5.
+pub fn client_enter_view_with_avatar(client: &Client, avatar_hash: &str) -> OutPacket {
     let mut cmd = new_command("notifycliententerview");
     cmd.arg("reasonid", 0);
     cmd.arg("ctid", client.channel);
@@ -10804,7 +10946,7 @@ pub fn client_enter_view(client: &Client) -> OutPacket {
     cmd.arg("client_type", client.client_type);
     cmd.arg("cfid", 0);
     cmd.arg("client_unique_identifier", &client.uid);
-    cmd.arg("client_flag_avatar", "");
+    cmd.arg("client_flag_avatar", avatar_hash);
     cmd.arg("client_description", &client.description);
     cmd.arg("client_icon_id", client.icon_id);
     cmd.arg("client_input_muted", bool_int(client.input_muted));
@@ -11783,6 +11925,199 @@ mod tests {
             body.starts_with("notifystartupload"),
             "a within-quota upload was refused: {body}"
         );
+    }
+
+    /// `clientinfo` and `clientdbinfo` carry the official avatar name (`a`..`p`
+    /// of the uid) and the avatar file's MD5.
+    #[test]
+    fn client_info_exposes_the_official_avatar_name_and_hash() {
+        const UID: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        const ENCODED: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let dir =
+            std::env::temp_dir().join(format!("litespeak-avatar-info-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        crate::files::AvatarFiles::new(&dir, 1)
+            .write(UID, b"picture")
+            .expect("avatar fixture");
+        let hash = format!("{:x}", md5::compute(b"picture"));
+
+        let world = World::new();
+        let (id, database_id) = world.with_state(|state| {
+            let (id, database_id) =
+                state.add_client(UID.into(), "probe".into(), String::new(), String::new());
+            state.database.insert(
+                UID.into(),
+                crate::store::StoredClient {
+                    database_id,
+                    uid: UID.into(),
+                    nickname: "probe".into(),
+                    description: String::new(),
+                    icon_id: 0,
+                    name_phonetic: String::new(),
+                    server_groups: vec![crate::world::GUEST_SERVER_GROUP],
+                    channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                    first_connected: 0,
+                    last_connected: 0,
+                    total_connections: 1,
+                    permissions: Vec::new(),
+                },
+            );
+            state.promote_to_admin(database_id);
+            (id, database_id)
+        });
+        let dispatcher = Dispatcher::with_files(
+            world.clone(),
+            ServerConfig::default(),
+            dir.clone(),
+            crate::transfer::Transfers::new(30033, dir),
+        );
+
+        let first =
+            |packets: Vec<OutPacket>| String::from_utf8_lossy(packets[0].content()).into_owned();
+        // The query shape and the desktop-client shape both carry the fields.
+        for viewer in [0, id] {
+            let body = first(dispatcher.handle(viewer, format!("clientinfo clid={id}").as_bytes()));
+            assert!(
+                body.contains(&format!("client_base64HashClientUID={ENCODED}")),
+                "clientinfo did not expose the official avatar name: {body}"
+            );
+            assert!(
+                body.contains(&format!("client_flag_avatar={hash}")),
+                "clientinfo did not expose the avatar MD5: {body}"
+            );
+        }
+        let body =
+            first(dispatcher.handle(0, format!("clientdbinfo cldbid={database_id}").as_bytes()));
+        assert!(
+            body.contains(&format!("client_base64HashClientUID={ENCODED}")),
+            "clientdbinfo did not expose the official avatar name: {body}"
+        );
+        assert!(
+            body.contains(&format!("client_flag_avatar={hash}")),
+            "clientdbinfo did not expose the avatar MD5: {body}"
+        );
+
+        // A uid that is not a TeamSpeak identity keeps both fields in the row
+        // but sends them empty.
+        let invalid_id = world.with_state(|state| {
+            let (id, _) = state.add_client(
+                "not-a-uid".into(),
+                "no-avatar".into(),
+                String::new(),
+                String::new(),
+            );
+            id
+        });
+        let body = first(dispatcher.handle(0, format!("clientinfo clid={invalid_id}").as_bytes()));
+        assert!(
+            body.contains("client_base64HashClientUID connection_"),
+            "an invalid uid did not leave the field empty: {body}"
+        );
+        assert!(
+            body.contains("client_flag_avatar client_talk_power"),
+            "an invalid uid did not leave the avatar flag empty: {body}"
+        );
+    }
+
+    /// The official `/avatar_<encoded>` path reaches the target's file for
+    /// lookup, download and delete, while a foreign uid is refused for upload.
+    #[test]
+    fn an_encoded_avatar_path_resolves_the_target_uid() {
+        const UID: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        const ENCODED: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let dir =
+            std::env::temp_dir().join(format!("litespeak-avatar-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let avatars = crate::files::AvatarFiles::new(&dir, 1);
+        avatars.write(UID, b"picture").expect("avatar fixture");
+
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, database_id) =
+                state.add_client(UID.into(), "probe".into(), String::new(), String::new());
+            state.database.insert(
+                UID.into(),
+                crate::store::StoredClient {
+                    database_id,
+                    uid: UID.into(),
+                    nickname: "probe".into(),
+                    description: String::new(),
+                    icon_id: 0,
+                    name_phonetic: String::new(),
+                    server_groups: vec![crate::world::GUEST_SERVER_GROUP],
+                    channel_group: crate::world::GUEST_CHANNEL_GROUP,
+                    first_connected: 0,
+                    last_connected: 0,
+                    total_connections: 1,
+                    permissions: Vec::new(),
+                },
+            );
+            state.promote_to_admin(database_id);
+            id
+        });
+        let dispatcher = Dispatcher::with_files(
+            world,
+            ServerConfig::default(),
+            dir.clone(),
+            crate::transfer::Transfers::new(30033, dir),
+        );
+
+        let first =
+            |packets: Vec<OutPacket>| String::from_utf8_lossy(packets[0].content()).into_owned();
+        // Lookup and download use the encoded path and report the file's size.
+        let body = first(dispatcher.handle(
+            0,
+            format!("ftgetfileinfo cid=0 cpw= name=/avatar_{ENCODED}").as_bytes(),
+        ));
+        // A query reply is nameless, so it is only the row itself.
+        assert!(body.contains("cid=0"), "{body}");
+        assert!(body.contains("size=7"), "{body}");
+        assert!(body.contains(&format!("name=avatar_{ENCODED}")), "{body}");
+        // The desktop-client shape is a notification.
+        let body = first(dispatcher.handle(
+            id,
+            format!("ftgetfileinfo cid=0 cpw= name=/avatar_{ENCODED}").as_bytes(),
+        ));
+        assert!(body.contains("notifyfileinfo"), "{body}");
+        assert!(body.contains("size=7"), "{body}");
+
+        let body = first(dispatcher.handle(
+            0,
+            format!("ftinitdownload cid=0 name=/avatar_{ENCODED}").as_bytes(),
+        ));
+        assert!(body.contains("notifystartdownload"), "{body}");
+        assert!(body.contains("ftkey="), "{body}");
+        assert!(body.contains("size=7"), "{body}");
+
+        // The uploader may upload its own path ...
+        let body = first(dispatcher.handle(
+            id,
+            format!("ftinitupload cid=0 name=/avatar_{ENCODED} size=1000").as_bytes(),
+        ));
+        assert!(body.contains("notifystartupload"), "{body}");
+
+        // ... but not claim someone else's, which would overwrite it.
+        let other = crate::files::encode_uid("DDDDDDDDDDDDDDDDDDDDDDDDDDD=").expect("encoded");
+        let body = first(dispatcher.handle(
+            id,
+            format!("ftinitupload cid=0 name=/avatar_{other} size=1000").as_bytes(),
+        ));
+        assert!(body.contains("error id=2048"), "{body}");
+
+        // The uploader's own delete through the encoded path removes the file.
+        let body = first(dispatcher.handle(
+            id,
+            format!("ftdeletefile cid=0 cpw= name=/avatar_{ENCODED}").as_bytes(),
+        ));
+        assert!(body.contains("error id=0"), "{body}");
+        assert_eq!(avatars.read(UID), None, "the encoded delete left the file");
+
+        // A malformed suffix is refused, not searched for in a channel tree.
+        let body =
+            first(dispatcher.handle(0, b"ftgetfileinfo cid=0 cpw= name=/avatar_not-an-avatar"));
+        assert!(body.contains("error id=2048"), "{body}");
     }
 
     /// An empty channel reports its age in `channellist -secondsempty`, and an
