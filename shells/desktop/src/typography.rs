@@ -71,6 +71,6 @@ pub fn line_baseline_offset(window: &Window, text: &str, font_size: f32) -> f32 
     let ascent: f32 = line.ascent.into();
     let descent: f32 = line.descent.into();
     // TextStyle::default uses the golden ratio for line height.
-    let line_height = font_size * 1.618034;
+    let line_height = font_size * std::f32::consts::GOLDEN_RATIO;
     (line_height - ascent - descent) / 2. + ascent
 }

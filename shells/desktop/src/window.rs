@@ -50,7 +50,7 @@ pub fn traffic_light_rect(window: &Window) -> Option<DebugRect> {
         }
     }
 
-    (left <= right && top <= bottom).then(|| DebugRect {
+    (left <= right && top <= bottom).then_some(DebugRect {
         left: left as f32,
         top: top as f32,
         width: (right - left) as f32,
