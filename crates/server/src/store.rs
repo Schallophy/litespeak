@@ -199,7 +199,21 @@ impl From<StoredChannel> for Channel {
 pub struct StoredClient {
     pub database_id: i64,
     pub uid: String,
+    /// The name the server last assigned this account.
+    ///
+    /// A reconnect discovers itself by sending this value; a different request
+    /// is a rename.
     pub nickname: String,
+    /// The account's base name, from which every suffix is allocated.
+    ///
+    /// Separate from [`Self::nickname`]: the assigned name may be `Alice1`
+    /// because another connection held `Alice`, but the base stays `Alice`.
+    /// Reconnects prefer it, so the server never appends a suffix to an already
+    /// suffixed name (`Alice11`). Empty on rows written before this field
+    /// existed; those are treated as a rename/reconnect with the assigned name
+    /// as the base until it is set explicitly.
+    #[serde(default)]
+    pub base_nickname: String,
     #[serde(default)]
     pub description: String,
     /// The client's icon id, or 0.

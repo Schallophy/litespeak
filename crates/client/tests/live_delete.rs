@@ -37,6 +37,7 @@ fn connect(nickname: &str) -> Handle {
         // was given. Without one it can only test the refusals.
         privilege_key: std::env::var("LITESPEAK_TEST_TOKEN").unwrap_or_default(),
         start_muted: true,
+        hardware_id: None,
     })
     .expect("connect");
 

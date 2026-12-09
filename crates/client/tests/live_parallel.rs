@@ -90,6 +90,7 @@ fn connect() -> Option<Handle> {
         // left; the operator's bootstrap key is how a test becomes one.
         privilege_key: env("LITESPEAK_TEST_TOKEN").unwrap_or_default(),
         start_muted: true,
+        hardware_id: None,
     })
     .ok()?;
 

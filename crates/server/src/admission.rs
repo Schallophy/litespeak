@@ -55,6 +55,12 @@ pub struct Request {
     /// session fills it in before calling `admit`.
     pub uid: String,
     pub nickname: String,
+    /// The client's hardware id from `hwid` in `clientinit`.
+    ///
+    /// Only used to tell a fast reconnect (same account, same machine, another
+    /// UDP source port) from a real second connection. It is not stored in the
+    /// database and not reported anywhere.
+    pub hwid: String,
     pub version: String,
     pub platform: String,
     /// The server password, if the client sent one.
@@ -155,6 +161,7 @@ impl Request {
             let flag = || matches!(arg.value().get_raw(), b"" | b"1");
             match arg.name() {
                 b"client_nickname" => request.nickname = text().unwrap_or_default(),
+                b"hwid" => request.hwid = text().unwrap_or_default(),
                 b"client_version" => request.version = text().unwrap_or_default(),
                 b"client_platform" => request.platform = text().unwrap_or_default(),
                 b"client_server_password" => request.server_password = text(),
@@ -210,11 +217,18 @@ pub struct Admission {
     /// The server groups it belongs to, including any a token granted.
     pub server_groups: Vec<u64>,
     pub channel_group: u64,
-    /// The nickname it joined under. A rename on reconnect keeps the stored one
-    /// when the client sent none, so this is the resolved value, not the request.
+    /// The name the server assigned for this connection: the base when it is
+    /// free, otherwise the first free `base1`, `base2`, ... Never the requested
+    /// name plus another suffix.
     pub nickname: String,
     /// The token that was redeemed, if any, so the caller can drop it.
     pub redeemed_token: Option<String>,
+    /// A live connection of the same account and machine this join replaces.
+    ///
+    /// The old session is still registered when a fast reconnect arrives on a
+    /// new UDP source port. Dropping it is what keeps the base name instead of
+    /// allocating a clone suffix; the caller broadcasts the left view.
+    pub replaced: Option<u16>,
 
     /// This join claimed the empty server and made the client Server Admin.
     pub became_admin: bool,
@@ -315,11 +329,31 @@ pub fn admit(
         }
     }
 
+    // Resolve the account-level base name before allocating. A request that
+    // equals the name this account was last assigned is a reconnect: the client
+    // cannot know the base when the old allocator handed it a suffix, so the
+    // server looks it up. Any other request is a first join or an explicit
+    // rename and becomes the new base. The policy is described in
+    // `docs/server.md`; stock TeamSpeak has no base and appends the suffix to
+    // the requested (possibly already suffixed) name.
+    let (preferred_base, reconnect) = match state.database.get(&request.uid) {
+        Some(row) if row.nickname.eq_ignore_ascii_case(&request.nickname) => (
+            if row.base_nickname.is_empty() {
+                request.nickname.clone()
+            } else {
+                row.base_nickname.clone()
+            },
+            true,
+        ),
+        _ => (request.nickname.clone(), false),
+    };
+
     // A client may not hold more live connections than
     // `i_client_max_clones_uid`. `-1` is unlimited and `0` is the stock Guest
     // value, which a real server reads as "no limit" as well; a positive value
-    // caps the clones. The same uid asking for the same nickname is a reconnect,
-    // not a clone, so it is excluded from the count.
+    // caps the clones. A connection of the same account from the same machine
+    // (same non-empty hwid) is the stale session a fast reconnect replaces, not
+    // an extra clone, so it does not count here.
     let max_clones = state.permission(
         0,
         state.default_channel(),
@@ -329,7 +363,11 @@ pub fn admit(
         let clones = state
             .clients
             .values()
-            .filter(|c| c.uid == request.uid && !c.nickname.eq_ignore_ascii_case(&request.nickname))
+            .filter(|c| {
+                c.uid == request.uid
+                    && !c.nickname.eq_ignore_ascii_case(&request.nickname)
+                    && !(reconnect && !request.hwid.is_empty() && c.hwid == request.hwid)
+            })
             .count();
         if clones as i32 >= max_clones {
             return Err(Refused(error::CLIENT_LIMIT_REACHED));
@@ -338,26 +376,30 @@ pub fn admit(
 
     // The nickname has to be unique among *live* connections, the way a stock
     // server checks it. Two clients may share a uid (the same account on two
-    // machines), but not a name: the member list would be ambiguous. A
-    // different uid asking for a live name is refused so the client can
-    // choose. The same uid asking for a name one of its own connections still
-    // holds is a clone — the same account on a second machine — and gets the
-    // next suffix: `name`, `name1`, `name2`, ...
+    // machines), but not a name: the member list would be ambiguous. A first
+    // join or an explicit rename that asks for a live name held by a different
+    // uid is refused so the client can choose.
+    //
+    // A reconnect is the exception: it asks for the name this account was
+    // given, and the base policy may hand it the base (or a fresh suffix) even
+    // when that request is held elsewhere. The allocator below only returns a
+    // name no other uid holds, so this never impersonates.
     //
     // A name that is only in the database does not count. It belongs to an
     // offline client, and a stock server lets a new identity reuse it; the
     // stored row is not a claim on the name. Reserving stored names is what
     // handed a fresh identity `name1` on its first connection and kept the
     // suffix forever.
-    let taken_by_other = state
-        .clients
-        .values()
-        .any(|c| c.uid != request.uid && c.nickname.eq_ignore_ascii_case(&request.nickname));
-    let assigned_nickname = if taken_by_other {
+    if !reconnect
+        && state
+            .clients
+            .values()
+            .any(|c| c.uid != request.uid && c.nickname.eq_ignore_ascii_case(&request.nickname))
+    {
         return Err(Refused(error::NICKNAME_IN_USE));
-    } else {
-        free_suffixed_nickname(&state.clients, &request.nickname)
-    };
+    }
+    let (assigned_nickname, replaced) =
+        free_base_nickname(&state.clients, &preferred_base, &request.uid, &request.hwid);
 
     // The database row: reused by uid, so groups and the database id survive a
     // reconnect.
@@ -365,6 +407,7 @@ pub fn admit(
     let database_id = match state.database.get_mut(&request.uid) {
         Some(existing) => {
             existing.nickname = assigned_nickname.clone();
+            existing.base_nickname = preferred_base.clone();
             existing.last_connected = now;
             existing.total_connections += 1;
             if !request.description.is_empty() {
@@ -381,6 +424,7 @@ pub fn admit(
                     database_id,
                     uid: request.uid.clone(),
                     nickname: assigned_nickname.clone(),
+                    base_nickname: preferred_base.clone(),
                     description: request.description.clone(),
                     icon_id: 0,
                     name_phonetic: String::new(),
@@ -506,6 +550,7 @@ pub fn admit(
         channel_group,
         nickname: assigned_nickname,
         redeemed_token: redeemed,
+        replaced,
         became_admin,
         became_operator,
     })
@@ -513,29 +558,53 @@ pub fn admit(
 
 /// The first free `base`, `base1`, `base2`, ... among live clients.
 ///
+/// Suffixes are always allocated from the account's base, never appended to the
+/// requested name: a reconnect asking for `Alice1` while `Alice` is taken gets
+/// `Alice2`, not `Alice11`.
+///
+/// A live connection of the same account and machine (same non-empty `hwid`)
+/// holding the chosen name is returned as the replacement id, so the caller can
+/// drop the stale session and keep that name. A client with a different or empty
+/// hwid is a real clone and is skipped like any other live holder.
+///
 /// Only live connections count. A name that is merely stored in the database
 /// belongs to an offline client and is not taken, matching a stock server; a
 /// new identity may use it until someone is online with that name.
-fn free_suffixed_nickname(
+fn free_base_nickname(
     clients: &std::collections::BTreeMap<u16, crate::world::Client>,
     base: &str,
-) -> String {
-    let used = |name: &str| {
-        clients
+    uid: &str,
+    hwid: &str,
+) -> (String, Option<u16>) {
+    let mut replacement = None;
+    let mut my_name = |name: &str| {
+        replacement = None;
+        match clients
             .values()
-            .any(|client| client.nickname.eq_ignore_ascii_case(name))
+            .find(|client| client.nickname.eq_ignore_ascii_case(name))
+        {
+            None => true,
+            Some(client) if !hwid.is_empty() && client.uid == uid && client.hwid == hwid => {
+                replacement = Some(client.id);
+                true
+            }
+            Some(_) => false,
+        }
     };
-    if !used(base) {
-        return base.to_string();
+    if my_name(base) {
+        return (base.to_string(), replacement);
     }
     for suffix in 1..=u32::MAX {
         let candidate = format!("{base}{suffix}");
-        if !used(&candidate) {
-            return candidate;
+        if my_name(&candidate) {
+            return (candidate, replacement);
         }
     }
     // Practically unreachable, but a duplicate is better than a panic.
-    format!("{base}{}", time::OffsetDateTime::now_utc().unix_timestamp())
+    (
+        format!("{base}{}", time::OffsetDateTime::now_utc().unix_timestamp()),
+        None,
+    )
 }
 
 /// Redeems one privilege key for the client with `uid`.
@@ -612,6 +681,7 @@ mod tests {
                 database_id: 1,
                 uid: "existing-admin".into(),
                 nickname: "existing-admin".into(),
+                base_nickname: "existing-admin".into(),
                 description: String::new(),
                 icon_id: 0,
                 name_phonetic: String::new(),
@@ -641,6 +711,7 @@ mod tests {
             database_id: 7,
             uid: uid.into(),
             nickname: nickname.into(),
+            base_nickname: nickname.into(),
             description: String::new(),
             icon_id: 0,
             name_phonetic: String::new(),
@@ -816,11 +887,12 @@ mod tests {
         assert_eq!(second.nickname, "probe1");
     }
 
-    /// The whole sequence a stock server produces.
+    /// The whole sequence the base policy produces.
     ///
     /// The first client gets `probe`. A clone of the same account gets
-    /// `probe1`. The clone leaves. The first client reconnects with the name
-    /// it was given, and keeps it — no `probe11`, no `probe111`.
+    /// `probe1`. Both connections leave. The client reconnects with the name it
+    /// was given, and the server prefers the stored base `probe` again — no
+    /// `probe11`, no `probe111`.
     #[test]
     fn the_nickname_sequence_matches_a_stock_server() {
         let mut state = state();
@@ -837,33 +909,247 @@ mod tests {
         let (clone_id, _) =
             state.add_client("uid".into(), "probe1".into(), String::new(), String::new());
 
-        // The clone leaves; the client returns with the name it was given.
+        // Both connections leave; the client returns with the name it was given.
         state.clients.remove(&clone_id);
         state.clients.remove(&first_id);
         let mut back = request("probe1");
         back.uid = "uid".into();
         let again = admit(&mut state, &back, |_| false).expect("the return");
-        assert_eq!(again.nickname, "probe1", "the return was suffixed again");
+        assert_eq!(
+            again.nickname, "probe",
+            "the reconnect should prefer the free base, not the assigned suffix"
+        );
     }
 
-    /// A reconnect keeps the name the server gave it earlier.
+    /// A reconnect with the stored base free takes the base.
     ///
-    /// The client was handed `probe1` when a clone took `probe`. Its old
-    /// connection is gone now (it timed out), so `probe1` is free and the
-    /// client keeps it — no `probe11`, no `probe111`.
+    /// This is the account that was assigned `Alice1` while `Alice`
+    /// was held. Its old connection is gone, so the next reconnect gets the
+    /// base back.
     #[test]
-    fn a_reconnect_keeps_the_name_it_was_given() {
+    fn a_reconnect_prefers_the_free_base() {
         let mut state = state();
-        let mut req = request("probe");
-        req.uid = "uid".into();
-        admit(&mut state, &req, |_| false).expect("first");
+        state
+            .database
+            .insert("uid".into(), stored_row("uid", "Alice1"));
+        state
+            .database
+            .get_mut("uid")
+            .expect("the row")
+            .base_nickname = "Alice".into();
 
-        let mut req = request("probe1");
+        let mut req = request("Alice1");
         req.uid = "uid".into();
         let admitted = admit(&mut state, &req, |_| false).expect("the client returns");
         assert_eq!(
-            admitted.nickname, "probe1",
-            "the reconnect was pushed off its own name"
+            admitted.nickname, "Alice",
+            "a free base must win over the assigned suffixed name"
+        );
+        let row = state.database.get("uid").expect("row");
+        assert_eq!(row.nickname, "Alice");
+        assert_eq!(row.base_nickname, "Alice", "the base changed");
+    }
+
+    /// A reconnect with the base held allocates `base1`, `base2` from the base,
+    /// never another suffix on the assigned name.
+    #[test]
+    fn a_reconnect_allocates_from_the_base_not_the_assigned_name() {
+        let mut state = state();
+        state
+            .database
+            .insert("uid".into(), stored_row("uid", "Alice1"));
+        state
+            .database
+            .get_mut("uid")
+            .expect("the row")
+            .base_nickname = "Alice".into();
+        state.add_client(
+            "other".into(),
+            "Alice".into(),
+            String::new(),
+            String::new(),
+        );
+        state.add_client(
+            "other2".into(),
+            "Alice1".into(),
+            String::new(),
+            String::new(),
+        );
+
+        let mut req = request("Alice1");
+        req.uid = "uid".into();
+        let admitted = admit(&mut state, &req, |_| false).expect("the client returns");
+        assert_eq!(
+            admitted.nickname, "Alice2",
+            "the allocator appended to the assigned name instead of the base"
+        );
+        assert_ne!(admitted.nickname, "Alice11");
+        let row = state.database.get("uid").expect("row");
+        assert_eq!(
+            row.base_nickname, "Alice",
+            "a reconnect must keep the stored base"
+        );
+    }
+
+    /// A request that differs from the assigned name is a rename, and the
+    /// requested name becomes the account's new base.
+    #[test]
+    fn a_genuine_rename_updates_the_base() {
+        let mut state = state();
+        state
+            .database
+            .insert("uid".into(), stored_row("uid", "probe1"));
+        state
+            .database
+            .get_mut("uid")
+            .expect("the row")
+            .base_nickname = "probe".into();
+
+        let mut req = request("Renamed");
+        req.uid = "uid".into();
+        let admitted = admit(&mut state, &req, |_| false).expect("the rename joins");
+        assert_eq!(admitted.nickname, "Renamed");
+        let row = state.database.get("uid").expect("row");
+        assert_eq!(row.nickname, "Renamed");
+        assert_eq!(
+            row.base_nickname, "Renamed",
+            "a rename must replace the stored base"
+        );
+    }
+
+    /// A fast reconnect from the same machine replaces the stale session and
+    /// keeps the base instead of allocating a clone suffix.
+    #[test]
+    fn a_same_hwid_reconnect_replaces_the_stale_session() {
+        let mut state = state();
+        state
+            .database
+            .insert("uid".into(), stored_row("uid", "Alice1"));
+        state
+            .database
+            .get_mut("uid")
+            .expect("the row")
+            .base_nickname = "Alice".into();
+        let (old_id, _) = state.add_client(
+            "uid".into(),
+            "Alice".into(),
+            String::new(),
+            String::new(),
+        );
+        state.clients.get_mut(&old_id).expect("old client").hwid = "same-machine".into();
+
+        let mut req = request("Alice1");
+        req.uid = "uid".into();
+        req.hwid = "same-machine".into();
+        let admitted = admit(&mut state, &req, |_| false).expect("the reconnect joins");
+        assert_eq!(admitted.nickname, "Alice");
+        assert_eq!(
+            admitted.replaced,
+            Some(old_id),
+            "the stale same-hwid session was not replaced"
+        );
+    }
+
+    /// A different hardware id is a real clone: it suffixes and the old session
+    /// stays online.
+    #[test]
+    fn a_different_hwid_still_suffixes() {
+        let mut state = state();
+        state
+            .database
+            .insert("uid".into(), stored_row("uid", "Alice1"));
+        state
+            .database
+            .get_mut("uid")
+            .expect("the row")
+            .base_nickname = "Alice".into();
+        let (old_id, _) = state.add_client(
+            "uid".into(),
+            "Alice".into(),
+            String::new(),
+            String::new(),
+        );
+        state.clients.get_mut(&old_id).expect("old client").hwid = "other-machine".into();
+
+        let mut req = request("Alice1");
+        req.uid = "uid".into();
+        req.hwid = "this-machine".into();
+        let admitted = admit(&mut state, &req, |_| false).expect("the clone joins");
+        assert_eq!(
+            admitted.nickname, "Alice1",
+            "a different hwid must be treated as a clone"
+        );
+        assert_eq!(
+            admitted.replaced, None,
+            "the clone replaced the old session"
+        );
+    }
+
+    /// The production sequence: `Alice`, then `Alice1`, then a
+    /// reconnect once the base is free takes `Alice` again.
+    #[test]
+    fn schallophy_sequence_returns_to_the_base() {
+        let mut state = state();
+        let mut first = request("Alice");
+        first.uid = "uid".into();
+        let admitted = admit(&mut state, &first, |_| false).expect("the first join");
+        assert_eq!(admitted.nickname, "Alice");
+        let (first_id, _) = state.add_client(
+            "uid".into(),
+            "Alice".into(),
+            String::new(),
+            String::new(),
+        );
+
+        let clone = admit(&mut state, &first, |_| false).expect("the clone joins");
+        assert_eq!(clone.nickname, "Alice1");
+        let (clone_id, _) = state.add_client(
+            "uid".into(),
+            "Alice1".into(),
+            String::new(),
+            String::new(),
+        );
+
+        state.clients.remove(&clone_id);
+        state.clients.remove(&first_id);
+        let mut back = request("Alice1");
+        back.uid = "uid".into();
+        let admitted = admit(&mut state, &back, |_| false).expect("the reconnect");
+        assert_eq!(admitted.nickname, "Alice");
+    }
+
+    /// A reconnect whose base is held by another uid allocates a free suffix
+    /// from the base instead of taking the other client's name.
+    #[test]
+    fn a_base_held_by_another_uid_is_not_impersonated() {
+        let mut state = state();
+        state
+            .database
+            .insert("uid".into(), stored_row("uid", "Alice1"));
+        state
+            .database
+            .get_mut("uid")
+            .expect("the row")
+            .base_nickname = "Alice".into();
+        state.add_client(
+            "other".into(),
+            "Alice".into(),
+            String::new(),
+            String::new(),
+        );
+
+        let mut req = request("Alice1");
+        req.uid = "uid".into();
+        let admitted = admit(&mut state, &req, |_| false).expect("the client returns");
+        assert_eq!(admitted.nickname, "Alice1");
+        let other = state
+            .clients
+            .values()
+            .find(|client| client.uid == "other")
+            .expect("the other client");
+        assert_eq!(
+            other.nickname, "Alice",
+            "the reconnect took another uid's name"
         );
     }
 
@@ -1082,6 +1368,7 @@ mod tests {
                 database_id: 99,
                 uid: "privileged".into(),
                 nickname: "privileged".into(),
+                base_nickname: "privileged".into(),
                 description: String::new(),
                 icon_id: 0,
                 name_phonetic: String::new(),
@@ -1201,6 +1488,7 @@ mod tests {
                 database_id: 7,
                 uid: "uid".into(),
                 nickname: "probe".into(),
+                base_nickname: "probe".into(),
                 description: String::new(),
                 icon_id: 0,
                 name_phonetic: String::new(),
@@ -1475,6 +1763,16 @@ mod tests {
         assert_eq!(request.my_teamspeak_id_raw, None);
         assert_eq!(request.user_pub_key, None);
         assert_eq!(request.auth_sign, None);
+    }
+
+    /// The stock `hwid` field is parsed, and an absent one is empty rather than
+    /// treated as a match for every other client.
+    #[test]
+    fn clientinit_parses_the_hardware_id() {
+        let request = Request::parse(b"clientinit client_nickname=probe hwid=machine-a");
+        assert_eq!(request.hwid, "machine-a");
+        let request = Request::parse(b"clientinit client_nickname=probe");
+        assert_eq!(request.hwid, "");
     }
 
     /// An unverified or malformed proof never yields an account ID, even when
