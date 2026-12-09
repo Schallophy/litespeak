@@ -490,7 +490,30 @@ async fn client_info_exposes_the_avatar_file_name() {
                     "client_info did not carry the avatar file name: {:?}",
                     event.data
                 );
-                return;
+                let snapshot_deadline = std::time::Instant::now() + Duration::from_secs(5);
+                loop {
+                    for _ in handle.drain_events() {}
+                    let snapshot = handle.snapshot();
+                    if snapshot
+                        .users
+                        .iter()
+                        .find(|user| user.id == own_id)
+                        .is_some_and(|user| user.avatar_encoded_uid == encoded)
+                    {
+                        return;
+                    }
+                    if std::time::Instant::now() >= snapshot_deadline {
+                        panic!(
+                            "the snapshot did not receive the encoded avatar name: {:?}",
+                            snapshot
+                                .users
+                                .iter()
+                                .find(|user| user.id == own_id)
+                                .map(|user| &user.avatar_encoded_uid)
+                        );
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
             }
         }
         tokio::time::sleep(Duration::from_millis(50)).await;

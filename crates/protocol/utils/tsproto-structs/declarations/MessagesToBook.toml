@@ -133,6 +133,9 @@ properties = [
 	{ function="AwayCevFun", tolist=["AwayMessage"] },
 	{ function="ClientTypeCevFun", tolist=["ClientType"] },
 	{ function="TalkPowerCevFun", tolist=["TalkPowerRequest"] },
+	{ from="MyTeamSpeakId", to="MyTeamSpeakId" },
+	{ from="Integrations", to="Integrations" },
+	{ from="MyTeamSpeakAvatar", to="MyTeamSpeakAvatar" },
 	{ function="ReturnNone", tolist=["PermissionHints"] },
 	{ function="ReturnNone", tolist=["OptionalData"] },
 	{ function="ReturnNone", tolist=["ConnectionData"] },
@@ -195,6 +198,8 @@ operation = "update"
 properties = [
 	{ function="AwayCuFun", tolist=["AwayMessage"] },
 	{ function="TalkPowerCuFun", tolist=["TalkPowerRequest"] },
+	{ from="MyTeamSpeakId", to="MyTeamSpeakId" },
+	{ from="MyTeamSpeakAvatar", to="MyTeamSpeakAvatar" },
 ]
 
 [[rule]]
