@@ -1295,6 +1295,7 @@ fn handle_message(
                         .str("nickname", &part.name)
                         .str("description", &part.description)
                         .str("avatar_hash", &part.avatar_hash)
+                        .str("base64_hash_client_uid", &part.base64_hash_client_uid)
                         .long("created", part.created.unix_timestamp()),
                 );
             }
@@ -1524,6 +1525,15 @@ fn handle_message(
                     .str("country", &part.country_code)
                     .str("description", &part.description)
                     .str("avatar_hash", &part.avatar_hash)
+                    .str("base64_hash_client_uid", &part.base64_hash_client_uid)
+                    .str(
+                        "my_teamspeak_id",
+                        part.my_team_speak_id.clone().unwrap_or_default(),
+                    )
+                    .str(
+                        "integrations",
+                        part.integrations.clone().unwrap_or_default(),
+                    )
                     .long("icon_id", part.icon.0 as i64)
                     .str("badges", &part.badges)
                     .long("idle_time", part.client_idle_time.whole_seconds())
