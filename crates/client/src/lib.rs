@@ -41,10 +41,10 @@ pub mod state;
 pub mod version;
 
 /// The internal protocol session: connection state machine, protocol parsing,
-/// audio queues and name resolution. This is the vendored upstream
-/// `tsclientlib` folded into this crate. It is **not** the stable shell API:
-/// shells and `docs/` refer to the types in [`crate`] instead, and this module
-/// may change as upstream does.
+/// audio queues and name resolution. This is the upstream `tsclientlib` session
+/// folded into this crate and maintained here as first-party protocol code. It
+/// is **not** the stable shell API: shells and `docs/` refer to the types in
+/// [`crate`] instead, and this module may change with the protocol.
 pub mod session;
 
 use std::sync::Arc;

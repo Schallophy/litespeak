@@ -48,6 +48,12 @@ impl InMessage {
 		}
 	}
 
+<#
+let has_nameless_response = self.0.msg_group.iter()
+	.filter(|g| g.default.response)
+	.flat_map(|g| g.msg.iter())
+	.any(|m| m.notify.is_none());
+#>
 	/// Parse a reply that arrived without a command name.
 	///
 	/// A message declared `response=true` and with no `notify` name is answered
@@ -55,7 +61,17 @@ impl InMessage {
 	/// caller knows what it asked for; `return_code` in the body is what ties
 	/// the answer back to the request. This tries the given candidates in order
 	/// and returns the first that parses.
-	#[allow(unused_variables, unreachable_code, clippy::never_loop)]
+<# if !has_nameless_response { #>
+	// The c2s direction has no nameless replies, so the generated match has
+	// only the fallback arm and the loop cannot return. The method is kept for
+	// API symmetry with s2c.
+	#[allow(
+		unused_variables,
+		unreachable_code,
+		clippy::never_loop,
+		clippy::match_single_binding
+	)]
+<# } #>
 	pub fn new_response(
 		header: &InHeader, cmd: &[u8], candidates: &[&str],
 	) -> Option<Self> {

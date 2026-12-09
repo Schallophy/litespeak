@@ -11,10 +11,14 @@ use tsproto_structs::book::*;
 pub struct EventDeclarations<'a>(&'a BookDeclarations);
 
 impl<'a> Deref for EventDeclarations<'a> {
-	type Target = BookDeclarations;
-	fn deref(&self) -> &Self::Target { self.0 }
+    type Target = BookDeclarations;
+    fn deref(&self) -> &Self::Target {
+        self.0
+    }
 }
 
 impl Default for EventDeclarations<'static> {
-	fn default() -> Self { EventDeclarations(&DATA) }
+    fn default() -> Self {
+        EventDeclarations(&DATA)
+    }
 }

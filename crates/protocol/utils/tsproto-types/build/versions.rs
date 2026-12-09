@@ -9,6 +9,8 @@ use tsproto_structs::versions::*;
 pub struct Versions;
 
 impl Deref for Versions {
-	type Target = Vec<Version>;
-	fn deref(&self) -> &Self::Target { &DATA.0 }
+    type Target = Vec<Version>;
+    fn deref(&self) -> &Self::Target {
+        &DATA.0
+    }
 }
