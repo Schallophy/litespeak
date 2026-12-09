@@ -40,12 +40,9 @@ impl ConnectWindow {
         language: Language,
     ) -> Self {
         let debug_alignment = crate::debug::show_alignment_debug();
-        let address =
-            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::address_label(language)));
-        let nickname =
-            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::nickname_label(language)));
-        let password =
-            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::password_label(language)));
+        let address = cx.new(|cx| InputState::new(window, cx));
+        let nickname = cx.new(|cx| InputState::new(window, cx));
+        let password = cx.new(|cx| InputState::new(window, cx));
         password.update(cx, |state, cx| state.set_masked(true, window, cx));
         address.update(cx, |state, cx| state.focus(window, cx));
 
@@ -484,7 +481,7 @@ fn field(label: &'static str, state: &Entity<InputState>) -> impl IntoElement {
                         state.update(cx, |state, cx| state.focus(window, cx));
                     }
                 })
-                .child(Input::new(state)),
+                .child(Input::new(state).focus_bordered(false)),
         )
 }
 
