@@ -21,9 +21,30 @@ actions!(
         CloseWindow,
         OpenSettings,
         SetLanguageZh,
-        SetLanguageEn
+        SetLanguageEn,
+        Connect
     ]
 );
+
+/// One entry in the Connections > Disconnect menu.
+#[derive(Clone, Debug)]
+pub(crate) struct ConnectionSummary {
+    pub id: u64,
+    pub label: String,
+}
+
+/// The connections the shell currently owns. Empty until the session layer
+/// creates one; the menu is already built from this list.
+#[derive(Clone, Default)]
+pub(crate) struct Connections(pub Vec<ConnectionSummary>);
+impl gpui::Global for Connections {}
+
+/// The menu action that disconnects one specific server.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = desktop, no_json)]
+pub(crate) struct DisconnectServer {
+    pub id: u64,
+}
 
 pub(crate) struct LanguagePreference(pub(crate) Language);
 impl gpui::Global for LanguagePreference {}
@@ -44,17 +65,39 @@ impl AssetSource for Assets {
     }
 }
 
-pub(crate) fn app_menus(language: Language) -> Vec<Menu> {
-    vec![Menu::new("LiteSpeak").items([
-        MenuItem::action(i18n::settings_menu(language), OpenSettings),
-        MenuItem::separator(),
-        MenuItem::submenu(Menu::new(i18n::language_menu(language)).items([
-            MenuItem::action("简体中文", SetLanguageZh),
-            MenuItem::action("English", SetLanguageEn),
-        ])),
-        MenuItem::separator(),
-        MenuItem::action(i18n::quit_app(language), Quit),
-    ])]
+pub(crate) fn app_menus(language: Language, connections: &[ConnectionSummary]) -> Vec<Menu> {
+    let disconnect_items = if connections.is_empty() {
+        vec![MenuItem::action(i18n::no_connected_servers(language), gpui::NoAction).disabled(true)]
+    } else {
+        connections
+            .iter()
+            .map(|connection| {
+                MenuItem::action(
+                    connection.label.clone(),
+                    DisconnectServer { id: connection.id },
+                )
+            })
+            .collect()
+    };
+
+    vec![
+        Menu::new("LiteSpeak").items([
+            MenuItem::action(i18n::settings_menu(language), OpenSettings),
+            MenuItem::separator(),
+            MenuItem::submenu(Menu::new(i18n::language_menu(language)).items([
+                MenuItem::action("简体中文", SetLanguageZh),
+                MenuItem::action("English", SetLanguageEn),
+            ])),
+            MenuItem::separator(),
+            MenuItem::action(i18n::quit_app(language), Quit),
+        ]),
+        Menu::new(i18n::connections_menu(language)).items([
+            // The connect page is the next screen; keep the item visible but
+            // disabled until it has somewhere to go.
+            MenuItem::action(i18n::connect_menu(language), Connect).disabled(true),
+            MenuItem::submenu(Menu::new(i18n::disconnect_menu(language)).items(disconnect_items)),
+        ]),
+    ]
 }
 
 fn main() {
@@ -66,12 +109,15 @@ fn main() {
     });
     application.run(|cx: &mut App| {
         cx.set_global(LanguagePreference(Language::from_env()));
+        cx.set_global(Connections::default());
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-w", CloseWindow, None),
             KeyBinding::new("cmd-,", OpenSettings, None),
         ]);
-        cx.set_menus(app_menus(cx.global::<LanguagePreference>().0));
+        let language = cx.global::<LanguagePreference>().0;
+        let connections = cx.global::<Connections>().0.clone();
+        cx.set_menus(app_menus(language, &connections));
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_action(|_: &SetLanguageZh, cx| {
             cx.update_global::<LanguagePreference, _>(|preference, _| {

@@ -6,6 +6,7 @@ use gpui::{
     prelude::*, px, rgb, rgba,
 };
 
+use crate::Connections;
 use crate::LanguagePreference;
 use crate::app_menus;
 use crate::debug::{show_alignment_debug, show_drag_region};
@@ -371,7 +372,8 @@ pub fn open_window(cx: &mut App) {
                     |this: &mut Desktop, window, cx| {
                         this.language = cx.global::<LanguagePreference>().0;
                         this.language_dropdown_open = false;
-                        cx.set_menus(app_menus(this.language));
+                        let connections = cx.global::<Connections>().0.clone();
+                        cx.set_menus(app_menus(this.language, &connections));
                         this.recompute_status(window);
                         cx.notify();
                     },
