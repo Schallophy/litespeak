@@ -3776,6 +3776,7 @@ fn the_server_admin_group_does_not_grant_the_snapshot_rights() {
                 database_id,
                 uid: "stock-admin-uid".into(),
                 nickname: "stock".into(),
+                base_nickname: "stock".into(),
                 description: String::new(),
                 icon_id: 0,
                 name_phonetic: String::new(),
