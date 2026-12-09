@@ -15,7 +15,11 @@ cargo run
 ```
 
 `gpui-pre` and `gpui-pre-platform` are pinned to the same exact patch
-(`=0.3.16`). Upgrade both together; the pre-release API changes often.
+(`=0.3.16`). `gpui-kit` 0.13 pins that same snapshot; upgrade the three
+together, because the pre-release API changes often.
+
+The connection form uses GPUI Kit's styled `Input`; the rest of the window,
+including the titlebar and sidebar splitter, is still drawn by this shell.
 
 Artifacts go to `target/gpui-desktop` at the repository root (see
 `.cargo/config.toml`) rather than a `target/` beside this crate, so the existing

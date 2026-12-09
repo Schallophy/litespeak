@@ -88,3 +88,45 @@ pub fn no_connected_servers(language: Language) -> &'static str {
         Language::En => "No connected servers",
     }
 }
+
+pub fn connecting(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "连接中…",
+        Language::En => "Connecting…",
+    }
+}
+
+pub fn address_label(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "服务器地址",
+        Language::En => "Server address",
+    }
+}
+
+pub fn nickname_label(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "昵称",
+        Language::En => "Nickname",
+    }
+}
+
+pub fn password_label(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "服务器密码",
+        Language::En => "Server password",
+    }
+}
+
+pub fn connect_button(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "连接",
+        Language::En => "Connect",
+    }
+}
+
+pub fn address_required(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "请输入服务器地址",
+        Language::En => "Enter a server address",
+    }
+}

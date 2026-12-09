@@ -9,6 +9,7 @@ use gpui::{
 use crate::Connections;
 use crate::LanguagePreference;
 use crate::app_menus;
+use crate::connect::ConnectFields;
 use crate::debug::{show_alignment_debug, show_drag_region};
 use crate::i18n::{self, Language};
 use crate::theme::*;
@@ -28,6 +29,11 @@ pub struct Desktop {
     pub(crate) traffic_light_rect: Option<DebugRect>,
     pub(crate) show_settings: bool,
     pub(crate) language_dropdown_open: bool,
+    pub(crate) show_connect: bool,
+    pub(crate) connect_fields: Option<ConnectFields>,
+    pub(crate) connect_error: Option<String>,
+    pub(crate) connection: Option<crate::session::Connection>,
+    pub(crate) poll_task: Option<gpui::Task<()>>,
 }
 
 impl Desktop {
@@ -37,10 +43,10 @@ impl Desktop {
         cx.notify();
     }
 
-    fn recompute_status(&mut self, window: &Window) {
-        let text = i18n::not_connected(self.language);
-        self.status_baseline = typography::line_baseline_offset(window, text, 14.);
-        self.status_metrics = typography::measure(window, text, 14.);
+    pub(crate) fn recompute_status(&mut self, window: &Window) {
+        let text = self.status_text();
+        self.status_baseline = typography::line_baseline_offset(window, &text, 14.);
+        self.status_metrics = typography::measure(window, &text, 14.);
         let center = self
             .traffic_light_rect
             .map(|rect| rect.top + rect.height / 2.)
@@ -66,7 +72,7 @@ impl Render for Desktop {
         } else {
             rgba(0x00000000)
         };
-        let status = i18n::not_connected(self.language);
+        let status = self.status_text();
         let traffic_light_rect = self
             .traffic_light_rect
             .filter(|_| self.show_alignment_debug);
@@ -83,6 +89,8 @@ impl Render for Desktop {
         let centre_line = traffic_light_rect.map(|rect| rect.top + rect.height / 2.);
         let right_pane = if self.show_settings {
             self.render_settings(cx)
+        } else if self.show_connect {
+            self.render_connect(cx)
         } else {
             div().flex_1().min_w(px(0.)).h_full().bg(rgb(BG))
         };
@@ -101,6 +109,20 @@ impl Render for Desktop {
                 this.show_settings = true;
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &crate::Connect, window, cx| {
+                this.open_connect(window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, action: &crate::DisconnectServer, window, cx| {
+                    if this
+                        .connection
+                        .as_ref()
+                        .is_some_and(|connection| connection.id == action.id)
+                    {
+                        this.disconnect_active(window, cx);
+                    }
+                }),
+            )
             .child(div().w(px(sidebar_width)).h_full().bg(rgb(SIDEBAR)))
             .child(div().id("splitter").w(px(1.)).h_full().bg(rgb(HAIRLINE)))
             .children(dropdown_open.then(|| {
@@ -366,6 +388,11 @@ pub fn open_window(cx: &mut App) {
                     traffic_light_rect: None,
                     show_settings: false,
                     language_dropdown_open: false,
+                    show_connect: false,
+                    connect_fields: None,
+                    connect_error: None,
+                    connection: None,
+                    poll_task: None,
                 };
                 cx.observe_global_in::<LanguagePreference>(
                     window,
