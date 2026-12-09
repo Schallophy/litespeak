@@ -203,26 +203,21 @@ pub async fn serve_with_files(
                         request.uid = key.get_uid();
                         // The stock client sends its myTeamSpeak ID as
                         // `myTeamspeakId` together with `userPubKey`/`authSign`
-                        // over this connection's challenge. Verify it locally;
-                        // an empty/unverified ID makes the client show
+                        // over this connection's challenge. Only a proof that
+                        // actually verifies becomes `myteamspeak_id`; the raw
+                        // `client_myteamspeak_id` is a claim, not evidence.
+                        // An empty/unverified ID makes the client show
                         // "could not validate your myTeamSpeak ID".
-                        if let (Some(id), Some(key), Some(signature)) = (
-                            request.my_teamspeak_id_raw.clone(),
-                            request.user_pub_key.clone(),
-                            request.auth_sign.clone(),
-                        ) {
-                            if let Some(params) = connection.params.as_ref() {
-                                if crate::mytsid::verify_auth_sign(
-                                    &params.shared_iv,
-                                    &key,
-                                    &signature,
-                                ) {
-                                    request.myteamspeak_id = Some(id);
-                                } else {
-                                    log::warn!(
-                                        "client sent a myTeamSpeak ID with an invalid signature"
-                                    );
-                                }
+                        if let Some(params) = connection.params.as_ref() {
+                            request.myteamspeak_id =
+                                request.verified_myteamspeak_id(&params.shared_iv);
+                            if request.myteamspeak_id.is_none()
+                                && request.my_teamspeak_id_raw.is_some()
+                                && request.auth_sign.is_some()
+                            {
+                                log::warn!(
+                                    "client sent a myTeamSpeak ID with an invalid signature"
+                                );
                             }
                         }
 
@@ -312,6 +307,10 @@ pub async fn serve_with_files(
                             client.away_message = request.away_message.clone();
                             client.description = request.description.clone();
                             client.meta_data = request.meta_data.clone();
+                            // myTeamSpeak account data travels only when the
+                            // proof verified; `store_myteamspeak_fields` drops
+                            // everything for an unverified ID.
+                            request.store_myteamspeak_fields(client);
                             client.signed_badges =
                                 request.signed_badges.clone().unwrap_or_default();
                             // The address is only known here. `banclient`
@@ -364,7 +363,6 @@ pub async fn serve_with_files(
                             &config,
                             server_id,
                             content,
-                            request.myteamspeak_id.as_deref(),
                         );
                         if experiment.error.as_deref() == Some("clientinit") {
                             let mut ok = new_command("error");
@@ -542,14 +540,8 @@ pub async fn serve_with_files(
                             dispatcher.server_id,
                         )
                         .hash(&client.uid);
-                        let enter = enter_packet(
-                            &client,
-                            request.myteamspeak_id.as_deref().unwrap_or(""),
-                            request.signed_badges.as_deref().unwrap_or(""),
-                            &avatar_hash,
-                            true,
-                            ENTER_REASON_SUBSCRIPTION,
-                        );
+                        let enter =
+                            enter_packet(&client, &avatar_hash, true, ENTER_REASON_SUBSCRIPTION);
 
                         // A 3.13.9 sends the default channel to the client
                         // before its own enter view (captured from a live
@@ -660,14 +652,8 @@ pub async fn serve_with_files(
                             // metadata blob; the TS6 account token stays on the
                             // client's own connection. The live reason (`0`) is
                             // what makes them print "connected to channel".
-                            let public_enter = enter_packet(
-                                &client,
-                                request.myteamspeak_id.as_deref().unwrap_or(""),
-                                request.signed_badges.as_deref().unwrap_or(""),
-                                &avatar_hash,
-                                false,
-                                ENTER_REASON_LIVE,
-                            );
+                            let public_enter =
+                                enter_packet(&client, &avatar_hash, false, ENTER_REASON_LIVE);
                             world.broadcast(Some(client_id), &public_enter);
                         }
                         // The rest of the tree, in batches, after the client's
@@ -711,14 +697,8 @@ pub async fn serve_with_files(
                                 dispatcher.server_id,
                             )
                             .hash(&other.uid);
-                            let other_enter = enter_packet(
-                                &other,
-                                "",
-                                "",
-                                &other_hash,
-                                false,
-                                ENTER_REASON_SUBSCRIPTION,
-                            );
+                            let other_enter =
+                                enter_packet(&other, &other_hash, false, ENTER_REASON_SUBSCRIPTION);
                             log_outgoing(&other_enter);
                             connection.send_packet(other_enter)?;
                         }
@@ -974,8 +954,6 @@ const ENTER_REASON_LIVE: u8 = 0;
 
 fn enter_packet(
     client: &crate::world::Client,
-    myts_id: &str,
-    signed_badges: &str,
     avatar_hash: &str,
     include_meta: bool,
     reason: u8,
@@ -1019,6 +997,11 @@ fn enter_packet(
         "client_country",
         "client_channel_group_inherited_channel_id",
         "client_badges",
+        "client_myteamspeak_id",
+        "client_integrations",
+        "client_active_integrations_info",
+        "client_myteamspeak_avatar",
+        "client_signed_badges",
     ];
     // The metadata blob travels only on the client's own enter view: a TS6
     // token must not be pushed to every other member.
@@ -1075,27 +1058,9 @@ fn enter_packet(
             body.push_str(tokens.remove(pos));
         }
     }
-    // The tail a stock server sends for the myTeamSpeak fields; the list stops
-    // at `client_signed_badges`, with no extra optional fields after it. An
-    // empty value is a bare name, as everywhere else in this packet.
-    body.push_str(" client_myteamspeak_id");
-    if !myts_id.is_empty() {
-        body.push('=');
-        body.push_str(myts_id);
-    }
-    body.push_str(" client_integrations client_myteamspeak_avatar client_signed_badges");
-    // Prefer the badges the client uploaded after `clientinit`: a TeamSpeak 6
-    // client sends none there and uploads them with `updatemytsdata` during the
-    // join instead.
-    let signed_badges = if client.signed_badges.is_empty() {
-        signed_badges
-    } else {
-        client.signed_badges.as_str()
-    };
-    if !signed_badges.is_empty() {
-        body.push('=');
-        body.push_str(signed_badges);
-    }
+    // `client_enter_view_with_avatar` already writes the myTeamSpeak tail in
+    // the order above; every field is selected from that body, so an absent
+    // value stays the bare argument name a stock server sends.
     if std::env::var("LITESPEAK_EXPERIMENT")
         .unwrap_or_default()
         .split(',')
@@ -1774,7 +1739,6 @@ fn initserver(
     config: &ServerConfig,
     server_id: u64,
     init_echo: &[u8],
-    verified_myts_id: Option<&str>,
 ) -> OutPacket {
     let created = time::OffsetDateTime::now_utc().unix_timestamp();
 
@@ -1785,8 +1749,6 @@ fn initserver(
     let mut version_sign = String::new();
     let mut security_hash = String::new();
     let mut key_offset = 0u64;
-    let mut myteamspeak_id = String::new();
-    let mut signed_badges = String::new();
     for item in CommandParser::new(init_echo).1 {
         let tsproto_packets::commands::CommandItem::Argument(arg) = item else {
             continue;
@@ -1796,8 +1758,6 @@ fn initserver(
             b"client_version_sign" => version_sign = String::from_utf8_lossy(raw).into_owned(),
             b"client_security_hash" => security_hash = String::from_utf8_lossy(raw).into_owned(),
             b"client_key_offset" => key_offset = String::from_utf8_lossy(raw).parse().unwrap_or(0),
-            b"client_myteamspeak_id" => myteamspeak_id = String::from_utf8_lossy(raw).into_owned(),
-            b"client_signed_badges" => signed_badges = String::from_utf8_lossy(raw).into_owned(),
             _ => {}
         }
     }
@@ -1817,11 +1777,8 @@ fn initserver(
     } else {
         config.settings.default_channel_group
     };
-    // The verified ID replaces whatever the echo loop found (a stock client
-    // sends `myTeamspeakId`, not `client_myteamspeak_id`).
-    if let Some(id) = verified_myts_id {
-        myteamspeak_id = id.to_string();
-    }
+    // The myTeamSpeak fields come from the stored client, which only holds an
+    // ID that verified and the avatar/integrations that arrived with it.
     let mut cmd = OutCommand::new(
         Direction::S2C,
         Flags::empty(),
@@ -1903,11 +1860,14 @@ fn initserver(
     cmd.arg("client_nickname_phonetic", &client.name_phonetic);
     cmd.arg("client_default_token", "");
     cmd.arg("client_badges", &client.badges);
-    cmd.arg("client_myteamspeak_id", &myteamspeak_id);
-    cmd.arg("client_integrations", "");
-    cmd.arg("client_active_integrations_info", "");
-    cmd.arg("client_myteamspeak_avatar", "");
-    cmd.arg("client_signed_badges", &signed_badges);
+    cmd.arg("client_myteamspeak_id", &client.myteamspeak_id);
+    cmd.arg("client_integrations", &client.integrations);
+    cmd.arg(
+        "client_active_integrations_info",
+        &client.active_integrations_info,
+    );
+    cmd.arg("client_myteamspeak_avatar", &client.myteamspeak_avatar);
+    cmd.arg("client_signed_badges", &client.signed_badges);
     cmd.arg("acn", nickname);
     cmd.arg("aclid", client_id);
     cmd.arg("pv", 7);
@@ -1923,6 +1883,45 @@ fn initserver(
 mod tests {
     use super::{enter_packet, ENTER_REASON_LIVE, ENTER_REASON_SUBSCRIPTION};
 
+    /// `initserver` echoes the verified account fields to the joining client.
+    #[test]
+    fn initserver_carries_the_verified_account_fields() {
+        let world = crate::world::World::new();
+        let config = crate::commands::ServerConfig::default();
+        let packet = world.with_state(|state| {
+            let (id, _) = state.add_client(
+                "AAAA".into(),
+                "probe".into(),
+                "3.6.3".into(),
+                "Windows".into(),
+            );
+            let client = state.clients.get_mut(&id).expect("client");
+            client.myteamspeak_id = "account-id=".into();
+            client.myteamspeak_avatar = "avatar-value".into();
+            client.integrations = "twitch".into();
+            client.active_integrations_info = "subscription".into();
+            client.signed_badges = "1,2,3".into();
+            super::initserver(
+                id,
+                &state.clients[&id],
+                "probe",
+                &config,
+                1,
+                b"clientinit client_nickname=probe",
+            )
+        });
+        let body = String::from_utf8_lossy(packet.content()).into_owned();
+        for field in [
+            "client_myteamspeak_id=account-id=",
+            "client_myteamspeak_avatar=avatar-value",
+            "client_integrations=twitch",
+            "client_active_integrations_info=subscription",
+            "client_signed_badges=1,2,3",
+        ] {
+            assert!(body.contains(field), "{field} missing from {body}");
+        }
+    }
+
     /// The myTeamSpeak tail matches a stock server: an absent id or badge is a
     /// bare attribute name (`client_myteamspeak_id`), not `client_myteamspeak_id=`.
     /// A 3.13.9 sends the bare form, and the client parses it as empty.
@@ -1936,14 +1935,7 @@ mod tests {
                 "3.6.3".into(),
                 "Windows".into(),
             );
-            enter_packet(
-                &state.clients[&id],
-                "",
-                "",
-                "",
-                false,
-                ENTER_REASON_SUBSCRIPTION,
-            )
+            enter_packet(&state.clients[&id], "", false, ENTER_REASON_SUBSCRIPTION)
         });
         let body = String::from_utf8_lossy(packet.content()).into_owned();
         assert!(
@@ -1952,6 +1944,7 @@ mod tests {
         );
         for field in [
             "client_integrations",
+            "client_active_integrations_info",
             "client_myteamspeak_avatar",
             "client_signed_badges",
         ] {
@@ -1977,19 +1970,30 @@ mod tests {
                 "3.6.3".into(),
                 "Windows".into(),
             );
-            enter_packet(
-                &state.clients[&id],
-                "abc=",
-                "1,2,3",
-                "",
-                false,
-                ENTER_REASON_SUBSCRIPTION,
-            )
+            let client = state.clients.get_mut(&id).expect("client");
+            client.myteamspeak_id = "abc=".into();
+            client.myteamspeak_avatar = "avatar-value".into();
+            client.integrations = "twitch".into();
+            client.active_integrations_info = "subscription".into();
+            client.signed_badges = "1,2,3".into();
+            enter_packet(&state.clients[&id], "", false, ENTER_REASON_SUBSCRIPTION)
         });
         let body = String::from_utf8_lossy(packet.content()).into_owned();
         assert!(
             body.contains("client_myteamspeak_id=abc= "),
             "the id was not kept: {body}"
+        );
+        assert!(
+            body.contains("client_myteamspeak_avatar=avatar-value "),
+            "the account avatar was not kept: {body}"
+        );
+        assert!(
+            body.contains("client_integrations=twitch "),
+            "the integrations were not kept: {body}"
+        );
+        assert!(
+            body.contains("client_active_integrations_info=subscription "),
+            "the active integrations info was not kept: {body}"
         );
         assert!(
             body.contains("client_signed_badges=1,2,3"),
@@ -2011,8 +2015,6 @@ mod tests {
             );
             enter_packet(
                 &state.clients[&id],
-                "",
-                "",
                 "2652d15a18eede4aaa4b6ef6c5f6aa0b",
                 false,
                 ENTER_REASON_SUBSCRIPTION,
@@ -2038,14 +2040,7 @@ mod tests {
                 "3.6.3".into(),
                 "Windows".into(),
             );
-            enter_packet(
-                &state.clients[&id],
-                "",
-                "",
-                "",
-                false,
-                ENTER_REASON_SUBSCRIPTION,
-            )
+            enter_packet(&state.clients[&id], "", false, ENTER_REASON_SUBSCRIPTION)
         });
         let body = String::from_utf8_lossy(packet.content()).into_owned();
         assert!(
@@ -2066,7 +2061,7 @@ mod tests {
                 "3.6.3".into(),
                 "Windows".into(),
             );
-            enter_packet(&state.clients[&id], "", "", "", false, ENTER_REASON_LIVE)
+            enter_packet(&state.clients[&id], "", false, ENTER_REASON_LIVE)
         });
         let body = String::from_utf8_lossy(packet.content()).into_owned();
         assert!(

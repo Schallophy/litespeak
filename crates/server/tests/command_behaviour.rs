@@ -1188,6 +1188,62 @@ fn myts_badge_upload_is_reported_in_the_official_shape() {
     );
 }
 
+/// A TeamSpeak 6 client uploads its account avatar with `updatemytsdata`.
+///
+/// The avatar string is opaque to the server; it must survive into
+/// `client_myteamspeak_avatar` on the enter view and the update notification so
+/// another client can show it. An unverified connection cannot change it.
+#[test]
+fn myts_avatar_upload_is_relayed_for_a_verified_account() {
+    let (world, d, id, _) = seeded();
+    world.with_state(|state| {
+        state.clients.get_mut(&id).expect("client").myteamspeak_id = "account-id=".into();
+    });
+    let avatar = "avatar-value";
+    let _ = d.handle(
+        id,
+        format!("updatemytsdata myts_avatar={avatar}").as_bytes(),
+    );
+    let mut updates = Vec::new();
+    d.announce_badges(id, &mut updates);
+    let reply = updates
+        .iter()
+        .map(|packet| String::from_utf8_lossy(packet.content()).into_owned())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    assert!(reply.contains("notifyclientupdated"), "{reply}");
+    assert!(
+        reply.contains(&format!("client_myteamspeak_avatar={avatar}")),
+        "the update notification dropped the avatar: {reply}"
+    );
+    assert_eq!(
+        world.with_state(|state| state.clients[&id].myteamspeak_avatar.clone()),
+        avatar
+    );
+
+    let enter = world.with_state(|state| {
+        String::from_utf8_lossy(
+            litespeak_server::commands::client_enter_view(&state.clients[&id]).content(),
+        )
+        .into_owned()
+    });
+    assert!(
+        enter.contains(&format!("client_myteamspeak_avatar={avatar}")),
+        "the enter view dropped the avatar: {enter}"
+    );
+
+    // Without a verified account ID the upload is not attached.
+    world.with_state(|state| {
+        state.clients.get_mut(&id).expect("client").myteamspeak_id = String::new();
+    });
+    let _ = d.handle(id, b"updatemytsdata myts_avatar=second");
+    assert_eq!(
+        world.with_state(|state| state.clients[&id].myteamspeak_avatar.clone()),
+        avatar,
+        "an unverified connection replaced the stored account avatar"
+    );
+}
+
 /// A rename to a nickname another live client holds is refused, not announced.
 ///
 /// Announcing it would make the member list ambiguous and the other client's
