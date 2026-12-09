@@ -1092,6 +1092,14 @@ fn enter_packet(
 /// client claims; the resender already tracks both directions per packet class
 /// (control, keepalive, speech). The dispatcher only sees the world, so the
 /// counters are synced before every command it handles.
+fn inbound_packet_count(connection: &Connection) -> u64 {
+    use tsproto::resend::PacketStat;
+    let stats = &connection.resender.stats;
+    stats.total_packets[PacketStat::InControl as usize]
+        + stats.total_packets[PacketStat::InKeepalive as usize]
+        + stats.total_packets[PacketStat::InSpeech as usize]
+}
+
 fn sync_connection_stats(world: &Arc<World>, client_id: u16, connection: &Connection) {
     use tsproto::resend::PacketStat;
     let stats = &connection.resender.stats;
@@ -1182,6 +1190,12 @@ async fn run_command_loop(
     // forever and the client cannot reconnect under the same name. Every
     // received packet, including a Pong, resets the deadline.
     const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+    // Inbound packet counters live in the resender. Command/Audio items
+    // reach `connection.next()`, but Pong/Ping/Ack packets are consumed by the
+    // resender and only change these counters. Without this check a healthy
+    // client that is merely idle would be dropped every 60 seconds — which is
+    // exactly what 0.2.2 did.
+    let mut last_inbound_packets = inbound_packet_count(connection);
     let idle = tokio::time::sleep(IDLE_TIMEOUT);
     tokio::pin!(idle);
     loop {
@@ -1194,6 +1208,12 @@ async fn run_command_loop(
                 continue;
             }
             _ = stats_tick.tick() => {
+                let inbound_packets = inbound_packet_count(connection);
+                if inbound_packets > last_inbound_packets {
+                    last_inbound_packets = inbound_packets;
+                    idle.as_mut()
+                        .reset(tokio::time::Instant::now() + IDLE_TIMEOUT);
+                }
                 sync_connection_stats(world, client_id, connection);
                 continue;
             }
