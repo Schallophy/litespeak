@@ -963,12 +963,7 @@ mod tests {
             .get_mut("uid")
             .expect("the row")
             .base_nickname = "Alice".into();
-        state.add_client(
-            "other".into(),
-            "Alice".into(),
-            String::new(),
-            String::new(),
-        );
+        state.add_client("other".into(), "Alice".into(), String::new(), String::new());
         state.add_client(
             "other2".into(),
             "Alice1".into(),
@@ -1030,12 +1025,8 @@ mod tests {
             .get_mut("uid")
             .expect("the row")
             .base_nickname = "Alice".into();
-        let (old_id, _) = state.add_client(
-            "uid".into(),
-            "Alice".into(),
-            String::new(),
-            String::new(),
-        );
+        let (old_id, _) =
+            state.add_client("uid".into(), "Alice".into(), String::new(), String::new());
         state.clients.get_mut(&old_id).expect("old client").hwid = "same-machine".into();
 
         let mut req = request("Alice1");
@@ -1063,12 +1054,8 @@ mod tests {
             .get_mut("uid")
             .expect("the row")
             .base_nickname = "Alice".into();
-        let (old_id, _) = state.add_client(
-            "uid".into(),
-            "Alice".into(),
-            String::new(),
-            String::new(),
-        );
+        let (old_id, _) =
+            state.add_client("uid".into(), "Alice".into(), String::new(), String::new());
         state.clients.get_mut(&old_id).expect("old client").hwid = "other-machine".into();
 
         let mut req = request("Alice1");
@@ -1094,21 +1081,13 @@ mod tests {
         first.uid = "uid".into();
         let admitted = admit(&mut state, &first, |_| false).expect("the first join");
         assert_eq!(admitted.nickname, "Alice");
-        let (first_id, _) = state.add_client(
-            "uid".into(),
-            "Alice".into(),
-            String::new(),
-            String::new(),
-        );
+        let (first_id, _) =
+            state.add_client("uid".into(), "Alice".into(), String::new(), String::new());
 
         let clone = admit(&mut state, &first, |_| false).expect("the clone joins");
         assert_eq!(clone.nickname, "Alice1");
-        let (clone_id, _) = state.add_client(
-            "uid".into(),
-            "Alice1".into(),
-            String::new(),
-            String::new(),
-        );
+        let (clone_id, _) =
+            state.add_client("uid".into(), "Alice1".into(), String::new(), String::new());
 
         state.clients.remove(&clone_id);
         state.clients.remove(&first_id);
@@ -1131,12 +1110,7 @@ mod tests {
             .get_mut("uid")
             .expect("the row")
             .base_nickname = "Alice".into();
-        state.add_client(
-            "other".into(),
-            "Alice".into(),
-            String::new(),
-            String::new(),
-        );
+        state.add_client("other".into(), "Alice".into(), String::new(), String::new());
 
         let mut req = request("Alice1");
         req.uid = "uid".into();
