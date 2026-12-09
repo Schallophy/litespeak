@@ -16,10 +16,7 @@ name: CI
 #   android-apk   the real integration: `assembleDebug` compiles the client library with
 #            cargo-ndk and packages it, then proves the APK carries that `.so`
 #
-# Deliberately absent: a macOS job that produces the XCFramework. Nothing
-# consumes a CI-built framework yet -- `tools/build-macos.sh` runs locally and a
-# published artifact would need a release process. The macOS *compile* is still
-# covered by `test`.
+# There is no macOS packaging job; the macOS *compile* is covered by `test`.
 
 on:
   push:

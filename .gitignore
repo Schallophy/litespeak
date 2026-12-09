@@ -12,15 +12,6 @@ Cargo.lock.bak
 # `git status` must stay quiet whether or not they are present.
 /local/
 
-# Swift
-/.build/
-/swift/.build/
-# The XCFramework is a build artifact (see swift/Vendor/README.md); the directory
-# itself stays so the `binaryTarget` path always exists.
-/swift/Vendor/*.xcframework/
-*.xcodeproj/
-xcuserdata/
-
 # Runtime data the library writes: a credential or a baseline in the tree is a
 # leak waiting to happen, so they are ignored by name as well as by location.
 account.json
