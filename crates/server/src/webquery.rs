@@ -32,7 +32,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use base64::prelude::{Engine, BASE64_STANDARD};
+use base64::prelude::{BASE64_STANDARD, Engine};
 use serde_json::{Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::OwnedReadHalf;
@@ -949,7 +949,7 @@ fn json_scalar(value: &Value) -> Result<String, String> {
         Value::Bool(false) => "0".to_string(),
         Value::Null => String::new(),
         Value::Array(_) | Value::Object(_) => {
-            return Err("an array value may contain only strings and scalars".to_string())
+            return Err("an array value may contain only strings and scalars".to_string());
         }
     })
 }
@@ -1149,13 +1149,13 @@ fn error_status(parser: CommandParser<'_>) -> Status {
 
 fn answer_json(rows: Option<Vec<Map<String, Value>>>, status: Status) -> String {
     let mut answer = Map::new();
-    if let Some(rows) = rows {
-        if !rows.is_empty() {
-            answer.insert(
-                "body".to_string(),
-                Value::Array(rows.into_iter().map(Value::Object).collect()),
-            );
-        }
+    if let Some(rows) = rows
+        && !rows.is_empty()
+    {
+        answer.insert(
+            "body".to_string(),
+            Value::Array(rows.into_iter().map(Value::Object).collect()),
+        );
     }
     let mut status_object = Map::new();
     status_object.insert("code".to_string(), Value::Number(status.code.into()));

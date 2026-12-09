@@ -447,7 +447,7 @@ pub fn parse(name: &str, args: &str) -> Result<Command, String> {
                 _ => {
                     return Err(
                         "a position needs both `angle` and `distance`, or neither".to_string()
-                    )
+                    );
                 }
             };
             Ok(Command::SetUserPosition {
@@ -1087,11 +1087,13 @@ mod tests {
         assert!(parse("perm_get", r#"{"permissionId":1}"#).is_ok());
         assert!(parse("perm_get", r#"{"permissionName":"i_client_move_power"}"#).is_ok());
         assert!(parse("perm_get", r#"{}"#).is_err());
-        assert!(parse(
-            "perm_get",
-            r#"{"permissionId":1,"permissionName":"i_client_move_power"}"#
-        )
-        .is_err());
+        assert!(
+            parse(
+                "perm_get",
+                r#"{"permissionId":1,"permissionName":"i_client_move_power"}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]

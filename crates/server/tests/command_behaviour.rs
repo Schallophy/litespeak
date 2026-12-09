@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 use litespeak_server::commands::{Dispatcher, ServerConfig};
 use litespeak_server::registry::Registry;
 use litespeak_server::store::StoredClient;
-use litespeak_server::world::{World, GUEST_CHANNEL_GROUP, GUEST_SERVER_GROUP};
+use litespeak_server::world::{GUEST_CHANNEL_GROUP, GUEST_SERVER_GROUP, World};
 
 /// A world with a live client, a database row, a group, a channel and a token.
 ///

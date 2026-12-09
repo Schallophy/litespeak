@@ -7,9 +7,9 @@ use std::str;
 
 use futures::prelude::*;
 use hickory_net::proto::rr::RData;
-use hickory_resolver::config::{ResolverConfig, ResolverOpts, CLOUDFLARE};
-use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::TokioResolver;
+use hickory_resolver::config::{CLOUDFLARE, ResolverConfig, ResolverOpts};
+use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use itertools::Itertools;
 use rand::RngExt;
 use thiserror::Error;
@@ -280,10 +280,9 @@ fn parse_ip(address: &str) -> Result<ParseIpResult<'_>> {
                 .ok_or(Error::InvalidIp4Address)?,
         ));
     }
-    let port = if let Some(port) = port.map(|p| p.parse().map_err(Error::InvalidPort)) {
-        Some(port?)
-    } else {
-        None
+    let port = match port.map(|p| p.parse().map_err(Error::InvalidPort)) {
+        Some(port) => Some(port?),
+        _ => None,
     };
     Ok(ParseIpResult::Other(addr, port))
 }

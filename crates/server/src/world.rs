@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::store::{Stored, StoredBan, StoredChannel, StoredClient, StoredGroup, StoredToken};
-use crate::wire::{command, WriteArg};
+use crate::wire::{WriteArg, command};
 use tsproto_packets::packets::OutPacket;
 
 /// The id every server reserves for its default channel.
@@ -1045,17 +1045,17 @@ impl State {
                 sources.push(own);
             }
             // 1b. Grants attached to this client *in this channel*.
-            if let Some(in_channel) = self.channel_client_permissions.get(&(channel, database_id)) {
-                if !in_channel.is_empty() {
-                    sources.push(in_channel.clone());
-                }
+            if let Some(in_channel) = self.channel_client_permissions.get(&(channel, database_id))
+                && !in_channel.is_empty()
+            {
+                sources.push(in_channel.clone());
             }
             // 2. The client's server groups.
             for group in &row.server_groups {
-                if let Some(group) = self.server_groups.iter().find(|g| g.id == *group) {
-                    if !group.permissions.is_empty() {
-                        sources.push(group.permissions.clone());
-                    }
+                if let Some(group) = self.server_groups.iter().find(|g| g.id == *group)
+                    && !group.permissions.is_empty()
+                {
+                    sources.push(group.permissions.clone());
                 }
             }
             // 3. The client's channel group — unless the client holds
@@ -1070,16 +1070,14 @@ impl State {
                     crate::perm::known::b_client_skip_channelgroup_permissions(),
                 ) >= 1
             };
-            if !skips_channel_group {
-                if let Some(group) = self
+            if !skips_channel_group
+                && let Some(group) = self
                     .channel_groups
                     .iter()
                     .find(|g| g.id == row.channel_group)
-                {
-                    if !group.permissions.is_empty() {
-                        sources.push(group.permissions.clone());
-                    }
-                }
+                && !group.permissions.is_empty()
+            {
+                sources.push(group.permissions.clone());
             }
         } else if let Some(client) = self.clients.values().find(|c| c.database_id == database_id) {
             // A live client whose database row is missing still has its groups
@@ -1088,10 +1086,10 @@ impl State {
             // talk, move or whisper, which looks like a broken server rather
             // than a missing row.
             for group in &client.server_groups {
-                if let Some(group) = self.server_groups.iter().find(|g| g.id == *group) {
-                    if !group.permissions.is_empty() {
-                        sources.push(group.permissions.clone());
-                    }
+                if let Some(group) = self.server_groups.iter().find(|g| g.id == *group)
+                    && !group.permissions.is_empty()
+                {
+                    sources.push(group.permissions.clone());
                 }
             }
             let skips_channel_group = {
@@ -1101,24 +1099,22 @@ impl State {
                     crate::perm::known::b_client_skip_channelgroup_permissions(),
                 ) >= 1
             };
-            if !skips_channel_group {
-                if let Some(group) = self
+            if !skips_channel_group
+                && let Some(group) = self
                     .channel_groups
                     .iter()
                     .find(|g| g.id == client.channel_group)
-                {
-                    if !group.permissions.is_empty() {
-                        sources.push(group.permissions.clone());
-                    }
-                }
+                && !group.permissions.is_empty()
+            {
+                sources.push(group.permissions.clone());
             }
         }
 
         // 4. The channel's own grants.
-        if let Some(channel) = self.channels.get(&channel) {
-            if !channel.permissions.is_empty() {
-                sources.push(channel.permissions.clone());
-            }
+        if let Some(channel) = self.channels.get(&channel)
+            && !channel.permissions.is_empty()
+        {
+            sources.push(channel.permissions.clone());
         }
 
         sources
@@ -1763,10 +1759,10 @@ impl State {
                 .map(|(_, value)| unescape_snapshot(value))
         };
 
-        if let Some(name) = get(header, "virtualserver_name") {
-            if !name.is_empty() {
-                self.name = name;
-            }
+        if let Some(name) = get(header, "virtualserver_name")
+            && !name.is_empty()
+        {
+            self.name = name;
         }
         if let Some(limit) = get(header, "virtualserver_maxclients").and_then(|v| v.parse().ok()) {
             self.max_clients = limit;

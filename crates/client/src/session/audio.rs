@@ -12,9 +12,9 @@ use std::fmt::Debug;
 use std::hash::Hash;
 
 use audiopus::coder::Decoder;
-use audiopus::{packet, Channels, SampleRate};
+use audiopus::{Channels, SampleRate, packet};
 use thiserror::Error;
-use tracing::{debug, info_span, trace, warn, Span};
+use tracing::{Span, debug, info_span, trace, warn};
 use tsproto_packets::packets::{AudioData, CodecType, InAudioBuf};
 
 use crate::session::ClientId;
@@ -401,44 +401,46 @@ impl AudioQueue {
         while self.decoded_buffer.len() < len {
             trace!(
                 decoded_buffer = self.decoded_buffer.len(),
-                len,
-                "get_next_data"
+                len, "get_next_data"
             );
 
             // Decode a packet
-            if let Some(packet) = self.packet_buffer.pop_front() {
-                if packet.packet.data().data().data().len() <= 1 {
-                    // End of stream
-                    return Ok((&self.decoded_buffer, true));
-                }
-
-                self.packet_buffer_samples -= packet.samples;
-                let cur_id = self.next_id;
-                self.next_id = self.next_id.wrapping_add(1);
-                if packet.id != cur_id {
-                    debug_assert!(
-                        packet.id.wrapping_sub(cur_id) < MAX_BUFFER_PACKETS as u16,
-                        "Invalid packet queue state: {} < {}",
-                        packet.id,
-                        cur_id
-                    );
-                    // Packet loss
-                    debug!(need = cur_id, have = packet.id, "Audio packet loss");
-                    if packet.id == self.next_id {
-                        // Can use forward-error-correction
-                        self.decode_packet(Some(&packet), true)?;
-                    } else {
-                        self.decode_packet(None, false)?;
+            match self.packet_buffer.pop_front() {
+                Some(packet) => {
+                    if packet.packet.data().data().data().len() <= 1 {
+                        // End of stream
+                        return Ok((&self.decoded_buffer, true));
                     }
-                    self.packet_buffer_samples += packet.samples;
-                    self.packet_buffer.push_front(packet);
-                } else {
-                    self.decode_packet(Some(&packet), false)?;
+
+                    self.packet_buffer_samples -= packet.samples;
+                    let cur_id = self.next_id;
+                    self.next_id = self.next_id.wrapping_add(1);
+                    if packet.id != cur_id {
+                        debug_assert!(
+                            packet.id.wrapping_sub(cur_id) < MAX_BUFFER_PACKETS as u16,
+                            "Invalid packet queue state: {} < {}",
+                            packet.id,
+                            cur_id
+                        );
+                        // Packet loss
+                        debug!(need = cur_id, have = packet.id, "Audio packet loss");
+                        if packet.id == self.next_id {
+                            // Can use forward-error-correction
+                            self.decode_packet(Some(&packet), true)?;
+                        } else {
+                            self.decode_packet(None, false)?;
+                        }
+                        self.packet_buffer_samples += packet.samples;
+                        self.packet_buffer.push_front(packet);
+                    } else {
+                        self.decode_packet(Some(&packet), false)?;
+                    }
                 }
-            } else {
-                debug!("No packets in queue");
-                // Packet loss or end of stream
-                self.decode_packet(None, false)?;
+                _ => {
+                    debug!("No packets in queue");
+                    // Packet loss or end of stream
+                    self.decode_packet(None, false)?;
+                }
             }
 
             if self.last_packet_samples == 0 {
@@ -605,7 +607,7 @@ impl<Id: Clone + Debug + Eq + Hash + PartialEq> AudioHandler<Id> {
 
 #[cfg(test)]
 mod test {
-    use anyhow::{bail, Result};
+    use anyhow::{Result, bail};
     use audiopus::coder::Encoder;
     use tsproto_packets::packets::{Direction, OutAudio};
 

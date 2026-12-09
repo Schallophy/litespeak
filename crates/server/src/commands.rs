@@ -28,7 +28,7 @@ use tsproto_packets::packets::{OutCommand, OutPacket};
 use tsproto_types::crypto::EccKeyPrivP256;
 
 use crate::permissions;
-use crate::wire::{command as new_command, nameless, WriteArg};
+use crate::wire::{WriteArg, command as new_command, nameless};
 use crate::world::{Channel, Client, EventCategory, Group, State, World};
 
 /// What the server calls itself.
@@ -66,11 +66,7 @@ pub fn instance_started_at() -> i64 {
 /// that way); a stock server reports `u64::MAX` in `serverinfo`. The client
 /// displays that as unlimited, while a literal 0 reads as a zero allowance.
 fn unlimited(value: u64) -> u64 {
-    if value == 0 {
-        u64::MAX
-    } else {
-        value
-    }
+    if value == 0 { u64::MAX } else { value }
 }
 
 /// Average packet loss and ping over the voice clients of one server.
@@ -2064,11 +2060,7 @@ impl Dispatcher {
             );
             true
         });
-        if found {
-            0
-        } else {
-            ERROR_CLIENT_INVALID_ID
-        }
+        if found { 0 } else { ERROR_CLIENT_INVALID_ID }
     }
 
     fn connection_info(&self, client_id: u16, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
@@ -2989,26 +2981,27 @@ impl Dispatcher {
             // would fail on the duplicate. Only live connections count: a name
             // that is merely stored belongs to an offline client and does not
             // reserve it, matching the join path.
-            if let Some(nickname) = nickname.as_ref() {
-                if !nickname.is_empty() {
-                    let taken = state
-                        .clients
-                        .values()
-                        .any(|c| c.id != client_id && c.nickname.eq_ignore_ascii_case(nickname));
-                    if taken {
-                        return Err(crate::admission::error::NICKNAME_IN_USE);
-                    }
+            if let Some(nickname) = nickname.as_ref()
+                && !nickname.is_empty()
+            {
+                let taken = state
+                    .clients
+                    .values()
+                    .any(|c| c.id != client_id && c.nickname.eq_ignore_ascii_case(nickname));
+                if taken {
+                    return Err(crate::admission::error::NICKNAME_IN_USE);
                 }
             }
             let Some(client) = state.clients.get_mut(&client_id) else {
                 return Ok(None);
             };
             let mut nickname_changed = false;
-            if let Some(nickname) = nickname {
-                if !nickname.is_empty() && client.nickname != nickname {
-                    client.nickname = nickname;
-                    nickname_changed = true;
-                }
+            if let Some(nickname) = nickname
+                && !nickname.is_empty()
+                && client.nickname != nickname
+            {
+                client.nickname = nickname;
+                nickname_changed = true;
             }
             if let Some(description) = description {
                 client.description = description;
@@ -3476,11 +3469,11 @@ impl Dispatcher {
         // Creating a channel with a codec needs the right for *that* codec, not
         // just the right to create a channel. A stock Guest holds only the Opus
         // voice one.
-        if let Some(permid) = Self::codec_create_permission(codec) {
-            if !self.permits(client_id, permid) {
-                out.push(missing_permission_packet(permid, ""));
-                return ERROR_INSUFFICIENT_PERMISSIONS;
-            }
+        if let Some(permid) = Self::codec_create_permission(codec)
+            && !self.permits(client_id, permid)
+        {
+            out.push(missing_permission_packet(permid, ""));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
         }
         // The quality ceiling and latency floor are per-permission caps: a client
         // may not create a channel at a quality above
@@ -3507,14 +3500,14 @@ impl Dispatcher {
         // 3.13.9 lets a guest create a channel with no explicit quality — so
         // comparing the default against the cap would refuse a guest something
         // the real server allows.
-        if let Some(quality) = requested_quality {
-            if quality as i32 > max_quality {
-                out.push(missing_permission_packet(
-                    crate::perm::known::i_channel_create_modify_with_codec_maxquality(),
-                    "",
-                ));
-                return ERROR_INSUFFICIENT_PERMISSIONS;
-            }
+        if let Some(quality) = requested_quality
+            && quality as i32 > max_quality
+        {
+            out.push(missing_permission_packet(
+                crate::perm::known::i_channel_create_modify_with_codec_maxquality(),
+                "",
+            ));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
         }
         let latency = command
             .number::<u32>("channel_codec_latency_factor")
@@ -3839,11 +3832,12 @@ impl Dispatcher {
                 _ => {}
             }
             let mut name_changed = false;
-            if let Some(name) = name {
-                if !name.is_empty() && channel.name != name {
-                    channel.name = name;
-                    name_changed = true;
-                }
+            if let Some(name) = name
+                && !name.is_empty()
+                && channel.name != name
+            {
+                channel.name = name;
+                name_changed = true;
             }
             if let Some(topic) = topic {
                 channel.topic = topic;
@@ -3996,11 +3990,11 @@ impl Dispatcher {
                 crate::perm::known::b_channel_delete_temporary()
             })
         });
-        if let Some(permid) = lifetime_permid {
-            if !self.permits(client_id, permid) {
-                out.push(missing_permission_packet(permid, ""));
-                return ERROR_INSUFFICIENT_PERMISSIONS;
-            }
+        if let Some(permid) = lifetime_permid
+            && !self.permits(client_id, permid)
+        {
+            out.push(missing_permission_packet(permid, ""));
+            return ERROR_INSUFFICIENT_PERMISSIONS;
         }
         if command.flag("force").unwrap_or(false) {
             let force = crate::perm::known::b_channel_delete_flag_force();
@@ -6169,10 +6163,10 @@ impl Dispatcher {
         // a higher setting with `accounting_slot_limit_reached`; it does not
         // silently clamp, so a caller sees the same error the official one
         // sends.
-        if let Some(limit) = max_clients {
-            if limit > UNLICENSED_SLOT_LIMIT {
-                return ERROR_SLOT_LIMIT;
-            }
+        if let Some(limit) = max_clients
+            && limit > UNLICENSED_SLOT_LIMIT
+        {
+            return ERROR_SLOT_LIMIT;
         }
         // An empty password clears it, which is a real operation: a server that
         // was locked has to be unlockable.
@@ -6203,18 +6197,18 @@ impl Dispatcher {
         // id, and storing icons is `b_icon_manage`. A value of 0 clears the icon
         // and needs neither. Checked here rather than in the closure so the
         // refusal can push its packet.
-        if let Some(value) = command.number::<i64>("virtualserver_icon_id") {
-            if value != 0 {
-                if !self.permits(client_id, crate::perm::known::b_icon_manage()) {
-                    reply.push(missing_permission_packet(
-                        crate::perm::known::b_icon_manage(),
-                        "",
-                    ));
-                    return ERROR_INSUFFICIENT_PERMISSIONS;
-                }
-                if self.icon_files().size(value).is_none() {
-                    return ERROR_FILE_NOT_FOUND;
-                }
+        if let Some(value) = command.number::<i64>("virtualserver_icon_id")
+            && value != 0
+        {
+            if !self.permits(client_id, crate::perm::known::b_icon_manage()) {
+                reply.push(missing_permission_packet(
+                    crate::perm::known::b_icon_manage(),
+                    "",
+                ));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+            if self.icon_files().size(value).is_none() {
+                return ERROR_FILE_NOT_FOUND;
             }
         }
         // Start listening on the new voice port when the process installed a
@@ -6238,17 +6232,17 @@ impl Dispatcher {
         // 0 per channel, 1 forced off, 2 forced on. A stock server refuses
         // anything else with `invalid parameter`; checking before the state
         // update keeps the old value intact.
-        if let Some(mode) = command.number::<u32>("virtualserver_codec_encryption_mode") {
-            if mode > 2 {
-                return ERROR_PARAMETER_INVALID;
-            }
+        if let Some(mode) = command.number::<u32>("virtualserver_codec_encryption_mode")
+            && mode > 2
+        {
+            return ERROR_PARAMETER_INVALID;
         }
 
         let updated = target_world.with_state(|state| {
-            if let Some(name) = name {
-                if !name.is_empty() {
-                    state.name = name;
-                }
+            if let Some(name) = name
+                && !name.is_empty()
+            {
+                state.name = name;
             }
             if let Some(welcome) = welcome {
                 state.welcome_message = welcome;
@@ -6547,10 +6541,10 @@ impl Dispatcher {
             if let Some(description) = description.clone() {
                 row.description = description;
             }
-            if let Some(nickname) = nickname.clone() {
-                if !nickname.is_empty() {
-                    row.nickname = nickname;
-                }
+            if let Some(nickname) = nickname.clone()
+                && !nickname.is_empty()
+            {
+                row.nickname = nickname;
             }
             if let Some(icon) = icon_id {
                 row.icon_id = icon;
@@ -6567,11 +6561,12 @@ impl Dispatcher {
                     client.description = description;
                 }
                 let mut nickname_changed = false;
-                if let Some(nickname) = nickname {
-                    if !nickname.is_empty() && client.nickname != nickname {
-                        client.nickname = nickname;
-                        nickname_changed = true;
-                    }
+                if let Some(nickname) = nickname
+                    && !nickname.is_empty()
+                    && client.nickname != nickname
+                {
+                    client.nickname = nickname;
+                    nickname_changed = true;
                 }
                 if let Some(icon) = icon_id {
                     client.icon_id = icon;
@@ -8246,10 +8241,7 @@ impl Dispatcher {
             else {
                 return false;
             };
-            if row.uid == "serveradmin" {
-                return false;
-            }
-            true
+            row.uid != "serveradmin"
         });
         if !found {
             return ERROR_DATABASE_EMPTY_RESULT;
@@ -8282,20 +8274,19 @@ impl Dispatcher {
             .get("ident")
             .map(|v| String::from_utf8_lossy(v).into_owned());
         self.world.with_state(|state| {
-            if ident.as_deref().is_none_or(|ident| ident == "description") {
-                if let Some(row) = state
+            if ident.as_deref().is_none_or(|ident| ident == "description")
+                && let Some(row) = state
                     .database
                     .values_mut()
                     .find(|c| c.database_id == database_id)
-                {
-                    row.description.clear();
-                }
+            {
+                row.description.clear();
             }
             if let Some(ident) = ident {
-                if ident != "description" {
-                    if let Some(fields) = state.custom_fields.get_mut(&database_id) {
-                        fields.remove(&ident);
-                    }
+                if ident != "description"
+                    && let Some(fields) = state.custom_fields.get_mut(&database_id)
+                {
+                    fields.remove(&ident);
                 }
             } else if let Some(fields) = state.custom_fields.get_mut(&database_id) {
                 fields.clear();
@@ -9782,14 +9773,14 @@ impl Dispatcher {
     /// port keeps serving, which is what a script needs to see rather than a
     /// silent move to nothing.
     fn instance_edit(&self, command: &Command) -> u32 {
-        if let Some(port) = command.number::<u16>("serverinstance_filetransfer_port") {
-            if port != self.transfers.port() {
-                match self.transfers.rebind(port) {
-                    Ok(bound) => log::info!("file transfer moved to port {bound}"),
-                    Err(e) => {
-                        log::warn!("could not bind the file port {port}: {e}");
-                        return ERROR_UNABLE_TO_BIND_PORT;
-                    }
+        if let Some(port) = command.number::<u16>("serverinstance_filetransfer_port")
+            && port != self.transfers.port()
+        {
+            match self.transfers.rebind(port) {
+                Ok(bound) => log::info!("file transfer moved to port {bound}"),
+                Err(e) => {
+                    log::warn!("could not bind the file port {port}: {e}");
+                    return ERROR_UNABLE_TO_BIND_PORT;
                 }
             }
         }
@@ -10026,11 +10017,7 @@ fn error_packet(code: u32, return_code: &str) -> OutPacket {
 }
 
 fn bool_int(value: bool) -> &'static str {
-    if value {
-        "1"
-    } else {
-        "0"
-    }
+    if value { "1" } else { "0" }
 }
 
 fn push_group_list(name: Option<&str>, id_field: &str, groups: &[Group], out: &mut Vec<OutPacket>) {
@@ -11071,8 +11058,8 @@ fn hash_api_key(key: &str) -> String {
     // The official server stores base64(SHA-256(key)) in `api_keys`. SHA-1 is
     // only what the *query login* password uses; an API key written the old way
     // is rejected by a stock server's WebQuery.
-    use base64::prelude::BASE64_STANDARD;
     use base64::Engine;
+    use base64::prelude::BASE64_STANDARD;
     use sha2::{Digest, Sha256};
     BASE64_STANDARD.encode(Sha256::digest(key.as_bytes()))
 }

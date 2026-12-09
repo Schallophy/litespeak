@@ -21,7 +21,7 @@
 //! offline: `research/myts-login/explore/identity_doc_check.mjs` (2/2 exact,
 //! and a tampered inner key no longer re-encodes to the stored string).
 
-use litespeak_client::{identity_to_ts_str, Identity};
+use litespeak_client::{Identity, identity_to_ts_str};
 
 /// Public fixture from `tsproto-types::crypto::tests::TEST_PRIV_KEY`.
 const TEST_PRIV_KEY: &str = "MG0DAgeAAgEgAiAIXJBlj1hQbaH0Eq0DuLlCmH8bl+veTAO2+k9EQjEYSgIgNnImcmKo7ls5mExb6skfK2Tw+u54aeDr0OP1ITsC/50CIA8M5nmDBnmDM/gZ//4AAAAAAAAAAAAAAAAAAAAZRzOI";
@@ -103,7 +103,7 @@ fn plain_der_input_is_still_accepted() {
 #[test]
 fn account_identity_round_trip_keeps_other_fields() {
     use litespeak_client::account::proto::{field_string, field_varint};
-    use litespeak_client::account::sync::{set_identity_string, AccountIdentity};
+    use litespeak_client::account::sync::{AccountIdentity, set_identity_string};
 
     let original = "42VsomeObfuscatedKey==";
     // 17 = identity payload; 1 = uniqueIdentity, 2 = idName, 3 = nickname, 5 = isDefault
@@ -152,7 +152,7 @@ fn account_identity_round_trip_keeps_other_fields() {
 #[test]
 fn a_first_identity_is_built_and_reads_back() {
     use litespeak_client::account::proto::Message;
-    use litespeak_client::account::sync::{build_identity, AccountIdentity, IdentityDraft};
+    use litespeak_client::account::sync::{AccountIdentity, IdentityDraft, build_identity};
 
     let draft = IdentityDraft {
         uuid: "11111111-2222-4333-8444-555555555555".to_string(),

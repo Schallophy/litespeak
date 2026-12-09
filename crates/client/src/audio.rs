@@ -25,7 +25,7 @@ use audiopus::coder::Encoder;
 use audiopus::{Application, Bitrate, Channels, SampleRate};
 use tsproto_packets::packets::{AudioData, CodecType, InAudioBuf, OutAudio, OutPacket};
 
-use crate::handle::{Inner, FRAME_SAMPLES};
+use crate::handle::{FRAME_SAMPLES, Inner};
 
 /// Where outgoing voice goes instead of the current channel.
 ///
@@ -1150,9 +1150,11 @@ mod tests {
         };
         let packets = outgoing_packets(&[1, 2, 3], 7, &targets, CodecType::OpusVoice);
         assert_eq!(packets.len(), 3);
-        assert!(packets
-            .iter()
-            .all(|p| p.header().packet_type() == PacketType::VoiceWhisper));
+        assert!(
+            packets
+                .iter()
+                .all(|p| p.header().packet_type() == PacketType::VoiceWhisper)
+        );
     }
     fn level(amplitude: i16) -> Vec<i16> {
         vec![amplitude; 16]

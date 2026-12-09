@@ -2008,18 +2008,22 @@ mod tests {
         inner.record_command_name(7, "server_info");
 
         // Not yet: the timeout has not elapsed.
-        assert!(inner
-            .take_expired_commands(std::time::Duration::from_secs(3600))
-            .is_empty());
+        assert!(
+            inner
+                .take_expired_commands(std::time::Duration::from_secs(3600))
+                .is_empty()
+        );
 
         // Now it has. Zero means "anything recorded is already late".
         let expired = inner.take_expired_commands(std::time::Duration::ZERO);
         assert_eq!(expired, vec![(7, "server_info".to_string())]);
 
         // The entry is gone, so the same command is not reported again.
-        assert!(inner
-            .take_expired_commands(std::time::Duration::ZERO)
-            .is_empty());
+        assert!(
+            inner
+                .take_expired_commands(std::time::Duration::ZERO)
+                .is_empty()
+        );
     }
 
     /// A command that answers in time leaves nothing behind.
@@ -2031,9 +2035,11 @@ mod tests {
         let (inner, _rx) = inner();
         inner.record_command_name(3, "clientlist");
         assert_eq!(inner.take_command_name(3).as_deref(), Some("clientlist"));
-        assert!(inner
-            .take_expired_commands(std::time::Duration::ZERO)
-            .is_empty());
+        assert!(
+            inner
+                .take_expired_commands(std::time::Duration::ZERO)
+                .is_empty()
+        );
     }
 
     /// Pruning keeps the side tables to the clients that are on the server.

@@ -36,7 +36,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
 use litespeak_client::{Session, SessionConfig};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const PAGE: &str = include_str!("page.html");
 

@@ -19,14 +19,33 @@ fn out_dir() -> PathBuf {
         panic!("target/debug/build is missing ({e}); build the workspace first")
     });
     let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    // Cargo 1.100 nests the build-script output under the package directory:
+    // `build/ts-bookkeeping/<hash>/out` instead of the old
+    // `build/ts-bookkeeping-<hash>/out`. Scan both layouts.
     for entry in entries.flatten() {
-        let out = entry.path().join("out");
-        let table = out.join("properties.rs");
-        if !table.is_file() {
+        let path = entry.path();
+        if !path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("ts-bookkeeping"))
+        {
             continue;
         }
-        if let Ok(modified) = std::fs::metadata(&table).and_then(|m| m.modified()) {
-            found.push((modified, out));
+        let mut candidates = vec![path.join("out")];
+        if let Ok(subentries) = std::fs::read_dir(&path) {
+            for subentry in subentries.flatten() {
+                if subentry.path().is_dir() {
+                    candidates.push(subentry.path().join("out"));
+                }
+            }
+        }
+        for out in candidates {
+            let table = out.join("properties.rs");
+            if !table.is_file() {
+                continue;
+            }
+            if let Ok(modified) = std::fs::metadata(&table).and_then(|m| m.modified()) {
+                found.push((modified, out));
+            }
         }
     }
     found.sort_by_key(|(when, _)| *when);

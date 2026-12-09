@@ -28,9 +28,9 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 
-use litespeak_client::account::AccountConfig;
 use litespeak_client::Session;
-use serde_json::{json, Value};
+use litespeak_client::account::AccountConfig;
+use serde_json::{Value, json};
 
 const PAGE: &str = include_str!("page.html");
 
