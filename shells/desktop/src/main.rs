@@ -9,6 +9,7 @@ mod settings;
 mod theme;
 mod typography;
 mod window;
+mod window_root;
 
 use std::borrow::Cow;
 
@@ -118,15 +119,6 @@ fn main() {
             KeyBinding::new("cmd-w", CloseWindow, None),
             KeyBinding::new("cmd-,", OpenSettings, None),
         ]);
-        // One handler for every window, including the connect window and any
-        // child window added later. The active window is the one Cmd-W means.
-        cx.on_action(|_: &CloseWindow, cx: &mut App| {
-            if let Some(window) = cx.active_window() {
-                window
-                    .update(cx, |_, window, _| window.remove_window())
-                    .ok();
-            }
-        });
         let language = cx.global::<LanguagePreference>().0;
         let connections = cx.global::<Connections>().0.clone();
         cx.set_menus(app_menus(language, &connections));

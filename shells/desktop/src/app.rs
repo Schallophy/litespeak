@@ -14,6 +14,7 @@ use crate::i18n::{self, Language};
 use crate::theme::*;
 use crate::typography;
 use crate::window::{self, DebugRect};
+use crate::window_root::WindowRoot;
 
 pub struct Desktop {
     pub(crate) focus_handle: FocusHandle,
@@ -367,7 +368,7 @@ pub fn open_window(cx: &mut App) {
             let status_baseline = status_layout.baseline;
             let status_metrics = status_layout.metrics;
             let status_top = status_layout.top;
-            let entity = cx.new(|cx| {
+            let desktop = cx.new(|cx| {
                 let focus_handle = cx.focus_handle();
                 focus_handle.focus(window, cx);
                 let desktop = Desktop {
@@ -401,7 +402,7 @@ pub fn open_window(cx: &mut App) {
                 .detach();
                 desktop
             });
-            let update = entity.clone();
+            let update = desktop.clone();
             window.on_next_frame(move |window, cx| {
                 if let Some(rect) = window::traffic_light_rect(window)
                     && rect.top > 4.
@@ -414,7 +415,7 @@ pub fn open_window(cx: &mut App) {
                     });
                 }
             });
-            entity
+            cx.new(|_cx| WindowRoot::new(desktop))
         },
     )
     .detach();
