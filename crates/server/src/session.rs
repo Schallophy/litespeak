@@ -233,6 +233,16 @@ pub async fn serve_with_files(
                         // server would have nobody who may configure it.
                         let admission = match admission {
                             Ok(admission) => {
+                                // A fast reconnect on a new UDP source port left
+                                // the same machine's old session registered. Drop
+                                // it and announce the departure before the new
+                                // client is added, so the member list sees one
+                                // connection under the base name.
+                                if let Some(stale) = admission.replaced
+                                    && let Some(left) = world.remove(stale)
+                                {
+                                    world.broadcast(None, &left);
+                                }
                                 if admission.became_admin {
                                     log::info!(
                                         "`{}` is the first client and becomes Server Admin",
@@ -298,6 +308,7 @@ pub async fn serve_with_files(
                             let client = state.clients.get_mut(&id).expect("just inserted");
                             client.database_id = admission.database_id;
                             client.channel = admission.channel;
+                            client.hwid = request.hwid.clone();
                             client.server_groups = admission.server_groups.clone();
                             client.channel_group = admission.channel_group;
                             client.input_muted = request.input_muted;
