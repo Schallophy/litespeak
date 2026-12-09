@@ -558,10 +558,10 @@ pub fn deploy(state: &mut State, text: &str, _config: &ServerConfig) -> Vec<(u64
         channels.insert(id, channel);
     }
     if !channels.is_empty() {
-        if !channels.values().any(|c| c.is_default) {
-            if let Some(first) = channels.values_mut().next() {
-                first.is_default = true;
-            }
+        if !channels.values().any(|c| c.is_default)
+            && let Some(first) = channels.values_mut().next()
+        {
+            first.is_default = true;
         }
         state.next_channel_id = channels.keys().next_back().copied().unwrap_or(1) + 1;
         state.channels = channels;
@@ -763,14 +763,18 @@ mod tests {
         deploy(&mut state, &text, &ServerConfig::default());
         assert!(state.channels.len() >= 2, "{}", state.channels.len());
         assert!(state.channels.values().any(|c| c.name == "Default Channel"));
-        assert!(state
-            .server_groups
-            .iter()
-            .any(|g| g.id == 211 && !g.permissions.is_empty()));
-        assert!(state
-            .channel_groups
-            .iter()
-            .any(|g| g.id == 199 && !g.permissions.is_empty()));
+        assert!(
+            state
+                .server_groups
+                .iter()
+                .any(|g| g.id == 211 && !g.permissions.is_empty())
+        );
+        assert!(
+            state
+                .channel_groups
+                .iter()
+                .any(|g| g.id == 199 && !g.permissions.is_empty())
+        );
         // The snapshot carries the client database and the channel-group
         // memberships; a deploy has to restore both.
         assert!(!state.database.is_empty());
