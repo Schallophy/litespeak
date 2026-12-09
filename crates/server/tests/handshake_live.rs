@@ -447,3 +447,112 @@ async fn wait_connected(handle: &litespeak_client::Handle) {
     }
     panic!("the client never connected");
 }
+
+/// Drives a `Session` until it reports connected.
+async fn wait_session_connected(session: &litespeak_client::Session) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        for _ in session.drain_events() {}
+        if session.is_connected() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the session never connected");
+}
+
+/// The public `SessionConfig` path must not send the stock constant hwid.
+///
+/// Two independent connections of the same account with the default config
+/// are two installations. The server may only replace a stale session when a
+/// non-empty hwid proves it is the same machine; the default is empty, so the
+/// second one is a clone (`holder1`) and the first stays online.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn default_session_config_connections_are_clones() {
+    let _ = env_logger::builder().is_test(true).try_init();
+    let addr = spawn_server().await;
+    let identity = litespeak_client::identity_to_ts_str(&litespeak_client::Identity::create());
+
+    let first = litespeak_client::Session::connect(litespeak_client::SessionConfig {
+        address: addr.to_string(),
+        identity: identity.clone(),
+        nickname: "holder".to_string(),
+        ..Default::default()
+    })
+    .expect("the first session starts");
+    wait_session_connected(&first).await;
+
+    let second = litespeak_client::Session::connect(litespeak_client::SessionConfig {
+        address: addr.to_string(),
+        identity,
+        nickname: "holder".to_string(),
+        ..Default::default()
+    })
+    .expect("the second session starts");
+    wait_session_connected(&second).await;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        for _ in first.drain_events() {}
+        for _ in second.drain_events() {}
+        let first_snapshot = first.snapshot();
+        let second_snapshot = second.snapshot();
+        let second_own = second_snapshot
+            .users
+            .iter()
+            .find(|u| Some(u.id) == second_snapshot.own_client_id)
+            .map(|u| u.nickname.clone());
+        if first.is_connected()
+            && second.is_connected()
+            && first_snapshot.users.len() == 2
+            && second_own.as_deref() == Some("holder1")
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the default hwid replaced the first session instead of cloning it");
+}
+
+/// The join permission table is a positive effective-permission table, not a
+/// list of missing permissions. The shell must see `permission_table_done`
+/// and no `missing_permission` from a successful join.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_join_permission_table_is_not_a_missing_permission() {
+    let _ = env_logger::builder().is_test(true).try_init();
+    let addr = spawn_server().await;
+
+    let session = litespeak_client::Session::connect(litespeak_client::SessionConfig {
+        address: addr.to_string(),
+        nickname: "permission-probe".to_string(),
+        ..Default::default()
+    })
+    .expect("the session starts");
+    wait_session_connected(&session).await;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut saw_table = false;
+    let mut saw_missing = false;
+    while std::time::Instant::now() < deadline {
+        for event in session.drain_events() {
+            if event.kind == "permission_table_done" {
+                saw_table = true;
+            }
+            if event.kind == "missing_permission" {
+                saw_missing = true;
+            }
+        }
+        if saw_table {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        saw_table,
+        "the join permission table produced no done event"
+    );
+    assert!(
+        !saw_missing,
+        "a positive permission table was reported as missing permissions"
+    );
+}

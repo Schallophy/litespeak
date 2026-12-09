@@ -196,6 +196,12 @@ pub async fn run(
     // `connect()` already returned success. A retry around `connect()` alone
     // never runs.
     const MAX_NAME_ATTEMPTS: u32 = 20;
+    // A name that already ends in a digit may be the server-assigned suffix
+    // (`Alice1`) rather than the account's base (`Alice`). Appending another
+    // digit would turn it into `Alice11`, which the base policy exists to
+    // prevent. Retrying can only help when the requested name has no suffix.
+    let can_append_suffix =
+        !nickname.is_empty() && !nickname.ends_with(|c: char| c.is_ascii_digit());
     let mut reached_session = false;
     'attempt: for attempt in 0..MAX_NAME_ATTEMPTS {
         let candidate = if attempt == 0 {
@@ -260,7 +266,9 @@ pub async fn run(
             // `CommandError` when the server's refusal arrived as a command.
             // Matching only the first meant the retry never ran, and a client
             // whose first choice was taken simply failed.
-            Err(e) if nickname_in_use(&e) && attempt + 1 < MAX_NAME_ATTEMPTS => {
+            Err(e)
+                if nickname_in_use(&e) && can_append_suffix && attempt + 1 < MAX_NAME_ATTEMPTS =>
+            {
                 log::warn!("Nickname `{candidate}` is in use; retrying");
                 tokio::time::sleep(Duration::from_millis(200)).await;
                 continue;
@@ -991,16 +999,20 @@ fn handle_message(
         }
 
         InMessage::ClientNeededPermissions(needed) => {
-            // The server names the permission the command lacked. `command_error`
-            // carries `missing_permission` only when the server sends it there;
-            // this is the separate, more precise notification.
+            // This is the server's **positive** effective-permission table,
+            // sent after a join and again after a group or token change. It is
+            // not a command refusal: `command_error` carries the
+            // `missing_permission` field for those. Reporting every row here as
+            // `missing_permission` made a shell show every held permission as
+            // missing.
             for part in needed.iter() {
                 inner.push_event(
-                    QueuedEvent::new("missing_permission")
+                    QueuedEvent::new("effective_permission")
                         .long("permission_id", part.permission_id.0 as i64)
                         .int("value", part.permission_value.unwrap_or(0)),
                 );
             }
+            inner.push_event(QueuedEvent::new("permission_table_done"));
         }
 
         InMessage::ClientChatComposing(composing) => {

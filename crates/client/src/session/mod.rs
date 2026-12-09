@@ -340,7 +340,7 @@ enum ConnectionState {
     /// If the `bool` is `false`, the connection will abort on error. Otherwise it will try to
     /// connect again on timeout.
     Connecting(
-        future::BoxFuture<'static, Result<(client::Client, data::Connection)>>,
+        future::BoxFuture<'static, Result<(client::Client, data::Connection, Option<String>)>>,
         bool,
     ),
     IdentityLevelIncreasing {
@@ -435,7 +435,7 @@ impl Connection {
             server: None,
             name: "TeamSpeakUser".into(),
             version: Version::Windows_3_X_X__1,
-            hardware_id: "923f136fb1e22ae6ce95e60255529c00,d13231b1bc33edfecfb9169cc7a63bcc".into(),
+            hardware_id: "".into(),
             default_token: "".into(),
             channel: None,
             channel_password: None,
@@ -511,7 +511,7 @@ impl Connection {
     async fn connect(
         options: ConnectOptions,
         is_reconnect: bool,
-    ) -> Result<(client::Client, data::Connection)> {
+    ) -> Result<(client::Client, data::Connection, Option<String>)> {
         if is_reconnect {
             tokio::time::sleep(Duration::from_secs(10)).await;
         }
@@ -547,7 +547,7 @@ impl Connection {
     async fn connect_to(
         options: &ConnectOptions,
         addr: SocketAddr,
-    ) -> Result<(client::Client, data::Connection)> {
+    ) -> Result<(client::Client, data::Connection, Option<String>)> {
         let counter = options.identity.as_ref().unwrap().counter();
         let socket = Box::new(
             UdpSocket::bind(options.local_address.unwrap_or_else(|| {
@@ -686,7 +686,7 @@ impl Connection {
 
     async fn wait_initserver(
         mut client: client::Client,
-    ) -> Result<(client::Client, data::Connection)> {
+    ) -> Result<(client::Client, data::Connection, Option<String>)> {
         // Wait until we received the initserver packet.
         loop {
             let cmd = client
@@ -719,10 +719,17 @@ impl Connection {
                         params.public_key.clone()
                     };
 
-                    // Create connection
+                    // The server may assign a suffix when the requested name is
+                    // held. Keep that assigned name for the next reconnect;
+                    // otherwise a reconnect would ask for the old unsuffixed
+                    // name and the server would treat it as an explicit rename.
+                    let assigned_name = initserver
+                        .iter()
+                        .next()
+                        .and_then(|part| part.client_name.clone());
                     let data = data::Connection::new(public_key, &initserver);
 
-                    return Ok((client, data));
+                    return Ok((client, data, assigned_name));
                 }
                 Ok(msg) => {
                     // TODO Save instead of drop
@@ -1332,7 +1339,12 @@ impl Connection {
                     }
                     Poll::Ready(Some(Err(e)))
                 }
-                Poll::Ready(Ok((client, book))) => {
+                Poll::Ready(Ok((client, book, assigned_name))) => {
+                    if let Some(name) = assigned_name
+                        && !name.is_empty()
+                    {
+                        self.options.name = name.into();
+                    }
                     let con = ConnectedConnection {
                         client,
                         cur_return_code: 0,
@@ -1816,10 +1828,15 @@ impl ConnectedConnection {
                 }
             }
         } else if let InMessage::ClientMoved(msg) = &msg {
-            // Save channel switches in options
+            // Save channel switches in options. `clientinit` takes a channel
+            // *name*; the server does not resolve a `/id` written back into
+            // that field, so a reconnect after a move would otherwise land in
+            // the default channel.
             for msg in msg.iter() {
                 if msg.client_id == book.own_client && msg.target_channel_id.0 != 0 {
-                    options.channel = Some(format!("/{}", msg.target_channel_id.0).into());
+                    if let Some(channel) = book.channels.get(&msg.target_channel_id) {
+                        options.channel = Some(channel.name.clone().into());
+                    }
                     break;
                 }
             }
@@ -2194,7 +2211,10 @@ impl ConnectOptions {
     /// The hardware ID (HWID) of the client.
     ///
     /// # Default
-    /// `923f136fb1e22ae6ce95e60255529c00,d13231b1bc33edfecfb9169cc7a63bcc`
+    /// Empty. A non-empty value identifies the same installation for a fast
+    /// reconnect; an empty value makes a second connection a clone. Do not use
+    /// the stock constant as a default: every installation would look like the
+    /// same machine and replace the other one.
     #[inline]
     pub fn hardware_id<S: Into<Cow<'static, str>>>(mut self, hwid: S) -> Self {
         self.hardware_id = hwid.into();

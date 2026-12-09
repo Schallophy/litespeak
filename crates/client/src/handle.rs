@@ -1468,9 +1468,11 @@ pub struct ConnectParams {
     pub myts: Option<crate::MytsProvider>,
     /// The hardware id sent as `hwid` on `clientinit`.
     ///
-    /// `None` uses the stock value. A second connection from the same machine
-    /// replaces a stale session of the same account; a different value makes it
-    /// a clone, which is what a test or a deliberately separate install wants.
+    /// `None` sends an empty value. A non-empty value identifies the same
+    /// installation for a fast reconnect: a second connection with the same
+    /// account and hwid replaces a stale session. A different or empty value
+    /// is a clone, which is what a test or a deliberately separate install
+    /// wants.
     pub hardware_id: Option<String>,
     /// Which signed version tuple to announce. The default (`3.6.3` + `Windows`)
     /// is resolved against the signed table at connect time.
