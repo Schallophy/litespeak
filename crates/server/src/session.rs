@@ -1237,9 +1237,23 @@ async fn run_command_loop(
         let Some(item) = item else {
             return Ok(());
         };
-        // Any packet proves the peer is still there.
-        idle.as_mut()
-            .reset(tokio::time::Instant::now() + IDLE_TIMEOUT);
+        // Only traffic that came from the peer proves the peer is still there.
+        // `NetworkStatsUpdated` is generated locally by the resender's one-second
+        // tick; resetting the deadline for it made a silent, disconnected peer
+        // immortal. `AckPacket` counts because only a live peer can acknowledge
+        // a server packet.
+        let peer_traffic = matches!(
+            &item,
+            Ok(StreamItem::Command(_))
+                | Ok(StreamItem::Audio(_))
+                | Ok(StreamItem::AckPacket(_))
+                | Ok(StreamItem::C2SInit(_))
+                | Ok(StreamItem::S2CInit(_))
+        );
+        if peer_traffic {
+            idle.as_mut()
+                .reset(tokio::time::Instant::now() + IDLE_TIMEOUT);
+        }
 
         match item? {
             StreamItem::Command(command) => {
