@@ -16,6 +16,7 @@ use crate::app_menus;
 use crate::i18n::{self, Language};
 use crate::session::Connection;
 use crate::theme::*;
+use crate::window_root::WindowRoot;
 
 pub(crate) struct ConnectWindow {
     desktop: WeakEntity<Desktop>,
@@ -370,7 +371,8 @@ impl Desktop {
         };
         cx.open_window(options, move |window, cx| {
             crate::window::hide_minimize_and_zoom(window);
-            cx.new(|cx| ConnectWindow::new(window, cx, desktop.clone(), language))
+            let content = cx.new(|cx| ConnectWindow::new(window, cx, desktop.clone(), language));
+            cx.new(|_cx| WindowRoot::new(content))
         })
         .detach_and_log_err(cx);
     }
