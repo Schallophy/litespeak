@@ -247,7 +247,8 @@ has no case for, and silently discarding it is how a shipped feature goes quiet.
 | `server_query_login_password` | `password` str |
 | `chat_composing` | `client_id` int, `uid` str |
 | `file_list_finished` | `channel_id` int64, `path` str |
-| `missing_permission` | `permission_id` int64, `value` int |
+| `effective_permission` | `permission_id` int64, `value` int — one row of the server's positive effective-permission table |
+| `permission_table_done` | — marks the end of an effective-permission table; this is not a missing-permission error |
 | `channel_changed` | `channel_id` int64 |
 | `channel_password_changed` | `channel_id` int64 |
 | `plugin_command` | `name` str, `data` str, `invoker_id` int, `invoker_name` str, `invoker_uid` str |
