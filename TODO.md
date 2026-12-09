@@ -95,10 +95,15 @@ separates this from a public release.
 - [ ] Privilege keys: channel-group tokens, one-use versus unlimited keys and
       recovery-key bootstrap. Server-group create/redeem/delete and the
       permission refresh are covered.
-- [ ] myTeamSpeak: account avatars (`client_myteamspeak_id` and
-      `client_myteamspeak_avatar`), integrations and account state. Badge
+- [x] myTeamSpeak account avatars (`client_myteamspeak_id` and
+      `client_myteamspeak_avatar`): `clientinit`/`updatemytsdata` fields are
+      stored after the `authSign` proof verifies and relayed in `initserver`,
+      `clientinfo`/`clientdbinfo` and the enter view, together with
+      `client_integrations` and `client_active_integrations_info`. Badge
       upload/report and signed badges are covered; the classic server-side
       avatar file is covered under file transfer.
+- [ ] myTeamSpeak account state beyond the relayed client fields (bookmarks,
+      contacts and integration data).
 - [ ] Licensing: unlicensed slot limits, licence-chain handling and the exact
       refusal/error surface. Paid-licence parsing is not implemented; the server
       runs on the built-in fallback chain.
