@@ -188,7 +188,7 @@ impl Database {
                         return Err(format!(
                             "page {page_number} is b-tree type {other}; only rowid tables (13/5) \
                              are supported"
-                        ))
+                        ));
                     }
                 };
             let pointer_bytes = cell_count
@@ -576,9 +576,11 @@ mod tests {
     fn rejects_files_it_cannot_read_safely() {
         let mut wrong_magic = mini_database();
         wrong_magic[0] = b'X';
-        assert!(Database::from_bytes(wrong_magic)
-            .unwrap_err()
-            .contains("SQLite"));
+        assert!(
+            Database::from_bytes(wrong_magic)
+                .unwrap_err()
+                .contains("SQLite")
+        );
 
         let mut wal = mini_database();
         wal[18] = 2;
@@ -586,9 +588,11 @@ mod tests {
 
         let mut small_pages = mini_database();
         small_pages[16..18].copy_from_slice(&3u16.to_be_bytes());
-        assert!(Database::from_bytes(small_pages)
-            .unwrap_err()
-            .contains("page size"));
+        assert!(
+            Database::from_bytes(small_pages)
+                .unwrap_err()
+                .contains("page size")
+        );
     }
 
     #[test]

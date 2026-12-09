@@ -30,8 +30,8 @@
 //!   cargo test -p litespeak-client --test live_parallel -- --ignored
 //! ```
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use litespeak_client::command;
@@ -421,15 +421,17 @@ fn run_all(cases: &[(&'static str, &'static str, Option<&'static str>)]) -> Vec<
             let results = &results;
             let done = &done;
             let cursor = &cursor;
-            scope.spawn(move || loop {
-                let index = cursor.fetch_add(1, Ordering::Relaxed);
-                let Some((name, args, expects)) = cases.get(index) else {
-                    return;
-                };
-                let outcome = run_isolated(name, args, *expects).1;
-                results.lock().unwrap().push((name.to_string(), outcome));
-                let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
-                eprintln!("  [{finished}/{total}] {name}");
+            scope.spawn(move || {
+                loop {
+                    let index = cursor.fetch_add(1, Ordering::Relaxed);
+                    let Some((name, args, expects)) = cases.get(index) else {
+                        return;
+                    };
+                    let outcome = run_isolated(name, args, *expects).1;
+                    results.lock().unwrap().push((name.to_string(), outcome));
+                    let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    eprintln!("  [{finished}/{total}] {name}");
+                }
             });
         }
     });

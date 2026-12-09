@@ -228,7 +228,7 @@ mod tests {
             .expect("the chain derives");
 
         // What the server has: the derived private key's public half.
-        assert_eq!(derived_pub.compress().0, licence.derived.to_pub().0 .0);
+        assert_eq!(derived_pub.compress().0, licence.derived.to_pub().0.0);
     }
 
     /// `l` must be the two blocks the stock client expects: fixed Server, fresh
@@ -294,6 +294,6 @@ mod tests {
                 .0
                 .decompress()
                 .expect("K1 is a point on the curve");
-        assert_eq!(derived_pub.compress().0, licence.derived.to_pub().0 .0);
+        assert_eq!(derived_pub.compress().0, licence.derived.to_pub().0.0);
     }
 }

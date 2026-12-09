@@ -15,8 +15,8 @@ use tsproto_packets::packets::InAudioBuf;
 use tsproto_packets::packets::OutCommand;
 
 use crate::session::{
-    events, AudioEvent, DisconnectOptions, Error, InMessage, Result, StreamItem,
-    TemporaryDisconnectReason,
+    AudioEvent, DisconnectOptions, Error, InMessage, Result, StreamItem, TemporaryDisconnectReason,
+    events,
 };
 
 enum SyncConMessage {
@@ -223,8 +223,8 @@ impl Stream for SyncConnection {
         }
 
         loop {
-            break if let Poll::Ready(item) = self.con.poll_next(ctx) {
-                Poll::Ready(match item {
+            break match self.con.poll_next(ctx) {
+                Poll::Ready(item) => Poll::Ready(match item {
                     Some(Ok(item)) => Some(Ok(match item {
                         StreamItem::BookEvents(i) => {
                             self.connects.drain(..).for_each(|send| {
@@ -244,36 +244,51 @@ impl Stream for SyncConnection {
                             SyncStreamItem::DisconnectedTemporarily(reason)
                         }
                         StreamItem::MessageResult(handle, res) => {
-                            if let Some(send) = self.commands.remove(&handle) {
-                                let _ = send.send(res.map_err(|e| e.into()));
-                            } else {
-                                info!("Got untracked message result");
+                            match self.commands.remove(&handle) {
+                                Some(send) => {
+                                    let _ = send.send(res.map_err(|e| e.into()));
+                                }
+                                _ => {
+                                    info!("Got untracked message result");
+                                }
                             }
                             continue;
                         }
                         StreamItem::FileDownload(handle, res) => {
-                            if let Some(send) = self.downloads.remove(&handle) {
-                                let _ = send.send(Ok(res));
-                            } else {
-                                info!("Got untracked download");
+                            match self.downloads.remove(&handle) {
+                                Some(send) => {
+                                    let _ = send.send(Ok(res));
+                                }
+                                _ => {
+                                    info!("Got untracked download");
+                                }
                             }
                             continue;
                         }
                         StreamItem::FileUpload(handle, res) => {
-                            if let Some(send) = self.uploads.remove(&handle) {
-                                let _ = send.send(Ok(res));
-                            } else {
-                                info!("Got untracked upload");
+                            match self.uploads.remove(&handle) {
+                                Some(send) => {
+                                    let _ = send.send(Ok(res));
+                                }
+                                _ => {
+                                    info!("Got untracked upload");
+                                }
                             }
                             continue;
                         }
                         StreamItem::FiletransferFailed(handle, res) => {
-                            if let Some(send) = self.downloads.remove(&handle) {
-                                let _ = send.send(Err(res));
-                            } else if let Some(send) = self.uploads.remove(&handle) {
-                                let _ = send.send(Err(res));
-                            } else {
-                                info!("Got untracked file transfer");
+                            match self.downloads.remove(&handle) {
+                                Some(send) => {
+                                    let _ = send.send(Err(res));
+                                }
+                                _ => match self.uploads.remove(&handle) {
+                                    Some(send) => {
+                                        let _ = send.send(Err(res));
+                                    }
+                                    _ => {
+                                        info!("Got untracked file transfer");
+                                    }
+                                },
                             }
                             continue;
                         }
@@ -287,9 +302,8 @@ impl Stream for SyncConnection {
                         });
                         None
                     }
-                })
-            } else {
-                Poll::Pending
+                }),
+                _ => Poll::Pending,
             };
         }
     }

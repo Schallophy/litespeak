@@ -173,11 +173,11 @@ async fn an_upload_reaches_the_disk() {
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while std::time::Instant::now() < deadline {
         for _ in handle.drain_events() {}
-        if let Ok(body) = std::fs::read(&target) {
-            if !body.is_empty() {
-                assert_eq!(body, b"hello", "the uploaded bytes differ");
-                return;
-            }
+        if let Ok(body) = std::fs::read(&target)
+            && !body.is_empty()
+        {
+            assert_eq!(body, b"hello", "the uploaded bytes differ");
+            return;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -257,11 +257,11 @@ async fn a_unicode_filename_round_trips() {
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while std::time::Instant::now() < deadline {
         for _ in handle.drain_events() {}
-        if let Ok(body) = std::fs::read(&target) {
-            if !body.is_empty() {
-                assert_eq!(body, b"unicode bytes", "the uploaded bytes differ");
-                break;
-            }
+        if let Ok(body) = std::fs::read(&target)
+            && !body.is_empty()
+        {
+            assert_eq!(body, b"unicode bytes", "the uploaded bytes differ");
+            break;
         }
         std::thread::sleep(Duration::from_millis(50));
     }

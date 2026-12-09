@@ -20,7 +20,7 @@
 
 use std::time::{Duration, Instant};
 
-use litespeak_client::{command, ConnectParams, Handle, QueuedEvent, Value};
+use litespeak_client::{ConnectParams, Handle, QueuedEvent, Value, command};
 
 fn connect(nickname: &str) -> Handle {
     let handle = Handle::create(ConnectParams {

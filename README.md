@@ -265,8 +265,9 @@ Seven jobs, because the things that break here break in different places:
 | `android-apk` | `assembleDebug` compiles the client library with cargo-ndk and the packaged `.so` is byte-identical to what Gradle built |
 | `server-smoke` | the server binary starts, answers a ServerQuery login, and reports its own name and state |
 
-`rust-toolchain.toml` pins the compiler (`1.97.1`), so a green CI run and a
-working laptop mean the same toolchain judged the code.
+`rust-toolchain.toml` pins the compiler (`1.100.1`) and the workspace uses
+edition 2024, so a green CI run and a working laptop mean the same toolchain
+judged the code.
 
 ## Use from C
 
