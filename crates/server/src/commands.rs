@@ -31,6 +31,19 @@ use crate::permissions;
 use crate::wire::{WriteArg, command as new_command, nameless};
 use crate::world::{Channel, Client, EventCategory, Group, State, World};
 
+/// `client_idle_time` in milliseconds, or zero before the first command.
+///
+/// A live client starts with `last_activity == 0`; subtracting it from the
+/// current epoch printed the epoch itself as an "idle time" of decades. Zero is
+/// the honest value until the server has seen a command from that client.
+fn client_idle_ms(last_activity: i64, now: i64) -> i64 {
+    if last_activity > 0 {
+        now.saturating_sub(last_activity).max(0) * 1000
+    } else {
+        0
+    }
+}
+
 /// What the server calls itself.
 /// Unix seconds when this process started, for `instance_uptime`.
 ///
@@ -10273,7 +10286,7 @@ fn write_client_list_query_part(
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
         cmd.arg(
             "client_idle_time",
-            now.saturating_sub(client.last_activity).max(0) * 1000,
+            client_idle_ms(client.last_activity, now),
         );
         cmd.arg("client_created", client.connected_at);
         cmd.arg("client_lastconnected", client.connected_at);
@@ -10638,7 +10651,7 @@ fn write_client_info_query_part(
     cmd.arg("cid", client.channel);
     cmd.arg(
         "client_idle_time",
-        now.saturating_sub(client.last_activity).max(0) * 1000,
+        client_idle_ms(client.last_activity, now),
     );
     cmd.arg("client_unique_identifier", &client.uid);
     cmd.arg("client_nickname", &client.nickname);
@@ -10820,7 +10833,7 @@ fn write_client_info_part(
     let avatar_hash = avatars.hash(&client.uid);
     cmd.arg(
         "client_idle_time",
-        now.saturating_sub(client.last_activity).max(0) * 1000,
+        client_idle_ms(client.last_activity, now),
     );
     cmd.arg("client_version", &client.version);
     cmd.arg("client_version_sign", "");
