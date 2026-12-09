@@ -325,36 +325,36 @@ async fn main() -> std::io::Result<()> {
         }
     });
 
-    if let Ok(path) = std::env::var("LITESPEAK_METRICS") {
-        if !path.is_empty() {
-            let interval = std::env::var("LITESPEAK_METRICS_INTERVAL")
-                .ok()
-                .and_then(|value| value.parse::<u64>().ok())
-                .unwrap_or(60)
-                .max(5);
-            // 10 MiB is about two weeks at the default one-minute sample and
-            // keeps one previous file. 0 disables rotation; an operator can
-            // raise it for a longer history.
-            let max_bytes = std::env::var("LITESPEAK_METRICS_MAX_BYTES")
-                .ok()
-                .and_then(|value| value.parse::<u64>().ok())
-                .unwrap_or(10 * 1024 * 1024);
-            let metrics_registry = registry.clone();
-            let metrics_state = std::path::PathBuf::from(&state_path);
-            let metrics_database = database.clone();
-            tokio::spawn(async move {
-                metrics_loop(
-                    metrics_registry,
-                    metrics_state,
-                    metrics_database,
-                    std::path::PathBuf::from(path),
-                    interval,
-                    max_bytes,
-                    process_started,
-                )
-                .await
-            });
-        }
+    if let Ok(path) = std::env::var("LITESPEAK_METRICS")
+        && !path.is_empty()
+    {
+        let interval = std::env::var("LITESPEAK_METRICS_INTERVAL")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(60)
+            .max(5);
+        // 10 MiB is about two weeks at the default one-minute sample and
+        // keeps one previous file. 0 disables rotation; an operator can
+        // raise it for a longer history.
+        let max_bytes = std::env::var("LITESPEAK_METRICS_MAX_BYTES")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(10 * 1024 * 1024);
+        let metrics_registry = registry.clone();
+        let metrics_state = std::path::PathBuf::from(&state_path);
+        let metrics_database = database.clone();
+        tokio::spawn(async move {
+            metrics_loop(
+                metrics_registry,
+                metrics_state,
+                metrics_database,
+                std::path::PathBuf::from(path),
+                interval,
+                max_bytes,
+                process_started,
+            )
+            .await
+        });
     }
 
     // ServerQuery on its own port. The password comes from the environment;
@@ -371,7 +371,9 @@ async fn main() -> std::io::Result<()> {
         password: std::env::var("LITESPEAK_QUERY_PASSWORD").unwrap_or_default(),
     });
     if query_account.password.is_empty() {
-        log::info!("ServerQuery on port {query_port}; login disabled (set LITESPEAK_QUERY_PASSWORD to enable)");
+        log::info!(
+            "ServerQuery on port {query_port}; login disabled (set LITESPEAK_QUERY_PASSWORD to enable)"
+        );
     } else {
         log::info!(
             "ServerQuery on port {query_port} as `{}`",
@@ -425,28 +427,28 @@ async fn main() -> std::io::Result<()> {
             }
         }
     }
-    if let Some(database) = official.as_ref().and_then(|config| config.db_path.as_ref()) {
-        if database.exists() {
-            let (commands, seconds) = litespeak_server::official::instance_query_flood(database)
-                .map_err(|error| std::io::Error::other(error.to_string()))?;
-            query_config.flood_commands = commands;
-            query_config.flood_time = std::time::Duration::from_secs(seconds);
-            log::info!(
-                "ServerQuery flood limit: {commands} command(s) per {seconds}s (official instance setting)"
-            );
-            // The same stock instance setting also caps how many query
-            // connections one address may hold open; a JSON-only server keeps
-            // the same stock five set above.
-            match litespeak_server::official::instance_query_connection_limit(database) {
-                Ok(limit) => {
-                    query_config.max_connections_per_ip = limit;
-                    log::info!(
-                        "query connection limit: {limit} per address (official instance setting)"
-                    );
-                }
-                Err(error) => {
-                    log::warn!("could not read the query connection limit: {error}");
-                }
+    if let Some(database) = official.as_ref().and_then(|config| config.db_path.as_ref())
+        && database.exists()
+    {
+        let (commands, seconds) = litespeak_server::official::instance_query_flood(database)
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        query_config.flood_commands = commands;
+        query_config.flood_time = std::time::Duration::from_secs(seconds);
+        log::info!(
+            "ServerQuery flood limit: {commands} command(s) per {seconds}s (official instance setting)"
+        );
+        // The same stock instance setting also caps how many query
+        // connections one address may hold open; a JSON-only server keeps
+        // the same stock five set above.
+        match litespeak_server::official::instance_query_connection_limit(database) {
+            Ok(limit) => {
+                query_config.max_connections_per_ip = limit;
+                log::info!(
+                    "query connection limit: {limit} per address (official instance setting)"
+                );
+            }
+            Err(error) => {
+                log::warn!("could not read the query connection limit: {error}");
             }
         }
     }
@@ -674,7 +676,7 @@ async fn main() -> std::io::Result<()> {
 async fn wait_for_shutdown(shutdown: &Arc<std::sync::atomic::AtomicBool>) -> &'static str {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{signal, SignalKind};
+        use tokio::signal::unix::{SignalKind, signal};
         let mut terminate = signal(SignalKind::terminate()).expect("SIGTERM handler");
         loop {
             tokio::select! {
@@ -802,10 +804,10 @@ async fn metrics_loop(
 ) {
     use std::io::Write as _;
 
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            let _ = std::fs::create_dir_all(parent);
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
     }
     let mut file = match open_metrics_file(&path) {
         Ok(file) => Some(file),
@@ -896,10 +898,10 @@ async fn metrics_loop(
         });
         match serde_json::to_string(&line) {
             Ok(text) => {
-                if let Some(file) = file.as_mut() {
-                    if let Err(error) = writeln!(file, "{text}") {
-                        log::error!("cannot write metrics {}: {error}", path.display());
-                    }
+                if let Some(file) = file.as_mut()
+                    && let Err(error) = writeln!(file, "{text}")
+                {
+                    log::error!("cannot write metrics {}: {error}", path.display());
                 }
             }
             Err(error) => log::error!("cannot encode metrics: {error}"),

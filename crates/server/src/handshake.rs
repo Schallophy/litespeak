@@ -297,7 +297,7 @@ impl Handshake {
         // to TeamSpeak's key and refuses a chain this server signed. A stock
         // 3.13.9 does not send this field; it is appended after the official
         // ones so a client that ignores unknown names still parses the packet.
-        cmd.write_arg("root", &BASE64_STANDARD.encode(licence.root.0 .0));
+        cmd.write_arg("root", &BASE64_STANDARD.encode(licence.root.0.0));
         let ip = self.client_addr.ip();
         cmd.write_arg(
             "ip",

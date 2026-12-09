@@ -595,8 +595,8 @@ impl Stored {
 
 /// The official query-login password hash: base64(SHA-1).
 pub fn password_hash(text: &str) -> String {
-    use base64::prelude::BASE64_STANDARD;
     use base64::Engine;
+    use base64::prelude::BASE64_STANDARD;
     use sha1::{Digest, Sha1};
     BASE64_STANDARD.encode(Sha1::digest(text.as_bytes()))
 }
@@ -608,8 +608,8 @@ pub fn password_hash(text: &str) -> String {
 /// inner `base64(SHA-1(plaintext))` in `client_server_password`, so the check
 /// appends the keypair and hashes once more; it never sees the plaintext.
 pub fn salted_password_hash(inner: &str, keypair: &str) -> String {
-    use base64::prelude::BASE64_STANDARD;
     use base64::Engine;
+    use base64::prelude::BASE64_STANDARD;
     use sha1::{Digest, Sha1};
     let mut data = Vec::with_capacity(inner.len() + keypair.len());
     data.extend_from_slice(inner.as_bytes());
@@ -715,10 +715,10 @@ impl Store {
             return crate::official::export(stored, database)
                 .map_err(|error| std::io::Error::other(error.to_string()));
         }
-        if let Some(parent) = self.path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
+        if let Some(parent) = self.path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
         }
         let text = serde_json::to_string_pretty(stored)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
@@ -746,10 +746,10 @@ impl Store {
             std::fs::rename(&temporary, &self.path)?;
             #[cfg(unix)]
             {
-                if let Some(parent) = self.path.parent() {
-                    if !parent.as_os_str().is_empty() {
-                        std::fs::File::open(parent)?.sync_all()?;
-                    }
+                if let Some(parent) = self.path.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    std::fs::File::open(parent)?.sync_all()?;
                 }
             }
             Ok(())

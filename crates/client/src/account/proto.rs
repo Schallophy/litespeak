@@ -195,7 +195,7 @@ impl Message {
                 other => {
                     return Err(format!(
                         "field {number} uses wire type {other}, which cannot be parsed"
-                    ))
+                    ));
                 }
             };
             fields.push(field);

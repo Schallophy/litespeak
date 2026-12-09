@@ -26,16 +26,35 @@ use litespeak_server::world::World;
 fn c2s_table() -> PathBuf {
     let build = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/build");
     let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    // Cargo 1.100 nests the build-script output under the package directory:
+    // `build/ts-bookkeeping/<hash>/out` instead of the old
+    // `build/ts-bookkeeping-<hash>/out`. Scan both layouts.
     for entry in std::fs::read_dir(&build)
         .unwrap_or_else(|e| panic!("target/debug/build is missing ({e}); build first"))
         .flatten()
     {
-        let table = entry.path().join("out/c2s_messages.rs");
-        if !table.is_file() {
+        let path = entry.path();
+        if !path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("ts-bookkeeping"))
+        {
             continue;
         }
-        if let Ok(modified) = std::fs::metadata(&table).and_then(|m| m.modified()) {
-            found.push((modified, table));
+        let mut candidates = vec![path.join("out/c2s_messages.rs")];
+        if let Ok(subentries) = std::fs::read_dir(&path) {
+            for subentry in subentries.flatten() {
+                if subentry.path().is_dir() {
+                    candidates.push(subentry.path().join("out/c2s_messages.rs"));
+                }
+            }
+        }
+        for table in candidates {
+            if !table.is_file() {
+                continue;
+            }
+            if let Ok(modified) = std::fs::metadata(&table).and_then(|m| m.modified()) {
+                found.push((modified, table));
+            }
         }
     }
     found.sort_by_key(|(when, _)| *when);

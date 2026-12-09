@@ -24,8 +24,8 @@
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
-use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha512};
 
@@ -363,8 +363,8 @@ pub fn wrap_key(raw: &[u8], aes_key: &[u8; KEY_LEN], nonce: Option<[u8; NONCE_LE
 /// `tests/account_contract.rs` uses a header that wraps immediately, so this
 /// cannot silently regress.
 pub fn item_cipher(key: &[u8; KEY_LEN], header: &[u8; 16], data: &[u8]) -> Vec<u8> {
-    use aes_gcm::aes::cipher::{KeyIvInit, StreamCipher};
     use aes_gcm::aes::Aes256;
+    use aes_gcm::aes::cipher::{KeyIvInit, StreamCipher};
     use ctr::Ctr128LE;
 
     let mut cipher = Ctr128LE::<Aes256>::new(key.into(), header.into());
@@ -647,9 +647,11 @@ mod tests {
         assert!(unwrap_key(&B64.encode([2u8; 10]), &[0u8; 32]).is_err());
         let mut blob = vec![3u8];
         blob.extend_from_slice(&[0u8; 28]);
-        assert!(unwrap_key(&B64.encode(blob), &[0u8; 32])
-            .unwrap_err()
-            .contains("version"));
+        assert!(
+            unwrap_key(&B64.encode(blob), &[0u8; 32])
+                .unwrap_err()
+                .contains("version")
+        );
     }
 
     /// PBKDF2 emits several blocks for the 48-byte login hash; the second block

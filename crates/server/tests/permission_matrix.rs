@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use litespeak_server::commands::{Dispatcher, ServerConfig};
-use litespeak_server::perm::{known, Grant};
+use litespeak_server::perm::{Grant, known};
 use litespeak_server::world::World;
 use tsproto_packets::packets::OutPacket;
 
@@ -1338,7 +1338,7 @@ fn deleting_another_avatar_needs_its_permission() {
 /// A client holding `b_client_ignore_bans` connects through a ban.
 #[test]
 fn a_ban_ignoring_client_is_admitted() {
-    use litespeak_server::admission::{admit, Request};
+    use litespeak_server::admission::{Request, admit};
     use litespeak_server::world::State;
 
     let world = World::new();
@@ -1492,7 +1492,7 @@ fn a_locked_channel_needs_its_password_or_the_ignore_permission() {
 /// `b_virtualserver_join_ignore_password`.
 #[test]
 fn a_service_identity_joins_a_locked_server() {
-    use litespeak_server::admission::{admit, Request};
+    use litespeak_server::admission::{Request, admit};
     use litespeak_server::world::State;
     let world = World::new();
     world.with_state(|state: &mut State| {

@@ -31,13 +31,13 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use litespeak_client::Session;
 use litespeak_client::account::http::{Endpoints, Http, LoginRequest};
 use litespeak_client::account::merge;
 use litespeak_client::account::sync::{self, ItemCipher, ItemClass, Sync, SyncState, SyncStatus};
-use litespeak_client::account::{self, crypto, proto, AccountConfig, AccountContext, WritePlan};
-use litespeak_client::Session;
+use litespeak_client::account::{self, AccountConfig, AccountContext, WritePlan, crypto, proto};
 use serde_json::json;
 
 /// The password the replay server accepts, and the key it hands out.
