@@ -16,10 +16,7 @@ name: CI
 #   android-apk   the real integration: `assembleDebug` compiles the client library with
 #            cargo-ndk and packages it, then proves the APK carries that `.so`
 #
-# Deliberately absent: a macOS job that produces the XCFramework. Nothing
-# consumes a CI-built framework yet -- `tools/build-macos.sh` runs locally and a
-# published artifact would need a release process. The macOS *compile* is still
-# covered by `test`.
+# There is no macOS packaging job; the macOS *compile* is covered by `test`.
 
 on:
   push:
@@ -75,7 +72,7 @@ jobs:
       # here only add the two components the checks need.
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.97.1"
+          toolchain: "1.100.1"
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
@@ -133,7 +130,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.97.1"
+          toolchain: "1.100.1"
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -182,7 +179,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.97.1"
+          toolchain: "1.100.1"
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -272,7 +269,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.97.1"
+          toolchain: "1.100.1"
           targets: aarch64-linux-android
 
       - uses: Swatinem/rust-cache@v2
@@ -411,7 +408,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.97.1"
+          toolchain: "1.100.1"
           targets: aarch64-linux-android
 
       # `Gradle` runs the cargo task at the repository root, so the cache is the
@@ -485,7 +482,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.97.1"
+          toolchain: "1.100.1"
 
       - uses: Swatinem/rust-cache@v2
         with:

@@ -14,11 +14,11 @@ use std::time::Duration;
 
 use litespeak_server::commands::{Dispatcher, ServerConfig};
 use litespeak_server::query::{ConnectionLimiter, QueryAccount, QueryConfig};
-use litespeak_server::ssh_query::{load_or_generate_host_key, SshQueryServer};
+use litespeak_server::ssh_query::{SshQueryServer, load_or_generate_host_key};
 use litespeak_server::world::World;
+use russh::ChannelMsg;
 use russh::client;
 use russh::keys::{PublicKey, PublicKeyOrCertificate};
-use russh::ChannelMsg;
 
 /// A scratch directory removed when the test ends.
 struct TempDir(PathBuf);

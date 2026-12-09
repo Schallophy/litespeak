@@ -50,7 +50,7 @@ use tsproto_types::crypto::EccKeyPubP256;
 use crate::commands::{Dispatcher, ServerConfig};
 use crate::handshake::Handshake;
 use crate::socket::ClientSocket;
-use crate::wire::{command as new_command, WriteArg};
+use crate::wire::{WriteArg, command as new_command};
 use crate::world::World;
 
 /// The result of serving one connection.
@@ -213,6 +213,7 @@ pub async fn serve_with_files(
                                 request.verified_myteamspeak_id(&params.shared_iv);
                             if request.myteamspeak_id.is_none()
                                 && request.my_teamspeak_id_raw.is_some()
+                                && request.user_pub_key.is_some()
                                 && request.auth_sign.is_some()
                             {
                                 log::warn!(
@@ -388,10 +389,10 @@ pub async fn serve_with_files(
                         // with the assigned id, while its acks for `initserver`
                         // itself may still carry 0 (the unassigned id is
                         // tolerated by the codec).
-                        if !experiment.cid_after {
-                            if let Some(params) = connection.params.as_mut() {
-                                params.c_id = client_id;
-                            }
+                        if !experiment.cid_after
+                            && let Some(params) = connection.params.as_mut()
+                        {
+                            params.c_id = client_id;
                         }
                         // The enter view is not sent here. A client refuses a
                         // book notification until `channellist` has moved it
@@ -512,7 +513,7 @@ pub async fn serve_with_files(
                                         }
                                     }
                                     StreamItem::Error(error) => {
-                                        return Err(SessionError::Connection(error))
+                                        return Err(SessionError::Connection(error));
                                     }
                                     _ => {}
                                 }
@@ -767,14 +768,12 @@ pub async fn serve_with_files(
                                 connection.send_packet(packet)?;
                             }
                         }
-                        if late_landing {
-                            if let Some(landing) = landing.as_ref() {
-                                let packet = crate::commands::channel_created_packet(
-                                    landing, client_id, &invoker, mode,
-                                );
-                                log_outgoing(&packet);
-                                connection.send_packet(packet)?;
-                            }
+                        if late_landing && let Some(landing) = landing.as_ref() {
+                            let packet = crate::commands::channel_created_packet(
+                                landing, client_id, &invoker, mode,
+                            );
+                            log_outgoing(&packet);
+                            connection.send_packet(packet)?;
                         }
 
                         // Offline messages are delivered once, on the connect
@@ -1881,7 +1880,7 @@ fn initserver(
 
 #[cfg(test)]
 mod tests {
-    use super::{enter_packet, ENTER_REASON_LIVE, ENTER_REASON_SUBSCRIPTION};
+    use super::{ENTER_REASON_LIVE, ENTER_REASON_SUBSCRIPTION, enter_packet};
 
     /// `initserver` echoes the verified account fields to the joining client.
     #[test]

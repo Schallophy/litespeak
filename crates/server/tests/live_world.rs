@@ -408,10 +408,10 @@ async fn clientinfo_answers_every_requested_id() {
         for event in second.drain_events() {
             if event.kind == "client_info" {
                 for (k, v) in &event.data {
-                    if k == "client_id" {
-                        if let litespeak_client::Value::Int(id) = v {
-                            seen.insert(*id);
-                        }
+                    if k == "client_id"
+                        && let litespeak_client::Value::Int(id) = v
+                    {
+                        seen.insert(*id);
                     }
                 }
             }

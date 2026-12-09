@@ -27,7 +27,7 @@ plugins {
  * `build/generated`.
  *
  * The pack lives at `shells/icons/teamspeak-dark/dark.ts3_iconpack` because the
- * SwiftUI and desktop shells draw the same file. It is the upstream release
+ * Android and desktop shells draw the same file. It is the upstream release
  * artifact, committed verbatim, so the repository carries the source rather than
  * 197 generated XMLs and the archive can be compared byte for byte against the
  * release. Conversion is part of the build: a pack change cannot leave a stale

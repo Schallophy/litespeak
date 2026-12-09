@@ -5,6 +5,6 @@
 # `rust-version` in the workspace is the *minimum* supported; this is the version
 # it is actually verified with. Bumping it is a normal commit with its own CI run.
 [toolchain]
-channel = "1.97.1"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 profile = "minimal"

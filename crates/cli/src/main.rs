@@ -5,9 +5,9 @@
 //! ```
 //!
 //! Prints every event and a snapshot whenever the revision changes, then exits.
-//! If this works on a machine and the SwiftUI sample does not, the problem is the
-//! C layer or the Swift wrapper, not the protocol — which is worth knowing before
-//! hunting for an audio bug in the wrong place.
+//! If this works on a machine and the Android shell does not, the problem is the
+//! JNI layer or the Kotlin wrapper, not the protocol — which is worth knowing
+//! before hunting for an audio bug in the wrong place.
 //!
 //! It also demonstrates the shape a Rust desktop UI would use if the Windows or
 //! Linux frontend ends up being egui or Tauri: link `litespeak-client` directly, no

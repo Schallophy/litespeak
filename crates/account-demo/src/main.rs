@@ -8,7 +8,7 @@
 //! Why a separate crate instead of a `--serve` flag on the CLI: this is not part
 //! of the library's surface. It links `litespeak-client` exactly the way a real shell
 //! does, which is the point — the page exercises the same `Session::exec` and the
-//! same snapshot a Kotlin or Swift front end would read. If something is wrong
+//! same snapshot a Kotlin front end would read. If something is wrong
 //! here, it is wrong in the library.
 //!
 //! Three deliberate choices:
@@ -28,9 +28,9 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 
-use litespeak_client::account::AccountConfig;
 use litespeak_client::Session;
-use serde_json::{json, Value};
+use litespeak_client::account::AccountConfig;
+use serde_json::{Value, json};
 
 const PAGE: &str = include_str!("page.html");
 
