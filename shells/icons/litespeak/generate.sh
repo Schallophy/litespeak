@@ -1,15 +1,21 @@
 #!/usr/bin/env sh
 # Regenerate the raster icons from the SVG masters.
 #
-# Quick Look is the only SVG renderer this repository can rely on without a
-# build dependency, so this runs on macOS. The outputs are committed: Android
-# packages the mipmaps, and the desktop bundle copies the .icns. A checkout
-# therefore does not need this script unless the artwork changes.
+# `resvg` is the renderer: Quick Look (`qlmanage`) flattens transparent areas
+# onto white, which turns the macOS grid margin and the Android adaptive
+# foreground into opaque white squares. Install it once with:
+#
+#   cargo install resvg --locked
 #
 # Usage:
 #   shells/icons/litespeak/generate.sh
 set -eu
 cd "$(dirname "$0")/../../.."
+
+command -v resvg >/dev/null 2>&1 || {
+    echo "resvg is required: cargo install resvg --locked" >&2
+    exit 1
+}
 
 SVG=shells/icons/litespeak/litespeak.svg
 MACOS=shells/icons/litespeak/litespeak-macos.svg
@@ -20,8 +26,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 render() { # <svg> <size> <output>
-    qlmanage -t -s "$2" -o "$tmp" "$1" >/dev/null 2>&1
-    mv "$tmp/$(basename "$1").png" "$3"
+    resvg -w "$2" -h "$2" "$1" "$3"
 }
 
 # macOS: Apple's 1024 grid, plate at 824 with transparent margins.

@@ -8,9 +8,10 @@ the canvas: the L carries most of the ink, so its bounding box sits slightly
 right of the canvas centre. Android's adaptive icon uses it as the foreground;
 the launcher adds the white background, the mask and the shadow.
 
-`litespeak-macos.svg` scales the plate to Apple's 824 grid inside 1024 and adds
-a soft drop shadow, so the icon sits at the same visual weight as other macOS
-icons.
+`litespeak-macos.svg` fills the whole 1024 canvas with an opaque white tile.
+macOS 26 and 27 mask the icon themselves; a transparent 824-grid margin makes
+the system shrink the artwork onto a generic tile ("squircle jail"). The thin
+border sits on the edge the system mask cuts.
 
 ## Where the border stays
 
@@ -35,10 +36,12 @@ The primary colour is `#0b0b0c`; the plate is `#ffffff`.
 ## Regenerating
 
 ```sh
+cargo install resvg --locked        # once
 shells/icons/litespeak/generate.sh
 ```
 
-The script uses macOS Quick Look (`qlmanage`) because the repository does not
-carry an SVG rasteriser as a build dependency. The raster outputs are committed
-so Android and the desktop bundle do not need to run it; only rerun it when the
-SVG changes.
+`resvg` is used instead of macOS Quick Look: `qlmanage` flattens transparent
+areas onto white, which turns the macOS grid margin and the Android adaptive
+foreground into opaque white squares. The raster outputs are committed so
+Android and the desktop bundle do not need to run the script; only rerun it
+when the SVG changes.
