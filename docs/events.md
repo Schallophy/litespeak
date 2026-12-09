@@ -1,7 +1,7 @@
 # Wire format
 
 The library speaks JSON in both directions. This file is the contract: the type
-strings and field names below are shared by Kotlin, Swift and any C caller, so
+strings and field names below are shared by Kotlin and any C caller, so
 renaming one silently breaks a feature in exactly one client. Change the code in
 `crates/client` and this file in the same commit.
 
