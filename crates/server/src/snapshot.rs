@@ -396,6 +396,11 @@ fn import_clients(state: &mut State, parts: &[&str]) -> BTreeMap<i64, i64> {
                 nickname: get(&row, "client_nickname")
                     .map(unescape)
                     .unwrap_or_default(),
+                // The official snapshot format has no base-name field. A
+                // deploy therefore starts with the assigned name as the base;
+                // the official database's custom property is the durable
+                // store for the base.
+                base_nickname: String::new(),
                 description: get(&row, "client_description")
                     .map(unescape)
                     .unwrap_or_default(),
@@ -792,6 +797,7 @@ mod tests {
                 database_id: 7,
                 uid: "abc=".to_string(),
                 nickname: "Alice".to_string(),
+                base_nickname: "Alice".to_string(),
                 description: "note".to_string(),
                 icon_id: 0,
                 name_phonetic: String::new(),

@@ -31,6 +31,7 @@ fn join_probe() {
         version_profile: Default::default(),
         privilege_key: String::new(),
         start_muted: true,
+        hardware_id: None,
     })
     .expect("connect");
 
