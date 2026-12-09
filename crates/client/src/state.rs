@@ -101,6 +101,20 @@ pub struct UserEntry {
     /// Avatar hash from `client_flag_avatar`, empty when there is none. The
     /// image itself is a server file fetched by this hash.
     pub avatar_hash: String,
+    /// The official avatar file name from `client_base64HashClientUID`.
+    ///
+    /// This is the `a..p` nibble encoding of the UID, not a hash: it is the
+    /// filename behind `/avatar_<encoded>` in the server's file tree. It comes
+    /// from `clientinfo`/`clientdbinfo`, so it is empty until a shell asks for
+    /// that client's details.
+    pub avatar_encoded_uid: String,
+    /// The client's myTeamSpeak account id, empty when it has none.
+    pub my_teamspeak_id: String,
+    /// The myTeamSpeak avatar relayed by the server, empty when none was
+    /// announced.
+    pub my_teamspeak_avatar: String,
+    /// The client's `client_integrations` value, empty when none.
+    pub integrations: String,
     /// Two-letter country code, empty when the server reports none.
     pub country: String,
     /// `true` when this client may direct others into channels.
@@ -159,6 +173,12 @@ pub struct ClientDetails {
     pub connected_since: i64,
     /// Unix seconds; `client_created`.
     pub created: i64,
+    /// `client_base64HashClientUID`, from `clientinfo`/`clientdbinfo`.
+    pub avatar_encoded_uid: String,
+    /// `client_myteamspeak_id`, from `clientinfo`.
+    pub my_teamspeak_id: String,
+    /// `client_integrations`, from `clientinfo`.
+    pub integrations: String,
 }
 
 /// The previous snapshot's value for a client field, so a book event that does
@@ -252,6 +272,10 @@ impl Default for UserEntry {
             output_only_muted: false,
             inherited_channel_group_from_channel: 0,
             avatar_hash: String::new(),
+            avatar_encoded_uid: String::new(),
+            my_teamspeak_id: String::new(),
+            my_teamspeak_avatar: String::new(),
+            integrations: String::new(),
             country: String::new(),
             is_channel_commander: false,
             recording: false,
@@ -790,6 +814,40 @@ impl Snapshot {
                         .inherited_channel_group_from_channel
                         .0 as i64,
                     avatar_hash: client.avatar_hash.clone(),
+                    avatar_encoded_uid: details
+                        .map(|details| details.avatar_encoded_uid.clone())
+                        .filter(|encoded| !encoded.is_empty())
+                        .or_else(|| {
+                            prev_users
+                                .get(&(id.0 as i32))
+                                .map(|user| user.avatar_encoded_uid.clone())
+                        })
+                        .unwrap_or_default(),
+                    my_teamspeak_id: if client.my_team_speak_id.is_empty() {
+                        prev_users
+                            .get(&(id.0 as i32))
+                            .map(|user| user.my_teamspeak_id.clone())
+                            .unwrap_or_default()
+                    } else {
+                        client.my_team_speak_id.clone()
+                    },
+                    my_teamspeak_avatar: client
+                        .my_team_speak_avatar
+                        .clone()
+                        .or_else(|| {
+                            prev_users
+                                .get(&(id.0 as i32))
+                                .map(|user| user.my_teamspeak_avatar.clone())
+                        })
+                        .unwrap_or_default(),
+                    integrations: if client.integrations.is_empty() {
+                        prev_users
+                            .get(&(id.0 as i32))
+                            .map(|user| user.integrations.clone())
+                            .unwrap_or_default()
+                    } else {
+                        client.integrations.clone()
+                    },
                     country: client.country_code.clone(),
                     is_channel_commander: client.is_channel_commander,
                     recording: client.is_recording,
@@ -995,6 +1053,9 @@ impl Snapshot {
                 && user.platform == incoming.platform
                 && user.connected_since == incoming.connected_since
                 && user.created == incoming.created
+                && user.avatar_encoded_uid == incoming.avatar_encoded_uid
+                && user.my_teamspeak_id == incoming.my_teamspeak_id
+                && user.integrations == incoming.integrations
             {
                 continue;
             }
@@ -1002,12 +1063,19 @@ impl Snapshot {
             user.platform = incoming.platform.clone();
             user.connected_since = incoming.connected_since;
             user.created = incoming.created;
+            user.avatar_encoded_uid = incoming.avatar_encoded_uid.clone();
+            user.my_teamspeak_id = incoming.my_teamspeak_id.clone();
+            user.integrations = incoming.integrations.clone();
             self.rev = self.rev.wrapping_add(1);
             events.push(
                 QueuedEvent::new("user_updated")
                     .int("client_id", user.id)
                     .str("nickname", &user.nickname)
-                    .str("changed", "version,platform,connected_since,created"),
+                    .str(
+                        "changed",
+                        "version,platform,connected_since,created,avatar_encoded_uid,\
+                         my_teamspeak_id,integrations",
+                    ),
             );
         }
         events
@@ -1617,6 +1685,18 @@ fn changed_user_fields(old: &UserEntry, new: &UserEntry) -> Vec<&'static str> {
     }
     if old.avatar_hash != new.avatar_hash {
         changed.push("avatar_hash");
+    }
+    if old.avatar_encoded_uid != new.avatar_encoded_uid {
+        changed.push("avatar_encoded_uid");
+    }
+    if old.my_teamspeak_id != new.my_teamspeak_id {
+        changed.push("my_teamspeak_id");
+    }
+    if old.my_teamspeak_avatar != new.my_teamspeak_avatar {
+        changed.push("my_teamspeak_avatar");
+    }
+    if old.integrations != new.integrations {
+        changed.push("integrations");
     }
     if old.country != new.country {
         changed.push("country");
