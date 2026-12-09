@@ -114,6 +114,9 @@ sha2 = "0.10"
 # Official temporary passwords are stored as base64(SHA-1), so writing the
 # database back needs the same hash.
 sha1 = "0.10"
+# `client_flag_avatar` is the official avatar-file MD5 (hex), so this is the
+# one hash the protocol requires and no security decision rests on it.
+md5 = "0.8"
 hmac = "0.12"
 aes-gcm = "0.10"
 ctr = "0.9"

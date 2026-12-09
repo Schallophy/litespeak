@@ -702,11 +702,16 @@ Several client flags are permissions, not cosmetics:
   whose window has passed, with a `notifyclientleftview` first. `0` or `-1`
   disables it, which is the stock value.
 * `i_client_max_avatar_filesize` caps an avatar upload. An avatar is uploaded to
-  channel 0 at `/avatar`, keyed by the uploader's uid, and served back the same
-  way an icon is; a stock server grants 200000 bytes.
+  channel 0 as `/avatar_<encoded>`, where `<encoded>` is the official
+  `client_base64HashClientUID`: the decoded uid's bytes written as `a`..`p`
+  nibble pairs. The file lives at
+  `files/virtualserver_<id>/internal/avatar_<encoded>`. The bare `/avatar` form
+  is still accepted for older clients. A stock server grants 200000 bytes.
+* `client_flag_avatar` is the hex MD5 of the avatar file, empty when there is no
+  non-empty file; clients use it to decide whether their cached picture is stale.
 * `b_client_avatar_delete_other` is required to delete someone else's avatar
-  (`ftdeletefile cid=0 name=/avatar targetuid=…`); your own needs only the file
-  delete power.
+  (`ftdeletefile cid=0 name=/avatar targetuid=…` or
+  `name=/avatar_<encoded>`); your own needs only the file delete power.
 
 ### Temporary passwords
 
@@ -1229,8 +1234,9 @@ client is what has to be convinced.
 These are deliberate or still-open rather than hidden failures; the release gate
 in [TODO.md](../TODO.md) tracks the work.
 
-- `client_base64HashClientUID` is sent empty. Its algorithm/source is not
-  modelled; clients that only display it are unaffected.
+- `notifyclientupdated` does not carry the avatar hash, so an avatar uploaded
+  during a session reaches other clients through `clientinfo`/`clientdbinfo` or
+  the next join view.
 - The join uses one full `channellist` before the enter view, not the stock
   3.13.9 landing-list-plus-full-tree order. The official 3.6.2 client answers
   the second list with `invalid channelID`.

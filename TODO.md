@@ -80,8 +80,9 @@ separates this from a public release.
 - [x] Server and channel group changes broadcast and refresh the target; the
       acting client's user list updates immediately (0.1.25).
 - [x] The live Server Admin group reports `savedb=1` (0.1.24).
-- [ ] `client_base64HashClientUID` is still empty; its algorithm/source is not
-      modelled.
+- [x] `client_base64HashClientUID` is the official avatar file name (`a`..`p`
+      over the decoded uid), and `client_flag_avatar` is the avatar file's hex
+      MD5.
 - [ ] `serverinfo` `connection_*` values need a real-traffic comparison; the
       field set/order match, the numbers are server-measured.
 
@@ -89,13 +90,15 @@ separates this from a public release.
 
 - [ ] Voice: encryption modes, codec negotiation, whisper, priority speaker,
       forced silence, packet-loss behavior and relay edge cases.
-- [ ] File transfer: success lists, per-client quotas, icon/avatar storage,
-      password-protected channels, resume/cancel behavior.
+- [ ] File transfer: success lists, per-client quotas, password-protected
+      channels, resume/cancel behavior. Icon and avatar storage are covered.
 - [ ] Privilege keys: channel-group tokens, one-use versus unlimited keys and
       recovery-key bootstrap. Server-group create/redeem/delete and the
       permission refresh are covered.
-- [ ] myTeamSpeak: server-side avatars, integrations and account state. Badge
-      upload/report and signed badges are covered.
+- [ ] myTeamSpeak: account avatars (`client_myteamspeak_id` and
+      `client_myteamspeak_avatar`), integrations and account state. Badge
+      upload/report and signed badges are covered; the classic server-side
+      avatar file is covered under file transfer.
 - [ ] Licensing: unlicensed slot limits, licence-chain handling and the exact
       refusal/error surface. Paid-licence parsing is not implemented; the server
       runs on the built-in fallback chain.
@@ -113,8 +116,8 @@ separates this from a public release.
       `ftgetfilelist`/`ftgetfileinfo`; `clientdbinfo`/`clientdbfind`; `banlist`,
       `tokenlist`, `apikeylist`; `clientinfo` timestamps and traffic totals;
       `channellist` and `serverlist` options.
-- [ ] `client_base64HashClientUID` and the real-traffic `connection_*` fields
-      above.
+- [x] `client_base64HashClientUID`; the real-traffic `connection_*` fields
+      above remain open.
 
 ## P2 — product/completeness
 
