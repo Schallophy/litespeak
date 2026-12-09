@@ -97,7 +97,7 @@ Nothing else needs to be installed on the target machine.
 | `crates/cli` | Smoke binary that links the client library directly, with no FFI in between. |
 | `crates/music-bot` | A client that joins a server and plays a file into its channel, so the far end can be checked for audibility. |
 | `shells/android` | The Android client: Compose UI in Kotlin over the JNI shim, plus the Gradle tasks that compile the client library for arm64. |
-| `shells/desktop` | The GPUI desktop client: links `litespeak-client` directly, with its own design direction and a three-column session view. |
+| `shells/desktop` | The GPUI desktop client: links `litespeak-client` directly and currently provides the two-column window, settings page and live language switching. |
 | `shells/swiftui` | The SwiftUI macOS client: a SwiftPM executable over the `swift/` package, native split-view window, no Xcode project. |
 | `crates/account-demo` | Local web page for trying the account side by hand: log in, read bookmarks, back up. Links the client library exactly as a shell does. |
 | `crates/web-demo` | Local web page for trying the session window's layout against a real server. The content of the window, not its chrome — see below. |
