@@ -437,9 +437,11 @@ async fn handle(mut stream: TcpStream, transfers: &Transfers) -> std::io::Result
     let files = transfers.files(slot.server_id, slot.channel);
     let _ = slot.client_id;
 
-    // The channel-0 `/avatar` file is keyed by the uploader's uid, not stored in
-    // a channel tree: it is one picture per client, not a channel's file.
-    let is_avatar = slot.channel == 0 && slot.path == "/avatar";
+    // The channel-0 `/avatar` or official `/avatar_<encoded>` file is keyed by
+    // the target uid, not stored in a channel tree: it is one picture per
+    // client, not a channel's file.
+    let is_avatar =
+        slot.channel == 0 && matches!(crate::files::avatar_path_target(&slot.path), Ok(Some(_)));
 
     match slot.direction {
         Direction::Upload => {
@@ -701,6 +703,55 @@ mod tests {
         }
         assert_eq!(transfers.files(1, 4).size("/up.txt"), Some(5));
 
+        server.abort();
+    }
+
+    /// The official `/avatar_<encoded>` path reads and writes the target uid's
+    /// file under `internal/`, not a channel tree.
+    #[tokio::test]
+    async fn an_encoded_avatar_path_transfers_the_target_file() {
+        const TEST_NAME: &str = "avatar-encoded";
+        const UID: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        const ENCODED: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let (down_listener, transfers, port) = listener(TEST_NAME).await;
+        let avatars = crate::files::AvatarFiles::new(&transfers.base, 1);
+        avatars.write(UID, b"old picture").expect("fixture");
+
+        // A download names the target in the path; the slot carries that uid.
+        let (key, advertised) = transfers
+            .open_download(1, 1, UID.to_string(), 0, format!("/avatar_{ENCODED}"), 11)
+            .expect("slot");
+        assert_eq!(advertised, port);
+        let server = tokio::spawn(serve(down_listener, transfers.clone()));
+        let mut stream = TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect");
+        stream.write_all(key.as_bytes()).await.expect("key");
+        let mut body = Vec::new();
+        stream.read_to_end(&mut body).await.expect("read");
+        assert_eq!(body, b"old picture");
+        server.abort();
+
+        // An upload uses the same path shape; it lands under internal/.
+        let (up_listener, transfers, port) = listener("avatar-encoded-upload").await;
+        let (key, _) = transfers
+            .open_upload(1, 1, UID.to_string(), 0, format!("/avatar_{ENCODED}"), 7)
+            .expect("slot");
+        let server = tokio::spawn(serve(up_listener, transfers.clone()));
+        let mut stream = TcpStream::connect(("127.0.0.1", port))
+            .await
+            .expect("connect");
+        stream.write_all(key.as_bytes()).await.expect("key");
+        stream.write_all(b"picture").await.expect("body");
+        stream.shutdown().await.expect("shutdown");
+        let avatars = crate::files::AvatarFiles::new(&transfers.base, 1);
+        for _ in 0..50 {
+            if avatars.size(UID) == Some(7) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(avatars.read(UID).as_deref(), Some(b"picture".as_slice()));
         server.abort();
     }
 
