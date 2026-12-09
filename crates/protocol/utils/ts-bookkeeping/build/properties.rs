@@ -13,31 +13,33 @@ use tsproto_structs::embrace;
 pub struct Properties<'a>(&'a BookDeclarations);
 
 impl Default for Properties<'static> {
-	fn default() -> Self { Properties(&DATA) }
+    fn default() -> Self {
+        Properties(&DATA)
+    }
 }
 
 fn get_ids(struc: &Struct) -> String {
-	let mut res = String::new();
-	for i in 0..struc.id.len() {
-		if !res.is_empty() {
-			res.push_str(", ");
-		}
-		let _ = write!(res, "s{}", i);
-	}
-	res
+    let mut res = String::new();
+    for i in 0..struc.id.len() {
+        if !res.is_empty() {
+            res.push_str(", ");
+        }
+        let _ = write!(res, "s{}", i);
+    }
+    res
 }
 
 fn get_ids2(structs: &[Struct], struc: &Struct) -> String {
-	let mut res = String::new();
-	for (i, id) in struc.id.iter().enumerate() {
-		let p = id.find_property(structs);
-		if !res.is_empty() {
-			res.push_str(", ");
-		}
-		if p.type_s != "str" {
-			res.push('*');
-		}
-		let _ = write!(res, "s{}", i);
-	}
-	res
+    let mut res = String::new();
+    for (i, id) in struc.id.iter().enumerate() {
+        let p = id.find_property(structs);
+        if !res.is_empty() {
+            res.push_str(", ");
+        }
+        if p.type_s != "str" {
+            res.push('*');
+        }
+        let _ = write!(res, "s{}", i);
+    }
+    res
 }
