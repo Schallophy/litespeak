@@ -1,9 +1,9 @@
 //! Main view state and root layout.
 
 use gpui::{
-    App, Bounds, Context, FocusHandle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, anchored, canvas, deferred, div, point,
-    prelude::*, px, rgb, rgba,
+    AnyWindowHandle, App, Bounds, Context, FocusHandle, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, TitlebarOptions, Window, WindowBounds, WindowOptions, anchored,
+    canvas, deferred, div, point, prelude::*, px, rgb, rgba,
 };
 
 use crate::Connections;
@@ -32,6 +32,7 @@ pub struct Desktop {
     pub(crate) status_cache: String,
     pub(crate) connection: Option<crate::session::Connection>,
     pub(crate) poll_task: Option<gpui::Task<()>>,
+    pub(crate) connect_window: Option<AnyWindowHandle>,
 }
 
 impl Desktop {
@@ -135,7 +136,20 @@ impl Render for Desktop {
             .child(
                 canvas(
                     |_, _, _| (),
-                    move |_, _, window, _| {
+                    move |_, _, window, _cx| {
+                        window.on_mouse_event({
+                            let entity = entity.clone();
+                            move |_: &MouseDownEvent, _, window, cx| {
+                                if let Some(child) = entity.read(cx).connect_window {
+                                    let parent = window::native_window_id(window);
+                                    let _ = child.update(cx, |_, child_window, _| {
+                                        if let Some(parent) = parent {
+                                            window::raise_window_above(child_window, parent);
+                                        }
+                                    });
+                                }
+                            }
+                        });
                         window.on_mouse_event({
                             let entity = entity.clone();
                             move |event: &MouseMoveEvent, _, window, cx| {
@@ -387,6 +401,7 @@ pub fn open_window(cx: &mut App) {
                     status_cache: i18n::not_connected(language).to_string(),
                     connection: None,
                     poll_task: None,
+                    connect_window: None,
                 };
                 cx.observe_global_in::<LanguagePreference>(
                     window,
