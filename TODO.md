@@ -95,8 +95,10 @@ separates this from a public release.
 - [ ] Privilege keys: channel-group tokens, one-use versus unlimited keys and
       recovery-key bootstrap. Server-group create/redeem/delete and the
       permission refresh are covered.
-- [ ] myTeamSpeak: integrations and account state. Badge upload/report, signed
-      badges and server-side avatar storage are covered.
+- [ ] myTeamSpeak: account avatars (`client_myteamspeak_id` and
+      `client_myteamspeak_avatar`), integrations and account state. Badge
+      upload/report and signed badges are covered; the classic server-side
+      avatar file is covered under file transfer.
 - [ ] Licensing: unlicensed slot limits, licence-chain handling and the exact
       refusal/error surface. Paid-licence parsing is not implemented; the server
       runs on the built-in fallback chain.
