@@ -81,3 +81,34 @@ fn native_window(window: &Window) -> Option<cocoa::base::id> {
         (native_window != nil).then_some(native_window)
     }
 }
+
+/// Hide the minimize and zoom buttons, leaving only the red close button.
+///
+/// GPUI exposes the traffic-light position but not the individual buttons, so
+/// the connect window adjusts AppKit directly. The close button stays native,
+/// which keeps the standard red hover behaviour.
+#[cfg(target_os = "macos")]
+#[allow(unexpected_cfgs)]
+pub fn hide_minimize_and_zoom(window: &Window) {
+    use cocoa::appkit::{NSWindow, NSWindowButton};
+    use cocoa::base::nil;
+    use objc::{msg_send, sel, sel_impl};
+
+    let Some(native_window) = native_window(window) else {
+        return;
+    };
+    unsafe {
+        for kind in [
+            NSWindowButton::NSWindowMiniaturizeButton,
+            NSWindowButton::NSWindowZoomButton,
+        ] {
+            let button = NSWindow::standardWindowButton_(native_window, kind);
+            if button != nil {
+                let _: () = msg_send![button, setHidden: true];
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn hide_minimize_and_zoom(_window: &Window) {}

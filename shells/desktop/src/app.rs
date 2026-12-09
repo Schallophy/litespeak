@@ -9,7 +9,6 @@ use gpui::{
 use crate::Connections;
 use crate::LanguagePreference;
 use crate::app_menus;
-use crate::connect::ConnectFields;
 use crate::debug::{show_alignment_debug, show_drag_region};
 use crate::i18n::{self, Language};
 use crate::theme::*;
@@ -29,9 +28,7 @@ pub struct Desktop {
     pub(crate) traffic_light_rect: Option<DebugRect>,
     pub(crate) show_settings: bool,
     pub(crate) language_dropdown_open: bool,
-    pub(crate) show_connect: bool,
-    pub(crate) connect_fields: Option<ConnectFields>,
-    pub(crate) connect_error: Option<String>,
+    pub(crate) status_cache: String,
     pub(crate) connection: Option<crate::session::Connection>,
     pub(crate) poll_task: Option<gpui::Task<()>>,
 }
@@ -60,6 +57,11 @@ impl Desktop {
 
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let status = self.status_text();
+        if status != self.status_cache {
+            self.status_cache = status.clone();
+            self.recompute_status(window);
+        }
         let sidebar_width = self.sidebar_width;
         let viewport_width: f32 = window.viewport_size().width.into();
         let header_bg = if self.show_drag_region {
@@ -72,7 +74,6 @@ impl Render for Desktop {
         } else {
             rgba(0x00000000)
         };
-        let status = self.status_text();
         let traffic_light_rect = self
             .traffic_light_rect
             .filter(|_| self.show_alignment_debug);
@@ -89,8 +90,6 @@ impl Render for Desktop {
         let centre_line = traffic_light_rect.map(|rect| rect.top + rect.height / 2.);
         let right_pane = if self.show_settings {
             self.render_settings(cx)
-        } else if self.show_connect {
-            self.render_connect(cx)
         } else {
             div().flex_1().min_w(px(0.)).h_full().bg(rgb(BG))
         };
@@ -104,7 +103,6 @@ impl Render for Desktop {
             .size_full()
             .bg(rgb(BG))
             .track_focus(&self.focus_handle)
-            .on_action(|_: &crate::CloseWindow, window, _| window.remove_window())
             .on_action(cx.listener(|this, _: &crate::OpenSettings, _, cx| {
                 this.show_settings = true;
                 cx.notify();
@@ -388,9 +386,7 @@ pub fn open_window(cx: &mut App) {
                     traffic_light_rect: None,
                     show_settings: false,
                     language_dropdown_open: false,
-                    show_connect: false,
-                    connect_fields: None,
-                    connect_error: None,
+                    status_cache: i18n::not_connected(language).to_string(),
                     connection: None,
                     poll_task: None,
                 };
