@@ -1355,7 +1355,7 @@ mod tests {
     /// The helper signs with a fixed scalar so the test exercises the real
     /// verification equation instead of trusting a fixture.
     fn signed_proof(shared_iv: &[u8], id: &str) -> (String, String, String) {
-        use base64::prelude::{Engine, BASE64_STANDARD};
+        use base64::prelude::{BASE64_STANDARD, Engine};
         use curve25519_dalek_ng::constants::ED25519_BASEPOINT_TABLE;
         use curve25519_dalek_ng::scalar::Scalar;
         use sha2::{Digest, Sha512};
