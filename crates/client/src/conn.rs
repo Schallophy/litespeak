@@ -667,32 +667,14 @@ fn handle_stream_item(
                 if connected && !session.subscribed && subscribe_all(connection) {
                     session.subscribed = true;
                     log::info!("Subscribed to all channels");
-                    // The channel tree needs the *list*, not just the
-                    // subscription: `channelsubscribeall` only says "send me
-                    // events for every channel", it does not send the channels
-                    // themselves. Without this the tree holds the default
-                    // channel alone until somebody happens to ask for the list,
-                    // and the sidebar shows a server with one channel in it.
-                    // Group names back the whisper and member panels; asking on
-                    // every connection keeps them from outliving a server change.
-                    request_group_lists(connection);
-                    // One `clientlist` covers badges, version, platform and the
-                    // two connection timestamps. The bookkeeping layer never
-                    // folds this reply into the book, so each of them is kept
-                    // aside by `InMessage::ClientList` below — asking twice
-                    // would only produce two copies of the same answer.
-                    let packet = with_options(
-                        c2s::OutClientListRequestMessage::new(),
-                        &[("-badges", true), ("-info", true), ("-times", true)],
-                    );
-                    send_expecting_packet(inner, connection, packet, "ClientList", "clientlist");
-                    // The channel list goes last on purpose. Its answer is
-                    // several packets with one return code, and a reply that
-                    // carries no code is matched against whatever request is
-                    // waiting — so a channel list in flight would be taken for
-                    // the client list's answer, and the members would lose
-                    // their version and their connection time.
-                    request_channel_list(connection);
+                    // The join book already carries the channel list, the
+                    // client list and both group tables; a stock server pushes
+                    // them unprompted during the handshake. Asking for them
+                    // explicitly as a guest is refused: those list commands
+                    // need permissions a guest does not hold. The subscription
+                    // above is still needed so per-channel user events keep
+                    // arriving. A view that needs fresher details asks again
+                    // once the user opens it.
                 }
                 // The server ignores the channel in `clientinit`, so the move
                 // into the requested channel is an explicit command. It can
@@ -4422,11 +4404,11 @@ fn request_file_permissions(connection: &mut Connection, channel_id: i64) {
 /// Silent when there is nothing to send: no account login, no identity, or a
 /// login whose key did not open the blob. That is the normal state of a client
 /// that is not signed in, not a failure.
-/// Re-asks for both group lists, ignoring the failure.
+/// Re-asks for both group lists after a change the book does not track.
 ///
-/// Called after a change the book does not track. A failure here is not worth
-/// reporting: the snapshot keeps the previous list, which is stale but harmless,
-/// and the next connection asks again.
+/// A failure here is not worth reporting: the snapshot keeps the previous
+/// list, which is stale but harmless, and the join book refreshes it on the
+/// next connection anyway.
 fn refresh_group_lists(connection: &mut Connection) {
     request_group_lists(connection);
 }
@@ -4602,22 +4584,6 @@ fn resolve_channel_in(channels: &[(i64, String, i64)], requested: &str) -> Optio
         found = Some(*id);
     }
     found
-}
-
-/// Asks for the channel list, which is what fills the channel tree.
-///
-/// Without it the book holds only the channel the client landed in, and the
-/// sidebar shows a server with a single channel in it. The bookkeeping layer
-/// folds this reply into the book, so the answer never arrives as a message
-/// the shell could see — the tree simply becomes correct.
-fn request_channel_list(connection: &mut Connection) {
-    let packet = with_options(
-        c2s::OutChannelListRequestMessage::new(),
-        &[("-topic", true), ("-flags", true), ("-limits", true)],
-    );
-    if let Err(e) = packet.send(connection) {
-        log::warn!("Requesting the channel list failed: {e}");
-    }
 }
 
 fn request_group_lists(connection: &mut Connection) {
