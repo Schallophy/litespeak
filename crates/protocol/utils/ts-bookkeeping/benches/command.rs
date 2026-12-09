@@ -1,6 +1,6 @@
 use std::iter;
 
-use criterion::{criterion_group, criterion_main, Bencher, Criterion};
+use criterion::{Bencher, Criterion, criterion_group, criterion_main};
 use once_cell::sync::Lazy;
 use ts_bookkeeping::messages::s2c::{self, InMessage};
 use tsproto_packets::packets::{Direction, Flags, OutPacket, PacketType};
@@ -11,34 +11,42 @@ const LONG_CMD: &[u8] = b"channellist cid=2 cpid=0 channel_name=Trusted\\sChanne
 static TRACING: Lazy<()> = Lazy::new(|| tracing_subscriber::fmt().with_test_writer().init());
 
 fn parse(b: &mut Bencher, cmd: &[u8]) {
-	Lazy::force(&TRACING);
-	let header = OutPacket::new_with_dir(Direction::S2C, Flags::empty(), PacketType::Command);
+    Lazy::force(&TRACING);
+    let header = OutPacket::new_with_dir(Direction::S2C, Flags::empty(), PacketType::Command);
 
-	b.iter(|| InMessage::new(&header.header(), cmd).unwrap());
+    b.iter(|| InMessage::new(&header.header(), cmd).unwrap());
 }
 
 fn write(b: &mut Bencher, cmd: &[u8]) {
-	Lazy::force(&TRACING);
-	let header = OutPacket::new_with_dir(Direction::S2C, Flags::empty(), PacketType::Command);
-	let msg = InMessage::new(&header.header(), cmd).unwrap();
-	match msg {
-		InMessage::ClientLeftView(msg) => {
-			let out_part = msg.iter().next().unwrap().as_out();
-			b.iter(|| s2c::OutClientLeftViewMessage::new(&mut iter::once(out_part.clone())));
-		}
-		InMessage::ChannelList(msg) => {
-			let out_part = msg.iter().next().unwrap().as_out();
-			b.iter(|| s2c::OutChannelListMessage::new(&mut iter::once(out_part.clone())));
-		}
-		_ => unreachable!("This command type is not supported in this test"),
-	}
+    Lazy::force(&TRACING);
+    let header = OutPacket::new_with_dir(Direction::S2C, Flags::empty(), PacketType::Command);
+    let msg = InMessage::new(&header.header(), cmd).unwrap();
+    match msg {
+        InMessage::ClientLeftView(msg) => {
+            let out_part = msg.iter().next().unwrap().as_out();
+            b.iter(|| s2c::OutClientLeftViewMessage::new(&mut iter::once(out_part.clone())));
+        }
+        InMessage::ChannelList(msg) => {
+            let out_part = msg.iter().next().unwrap().as_out();
+            b.iter(|| s2c::OutChannelListMessage::new(&mut iter::once(out_part.clone())));
+        }
+        _ => unreachable!("This command type is not supported in this test"),
+    }
 }
 
-fn parse_short(c: &mut Criterion) { c.bench_function("parse short", |b| parse(b, SHORT_CMD)); }
-fn parse_long(c: &mut Criterion) { c.bench_function("parse long", |b| parse(b, LONG_CMD)); }
+fn parse_short(c: &mut Criterion) {
+    c.bench_function("parse short", |b| parse(b, SHORT_CMD));
+}
+fn parse_long(c: &mut Criterion) {
+    c.bench_function("parse long", |b| parse(b, LONG_CMD));
+}
 
-fn write_short(c: &mut Criterion) { c.bench_function("write short", |b| write(b, SHORT_CMD)); }
-fn write_long(c: &mut Criterion) { c.bench_function("write long", |b| write(b, LONG_CMD)); }
+fn write_short(c: &mut Criterion) {
+    c.bench_function("write short", |b| write(b, SHORT_CMD));
+}
+fn write_long(c: &mut Criterion) {
+    c.bench_function("write long", |b| write(b, LONG_CMD));
+}
 
 criterion_group!(benches, parse_short, parse_long, write_short, write_long);
 criterion_main!(benches);

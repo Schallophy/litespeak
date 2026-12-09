@@ -9,11 +9,11 @@
 //!
 //! The base class is [`Connection`]. One instance manages a single connection
 //! to a server.
-// The session is folded-in upstream code (see `crates/protocol/VENDORING.md`).
-// These lints are allowed only in this module: changing the shapes upstream
-// chose would diverge from the source we re-vendor from, and the rest of the
-// crate keeps the workspace's stricter policy. `unwrap` is exactly the kind of
-// panic upstream already has, not something new this crate adds.
+// The session is folded-in protocol code (see `crates/protocol/VENDORING.md`).
+// These lints are allowed only in this module: the shapes come from the
+// upstream session and changing them would be a large API break, while the rest
+// of the crate keeps the workspace's stricter policy. `unwrap` is exactly the
+// kind of panic upstream already has, not something new this crate adds.
 #![allow(
     clippy::explicit_auto_deref,
     clippy::large_enum_variant,
