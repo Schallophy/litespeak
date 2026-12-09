@@ -1,5 +1,17 @@
 # Changelog
 
+## server-v0.2.5 — 2026-12-09
+
+- Confirm a clean manual disconnect to the departing client itself:
+  `clientdisconnect` now sends the client's own `notifyclientleftview` (and
+  keeps the transport alive until it is acknowledged) instead of only the
+  `error` reply. Without it a stock client waited out its five-second
+  teardown timeout and reported "connection lost".
+- Handle a disconnect that arrives during the join window with the same
+  goodbye instead of answering `command not found`.
+- Client: a requested disconnect no longer redials the server afterwards, and
+  a stream error during that teardown is reported as a normal disconnection.
+
 ## server-v0.2.4 — 2026-12-09
 
 - Acknowledge `clientdisconnect` with `error id=0 msg=ok` before closing the
