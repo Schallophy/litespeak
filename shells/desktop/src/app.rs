@@ -1,11 +1,9 @@
 //! Main view state and root layout.
 
-use std::time::Duration;
-
 use gpui::{
     App, Bounds, Context, FocusHandle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Task, TitlebarOptions, Window, WindowBounds, WindowOptions, anchored, canvas, deferred, div,
-    point, prelude::*, px, rgb, rgba,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, anchored, canvas, deferred, div, point,
+    prelude::*, px, rgb, rgba,
 };
 
 use crate::LanguagePreference;
@@ -20,8 +18,6 @@ pub struct Desktop {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) sidebar_width: f32,
     pub(crate) resizing: bool,
-    pub(crate) window_drag: Option<(f64, f64)>,
-    pub(crate) drag_task: Option<Task<()>>,
     pub(crate) show_drag_region: bool,
     pub(crate) show_alignment_debug: bool,
     pub(crate) language: Language,
@@ -43,11 +39,11 @@ impl Desktop {
     fn recompute_status(&mut self, window: &Window) {
         let text = i18n::not_connected(self.language);
         self.status_baseline = typography::line_baseline_offset(window, text, 14.);
-        self.status_metrics = typography::measure(text, 14.);
+        self.status_metrics = typography::measure(window, text, 14.);
         let center = self
             .traffic_light_rect
             .map(|rect| rect.top + rect.height / 2.)
-            .unwrap_or(27.);
+            .unwrap_or(HEADER_HEIGHT / 2.);
         self.status_top = self
             .status_metrics
             .map(|metrics| metrics.top_for_center(center, self.status_baseline))
@@ -135,13 +131,6 @@ impl Render for Desktop {
                                     });
                                     return;
                                 }
-                                if let Some(anchor) = entity.read(cx).window_drag {
-                                    if !event.dragging() {
-                                        entity.update(cx, |this, _| this.window_drag = None);
-                                        return;
-                                    }
-                                    window::follow_window_drag(window, anchor);
-                                }
                             }
                         });
                         window.on_mouse_event({
@@ -149,8 +138,6 @@ impl Render for Desktop {
                             move |_: &MouseUpEvent, _, _, cx| {
                                 entity.update(cx, |this, _| {
                                     this.resizing = false;
-                                    this.window_drag = None;
-                                    this.drag_task = None;
                                 });
                             }
                         });
@@ -182,44 +169,9 @@ impl Render for Desktop {
                             .text_color(rgb(MUTED))
                             .child(status),
                     )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                            let x: f32 = event.position.x.into();
-                            if (x - this.sidebar_width).abs() <= DIVIDER_HIT {
-                                let viewport_width: f32 = window.viewport_size().width.into();
-                                this.window_drag = None;
-                                this.drag_task = None;
-                                this.resizing = true;
-                                this.set_sidebar_width(x, viewport_width, cx);
-                                return;
-                            }
-                            this.resizing = false;
-                            this.window_drag = window::begin_window_drag(window);
-                            if this.window_drag.is_some() {
-                                this.drag_task =
-                                    Some(cx.spawn_in(window, async move |this, cx| {
-                                        loop {
-                                            cx.background_executor()
-                                                .timer(Duration::from_millis(8))
-                                                .await;
-                                            match this.update(cx, |this, _| this.window_drag) {
-                                                Ok(Some(anchor)) => {
-                                                    let _ = cx.update(|window, _| {
-                                                        window::follow_window_drag(window, anchor)
-                                                    });
-                                                }
-                                                _ => break,
-                                            }
-                                        }
-                                    }));
-                            } else {
-                                this.drag_task = None;
-                            }
-                        }),
-                    ),
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
-            .children((!self.show_settings).then(|| {
+            .child(
                 div()
                     .id("header-right")
                     .absolute()
@@ -228,43 +180,8 @@ impl Render for Desktop {
                     .w(px((viewport_width - sidebar_width - DIVIDER_HIT).max(0.)))
                     .h(px(HEADER_HEIGHT))
                     .bg(header_bg)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                            let x: f32 = event.position.x.into();
-                            if (x - this.sidebar_width).abs() <= DIVIDER_HIT {
-                                let viewport_width: f32 = window.viewport_size().width.into();
-                                this.window_drag = None;
-                                this.drag_task = None;
-                                this.resizing = true;
-                                this.set_sidebar_width(x, viewport_width, cx);
-                                return;
-                            }
-                            this.resizing = false;
-                            this.window_drag = window::begin_window_drag(window);
-                            if this.window_drag.is_some() {
-                                this.drag_task =
-                                    Some(cx.spawn_in(window, async move |this, cx| {
-                                        loop {
-                                            cx.background_executor()
-                                                .timer(Duration::from_millis(8))
-                                                .await;
-                                            match this.update(cx, |this, _| this.window_drag) {
-                                                Ok(Some(anchor)) => {
-                                                    let _ = cx.update(|window, _| {
-                                                        window::follow_window_drag(window, anchor)
-                                                    });
-                                                }
-                                                _ => break,
-                                            }
-                                        }
-                                    }));
-                            } else {
-                                this.drag_task = None;
-                            }
-                        }),
-                    )
-            }))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
+            )
             .child(
                 // Sole owner of the splitter hit area: no header overlaps it.
                 div()
@@ -282,7 +199,6 @@ impl Render for Desktop {
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
                             let x: f32 = event.position.x.into();
                             let viewport_width: f32 = window.viewport_size().width.into();
-                            this.window_drag = None;
                             this.resizing = true;
                             this.set_sidebar_width(x, viewport_width, cx);
                         }),
@@ -383,6 +299,27 @@ impl Render for Desktop {
                 )
                 .with_priority(1)
             }))
+            .children(self.show_settings.then(|| {
+                div()
+                    .id("settings-close")
+                    .absolute()
+                    .top(px(SETTINGS_PAD))
+                    .right(px(SETTINGS_PAD))
+                    .h(px(SETTINGS_TITLE_H))
+                    .w(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_lg()
+                    .text_color(rgb(MUTED))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_settings = false;
+                        cx.notify();
+                    }))
+                    .child("×")
+            }))
     }
 }
 
@@ -391,10 +328,11 @@ pub fn open_window(cx: &mut App) {
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            // The native titlebar band would otherwise drag the window
-            // before GPUI sees a mouse down there, stealing splitter drags
-            // near the top. The header does its own dragging.
-            is_movable: false,
+            // The header draws and drags the title area itself. On macOS this
+            // also stops AppKit from delaying titlebar clicks while
+            // disambiguating double-clicks.
+            is_movable: true,
+            app_owns_titlebar_drag: true,
             titlebar: Some(TitlebarOptions {
                 title: Some("LiteSpeak".into()),
                 appears_transparent: true,
@@ -409,19 +347,17 @@ pub fn open_window(cx: &mut App) {
             let language = cx.global::<LanguagePreference>().0;
             let status_text = i18n::not_connected(language);
             let status_baseline = typography::line_baseline_offset(window, status_text, 14.);
-            let status_metrics = typography::measure(status_text, 14.);
+            let status_metrics = typography::measure(window, status_text, 14.);
             let status_top = status_metrics
-                .map(|metrics| metrics.top_for_center(27., status_baseline))
+                .map(|metrics| metrics.top_for_center(HEADER_HEIGHT / 2., status_baseline))
                 .unwrap_or(17.);
             let entity = cx.new(|cx| {
                 let focus_handle = cx.focus_handle();
-                focus_handle.focus(window);
+                focus_handle.focus(window, cx);
                 let desktop = Desktop {
                     focus_handle,
                     sidebar_width: 280.,
                     resizing: false,
-                    window_drag: None,
-                    drag_task: None,
                     show_drag_region,
                     show_alignment_debug,
                     language,
@@ -461,5 +397,5 @@ pub fn open_window(cx: &mut App) {
             entity
         },
     )
-    .unwrap();
+    .detach();
 }

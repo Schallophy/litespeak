@@ -10,10 +10,7 @@ mod window;
 
 use std::borrow::Cow;
 
-use gpui::{
-    App, Application, AssetSource, BorrowAppContext, KeyBinding, Menu, MenuItem, SharedString,
-    actions,
-};
+use gpui::{App, AssetSource, BorrowAppContext, KeyBinding, Menu, MenuItem, SharedString, actions};
 
 use i18n::Language;
 
@@ -48,26 +45,20 @@ impl AssetSource for Assets {
 }
 
 pub(crate) fn app_menus(language: Language) -> Vec<Menu> {
-    vec![Menu {
-        name: "LiteSpeak".into(),
-        items: vec![
-            MenuItem::action(i18n::settings_menu(language), OpenSettings),
-            MenuItem::separator(),
-            MenuItem::submenu(Menu {
-                name: i18n::language_menu(language).into(),
-                items: vec![
-                    MenuItem::action("简体中文", SetLanguageZh),
-                    MenuItem::action("English", SetLanguageEn),
-                ],
-            }),
-            MenuItem::separator(),
-            MenuItem::action(i18n::quit_app(language), Quit),
-        ],
-    }]
+    vec![Menu::new("LiteSpeak").items([
+        MenuItem::action(i18n::settings_menu(language), OpenSettings),
+        MenuItem::separator(),
+        MenuItem::submenu(Menu::new(i18n::language_menu(language)).items([
+            MenuItem::action("简体中文", SetLanguageZh),
+            MenuItem::action("English", SetLanguageEn),
+        ])),
+        MenuItem::separator(),
+        MenuItem::action(i18n::quit_app(language), Quit),
+    ])]
 }
 
 fn main() {
-    let application = Application::new().with_assets(Assets);
+    let application = gpui_platform::application().with_assets(Assets);
     application.on_reopen(|cx| {
         if cx.windows().is_empty() {
             app::open_window(cx);

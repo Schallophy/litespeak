@@ -34,32 +34,12 @@ impl Desktop {
             .px(px(SETTINGS_PAD))
             .pb(px(SETTINGS_PAD))
             .child(
-                div()
-                    .h(px(SETTINGS_TITLE_H))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_lg()
-                            .text_color(rgb(TEXT))
-                            .child(i18n::settings_title(language)),
-                    )
-                    .child(
-                        div()
-                            .id("settings-close")
-                            .cursor_pointer()
-                            .px(px(8.))
-                            .py(px(2.))
-                            .rounded_md()
-                            .text_lg()
-                            .text_color(rgb(MUTED))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_settings = false;
-                                cx.notify();
-                            }))
-                            .child("×"),
-                    ),
+                div().h(px(SETTINGS_TITLE_H)).flex().items_center().child(
+                    div()
+                        .text_lg()
+                        .text_color(rgb(TEXT))
+                        .child(i18n::settings_title(language)),
+                ),
             )
             .child(
                 div()

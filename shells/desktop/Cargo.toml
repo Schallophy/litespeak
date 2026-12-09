@@ -8,13 +8,11 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui-pre-platform = { version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cocoa = "0.26"
-core-foundation = "0.10"
-core-graphics = "0.24"
-core-text = "21"
 objc = "0.2"
 raw-window-handle = "0.6"
 
