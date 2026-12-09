@@ -225,6 +225,7 @@ impl Session {
             privilege_key: config.privilege_key,
             start_muted: config.start_muted,
             myts,
+            hardware_id: None,
         })?;
         if let Some(engine) = account {
             handle.inner().set_account_engine(engine);

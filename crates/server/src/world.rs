@@ -219,6 +219,11 @@ pub struct Client {
     /// The client's long-term key, as a base64 UID.
     pub uid: String,
     pub nickname: String,
+    /// The hardware id (`hwid`) the client sent in `clientinit`.
+    ///
+    /// Memory only: it is used to replace a stale same-machine session on a fast
+    /// reconnect, not to identify or persist the account.
+    pub hwid: String,
     pub channel: u64,
     pub client_type: u32,
     pub input_muted: bool,
@@ -327,6 +332,7 @@ impl Client {
             database_id,
             uid,
             nickname,
+            hwid: String::new(),
             channel: DEFAULT_CHANNEL,
             client_type: 0,
             input_muted: false,
@@ -2201,6 +2207,7 @@ impl World {
             // its database id across every query login.
             let database_id = if let Some(row) = state.database.get_mut("serveradmin") {
                 row.nickname = nickname.into();
+                row.base_nickname = row.nickname.clone();
                 row.last_connected = now;
                 row.total_connections = row.total_connections.saturating_add(1);
                 row.database_id
@@ -2213,6 +2220,7 @@ impl World {
                         database_id,
                         uid: "serveradmin".into(),
                         nickname: nickname.into(),
+                        base_nickname: nickname.into(),
                         description: String::new(),
                         icon_id: 0,
                         name_phonetic: String::new(),
@@ -2737,6 +2745,7 @@ mod idle_tests {
                         database_id: db,
                         uid: uid.into(),
                         nickname: nick.into(),
+                        base_nickname: nick.into(),
                         description: String::new(),
                         icon_id: 0,
                         name_phonetic: String::new(),
