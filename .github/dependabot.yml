@@ -16,11 +16,42 @@ updates:
 
   # The Rust dependencies. Minor and patch bumps are grouped; a major bump
   # stays its own PR because it usually needs a code change.
+  #
+  # The RustCrypto and random crates have to move together. The vendored
+  # protocol stack (upstream at 2026-07-22) is written against aead 0.5,
+  # cipher 0.4, elliptic-curve 0.13 and rand 0.8, and the account crypto pairs
+  # hmac 0.12 with sha2 0.10. Bumping one alone fails to compile: eax 0.6,
+  # elliptic-curve/p256 0.14, hmac 0.13 and rand 0.10 all change the same
+  # trait generations. Ignore their majors until the stack is re-vendored, and
+  # lift the ignore as part of that migration.
   - package-ecosystem: cargo
     directory: /
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "aes"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "aes-gcm"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "ctr"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "curve25519-dalek-ng"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "eax"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "elliptic-curve"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "hmac"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "p256"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "rand"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "sha1"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "sha2"
+        update-types: ["version-update:semver-major"]
     groups:
       cargo-minor:
         patterns:

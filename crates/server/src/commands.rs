@@ -5927,10 +5927,13 @@ impl Dispatcher {
                 // without this the client holds the new group only after a
                 // reconnect. Update every connection of the same identity, not
                 // just the one that redeemed the key.
-                let row = state
-                    .database
-                    .get(&uid)
-                    .map(|row| (row.database_id, row.server_groups.clone(), row.channel_group));
+                let row = state.database.get(&uid).map(|row| {
+                    (
+                        row.database_id,
+                        row.server_groups.clone(),
+                        row.channel_group,
+                    )
+                });
                 if let Some((db_id, server_groups, channel_group)) = row {
                     database_id = Some(db_id);
                     for client in state.clients.values_mut().filter(|c| c.uid == uid) {
