@@ -1,5 +1,13 @@
 # Changelog
 
+## server-v0.2.3 — 2026-12-09
+
+- Fix the 0.2.2 idle-timeout regression. Command/audio items reach
+  `connection.next()`, but Pong/Ping/Ack packets are consumed by the resender
+  and only change its inbound counters. The idle timer now also notices those
+  counters, so an idle-but-alive client is not dropped every 60 seconds; a
+  client that really stops sending packets still times out.
+
 ## server-v0.2.2 — 2026-12-09
 
 - Fix the transport idle timeout: the local `NetworkStatsUpdated` event no
