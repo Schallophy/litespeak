@@ -122,16 +122,18 @@ rand = "0.10"
 # No `blocking` feature: the account client is async and driven by its own
 # runtime, so `exec` never spawns a second reactor thread per request.
 #
-# `rustls-no-provider` + an explicit ring provider, instead of `default-tls`
-# (which selects aws-lc-rs). aws-lc-sys builds a large C/assembly tree, is the
-# slowest single dependency to compile, and adds a few hundred KB to the
-# library. ring is the provider rustls supports everywhere this ships, and
-# `rustls-platform-verifier` still supplies the platform trust anchors.
 # `ureq` is blocking and much smaller than reqwest: no hyper, no tower, no
 # tokio-rustls. The account client is async, so its calls go through
 # `spawn_blocking`; that is a reasonable price for removing an async HTTP stack
 # from a library whose only HTTP traffic is a handful of REST/RPC requests.
-ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier", "json"] }
+#
+# The `rustls` feature selects aws-lc-rs as of 3.6; rustls deprecated the ring
+# provider in 0.23.48 because it has no post-quantum key exchange. aws-lc-sys
+# is a large C/assembly tree and the slowest dependency to compile, but it is
+# the provider upstream now builds, and it compiles on every target this ships
+# (the three desktop release targets and Android arm64); `platform-verifier`
+# still supplies the OS/JVM trust anchors.
+ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier", "json"] }
 
 [profile.dev]
 # Line tables only. The default is full debug info (`debug = 2`), and that is
