@@ -374,6 +374,9 @@ pub fn open_window(cx: &mut App) {
             ..Default::default()
         },
         |window, cx| {
+            // Done before the first frame so the layer never shows a scaled
+            // frame during a live resize.
+            window::pin_layer_contents(window);
             let show_drag_region = show_drag_region();
             let show_alignment_debug = show_alignment_debug();
             let language = cx.global::<LanguagePreference>().0;

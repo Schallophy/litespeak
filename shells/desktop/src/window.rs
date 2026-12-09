@@ -164,6 +164,45 @@ pub fn native_window_id(_window: &Window) -> Option<usize> {
     None
 }
 
+/// Pin the window's layer contents to the top-left instead of stretching them.
+///
+/// A `CAMetalLayer` defaults to `contentsGravity = resize`, so a frame the
+/// compositor shows before the renderer has drawn the new size is scaled to
+/// fill the new bounds: every glyph and edge stretches for a frame, which is
+/// what a live resize looks like. Pinning the contents leaves a stale frame at
+/// its own size and clips the part the window no longer covers, so the next
+/// frame lands on top instead of a scaled copy.
+#[cfg(target_os = "macos")]
+#[allow(unexpected_cfgs)]
+pub fn pin_layer_contents(window: &Window) {
+    use cocoa::base::{id, nil};
+    use cocoa::foundation::NSString;
+    use objc::{msg_send, sel, sel_impl};
+    use raw_window_handle::RawWindowHandle;
+
+    let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+
+    unsafe {
+        let view = handle.ns_view.as_ptr() as id;
+        let layer: id = msg_send![view, layer];
+        if layer == nil {
+            return;
+        }
+        // `kCAGravityTopLeft` is the string `topLeft`.
+        let gravity = NSString::alloc(nil).init_str("topLeft");
+        let _: () = msg_send![layer, setContentsGravity: gravity];
+        let _: id = msg_send![gravity, autorelease];
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn pin_layer_contents(_window: &Window) {}
+
 /// Order `child` directly above `parent` without making it an AppKit child.
 ///
 /// This keeps the child draggable as an ordinary window while still putting it
