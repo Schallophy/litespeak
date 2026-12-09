@@ -2269,6 +2269,17 @@ impl World {
         self.with_peers(|peers| peers.retain(|p| p.id != PeerId::Client(client_id)));
     }
 
+    /// The `notifyclientleftview` a clean leave sends, without removing the
+    /// client.
+    ///
+    /// A stock client only clears its connection when it sees its own
+    /// `clid` in a left view, so the departing session has to be told
+    /// before its transport ends. The byte shape is the same one
+    /// [`World::remove`] builds for the remaining clients.
+    pub fn leave_view(&self, client_id: u16) -> Option<OutPacket> {
+        self.with_state(|state| state.clients.get(&client_id).map(client_left_view))
+    }
+
     /// Removes a session and returns the client that was connected on it.
     ///
     /// Removing the client from the list is what every other session sees as
