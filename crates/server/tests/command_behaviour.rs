@@ -29,47 +29,6 @@ use litespeak_server::world::{GUEST_CHANNEL_GROUP, GUEST_SERVER_GROUP, World};
 /// Every command below is aimed at one of these, so the id it is given is real.
 /// The client is a Server Admin so the change commands run instead of being
 /// refused before they build their reply.
-/// The multi-server and instance verbs a stock 3.13.9 keeps in Admin Server
-/// Query. The behaviour fixture has no query connection, so it grants these to
-/// its admin row directly; the real Server Admin group keeps the stock table.
-fn operator_permissions() -> Vec<(u32, i32, bool, bool)> {
-    [
-        "b_channel_create_modify_with_codec_celtmono48",
-        "b_channel_create_modify_with_codec_speex16",
-        "b_channel_create_modify_with_codec_speex32",
-        "b_channel_create_modify_with_codec_speex8",
-        "b_channel_create_private",
-        "b_channel_group_inheritance_end",
-        "b_client_is_sticky",
-        "b_group_is_permanent",
-        "b_serverinstance_modify_settings",
-        "b_serverinstance_permission_find",
-        "b_serverinstance_permission_list",
-        "b_serverinstance_stop",
-        "b_serverquery_login_create",
-        "b_serverquery_login_delete",
-        "b_serverquery_login_list",
-        "b_virtualserver_create",
-        "b_virtualserver_delete",
-        "b_virtualserver_permission_reset",
-        "b_virtualserver_select",
-        "b_virtualserver_start_any",
-        "b_virtualserver_stop_any",
-        "i_client_max_clones_uid",
-    ]
-    .iter()
-    .map(|name| {
-        (
-            litespeak_server::permissions::id(name)
-                .unwrap_or_else(|| panic!("unknown permission {name}")),
-            1,
-            false,
-            false,
-        )
-    })
-    .collect()
-}
-
 fn seeded() -> (std::sync::Arc<World>, Dispatcher, u16, i64) {
     let world = World::new();
     let client_id = world.with_state(|state| {
@@ -102,7 +61,7 @@ fn seeded() -> (std::sync::Arc<World>, Dispatcher, u16, i64) {
                 first_connected: 1,
                 last_connected: 2,
                 total_connections: 3,
-                permissions: operator_permissions(),
+                permissions: Vec::new(),
             },
         );
         state.tokens.push(litespeak_server::store::StoredToken {
@@ -797,14 +756,13 @@ fn state_changing_commands_have_an_effect() {
             .nth(1)
             .and_then(|rest| rest.split_whitespace().next())
             .map(str::to_string);
-        let Some(key) = key else {
+        match key {
             // A missing file is refused, which is also a real answer; either
             // way the command did something rather than reporting `missing
             // parameter`.
-            assert!(reply.contains("error id="), "{reply}");
-            return;
-        };
-        assert_ok_with(&run(&d, id, &format!("ftstop ftkey={key}")), "error id=0");
+            None => assert!(reply.contains("error id="), "{reply}"),
+            Some(key) => assert_ok_with(&run(&d, id, &format!("ftstop ftkey={key}")), "error id=0"),
+        }
     }
 
     // Messages to the server and to everyone.

@@ -11,18 +11,21 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use litespeak_server::admission::error as admission;
 use litespeak_server::commands::{
-    ERROR_CHANNEL_INSUFFICIENT_TALK_POWER, ERROR_CHANNEL_INVALID_ID,
+    Dispatcher, ERROR_CHANNEL_INSUFFICIENT_TALK_POWER, ERROR_CHANNEL_INVALID_ID,
     ERROR_CHANNEL_INVALID_PASSWORD, ERROR_CHANNEL_MAX_CLIENTS, ERROR_CHANNEL_NOT_EMPTY,
     ERROR_CLIENT_INVALID_ID, ERROR_COMMAND_NOT_FOUND, ERROR_DATABASE_EMPTY_RESULT,
     ERROR_FILE_ALREADY_EXISTS, ERROR_FILE_INVALID_NAME, ERROR_FILE_INVALID_TRANSFER_ID,
     ERROR_FILE_NO_FILES, ERROR_FILE_NOT_EMPTY, ERROR_FILE_NOT_FOUND, ERROR_FILE_SERVER_QUOTA,
     ERROR_GROUP_IS_DEFAULT, ERROR_GROUP_NOT_EMPTY, ERROR_INSUFFICIENT_PERMISSIONS,
     ERROR_INVALID_GROUP_ID, ERROR_NOT_IMPLEMENTED, ERROR_OK, ERROR_PARAMETER_MISSING,
-    ERROR_PARAMETER_QUOTE, ERROR_SLOT_LIMIT,
+    ERROR_PARAMETER_QUOTE, ERROR_SLOT_LIMIT, ServerConfig,
 };
+use litespeak_server::world::World;
+use tsproto_packets::packets::OutPacket;
 
 /// `name -> code` from the vendored declarations.
 fn csv_codes() -> BTreeMap<String, u32> {
@@ -149,4 +152,122 @@ fn the_admission_errors_match_the_declarations() {
         admission::IDENTITY_LEVEL,
     );
     pin(&codes, "parameter_missing", admission::PARAMETER_MISSING);
+}
+
+/// A Guest and an admin in one world, with the admin's stock group table.
+fn world_with_guest_and_admin() -> (Arc<World>, Dispatcher, u16, u16) {
+    let world = World::new();
+    let (guest, admin) = world.with_state(|state| {
+        let (guest, guest_db) = state.add_client(
+            "guest-uid".into(),
+            "guest".into(),
+            String::new(),
+            String::new(),
+        );
+        state.database.insert(
+            "guest-uid".into(),
+            litespeak_server::store::StoredClient {
+                database_id: guest_db,
+                uid: "guest-uid".into(),
+                nickname: "guest".into(),
+                description: String::new(),
+                icon_id: 0,
+                name_phonetic: String::new(),
+                server_groups: vec![litespeak_server::world::GUEST_SERVER_GROUP],
+                channel_group: litespeak_server::world::GUEST_CHANNEL_GROUP,
+                first_connected: 0,
+                last_connected: 0,
+                total_connections: 1,
+                permissions: Vec::new(),
+            },
+        );
+        let (admin, admin_db) = state.add_client(
+            "admin-uid".into(),
+            "admin".into(),
+            String::new(),
+            String::new(),
+        );
+        state.database.insert(
+            "admin-uid".into(),
+            litespeak_server::store::StoredClient {
+                database_id: admin_db,
+                uid: "admin-uid".into(),
+                nickname: "admin".into(),
+                description: String::new(),
+                icon_id: 0,
+                name_phonetic: String::new(),
+                server_groups: vec![litespeak_server::world::GUEST_SERVER_GROUP],
+                channel_group: litespeak_server::world::GUEST_CHANNEL_GROUP,
+                first_connected: 0,
+                last_connected: 0,
+                total_connections: 1,
+                permissions: Vec::new(),
+            },
+        );
+        state.promote_to_admin(admin_db);
+        (guest, admin)
+    });
+    let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+    (world, dispatcher, guest, admin)
+}
+
+fn body(packets: &[OutPacket]) -> String {
+    packets
+        .iter()
+        .map(|p| String::from_utf8_lossy(p.content()).into_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A permission refusal echoes the request's `return_code`.
+///
+/// The refusal packet is built by `missing_permission_packet`, which the
+/// handlers call without the request's code. `Dispatcher::handle` patches the
+/// request's `return_code` onto the last packet instead, so a client that sent
+/// one can attribute the `error id=2568` to its command. Without it the client
+/// reports the command as unanswered and the refusal arrives as an
+/// unattributed `command_error`.
+#[test]
+fn a_permission_refusal_echoes_the_return_code() {
+    let (_world, d, guest, admin) = world_with_guest_and_admin();
+
+    // A handler-level power refusal: a Guest (kick power 0) cannot kick an
+    // admin (needed kick power 75).
+    let kicked = d.handle(
+        guest,
+        format!("clientkick clid={admin} reasonid=5 return_code=7").as_bytes(),
+    );
+    let text = body(&kicked);
+    assert!(
+        text.contains("error id=2568"),
+        "the kick was not refused with 2568: {text}"
+    );
+    assert!(
+        text.contains("return_code=7"),
+        "the kick refusal dropped the return_code: {text}"
+    );
+
+    // A file-transfer refusal: a Guest lacks the directory-create power, and
+    // unlike upload this verb keeps the presence rule.
+    let created = d.handle(guest, b"ftcreatedir cid=1 dirname=docs return_code=7");
+    let text = body(&created);
+    assert!(
+        text.contains("error id=2568"),
+        "the directory create was not refused with 2568: {text}"
+    );
+    assert!(
+        text.contains("return_code=7"),
+        "the ftcreatedir refusal dropped the return_code: {text}"
+    );
+
+    // A refusal without a request code stays bare rather than inventing one.
+    let bare = d.handle(
+        guest,
+        format!("clientkick clid={admin} reasonid=5").as_bytes(),
+    );
+    assert!(
+        !body(&bare).contains("return_code="),
+        "a refusal without a request code echoed one: {}",
+        body(&bare)
+    );
 }

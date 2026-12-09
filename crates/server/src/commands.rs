@@ -602,6 +602,24 @@ impl Dispatcher {
             // error shares the numeric value (0x0a08) but is a *channel* refusal
             // that pushes nothing itself, so it must fall through to the normal
             // `error` packet or the client gets no answer at all.
+            //
+            // The handler pushes its refusal and returns immediately, so it is
+            // the last packet here. Echo the request's `return_code` on it: a
+            // handler does not have the request's code, and a client that sent
+            // one cannot attribute an uncorrelated `error id=2568` — it reports
+            // the command as unanswered instead of refused. Doing it here fixes
+            // every handler at once rather than threading the code through each
+            // refusal.
+            if !return_code.is_empty()
+                && let Some(packet) = out.last_mut()
+            {
+                let needs_echo = packet.content().starts_with(b"error")
+                    && !packet.content().windows(12).any(|w| w == b"return_code=");
+                if needs_echo {
+                    packet.data_mut().extend_from_slice(b" return_code=");
+                    packet.data_mut().extend_from_slice(return_code.as_bytes());
+                }
+            }
             return out;
         }
         // A nameless reply (`response=true`, no `notify`) is matched to its
@@ -887,14 +905,23 @@ impl Dispatcher {
         }
         // A description is the one field whose permission depends on *whose*
         // description it is, so it cannot live in the name-keyed map.
+        //
+        // `clientedit` is the exception the official server makes: it names
+        // `b_client_modify_own_description` (229) for a peer's description too,
+        // not just the caller's own. `clientdbedit` keeps the own-vs-any split
+        // (and is gated on `b_client_modify_dbproperties` before this runs).
         if command.get("client_description").is_some() {
-            let own = self
-                .world
-                .with_state(|state| Self::targets_self(state, client_id, command));
-            let permid = if own {
+            let permid = if command.name == b"clientedit" {
                 crate::perm::known::b_client_modify_own_description()
             } else {
-                crate::perm::known::b_client_modify_description()
+                let own = self
+                    .world
+                    .with_state(|state| Self::targets_self(state, client_id, command));
+                if own {
+                    crate::perm::known::b_client_modify_own_description()
+                } else {
+                    crate::perm::known::b_client_modify_description()
+                }
             };
             let allowed = self
                 .world
@@ -1236,11 +1263,27 @@ impl Dispatcher {
     /// The `i_ft_*_power` comparison for a file command.
     ///
     /// `power` is the caller's own power and `needed` is the target's threshold,
-    /// compared the same way as the client powers: strictly, and against the
-    /// *file server's* needed power, which is a virtual-server permission rather
-    /// than a per-client one. A caller whose power does not exceed it is refused
-    /// with the power it lacks, so the client sees which permission to ask for.
-    fn ft_gate(&self, client_id: u16, power: u32, needed: u32, out: &mut Vec<OutPacket>) -> bool {
+    /// compared the same way as the client powers: against the *file server's*
+    /// needed power, which is a virtual-server permission rather than a
+    /// per-client one. A caller whose power does not reach it is refused with
+    /// the *needed* permission, which is the one the comparison failed on and
+    /// the one a stock 3.13.9 names (`i_ft_needed_directory_create_power` 246
+    /// for `ftcreatedir`, `i_ft_needed_file_delete_power` 240 for `ftdeletefile`).
+    ///
+    /// `presence` decides whether the power must also be *granted*, not merely
+    /// reach the threshold. It is not one rule for every verb: a stock 3.13.9
+    /// allows a Guest to upload even though the Guest group holds no
+    /// `i_ft_file_upload_power` and the needed power is 0, so upload compares
+    /// the values only. It still refuses a Guest `ftcreatedir` and
+    /// `ftdeletefile`, so those keep the presence rule.
+    fn ft_gate(
+        &self,
+        client_id: u16,
+        power: u32,
+        needed: u32,
+        presence: bool,
+        out: &mut Vec<OutPacket>,
+    ) -> bool {
         // Client 0 is the server/query itself and bypasses the permission layer,
         // the same as `handle` does for every other command.
         if client_id == 0 {
@@ -1252,15 +1295,10 @@ impl Dispatcher {
                 state.permission(0, state.default_channel(), needed),
             )
         });
-        // File transfer needs the power to be *granted*, not merely to reach the
-        // threshold. A stock Guest holds no `i_ft_file_upload_power` at all
-        // (resolves to 0) and a real 3.13.9 refuses it an upload even though the
-        // needed power is also 0 — so presence is part of the rule here. The
-        // comparison then follows the documented "equal or greater" on top.
-        if caller >= 1 && caller >= threshold {
+        if caller >= threshold && (!presence || caller >= 1) {
             return true;
         }
-        out.push(missing_permission_packet(power, ""));
+        out.push(missing_permission_packet(needed, ""));
         false
     }
 
@@ -1320,9 +1358,18 @@ impl Dispatcher {
                     return None;
                 }
             }
-            b"channeledit" => known::i_channel_modify_power(),
+            // `channeledit` has no command-level permission of its own. A stock
+            // 3.13.9 names the *field's* right (112 name, 113 topic, 114
+            // description, 115 password) rather than `i_channel_modify_power`
+            // (124); the field check below runs before the handler, and the
+            // handler keeps the separate tier rule (`i_channel_modify_power`
+            // against the channel's `i_channel_needed_modify_power`).
             b"channeldelete" => known::b_channel_delete_permanent(),
-            b"channelmove" => known::i_channel_modify_power(),
+            // `channelmove` is refused on the parent side: `b_channel_modify_parent`
+            // (107) when the new parent is the root and the target parent's
+            // `b_channel_create_child` (88) when it is another channel. That
+            // right is resolved in the parent's context, which this table has no
+            // channel for, so the handler decides.
             b"channelgetdescription" => known::i_channel_description_view_power(),
             b"clientmove" => {
                 // The handler compares the target: moving yourself is never
@@ -1339,10 +1386,18 @@ impl Dispatcher {
             // power rather than against 1. The handlers do that comparison with
             // `can_act_on`, which a `>= 1` check here would pre-empt and get
             // wrong.
-            b"clientedit" => known::b_client_modify_dbproperties(),
+            // `clientedit` is not gated here. A stock 3.13.9 names
+            // `b_client_modify_own_description` (229) for a description change
+            // whether it is the caller's own row or a peer's — the
+            // `field_refusal` branch below names that right unconditionally.
+            // `clientdbedit` is the verb that keeps the
+            // `b_client_modify_dbproperties` (230) gate.
             b"clientdbedit" => known::b_client_modify_dbproperties(),
             b"clientdbdelete" => known::b_client_delete_dbproperties(),
-            b"setclientchannelgroup" => known::i_client_permission_modify_power(),
+            // Moving a client between channel groups is a membership change:
+            // the official server names `i_group_member_remove_power` (168) for
+            // it, not `i_client_permission_modify_power` (174).
+            b"setclientchannelgroup" => known::i_group_member_remove_power(),
             b"clientsetserverquerylogin" => known::b_client_create_modify_serverquery_login(),
             b"apikeyadd" => known::b_virtualserver_apikey_add(),
             b"apikeydel" | b"apikeylist" => known::b_virtualserver_apikey_add(),
@@ -1363,7 +1418,13 @@ impl Dispatcher {
             b"banlist" => known::b_client_ban_list(),
 
             // ---- Complaints ----
-            b"complainadd" => known::i_client_complain_power(),
+            // `complainadd` is not gated here: `i_client_complain_power` is a
+            // *power*, compared in `complain_add` against the target's
+            // `i_client_needed_complain_power`. A stock Guest (0) may complain
+            // about another Guest, and a weak client is still refused a
+            // stronger target by that comparison; a `>= 1` gate here would
+            // pre-empt it and refuse the Guest-to-Guest case the official
+            // server allows.
             // `complaindel` splits own-vs-any in the handler.
             b"complaindelall" => known::b_client_complain_delete(),
             b"complainlist" => known::b_client_complain_list(),
@@ -1371,10 +1432,14 @@ impl Dispatcher {
             // ---- Messages ----
             b"sendtextmessage" => {
                 // The target decides the permission: server-wide chat, channel
-                // chat, or a private message each have their own.
+                // chat, or a private message each have their own. A direct
+                // message is a *power*, compared in `send_text` against the
+                // recipient's `i_client_needed_private_textmessage_power`; a
+                // stock Guest (0) may message another Guest, so a `>= 1` gate
+                // here would pre-empt the comparison and refuse it.
                 match command.number::<u32>("targetmode") {
                     Some(3) => known::b_client_server_textmessage_send(),
-                    Some(1) => known::i_client_private_textmessage_power(),
+                    Some(1) => return None,
                     _ => known::b_client_channel_textmessage_send(),
                 }
             }
@@ -1389,6 +1454,11 @@ impl Dispatcher {
             b"serverdelete" => known::b_virtualserver_delete(),
             b"serverstart" => known::b_virtualserver_start_any(),
             b"serverstop" => known::b_virtualserver_stop_any(),
+            // `serverlist` lists the instance's virtual servers. A stock 3.13.9
+            // gates it on `b_serverinstance_virtualserver_list` (3), which lives
+            // in Admin Server Query; the operator overlay carries it so the
+            // voice admin (and the desktop client's server list) still works.
+            b"serverlist" => known::b_serverinstance_virtualserver_list(),
             b"use" => known::b_virtualserver_select(),
             b"logview" => known::b_virtualserver_log_view(),
             b"logadd" => known::b_virtualserver_log_add(),
@@ -1420,11 +1490,21 @@ impl Dispatcher {
                     return None;
                 }
             }
-            b"permidgetbyname" | b"permidbyname" => known::b_serverinstance_permission_find(),
+            // The official server gates the name lookup on the permission-list
+            // right (5), not `b_serverinstance_permission_find` (6): it answers
+            // from the same table `permissionlist` renders.
+            b"permidgetbyname" | b"permidbyname" => known::b_serverinstance_permission_list(),
             b"permfind" => known::b_virtualserver_permission_find(),
-            b"serverrequestconnectioninfo" | b"getconnectioninfo" => {
-                known::b_virtualserver_connectioninfo_view()
-            }
+            // `permget` has no `cldbid`: it answers the caller's own effective
+            // value, so the self-service right `b_client_permissionoverview_own`
+            // (193) is what the official server names for it.
+            b"permget" => known::b_client_permissionoverview_own(),
+            // Only the instance-wide counters need this right. A stock 3.13.9
+            // answers the per-client `getconnectioninfo` to a Guest, even for a
+            // peer; gating it here refused the "connection" panel a fresh client
+            // opens on connect.
+            b"serverrequestconnectioninfo" => known::b_virtualserver_connectioninfo_view(),
+            b"getconnectioninfo" => return None,
 
             // ---- Lists ----
             //
@@ -1436,6 +1516,17 @@ impl Dispatcher {
             // wrong answer). A client still gets its tree: it subscribes, and
             // `channelsubscribe` pushes a `notifychannelcreated` per channel,
             // which is how the real server delivers the tree to a guest.
+            //
+            // `servergrouplist` and `channelgrouplist` are the exception: a
+            // stock 3.13.9 answers both to a Guest even though its Guest group
+            // (213) holds neither `b_virtualserver_servergroup_list` nor
+            // `b_virtualserver_channelgroup_list`. Measured on a 3.13.9 with the
+            // stock Guest default: `channellist` and `clientlist` come back
+            // `2568` naming perms 27/29, while the two group lists succeed. So
+            // the verbs are effectively ungated for a voice client, and they are
+            // left out of this match rather than granted to Guest — granting
+            // would make `notifyclientneededpermissions` advertise two rights
+            // the official group does not hold.
             b"channellist" => known::b_virtualserver_channel_list(),
             b"clientlist" => known::b_virtualserver_client_list(),
             b"serverinfo" => known::b_virtualserver_info_view(),
@@ -1448,10 +1539,12 @@ impl Dispatcher {
             // Reading a client's custom fields is its own view right; the search
             // verb above finds them, this one reads them.
             b"custominfo" => known::b_client_custom_info_view(),
+            // Writing them changes the client's database row, which is what
+            // `b_client_modify_dbproperties` (230) governs; the official server
+            // refuses a Guest `customset` with that id.
+            b"customset" => known::b_client_modify_dbproperties(),
             b"servergroupclientlist" => known::b_virtualserver_servergroup_client_list(),
             b"channelgroupclientlist" => known::b_virtualserver_channelgroup_client_list(),
-            b"servergrouplist" => known::b_virtualserver_servergroup_list(),
-            b"channelgrouplist" => known::b_virtualserver_channelgroup_list(),
             b"channelinfo" => known::b_channel_info_view(),
             b"clientinfo" => known::b_client_info_view(),
             //
@@ -1460,14 +1553,17 @@ impl Dispatcher {
             // handler applies on top of the list permission above.
 
             // ---- Permission lists ----
-            // `servergrouppermlist` and the batch auto-update verbs share the
-            // server-group permission-list right. (The query documentation names
-            // `b_permission_modify_power_ignore` for the batch form, but that is
-            // an Admin Server Query grant this single-admin server does not give
-            // its voice admins; using it here would lock them out of a verb they
-            // can otherwise reach.)
-            b"servergrouppermlist" | b"servergroupautoaddperm" | b"servergroupautodelperm" => {
-                known::b_virtualserver_servergroup_permission_list()
+            // `servergrouppermlist` lists a group's grants and is gated on the
+            // server-group permission-list right.
+            b"servergrouppermlist" => known::b_virtualserver_servergroup_permission_list(),
+            // The batch auto-update verbs are a permission *write* across a
+            // group class. A stock 3.13.9 names `b_permission_modify_power_ignore`
+            // (171) for them — measured, and it is the same "root" right that
+            // bypasses the Grant-Power ceiling in `grant_refusal`. It lives in
+            // Admin Server Query on the official server, so the operator overlay
+            // carries it or the voice admin could not use the verb.
+            b"servergroupautoaddperm" | b"servergroupautodelperm" => {
+                known::b_permission_modify_power_ignore()
             }
             b"channelgrouppermlist" => known::b_virtualserver_channelgroup_permission_list(),
             b"channelpermlist" => known::b_virtualserver_channel_permission_list(),
@@ -2978,18 +3074,10 @@ impl Dispatcher {
                 return ERROR_INSUFFICIENT_PERMISSIONS;
             }
         }
-        // Becoming channel commander needs `b_client_use_channel_commander`; a
-        // stock Guest does not hold it and a real 3.13.9 refuses the flag.
-        if is_channel_commander == Some(true) {
-            let permid = crate::perm::known::b_client_use_channel_commander();
-            if !self
-                .world
-                .with_state(|state| state.client_allows(client_id, permid))
-            {
-                out.push(missing_permission_packet(permid, ""));
-                return ERROR_INSUFFICIENT_PERMISSIONS;
-            }
-        }
+        // Becoming channel commander is a client's own statement about how it
+        // speaks, not a grant: a stock 3.13.9 accepts `client_is_channel_commander`
+        // from a Guest, so it is not gated here. The priority-speaker flag above
+        // keeps its own permission.
         // Asking for talk power needs `b_client_request_talker`. The stock Guest
         // holds it, so a guest can request; an operator revoking the request
         // (`=0`) needs nothing.
@@ -3736,16 +3824,12 @@ impl Dispatcher {
         };
         // A channel can raise the bar for editing it with
         // `i_channel_needed_modify_power`, compared against the caller's
-        // `i_channel_modify_power`. The field permissions below decide *what*
-        // may change; this decides whether this caller may touch the channel at
-        // all.
-        if !self.permits(client_id, crate::perm::known::i_channel_modify_power()) {
-            out.push(missing_permission_packet(
-                crate::perm::known::i_channel_modify_power(),
-                "",
-            ));
-            return ERROR_INSUFFICIENT_PERMISSIONS;
-        }
+        // `i_channel_modify_power`. The field permissions (checked before the
+        // handler) decide *what* may change; this decides whether this caller
+        // may touch the channel at all. A stock 3.13.9 refuses a Guest on the
+        // field's own right (112/113/114/115), so there is deliberately no
+        // command-level presence check on `i_channel_modify_power` here: naming
+        // 124 for a missing topic right was the measured divergence.
         let (own, needed) = self.world.with_state(|state| {
             (
                 state
@@ -6095,7 +6179,9 @@ impl Dispatcher {
             .world
             .with_state(|state| state.can_act_on(invoker, id, power, needed))
         {
-            out.push(missing_permission_packet(power, ""));
+            // The official server names the *needed* power the comparison
+            // failed on (199 server / 201 channel), not the caller's own.
+            out.push(missing_permission_packet(needed, ""));
             return ERROR_INSUFFICIENT_PERMISSIONS;
         }
 
@@ -6576,6 +6662,35 @@ impl Dispatcher {
         let parent = command.number::<u64>("cpid").unwrap_or(0);
         let order = command.number::<u64>("order").unwrap_or(0);
 
+        // A stock 3.13.9 refuses a `channelmove` on the parent side: moving a
+        // channel to the root needs `b_channel_modify_parent` (107), and moving
+        // it under another channel needs that parent's `b_channel_create_child`
+        // (88). The child right is resolved in the *target parent's* context,
+        // because that is the destination the caller is filing the channel into.
+        // The root has no parent channel to own the right, so 107 is resolved in
+        // the caller's own context. Client 0 is the server/query and bypasses the
+        // layer, as it does everywhere else.
+        if client_id != 0 {
+            let refused = self.world.with_state(|state| {
+                if parent == 0 {
+                    let permid = crate::perm::known::b_channel_modify_parent();
+                    (!state.client_allows(client_id, permid)).then_some(permid)
+                } else {
+                    let permid = crate::perm::known::b_channel_create_child();
+                    let allowed = state
+                        .clients
+                        .get(&client_id)
+                        .map(|client| state.permission(client.database_id, parent, permid) >= 1)
+                        .unwrap_or(false);
+                    (!allowed).then_some(permid)
+                }
+            });
+            if let Some(permid) = refused {
+                out.push(missing_permission_packet(permid, ""));
+                return ERROR_INSUFFICIENT_PERMISSIONS;
+            }
+        }
+
         let moved = self.world.with_state(|state| {
             if parent != 0 && !state.channels.contains_key(&parent) {
                 return None;
@@ -7020,6 +7135,7 @@ impl Dispatcher {
             client_id,
             known::i_ft_file_browse_power(),
             known::i_ft_needed_file_browse_power(),
+            true,
             out,
         ) {
             return ERROR_INSUFFICIENT_PERMISSIONS;
@@ -7114,6 +7230,7 @@ impl Dispatcher {
             client_id,
             known::i_ft_file_browse_power(),
             known::i_ft_needed_file_browse_power(),
+            true,
             out,
         ) {
             return ERROR_INSUFFICIENT_PERMISSIONS;
@@ -7218,6 +7335,7 @@ impl Dispatcher {
             client_id,
             known::i_ft_directory_create_power(),
             known::i_ft_needed_directory_create_power(),
+            true,
             out,
         ) {
             return ERROR_INSUFFICIENT_PERMISSIONS;
@@ -7243,6 +7361,7 @@ impl Dispatcher {
             client_id,
             known::i_ft_file_delete_power(),
             known::i_ft_needed_file_delete_power(),
+            true,
             out,
         ) {
             return ERROR_INSUFFICIENT_PERMISSIONS;
@@ -7303,6 +7422,7 @@ impl Dispatcher {
             client_id,
             known::i_ft_file_rename_power(),
             known::i_ft_needed_file_rename_power(),
+            true,
             out,
         ) {
             return ERROR_INSUFFICIENT_PERMISSIONS;
@@ -7361,6 +7481,10 @@ impl Dispatcher {
             client_id,
             known::i_ft_file_upload_power(),
             known::i_ft_needed_file_upload_power(),
+            // Upload compares the values only: a stock 3.13.9 allows a Guest
+            // whose power is 0 against a needed power of 0. The other verbs
+            // keep the presence rule.
+            false,
             out,
         ) {
             return ERROR_INSUFFICIENT_PERMISSIONS;
@@ -7505,6 +7629,7 @@ impl Dispatcher {
             client_id,
             known::i_ft_file_download_power(),
             known::i_ft_needed_file_download_power(),
+            true,
             out,
         ) {
             return ERROR_INSUFFICIENT_PERMISSIONS;
@@ -11909,8 +12034,8 @@ mod tests {
         let id = world.with_state(|state| {
             let (id, database_id) =
                 state.add_client("uid".into(), "probe".into(), String::new(), String::new());
-            // Becoming channel commander needs `b_client_use_channel_commander`;
-            // a promoted admin holds it, a fresh guest does not.
+            // `client_is_channel_commander` needs no permission, so the fresh
+            // guest sets it; the other flags are stored regardless.
             state.promote_to_admin(database_id);
             id
         });

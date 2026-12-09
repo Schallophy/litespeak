@@ -1448,6 +1448,22 @@ impl State {
 
     /// The instance and start/stop verbs a stock 3.13.9 keeps in Admin Server
     /// Query, as stored permission rows.
+    ///
+    /// `b_serverinstance_virtualserver_list` (3) and
+    /// `b_permission_modify_power_ignore` (171) are here because the voice verbs
+    /// that need them — `serverlist` and the `servergroupauto*perm` batch — are
+    /// gated on exactly the rights a stock Admin Server Query holds, and this
+    /// server has no query login to hand them to. Without the overlay the voice
+    /// admin would be locked out of the desktop client's server list.
+    ///
+    /// The two snapshot rights are here for the same reason. A stock 3.13.9
+    /// keeps them out of the Server Admin group, so removing them from that
+    /// table (which matches the measured stock grants) would otherwise leave the
+    /// voice operator unable to run `serversnapshotcreate`.
+    ///
+    /// `b_serverinstance_textmessage_send` (`gm`) is the same story: only Admin
+    /// Server Query holds it, and a voice operator sending a server-wide message
+    /// is exactly the case the overlay exists for.
     fn operator_permissions() -> Vec<(u32, i32, bool, bool)> {
         [
             "b_channel_create_modify_with_codec_celtmono48",
@@ -1458,10 +1474,13 @@ impl State {
             "b_channel_group_inheritance_end",
             "b_client_is_sticky",
             "b_group_is_permanent",
+            "b_permission_modify_power_ignore",
             "b_serverinstance_modify_settings",
             "b_serverinstance_permission_find",
             "b_serverinstance_permission_list",
             "b_serverinstance_stop",
+            "b_serverinstance_textmessage_send",
+            "b_serverinstance_virtualserver_list",
             "b_serverquery_login_create",
             "b_serverquery_login_delete",
             "b_serverquery_login_list",
@@ -1469,6 +1488,8 @@ impl State {
             "b_virtualserver_delete",
             "b_virtualserver_permission_reset",
             "b_virtualserver_select",
+            "b_virtualserver_snapshot_create",
+            "b_virtualserver_snapshot_deploy",
             "b_virtualserver_start_any",
             "b_virtualserver_stop_any",
             "i_client_max_clones_uid",
@@ -1959,9 +1980,21 @@ pub fn grant_power_key(permission: &str) -> Option<u32> {
             .find_map(|prefix| crate::permissions::id(&format!("{prefix}{name}")))
     };
     let permid = crate::permissions::id(name).or_else(|| prefixed(name))?;
-    // A client-only name the stock table dropped has no official id, so it has
-    // no Grant-Power either; accepting one would ship a colliding number.
-    if !crate::permissions::is_wire_known(permid) {
+    // The key this returns is `GRANT_POWER_BASE + permid`, never a wire id, so
+    // it is safe to accept for any permission the internal table knows — even
+    // one the official 3.13.9 leaves out of `permissionlist`. The stock group
+    // tables still carry those Grant-Powers (`b_channel_create_private` is 75
+    // on Server Admin, 100 on Admin Server Query), and they are stored here so
+    // the Grant-Power ceiling works. `is_wire_known` stays the wire filter: it
+    // is false for the synthetic key, so permission lists, replies and
+    // snapshots drop the row and no numeric id is ever invented for it.
+    //
+    // A bare permission name is different. Resolving `b_channel_create_private`
+    // to its own Grant-Power would let a write for that permission land on the
+    // Grant-Power key instead of the permission, whose internal row number (88)
+    // reads as `b_channel_create_child` on the wire. So a name with no wire id
+    // is only accepted in the explicit `i_needed_modify_power_` form.
+    if !crate::permissions::is_wire_known(permid) && base.is_none() {
         return None;
     }
     // A Grant-Power of a Grant-Power is not itself a grantable permission; it is

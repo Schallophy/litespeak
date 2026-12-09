@@ -172,8 +172,6 @@ pub fn server_admin() -> &'static [Row] {
         ("b_virtualserver_join_ignore_password", 1, false, false),
         ("b_virtualserver_notify_register", 1, false, false),
         ("b_virtualserver_notify_unregister", 1, false, false),
-        ("b_virtualserver_snapshot_create", 1, false, false),
-        ("b_virtualserver_snapshot_deploy", 1, false, false),
         ("b_virtualserver_modify_name", 1, false, false),
         ("b_virtualserver_modify_welcomemessage", 1, false, false),
         ("b_virtualserver_modify_maxclients", 1, false, false),
@@ -369,6 +367,7 @@ pub fn server_admin() -> &'static [Row] {
         ("i_client_needed_permission_modify_power", 75, false, false),
         ("i_client_max_avatar_filesize", 200000, false, false),
         ("i_client_max_channel_subscriptions", -1, false, false),
+        ("i_client_max_clones_uid", 10, false, false),
         ("b_client_skip_channelgroup_permissions", 1, false, false),
         ("b_client_ignore_bans", 1, false, false),
         ("b_client_use_reserved_slot", 1, false, false),
@@ -772,6 +771,12 @@ pub fn server_admin() -> &'static [Row] {
         ),
         (
             "i_needed_modify_power_channel_create_permanent",
+            75,
+            false,
+            false,
+        ),
+        (
+            "i_needed_modify_power_channel_create_private",
             75,
             false,
             false,
@@ -1955,6 +1960,12 @@ pub fn server_admin_template() -> &'static [Row] {
         ),
         (
             "i_needed_modify_power_channel_create_permanent",
+            75,
+            false,
+            false,
+        ),
+        (
+            "i_needed_modify_power_channel_create_private",
             75,
             false,
             false,
@@ -3471,6 +3482,12 @@ pub fn admin_server_query() -> &'static [Row] {
         ),
         (
             "i_needed_modify_power_channel_create_permanent",
+            100,
+            false,
+            false,
+        ),
+        (
+            "i_needed_modify_power_channel_create_private",
             100,
             false,
             false,

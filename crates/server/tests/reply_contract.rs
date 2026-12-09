@@ -63,6 +63,22 @@ fn dispatcher() -> Dispatcher {
             row.server_groups
                 .push(litespeak_server::world::SERVER_ADMIN_GROUP);
         });
+        // This fixture models the fully-privileged operator, not a stock
+        // Server Admin: several of the replies below are gated on rights a
+        // 3.13.9 keeps in Admin Server Query (`b_serverinstance_info_view`,
+        // `b_serverinstance_binding_list`), and a refusal pushes no packet at
+        // all — which used to let these checks pass without parsing anything.
+        // Granting the query set makes each `Some(..)` below prove a reply
+        // arrived and parsed.
+        let query_grants = litespeak_server::perm::admin_server_query_grants();
+        if let Some(row) = state.database.get_mut("AAAAAAAAAAAAAAAAAAAAAAAAAAA=") {
+            for (permid, grant) in query_grants {
+                if !row.permissions.iter().any(|(id, _, _, _)| *id == permid) {
+                    row.permissions
+                        .push((permid, grant.value, grant.negated, grant.skip));
+                }
+            }
+        }
         state.tokens.push(litespeak_server::store::StoredToken {
             token: "abc".into(),
             description: "invite".into(),
@@ -193,6 +209,17 @@ fn check(dispatcher: &Dispatcher, command: &str, expected: Option<&str>) {
         "`{command}` did not end in an error packet: {:?}",
         String::from_utf8_lossy(error.content())
     );
+    // A named reply has to actually arrive. Without this a refusal, which pushes
+    // no data packets at all, would satisfy every `Some(..)` check by having
+    // nothing to parse.
+    if expected.is_some() {
+        assert!(
+            !data.is_empty(),
+            "`{command}` answered no {}: {:?}",
+            expected.unwrap_or_default(),
+            String::from_utf8_lossy(error.content())
+        );
+    }
     for packet in data {
         // Broadcasts are notifications and are checked by their own name.
         let name = if packet.content().starts_with(b"notify") {
@@ -326,7 +353,7 @@ fn the_management_replies_parse() {
     check(&d, "serveridgetbyport", Some("ServerIdGetByPortResponse"));
     check(
         &d,
-        "permidgetbyname permsid=b_client_kick",
+        "permidgetbyname permsid=b_channel_modify_topic",
         Some("PermIdByNameResponse"),
     );
     check(&d, "permissionlist", None);

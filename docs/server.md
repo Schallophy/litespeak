@@ -469,6 +469,16 @@ to the client, so no server command carries it. Its internal CSV row number is
 `permidbyname`, permission writes and permission lists: accepting it would hand
 out a different permission.
 
+`b_channel_create_private` is in the same position for its Grant-Power: it is
+absent from the 3.13.9 `permissionlist` (so it has no official numeric id), yet
+the live Server Admin and Admin Server Query group tables still carry
+`i_needed_modify_power_channel_create_private`. This server stores that
+Grant-Power under the synthetic key `GRANT_POWER_BASE + 88` so the ceiling works.
+The key is never wire-known, so the stored grant lists and snapshots drop the
+row and no numeric id is invented for it; a write by the raw number is refused.
+A lookup (`permidgetbyname`/`permget`) still renders the synthetic key as its
+number, the same way it renders every other Grant-Power by its official id.
+
 `b_client_force_push_to_talk` is a client-side convention, not a server check.
 Measured: a client was granted the permission while connected to a 3.13.9; the
 server sent no event about it and `clientinfo` was unchanged, so the client
@@ -561,6 +571,16 @@ refuses `clientlist`, `channellist`, `serverinfo`, `clientdblist`, `banlist`,
 `complainlist`, the `*find` verbs and the group-client lists, each naming the
 permission it wants. `version` is the one read it allows.
 
+The two *group* lists are the exception. A 3.13.9 with the stock Guest default
+answers `servergrouplist` and `channelgrouplist` to a Guest even though its Guest
+group holds neither `b_virtualserver_servergroup_list` (153) nor
+`b_virtualserver_channelgroup_list` (156); `channellist` and `clientlist` on the
+same connection are refused with `2568` naming perms 27 and 29. So those two
+verbs are effectively ungated for a voice client, and this server leaves them out
+of `required_permission` rather than granting the rights to Guest — a grant would
+also make `notifyclientneededpermissions` advertise two rights the official group
+does not hold.
+
 This corrects an earlier, wrong decision in this document. The old text said the
 stock server answers these to anyone, and cited `tests/probe_guest_reads.rs` as
 the proof. That probe was run against a real server whose default server group
@@ -593,7 +613,10 @@ group 211. The values matter — several are negative or `skip`, the
 are part of the table. The instance template groups are separate tables
 (`server_admin_template()`, `admin_server_query()`, `guest_server_query()`), so
 Admin Server Query holds the instance and start/stop verbs a stock server keeps
-out of Server Admin.
+out of Server Admin. The two snapshot verbs are one of those: Admin Server Query
+holds `b_virtualserver_snapshot_create` / `_deploy`, the stock Server Admin group
+does not, so a voice Server Admin is refused `serversnapshotcreate` and the
+query front end is allowed it.
 
 A stock server hands those query verbs to a ServerQuery login, and this server
 does the same: the query front end runs with `admin_query_grants()`. The one
@@ -602,7 +625,9 @@ client is promoted to Server Admin; on an imported database the first Server
 Admin to join this run is selected instead. In both cases the selected row gets
 the query verbs in `operator_permissions`, not group 211. The group table itself
 stays the stock 211 set, so a client later added to Server Admin gets exactly
-the stock permissions. A guest never claims the overlay.
+the stock permissions. A guest never claims the overlay. The overlay is what
+keeps `serverlist`, `gm` and the two snapshot verbs reachable for a voice
+operator, since a stock 3.13.9 keeps every one of them in Admin Server Query.
 
 ### Machine id and instance group types
 
@@ -628,7 +653,10 @@ is added to or removed from **every regular** server group in that class at once
 That reads `i_group_auto_update_type`. A group with no value, or a template/query
 group (kind 0 or 2), is never touched — measured against a live 3.13.9, where
 `sgtype=45` wrote to the regular Server Admin group and `sgtype=50` (Query Admin)
-wrote to no regular group at all.
+wrote to no regular group at all. A stock 3.13.9 gates both verbs on
+`b_permission_modify_power_ignore` (171), the same "root" right that bypasses the
+Grant-Power ceiling; the operator overlay carries it so the voice admin can still
+use them.
 
 The default groups' `kind` now matches a stock 3.13.9: Guest and Server Admin are
 regular (kind 1), not template/query as they were here. Without that, a

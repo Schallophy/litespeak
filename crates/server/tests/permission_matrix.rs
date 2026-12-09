@@ -17,50 +17,6 @@ use litespeak_server::perm::{Grant, known};
 use litespeak_server::world::World;
 use tsproto_packets::packets::OutPacket;
 
-/// The multi-server and instance verbs a stock 3.13.9 keeps in Admin Server
-/// Query. The fixture has no query connection, so its admin row gets them; the
-/// real Server Admin group keeps the stock table.
-fn grant_operator_permissions(state: &mut litespeak_server::world::State, database_id: i64) {
-    let names = [
-        "b_channel_create_modify_with_codec_celtmono48",
-        "b_channel_create_modify_with_codec_speex16",
-        "b_channel_create_modify_with_codec_speex32",
-        "b_channel_create_modify_with_codec_speex8",
-        "b_channel_create_private",
-        "b_channel_group_inheritance_end",
-        "b_client_is_sticky",
-        "b_group_is_permanent",
-        "b_serverinstance_modify_settings",
-        "b_serverinstance_permission_find",
-        "b_serverinstance_permission_list",
-        "b_serverinstance_stop",
-        "b_serverquery_login_create",
-        "b_serverquery_login_delete",
-        "b_serverquery_login_list",
-        "b_virtualserver_create",
-        "b_virtualserver_delete",
-        "b_virtualserver_permission_reset",
-        "b_virtualserver_select",
-        "b_virtualserver_start_any",
-        "b_virtualserver_stop_any",
-        "i_client_max_clones_uid",
-    ];
-    let Some(row) = state
-        .database
-        .values_mut()
-        .find(|row| row.database_id == database_id)
-    else {
-        return;
-    };
-    for name in names {
-        let permid = litespeak_server::permissions::id(name)
-            .unwrap_or_else(|| panic!("unknown permission {name}"));
-        if !row.permissions.iter().any(|(id, _, _, _)| *id == permid) {
-            row.permissions.push((permid, 1, false, false));
-        }
-    }
-}
-
 fn admin_world() -> (Arc<World>, Dispatcher, u16) {
     let world = World::new();
     let id = world.with_state(|state| {
@@ -72,7 +28,6 @@ fn admin_world() -> (Arc<World>, Dispatcher, u16) {
         );
         seed_row(state, database_id, "admin-uid", "admin");
         state.promote_to_admin(database_id);
-        grant_operator_permissions(state, database_id);
         id
     });
     let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
@@ -128,7 +83,6 @@ fn two_clients() -> (Arc<World>, Dispatcher, u16, u16) {
         );
         seed_row(state, admin_db, "admin-uid", "admin");
         state.promote_to_admin(admin_db);
-        grant_operator_permissions(state, admin_db);
         (guest, admin)
     });
     let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
@@ -371,6 +325,51 @@ fn channeledit_topic_needs_the_topic_permission() {
     );
 }
 
+/// A caller that holds only the field's right may edit that field, even with no
+/// `i_channel_modify_power` at all, as long as the channel's
+/// `i_channel_needed_modify_power` is 0.
+///
+/// This is the half the old command-level gate broke: it demanded
+/// `i_channel_modify_power` (124) before the field was ever inspected, so a
+/// client with `b_channel_modify_topic` (113) but no modify power could not set
+/// a topic. A stock 3.13.9 decides on the field right and the channel's tier,
+/// and names 113 when the field right is missing.
+#[test]
+fn a_caller_with_only_the_topic_right_may_set_the_topic() {
+    let (world, d, guest, _admin) = two_clients();
+    // The stock Guest holds neither the topic right nor any modify power.
+    world.with_state(|state| {
+        let row = state
+            .database
+            .values_mut()
+            .find(|row| row.uid == "guest-uid")
+            .expect("guest row");
+        row.permissions
+            .push((known::b_channel_modify_topic(), 1, false, false));
+    });
+
+    let reply = d.handle(guest, b"channeledit cid=1 channel_topic=hello");
+    assert_eq!(
+        error_id(&reply),
+        Some(0),
+        "a caller holding only the topic right was refused: {}",
+        body(&reply)
+    );
+
+    // And without the topic right, the refusal names 113, not 124.
+    let refused = without_permission(&world, known::b_channel_modify_topic(), || {
+        d.handle(guest, b"channeledit cid=1 channel_topic=hello")
+    });
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            litespeak_server::permissions::wire_id(known::b_channel_modify_topic())
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
 #[test]
 fn channeledit_password_needs_the_password_permission() {
     let (world, d, id) = admin_world();
@@ -412,15 +411,78 @@ fn channeledit_encryption_needs_the_make_encrypted_permission() {
 
 // ---- reads that expose other people -----------------------------------------
 
+/// Only the instance-wide `serverrequestconnectioninfo` needs the connection
+/// permission. A stock 3.13.9 answers the per-client `getconnectioninfo` to a
+/// Guest, even for a peer, so that verb is not gated at all.
 #[test]
-fn the_connection_info_needs_its_permission() {
+fn the_instance_connection_info_needs_its_permission() {
     let (world, d, id) = admin_world();
     gate(
         &world,
         &d,
         id,
-        "getconnectioninfo",
+        "serverrequestconnectioninfo",
         known::b_virtualserver_connectioninfo_view(),
+    );
+}
+
+/// A fresh Guest may read connection details — its own and a peer's — while the
+/// instance-wide counters stay refused.
+#[test]
+fn a_guest_may_read_connection_info_but_not_the_instance_counters() {
+    let (_world, d, guest, admin) = two_clients();
+    for command in [
+        "getconnectioninfo".to_string(),
+        format!("getconnectioninfo clid={admin}"),
+    ] {
+        let reply = d.handle(guest, command.as_bytes());
+        assert_ne!(
+            error_id(&reply),
+            Some(2568),
+            "a fresh guest was refused `{command}`: {}",
+            body(&reply)
+        );
+        assert_eq!(error_id(&reply), Some(0), "{}", body(&reply));
+    }
+
+    let refused = d.handle(guest, b"serverrequestconnectioninfo");
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            litespeak_server::permissions::wire_id(known::b_virtualserver_connectioninfo_view())
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
+/// `serverlist` needs `b_serverinstance_virtualserver_list` (3) — measured on a
+/// stock 3.13.9, where a Guest and even a stock Server Admin are refused. The
+/// operator overlay carries the right so the voice admin still works.
+#[test]
+fn serverlist_needs_the_instance_list_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "serverlist",
+        known::b_serverinstance_virtualserver_list(),
+    );
+}
+
+/// `permget` reads the caller's own effective value, so the official server
+/// gates it on the self-service `b_client_permissionoverview_own` (193).
+#[test]
+fn permget_needs_the_own_permission_overview_permission() {
+    let (world, d, id) = admin_world();
+    gate(
+        &world,
+        &d,
+        id,
+        "permget permsid=b_channel_join_permanent",
+        known::b_client_permissionoverview_own(),
     );
 }
 
@@ -743,6 +805,49 @@ fn a_fresh_guest_may_join_poke_and_chat() {
     }
 }
 
+/// The three self-service verbs a stock 3.13.9 allows a Guest: a complaint
+/// against a peer, a direct message, and an upload. Each is a power compared
+/// against a needed power of 0, not a boolean grant, so a Guest (both 0) passes.
+#[test]
+fn a_fresh_guest_may_complain_message_and_upload() {
+    let (world, d, guest, _admin) = two_clients();
+    // A second Guest is the peer: a stock Guest group holds no complaint power
+    // and its needed complaint power is 0, so Guest-vs-Guest is allowed.
+    let peer = world.with_state(|state| {
+        let (peer, peer_db) = state.add_client(
+            "peer-uid".into(),
+            "peer".into(),
+            String::new(),
+            String::new(),
+        );
+        seed_row(state, peer_db, "peer-uid", "peer");
+        peer
+    });
+    let peer_db = world.with_state(|state| {
+        state
+            .database
+            .values()
+            .find(|row| row.uid == "peer-uid")
+            .expect("peer row")
+            .database_id
+    });
+
+    for command in [
+        format!("complainadd tcldbid={peer_db} message=bad"),
+        format!("sendtextmessage targetmode=1 target={peer} msg=hi"),
+        "ftinitupload cid=1 name=note.txt size=4".to_string(),
+    ] {
+        let reply = d.handle(guest, command.as_bytes());
+        assert_ne!(
+            error_id(&reply),
+            Some(2568),
+            "a fresh guest was refused `{command}`: {}",
+            body(&reply)
+        );
+        assert_eq!(error_id(&reply), Some(0), "{}", body(&reply));
+    }
+}
+
 /// A fresh guest may not do the administrative things, and the refusal names a
 /// permission.
 #[test]
@@ -783,6 +888,11 @@ fn a_fresh_guest_may_not_administer() {
 /// gated and answers with `notifychannelsubscribed` per channel. It must not
 /// repeat the tree as `notifychannelcreated`; the client already has those ids
 /// and rejects the duplicates with `invalid channelID`.
+///
+/// The two group lists are not in the refused set. A 3.13.9 with the stock Guest
+/// default answers `servergrouplist` and `channelgrouplist` to a Guest, even
+/// though its Guest group holds neither of the matching `*_group_list` grants;
+/// see `the_group_lists_are_served_to_a_guest`.
 #[test]
 fn the_list_commands_each_need_their_permission() {
     let (_world, d, guest, _admin) = two_clients();
@@ -804,11 +914,6 @@ fn the_list_commands_each_need_their_permission() {
         (
             "clientdbfind pattern=*",
             known::b_virtualserver_client_dbsearch(),
-        ),
-        ("servergrouplist", known::b_virtualserver_servergroup_list()),
-        (
-            "channelgrouplist",
-            known::b_virtualserver_channelgroup_list(),
         ),
     ] {
         let reply = d.handle(guest, command.as_bytes());
@@ -834,6 +939,50 @@ fn the_list_commands_each_need_their_permission() {
         Some(2568),
         "a guest must still be able to read the version"
     );
+}
+
+/// The group lists are served to a Guest, matching a stock 3.13.9.
+///
+/// The query documentation names `b_virtualserver_servergroup_list` (153) and
+/// `b_virtualserver_channelgroup_list` (156) for these verbs, but a 3.13.9 with
+/// the stock Guest default answers both without error even though its Guest
+/// group holds neither grant. The answer is the same `notify…` shape the join
+/// book already pushes, so a client asking again must not be refused.
+#[test]
+fn the_group_lists_are_served_to_a_guest() {
+    let (world, d, guest, _admin) = two_clients();
+    let (server_list, channel_list) = (
+        known::b_virtualserver_servergroup_list(),
+        known::b_virtualserver_channelgroup_list(),
+    );
+    for permid in [server_list, channel_list] {
+        let held = world.with_state(|state| state.effective_permission(guest, permid));
+        assert_eq!(
+            held,
+            Some(0),
+            "the stock Guest must not hold {}",
+            litespeak_server::permissions::name(permid)
+        );
+    }
+
+    for (command, notify) in [
+        ("servergrouplist", "notifyservergrouplist"),
+        ("channelgrouplist", "notifychannelgrouplist"),
+    ] {
+        let reply = d.handle(guest, command.as_bytes());
+        assert_ne!(
+            error_id(&reply),
+            Some(2568),
+            "a guest was refused `{command}`: {}",
+            body(&reply)
+        );
+        assert_eq!(error_id(&reply), Some(0), "{}", body(&reply));
+        assert!(
+            body(&reply).contains(notify),
+            "`{command}` did not answer with `{notify}`: {}",
+            body(&reply)
+        );
+    }
 }
 
 /// `channelsubscribeall` only acknowledges the subscriptions. The tree itself
@@ -866,25 +1015,60 @@ fn subscribing_only_acknowledges_the_subscriptions() {
 
 // ---- clientedit: own description vs someone else's ---------------------------
 
-/// Editing *someone else's* description needs `b_client_modify_description`.
+/// Editing *someone else's* description through `clientedit` names
+/// `b_client_modify_own_description` (229), not `b_client_modify_description`
+/// (228).
+///
+/// That is what a stock 3.13.9 was measured to answer for both your own and a
+/// peer's description through `clientedit`. `clientdbedit` keeps the own-vs-any
+/// split and the `b_client_modify_dbproperties` (230) command gate; that verb is
+/// checked separately.
 #[test]
 fn editing_another_clients_description_needs_its_permission() {
     // `two_clients` is (guest, admin); the caller here is the admin.
     let (world, d, guest, admin) = two_clients();
-    // The caller is the admin, the target is the guest: not self-editing.
-    // `clientedit` also needs `b_client_modify_dbproperties` as its command-level
-    // gate, so strip only the description permission — stripping every source
-    // for it would take the command gate away too and the refusal would name
-    // the wrong permission.
+    // The caller is the admin, the target is the guest: not self-editing, yet
+    // the official server still names the `_own` permission for `clientedit`.
     let command = format!("clientedit clid={guest} client_description=changed");
-    let refused = without_permission(&world, known::b_client_modify_description(), || {
+    let refused = without_permission(&world, known::b_client_modify_own_description(), || {
         d.handle(admin, command.as_bytes())
     });
     assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
     assert!(
         body(&refused).contains(&format!(
             "failed_permid={}",
-            litespeak_server::permissions::wire_id(known::b_client_modify_description())
+            litespeak_server::permissions::wire_id(known::b_client_modify_own_description())
+        )),
+        "{}",
+        body(&refused)
+    );
+
+    let allowed = d.handle(admin, command.as_bytes());
+    assert_ne!(error_id(&allowed), Some(2568), "{}", body(&allowed));
+}
+
+/// `clientdbedit` is the verb that keeps `b_client_modify_dbproperties` (230):
+/// measured on both servers, unlike `clientedit` above.
+#[test]
+fn clientdbedit_needs_the_dbproperties_permission() {
+    let (world, d, _guest, admin) = two_clients();
+    let guest_db = world.with_state(|state| {
+        state
+            .database
+            .values()
+            .find(|row| row.uid == "guest-uid")
+            .expect("guest row")
+            .database_id
+    });
+    let command = format!("clientdbedit cldbid={guest_db} client_description=changed");
+    let refused = without_permission(&world, known::b_client_modify_dbproperties(), || {
+        d.handle(admin, command.as_bytes())
+    });
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            litespeak_server::permissions::wire_id(known::b_client_modify_dbproperties())
         )),
         "{}",
         body(&refused)
@@ -1252,17 +1436,14 @@ fn your_own_permission_overview_uses_the_own_permission() {
 
 // ---- client flags: commander, sticky, avatar --------------------------------
 
-/// Becoming channel commander needs `b_client_use_channel_commander`.
+/// Setting `client_is_channel_commander` is not gated: a stock 3.13.9 accepts it
+/// from a Guest. The priority-speaker flag keeps its own permission, so the two
+/// flags are not interchangeable.
 #[test]
-fn becoming_channel_commander_needs_its_permission() {
-    let (world, d, id) = admin_world();
-    gate(
-        &world,
-        &d,
-        id,
-        "clientupdate client_is_channel_commander=1",
-        known::b_client_use_channel_commander(),
-    );
+fn a_guest_may_become_channel_commander() {
+    let (_world, d, guest, _admin) = two_clients();
+    let reply = d.handle(guest, b"clientupdate client_is_channel_commander=1");
+    assert_eq!(error_id(&reply), Some(0), "{}", body(&reply));
 }
 
 /// Pinning yourself to your channel needs `b_client_is_sticky`, and a sticky
@@ -1466,6 +1647,21 @@ fn reading_custom_fields_needs_its_permission() {
     );
 }
 
+/// Writing a client's custom fields changes its database row, which the
+/// official server gates on `b_client_modify_dbproperties` (230).
+#[test]
+fn writing_custom_fields_needs_the_dbproperties_permission() {
+    let (world, d, id) = admin_world();
+    let db = world.with_state(|state| state.clients[&id].database_id);
+    gate(
+        &world,
+        &d,
+        id,
+        &format!("customset cldbid={db} ident=tsb value=v"),
+        known::b_client_modify_dbproperties(),
+    );
+}
+
 /// A file command on a locked channel needs `cpw` unless the caller holds
 /// `b_ft_ignore_password`.
 #[test]
@@ -1587,29 +1783,24 @@ fn granting_the_talker_flag_needs_its_permission() {
 
 /// `b_permission_modify_power_ignore` lets a caller set a permission above its
 /// Grant-Power. Without it, the same edit is refused.
+///
+/// The operator overlay grants this right to the first admin (the `serverlist`
+/// and batch-auto-update gates need it), so the fixture holds it; the refusal
+/// half strips it first.
 #[test]
 fn permission_modify_power_ignore_bypasses_the_ceiling() {
     let (world, d, id) = admin_world();
-    // The stock Server Admin does NOT hold this right, so the plain grant is
-    // refused by the Grant-Power ceiling.
-    let refused = d.handle(
-        id,
-        b"servergroupaddperm sgid=211 permsid=i_channel_join_power permvalue=9999",
-    );
+    // With the right taken away, the plain grant is refused by the Grant-Power
+    // ceiling.
+    let refused = without_permission(&world, known::b_permission_modify_power_ignore(), || {
+        d.handle(
+            id,
+            b"servergroupaddperm sgid=211 permsid=i_channel_join_power permvalue=9999",
+        )
+    });
     assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
 
-    // Grant the ignore right on the admin's own row, then the same edit passes.
-    world.with_state(|state| {
-        let client = state.clients.get(&id).expect("admin");
-        let db = client.database_id;
-        state
-            .database
-            .values_mut()
-            .find(|r| r.database_id == db)
-            .expect("row")
-            .permissions
-            .push((known::b_permission_modify_power_ignore(), 1, false, false));
-    });
+    // With it in place, the same edit passes.
     let allowed = d.handle(
         id,
         b"servergroupaddperm sgid=211 permsid=i_channel_join_power permvalue=9999",
@@ -2179,7 +2370,9 @@ fn serveredit_min_client_version_needs_its_permission() {
 // ---- file transfer: powers, compared against the needed power -----------------
 
 /// A file command is refused when the caller's `i_ft_*_power` is below the
-/// virtual server's `i_ft_needed_*_power`.
+/// virtual server's `i_ft_needed_*_power`, and the refusal names the *needed*
+/// permission — the side the comparison failed on, which is what a stock 3.13.9
+/// answers.
 #[test]
 fn file_browsing_needs_the_browse_power() {
     let (world, d, id) = admin_world();
@@ -2192,7 +2385,7 @@ fn file_browsing_needs_the_browse_power() {
     assert!(
         body(&refused).contains(&format!(
             "failed_permid={}",
-            litespeak_server::permissions::wire_id(known::i_ft_file_browse_power())
+            litespeak_server::permissions::wire_id(known::i_ft_needed_file_browse_power())
         )),
         "{}",
         body(&refused)
@@ -2209,13 +2402,31 @@ fn file_delete_needs_the_delete_power() {
         d.handle(id, b"ftdeletefile cid=1 name=/x")
     });
     assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    // The needed power (240), not the caller's own (239).
     assert!(
         body(&refused).contains(&format!(
             "failed_permid={}",
-            litespeak_server::permissions::wire_id(known::i_ft_file_delete_power())
+            litespeak_server::permissions::wire_id(known::i_ft_needed_file_delete_power())
         )),
         "{}",
         body(&refused)
+    );
+}
+
+/// `ftcreatedir` names `i_ft_needed_directory_create_power` (246), the needed
+/// side, and a Guest is still refused because the verb keeps the presence rule.
+#[test]
+fn ftcreatedir_needs_the_needed_directory_create_power() {
+    let (_world, d, guest, _admin) = two_clients();
+    let reply = d.handle(guest, b"ftcreatedir cid=1 dirname=docs");
+    assert_eq!(error_id(&reply), Some(2568), "{}", body(&reply));
+    assert!(
+        body(&reply).contains(&format!(
+            "failed_permid={}",
+            litespeak_server::permissions::wire_id(known::i_ft_needed_directory_create_power())
+        )),
+        "{}",
+        body(&reply)
     );
 }
 
@@ -2226,10 +2437,9 @@ fn file_delete_needs_the_delete_power() {
 #[test]
 fn complaining_about_a_stronger_client_is_refused() {
     let (world, d, guest, admin) = two_clients();
-    // Give the caller the command-level gate (`complainadd` also needs
-    // `i_client_complain_power`), so the *only* thing that can refuse it is the
-    // target's needed power. Without this the command gate refuses first and the
-    // test would pass even with the needed-power rule deleted.
+    // The command has no boolean gate, so the *only* thing that can refuse it
+    // is the target's needed power. Give the guest a power below the admin's
+    // floor and leave the stock groups alone.
     world.with_state(|state| {
         state
             .database
@@ -2275,10 +2485,9 @@ fn complaining_about_a_stronger_client_is_refused() {
 #[test]
 fn messaging_a_stronger_client_is_refused() {
     let (world, d, guest, admin) = two_clients();
-    // Give the caller the command-level gate, so the *only* thing that can
-    // refuse it is the target's needed power. A stock guest holds neither, and
-    // without this the command gate refuses first and the test would pass even
-    // with the needed-power rule deleted.
+    // The command has no boolean gate, so the *only* thing that can refuse it
+    // is the target's needed power. Give the guest a power below the admin's
+    // floor and leave the stock groups alone.
     world.with_state(|state| {
         state
             .database
@@ -2334,15 +2543,100 @@ fn deleting_a_channel_needs_its_permission() {
     );
 }
 
+/// Moving a channel to the root needs `b_channel_modify_parent` (107), and
+/// moving it under another channel needs that parent's
+/// `b_channel_create_child` (88) — not `i_channel_modify_power` (124), which is
+/// what a stock 3.13.9 was measured to answer with.
 #[test]
-fn moving_a_channel_needs_its_permission() {
+fn moving_a_channel_needs_the_parent_permission() {
     let (world, d, id) = admin_world();
+    // To the root: `b_channel_modify_parent`.
     gate(
         &world,
         &d,
         id,
         "channelmove cid=1 cpid=0 order=1",
-        known::i_channel_modify_power(),
+        known::b_channel_modify_parent(),
+    );
+
+    // Under another channel: the *target parent's* `b_channel_create_child`.
+    let parent = world.with_state(|state| {
+        let id = state.next_channel_id();
+        let mut channel = litespeak_server::world::Channel::default_channel();
+        channel.id = id;
+        channel.name = "Parent".into();
+        channel.is_default = false;
+        state.channels.insert(id, channel);
+        id
+    });
+    gate(
+        &world,
+        &d,
+        id,
+        &format!("channelmove cid=1 cpid={parent} order=1"),
+        known::b_channel_create_child(),
+    );
+}
+
+/// The `b_channel_create_child` check for `channelmove` is resolved against the
+/// *target parent* channel, not the moved channel.
+///
+/// Put the grant only on the parent's own permissions (where the caller has no
+/// other source) and take it away from every group and row; the move must
+/// succeed because the parent holds it. Then strip the parent's copy and the
+/// same move is refused naming 88.
+#[test]
+fn channelmove_checks_the_target_parents_child_right() {
+    let (world, d, guest, _admin) = two_clients();
+    let parent = world.with_state(|state| {
+        let id = state.next_channel_id();
+        let mut channel = litespeak_server::world::Channel::default_channel();
+        channel.id = id;
+        channel.name = "Parent".into();
+        channel.is_default = false;
+        state.channels.insert(id, channel);
+        id
+    });
+    // The stock Guest holds neither the child right nor modify power; grant the
+    // child right on the *parent channel* only.
+    world.with_state(|state| {
+        state
+            .channels
+            .get_mut(&parent)
+            .expect("parent channel")
+            .permissions
+            .insert(known::b_channel_create_child(), Grant::allow(1));
+    });
+
+    let command = format!("channelmove cid=1 cpid={parent} order=1");
+    let allowed = d.handle(guest, command.as_bytes());
+    assert_eq!(
+        error_id(&allowed),
+        Some(0),
+        "a move into a parent holding the child right was refused: {}",
+        body(&allowed)
+    );
+
+    // Move the channel back out, then strip the parent's right: the same move is
+    // now refused naming 88.
+    world.with_state(|state| {
+        state.channels.get_mut(&1).expect("default").parent = 0;
+        state
+            .channels
+            .get_mut(&parent)
+            .expect("parent channel")
+            .permissions
+            .remove(&known::b_channel_create_child());
+    });
+    let refused = d.handle(guest, command.as_bytes());
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            litespeak_server::permissions::wire_id(known::b_channel_create_child())
+        )),
+        "{}",
+        body(&refused)
     );
 }
 
@@ -2408,36 +2702,42 @@ fn granting_a_permission_needs_its_grant_power() {
 #[test]
 fn raising_group_modify_power_above_your_own_is_refused() {
     let (world, d, id) = admin_world();
-    // Isolate rule 3. Set the caller's own `i_group_modify_power` to 10, and its
-    // Grant-Power for `i_group_modify_power` to 50, so rules 1, 2 and 5 all pass
-    // for a new value of 20 — which is above the caller's own 10, so only rule 3
-    // can refuse it.
-    world.with_state(|state| {
-        let group = state
-            .server_groups
-            .iter_mut()
-            .find(|g| g.id == litespeak_server::world::SERVER_ADMIN_GROUP)
-            .expect("admin group");
-        group
-            .permissions
-            .insert(known::i_group_modify_power(), Grant::allow(10));
-        let key = litespeak_server::world::grant_power_key("i_group_modify_power").expect("key");
-        group.permissions.insert(key, Grant::allow(50));
-        // Group 8's own tier must also be below the caller's 10, or the tier
-        // check refuses the allowed case for an unrelated reason.
-        let guest_group = state
-            .server_groups
-            .iter_mut()
-            .find(|g| g.id == litespeak_server::world::GUEST_SERVER_GROUP)
-            .expect("guest group");
-        guest_group
-            .permissions
-            .insert(known::i_group_needed_modify_power(), Grant::allow(5));
+    // Rule 3 has to be isolated from the `b_permission_modify_power_ignore`
+    // override, which the operator overlay grants and which skips all five
+    // Grant-Power rules. Strip it for the whole test.
+    let refused = without_permission(&world, known::b_permission_modify_power_ignore(), || {
+        // Isolate rule 3. Set the caller's own `i_group_modify_power` to 10, and
+        // its Grant-Power for `i_group_modify_power` to 50, so rules 1, 2 and 5
+        // all pass for a new value of 20 — which is above the caller's own 10, so
+        // only rule 3 can refuse it.
+        world.with_state(|state| {
+            let group = state
+                .server_groups
+                .iter_mut()
+                .find(|g| g.id == litespeak_server::world::SERVER_ADMIN_GROUP)
+                .expect("admin group");
+            group
+                .permissions
+                .insert(known::i_group_modify_power(), Grant::allow(10));
+            let key =
+                litespeak_server::world::grant_power_key("i_group_modify_power").expect("key");
+            group.permissions.insert(key, Grant::allow(50));
+            // Group 8's own tier must also be below the caller's 10, or the tier
+            // check refuses the allowed case for an unrelated reason.
+            let guest_group = state
+                .server_groups
+                .iter_mut()
+                .find(|g| g.id == litespeak_server::world::GUEST_SERVER_GROUP)
+                .expect("guest group");
+            guest_group
+                .permissions
+                .insert(known::i_group_needed_modify_power(), Grant::allow(5));
+        });
+        d.handle(
+            id,
+            b"servergroupaddperm sgid=213 permsid=i_group_modify_power permvalue=20",
+        )
     });
-    let refused = d.handle(
-        id,
-        b"servergroupaddperm sgid=213 permsid=i_group_modify_power permvalue=20",
-    );
     assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
     assert!(
         body(&refused).contains(&format!(
@@ -2978,8 +3278,6 @@ fn every_gated_command_has_a_matrix_case() {
         "clientdbfind",
         "customsearch",
         "custominfo",
-        "servergrouplist",
-        "channelgrouplist",
         "channelinfo",
         "banlist",
         "complainlist",
@@ -3093,14 +3391,21 @@ fn every_gated_command_has_a_matrix_case() {
         "setclientchannelgroup",
         "customset",
         "customdelete",
+        "serverlist",
+        "permget",
     ];
 
     let source = include_str!("../src/commands.rs");
     let start = source
         .find("fn required_permission")
         .expect("required_permission");
+    // The next method, whatever its visibility: the dispatcher's methods are
+    // `pub(super)` now that they are split across `commands/`, so a bare
+    // `\n    fn ` would run past the end of this one and swallow the whole
+    // dispatch table.
     let end = source[start..]
-        .find("\n    fn ")
+        .find("\n    pub(super) fn ")
+        .or_else(|| source[start..].find("\n    fn "))
         .map(|offset| start + offset)
         .unwrap_or(source.len());
     let block = &source[start..end];
@@ -3208,6 +3513,142 @@ fn every_matrix_permission_exists_in_the_source() {
     }
 }
 
+/// The refusal names the audit measured on a stock 3.13.9, per verb.
+///
+/// Each case drives the verb as a Guest (or a caller stripped of the right) and
+/// asserts the exact `failed_permid` a real server sends. The matrix cases above
+/// prove *which* permission is enforced; this pins the *number* on the wire, so a
+/// renamed constant or a re-mapped arm fails here.
+#[test]
+fn the_measured_refusal_names_match_the_official_server() {
+    let (_world, d, guest, _admin) = two_clients();
+    let cases: [(&str, u32); 12] = [
+        // `channeledit` names the field's own right, not `i_channel_modify_power`
+        // (124).
+        ("channeledit cid=1 channel_name=x", 112),
+        ("channeledit cid=1 channel_topic=x", 113),
+        ("channeledit cid=1 channel_description=x", 114),
+        ("channeledit cid=1 channel_password=x", 115),
+        // `channelmove`: the root needs `b_channel_modify_parent`, a real parent
+        // needs that parent's `b_channel_create_child`.
+        ("channelmove cid=1 cpid=0 order=1", 107),
+        ("channelmove cid=1 cpid=2 order=1", 88),
+        // `clientedit` names `b_client_modify_own_description` even for a peer.
+        ("clientedit clid=1 client_description=x", 229),
+        // `clientdbedit` keeps `b_client_modify_dbproperties`.
+        ("clientdbedit cldbid=1 client_description=x", 230),
+        // The batch auto-update verbs name the "ignore" right, not 154.
+        (
+            "servergroupautoaddperm sgtype=45 permsid=i_client_max_idletime permvalue=60",
+            171,
+        ),
+        (
+            "servergroupautodelperm sgtype=45 permsid=i_client_max_idletime",
+            171,
+        ),
+        // `permidgetbyname` names the list right (5), not `_find` (6).
+        ("permidgetbyname permsid=b_channel_join_permanent", 5),
+        // `serverlist` is gated on the instance list right (3).
+        ("serverlist", 3),
+    ];
+    for (command, wire) in cases {
+        let reply = d.handle(guest, command.as_bytes());
+        assert_eq!(
+            error_id(&reply),
+            Some(2568),
+            "`{command}` was not refused: {}",
+            body(&reply)
+        );
+        assert!(
+            body(&reply).contains(&format!("failed_permid={wire}")),
+            "`{command}` did not name permid {wire}: {}",
+            body(&reply)
+        );
+    }
+}
+
+/// The remaining measured names that need a non-Guest caller, because the stock
+/// Guest already fails an earlier comparison or holds the field right.
+#[test]
+fn the_measured_power_refusal_names_match_the_official_server() {
+    // `clientkick` names the *needed* power the comparison failed on.
+    {
+        let (world, d, guest, admin) = two_clients();
+        // A Guest's kick power (0) is below a stock peer's needed floor (25), so
+        // the server kick is refused with the needed server power (199).
+        let refused = d.handle(
+            guest,
+            format!("clientkick clid={admin} reasonid=5").as_bytes(),
+        );
+        assert!(
+            body(&refused).contains("failed_permid=199"),
+            "server kick did not name 199: {}",
+            body(&refused)
+        );
+        // And the channel kick names 201.
+        let refused = d.handle(
+            guest,
+            format!("clientkick clid={admin} reasonid=4").as_bytes(),
+        );
+        assert!(
+            body(&refused).contains("failed_permid=201"),
+            "channel kick did not name 201: {}",
+            body(&refused)
+        );
+        let _ = world;
+    }
+
+    // `setclientchannelgroup` names `i_group_member_remove_power` (168).
+    {
+        let (_world, d, guest, _admin) = two_clients();
+        let refused = d.handle(guest, b"setclientchannelgroup cldbid=1 cgid=202");
+        assert!(
+            body(&refused).contains("failed_permid=168"),
+            "setclientchannelgroup did not name 168: {}",
+            body(&refused)
+        );
+    }
+
+    // `ftcreatedir` / `ftdeletefile` name the needed powers (246 / 240).
+    {
+        let (_world, d, guest, _admin) = two_clients();
+        let created = d.handle(guest, b"ftcreatedir cid=1 dirname=docs");
+        assert!(
+            body(&created).contains("failed_permid=246"),
+            "ftcreatedir did not name 246: {}",
+            body(&created)
+        );
+        let deleted = d.handle(guest, b"ftdeletefile cid=1 name=/x");
+        assert!(
+            body(&deleted).contains("failed_permid=240"),
+            "ftdeletefile did not name 240: {}",
+            body(&deleted)
+        );
+    }
+
+    // `permget` names the self-service overview right (193).
+    {
+        let (_world, d, guest, _admin) = two_clients();
+        let refused = d.handle(guest, b"permget permsid=b_channel_join_permanent");
+        assert!(
+            body(&refused).contains("failed_permid=193"),
+            "permget did not name 193: {}",
+            body(&refused)
+        );
+    }
+
+    // `customset` names `b_client_modify_dbproperties` (230).
+    {
+        let (_world, d, guest, _admin) = two_clients();
+        let refused = d.handle(guest, b"customset cldbid=1 ident=tsb value=v");
+        assert!(
+            body(&refused).contains("failed_permid=230"),
+            "customset did not name 230: {}",
+            body(&refused)
+        );
+    }
+}
+
 /// Wire permission ids are the official 3.13.9 numbering, not the client CSV
 /// order: an official client or stock tool sends `permid=52` for
 /// `b_virtualserver_modify_name`, and must get that permission, not the one
@@ -3304,5 +3745,202 @@ fn api_and_query_login_commands_gate_on_their_permission() {
             "`{command}` named the wrong permission: {}",
             body(&refused)
         );
+    }
+}
+
+// ---- the stock group tables match the live 3.13.9 database -------------------
+
+/// The stock Server Admin group no longer grants the two snapshot rights.
+///
+/// Measured against a live 3.13.9: the rights live in Admin Server Query, which
+/// holds 100 on both, so a stock Server Admin is refused `serversnapshotcreate`
+/// with `perm=49`. Keeping the grants here made a litespeak admin able to
+/// snapshot where a stock one cannot.
+///
+/// This checks the *group table* and a client that holds only that group. The
+/// operator overlay deliberately keeps the snapshot rights (it stands in for the
+/// missing query login), so `admin_world()` would be the wrong fixture here.
+#[test]
+fn the_server_admin_group_does_not_grant_the_snapshot_rights() {
+    let world = World::new();
+    let id = world.with_state(|state| {
+        let (id, database_id) = state.add_client(
+            "stock-admin-uid".into(),
+            "stock".into(),
+            String::new(),
+            String::new(),
+        );
+        state.database.insert(
+            "stock-admin-uid".into(),
+            litespeak_server::store::StoredClient {
+                database_id,
+                uid: "stock-admin-uid".into(),
+                nickname: "stock".into(),
+                description: String::new(),
+                icon_id: 0,
+                name_phonetic: String::new(),
+                server_groups: vec![litespeak_server::world::SERVER_ADMIN_GROUP],
+                channel_group: litespeak_server::world::GUEST_CHANNEL_GROUP,
+                first_connected: 0,
+                last_connected: 0,
+                total_connections: 1,
+                permissions: Vec::new(),
+            },
+        );
+        id
+    });
+    let d = Dispatcher::new(world.clone(), ServerConfig::default());
+    let (create, deploy) = world.with_state(|state| {
+        (
+            state
+                .server_groups
+                .iter()
+                .find(|g| g.id == litespeak_server::world::SERVER_ADMIN_GROUP)
+                .expect("admin group")
+                .permissions
+                .contains_key(&known::b_virtualserver_snapshot_create()),
+            state
+                .server_groups
+                .iter()
+                .find(|g| g.id == litespeak_server::world::SERVER_ADMIN_GROUP)
+                .expect("admin group")
+                .permissions
+                .contains_key(&known::b_virtualserver_snapshot_deploy()),
+        )
+    });
+    assert!(
+        !create,
+        "the stock Server Admin still grants snapshot create"
+    );
+    assert!(
+        !deploy,
+        "the stock Server Admin still grants snapshot deploy"
+    );
+
+    // And the verb is refused to that admin with the measured permission, not
+    // merely absent from the table.
+    let refused = d.handle(id, b"serversnapshotcreate");
+    assert_eq!(error_id(&refused), Some(2568), "{}", body(&refused));
+    assert!(
+        body(&refused).contains(&format!(
+            "failed_permid={}",
+            litespeak_server::permissions::wire_id(known::b_virtualserver_snapshot_create())
+        )),
+        "{}",
+        body(&refused)
+    );
+}
+
+/// Admin Server Query keeps both snapshot rights (100 each on the live server).
+///
+/// This is the half that makes the refusal above meaningful: the right exists,
+/// it is just held by the query group, and a real 3.13.9 answers
+/// `serversnapshotcreate` to that group.
+#[test]
+fn the_admin_server_query_group_keeps_the_snapshot_rights() {
+    let grants = litespeak_server::perm::admin_query_grants();
+    for permid in [
+        known::b_virtualserver_snapshot_create(),
+        known::b_virtualserver_snapshot_deploy(),
+    ] {
+        assert_eq!(
+            grants.get(&permid).map(|grant| grant.value),
+            Some(1),
+            "Admin Server Query lost the snapshot right {permid}"
+        );
+    }
+}
+
+/// The Server Admin group carries the clone cap and the private-channel
+/// Grant-Power the live database has.
+#[test]
+fn the_server_admin_group_matches_the_measured_clone_and_grant_power_rows() {
+    let (world, _d, _id) = admin_world();
+    world.with_state(|state| {
+        let group = state
+            .server_groups
+            .iter()
+            .find(|g| g.id == litespeak_server::world::SERVER_ADMIN_GROUP)
+            .expect("admin group");
+        // `i_client_max_clones_uid = 10` is the live group's value; without it a
+        // second admin has no clone cap from the group at all.
+        assert_eq!(
+            group
+                .permissions
+                .get(&known::i_client_max_clones_uid())
+                .map(|grant| grant.value),
+            Some(10),
+            "the stock Server Admin lost its clone cap"
+        );
+        // The Grant-Power for `b_channel_create_private` is a real row in the
+        // live database (75 here, 100 in Admin Server Query).
+        let key = litespeak_server::world::grant_power_key(
+            "i_needed_modify_power_channel_create_private",
+        )
+        .expect("the private-channel Grant-Power must resolve");
+        assert_eq!(
+            group.permissions.get(&key).map(|grant| grant.value),
+            Some(75),
+            "the stock Server Admin lost the private-channel Grant-Power"
+        );
+    });
+}
+
+/// The private-channel Grant-Power is stored internally but never sent.
+///
+/// `b_channel_create_private` has no official numeric id (it is absent from the
+/// 3.13.9 `permissionlist`), so the synthetic key `GRANT_POWER_BASE + 88`
+/// (100088) must stay off the wire: `is_wire_known` is false for it, and the
+/// numeric id would read as `i_needed_modify_power_channel_create_child` (32856).
+#[test]
+fn the_private_channel_grant_power_never_reaches_the_wire() {
+    let key =
+        litespeak_server::world::grant_power_key("i_needed_modify_power_channel_create_private")
+            .expect("the private-channel Grant-Power must resolve");
+    assert_eq!(key, litespeak_server::world::GRANT_POWER_BASE + 88);
+    assert!(
+        !litespeak_server::permissions::is_wire_known(key),
+        "the synthetic Grant-Power key must never be wire-known"
+    );
+    // The bare permission name still has no Grant-Power of its own: resolving it
+    // would let a write for the permission land on the Grant-Power key.
+    assert_eq!(
+        litespeak_server::world::grant_power_key("b_channel_create_private"),
+        None
+    );
+
+    // The group permission list a group editor reads filters it out: the row is
+    // held by the live Server Admin group but never named, with or without
+    // `-permsid`.
+    let (_world, d, id) = admin_world();
+    for command in [
+        "servergrouppermlist sgid=211",
+        "servergrouppermlist sgid=211 -permsid",
+    ] {
+        let list = body(&d.handle(id, command.as_bytes()));
+        assert!(
+            !list.contains("100088"),
+            "`{command}` leaked the synthetic key: {list}"
+        );
+        assert!(
+            !list.contains("channel_create_private"),
+            "`{command}` named the id-less permission: {list}"
+        );
+    }
+}
+
+/// Building all three stock tables does not panic: every name resolves.
+///
+/// `perm::from_rows` panics on a name it cannot resolve, so a missing or
+/// misspelled row would fail here before any server starts.
+#[test]
+fn the_three_admin_tables_build() {
+    for rows in [
+        litespeak_server::stock_groups::server_admin(),
+        litespeak_server::stock_groups::server_admin_template(),
+        litespeak_server::stock_groups::admin_server_query(),
+    ] {
+        let grants = litespeak_server::perm::from_rows(rows);
+        assert!(!grants.is_empty(), "a stock table resolved to no grants");
     }
 }
