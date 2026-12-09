@@ -22,6 +22,24 @@ Repository-specific rules for agents working in `litespeak`.
   `AGENTS.md`, `CHANGELOG.md`, `docs/` or the licence files does not start a
   test run.
 
+## No real user data
+
+- Code, tests, fixtures, docs, `CHANGELOG.md`, commit messages, pull request
+  bodies, release notes and comments must not contain real client or user
+  data: nicknames, unique identifiers or UIDs, account IDs, IP or host
+  addresses, email addresses, avatars, database/client ids, tokens, passwords,
+  private keys, or screenshots of a live server.
+- Use synthetic fixtures: `Alice`/`Bob`, `name`/`name1`, `uid-1`,
+  `127.0.0.1`, `example.com`, `cldbid=1`. Build a production-shaped test case
+  from a fixture, never by copying a live row.
+- Describe a live incident by its class ("one client", "two devices"); include
+  a nickname, UID or other identifying value only with the owner's explicit
+  consent.
+- Maintainer attribution, the repository URL/owner and the licence/NOTICE
+  identity are the only real identities allowed. A maintainer's own client
+  identity, account sync items, server address or database rows must not be
+  used as test data.
+
 ## Versioning
 
 - Use plain versions by default: `server-v0.1.1`, `server-v0.1.2`,
