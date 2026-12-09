@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>LiteSpeak</title>
+  <rect x="8" y="8" width="1008" height="1008" rx="184" fill="#ffffff" stroke="#0b0b0c" stroke-width="3"/>
+  <g fill="#0b0b0c">
+    <path d="M 300 313 L 405 248 Q 421 240 432 252 L 452 575 Q 456 594 470 603 L 640 682 Q 660 695 646 708 L 486 800 Q 470 810 455 801 L 312 704 Q 297 695 297 678 L 297 328 Q 297 313 300 313 Z"/>
+    <rect x="566" y="395" width="60" height="165" rx="30"/>
+    <rect x="660" y="340" width="60" height="275" rx="30"/>
+    <rect x="754" y="415" width="58" height="135" rx="29"/>
+  </g>
+</svg>
