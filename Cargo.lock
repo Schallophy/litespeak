@@ -2108,6 +2108,7 @@ dependencies = [
  "futures",
  "litespeak-client",
  "log",
+ "md5",
  "num-bigint 0.4.8",
  "rand 0.10.4",
  "rusqlite",
