@@ -334,3 +334,55 @@ fn a_channel_switch_is_broadcast_once() {
          applies it twice and answers \"already member of channel\""
     );
 }
+
+/// A server-group create/delete reaches both clients' group tables.
+///
+/// The full list is a notification, not a private reply: the book replaces its
+/// old table on it, so the deleted row disappears. Before this, the acting
+/// client could drop the group locally and the other client kept drawing it
+/// forever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_group_delete_reaches_the_other_client() {
+    let _ = env_logger::builder().is_test(true).try_init();
+    let addr = spawn_server().await;
+    // The first *client* is the admin slot. Connect it and let the server
+    // register it before the guest joins; two simultaneous connects race for
+    // that slot.
+    let first = connect(addr, "first");
+    wait_for(&[&first], "the admin to connect", |s| s[0].connected).await;
+    let second = connect(addr, "second");
+
+    wait_for(&[&first, &second], "both members to appear", |s| {
+        s.iter().all(|s| s.users.len() >= 2)
+    })
+    .await;
+
+    first.send(
+        litespeak_client::command::parse("server_group_create", r#"{"name":"Doomed"}"#)
+            .expect("a valid group create"),
+    );
+
+    let created = wait_for(&[&first, &second], "the group on both clients", |s| {
+        s.iter()
+            .all(|s| s.server_groups.iter().any(|g| g.name == "Doomed"))
+    })
+    .await;
+    let group_id = created[0]
+        .server_groups
+        .iter()
+        .find(|g| g.name == "Doomed")
+        .expect("the created group")
+        .id;
+
+    let delete = format!(r#"{{"groupId":{group_id}}}"#);
+    first.send(
+        litespeak_client::command::parse("server_group_delete", &delete)
+            .expect("a valid group delete"),
+    );
+
+    wait_for(&[&first, &second], "the group to disappear", |s| {
+        s.iter()
+            .all(|s| !s.server_groups.iter().any(|g| g.name == "Doomed"))
+    })
+    .await;
+}
