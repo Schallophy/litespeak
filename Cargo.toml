@@ -84,7 +84,7 @@ tsproto-structs = { path = "crates/protocol/utils/tsproto-structs" }
 audiopus = "0.3.0-rc.0"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "fs", "io-util", "net", "signal"] }
 futures = "0.3"
-num-bigint = "0.4"
+num-bigint = "0.5"
 
 # Account side (myTeamSpeak login, key chain, sync items).
 #
