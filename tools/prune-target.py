@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
 """Keep `target/` from growing without bound.
 
-Cargo never garbage-collects `target/`. Editing a crate changes the metadata
-hash of every test binary that links it, so each run leaves a new executable
-and object files behind; a week of work reached ~44 GB here.
+Two different things make the tree grow, and two scripts deal with them.
 
-Deleting arbitrary old files is *not* safe: Cargo's fingerprints do not always
-notice that a build script's output disappeared, and the next build then fails
-on a missing generated file. This script therefore only does two things:
+*One copy per build configuration.* Cargo 1.100 keeps each compilation unit's
+output — the `.rlib`, every test executable and all its `.rcgu.o` files — in
+`target/<profile>/build/<crate>/<hash>/out/`, and a new hash means a new
+directory that Cargo never removes. `tools/prune-fingerprints.py` collects
+those; run it first, and run it often. It keeps the copies still in use, so the
+next build still hits the cache.
 
-* remove the `incremental` caches, which are cheap to regenerate and never
-  shared between builds;
-* when `target/` is above `--max-gb`, run `cargo clean` — the one operation
-  that discards artifacts and fingerprints together, so the tree stays
-  consistent.
+*The caches.* The `incremental` directories hold the per-crate state that makes
+the next build fast. They are cheap to regenerate and never shared between
+builds, so dropping them is always safe; it costs one slow build. They do not
+grow without bound on their own, but they hold whatever was left behind by an
+older layout, and they are a large part of the tree.
+
+*When the tree is too big.* When `target/` is above `--max-gb`, run `cargo
+clean` — the one operation that discards artifacts and fingerprints together,
+so the tree stays consistent. Deleting arbitrary old files is *not* safe:
+Cargo's fingerprints do not always notice that a build script's output
+disappeared, and the next build then fails on a missing generated file.
 
 Usage:
     tools/prune-target.py                 # clean only if above 20 GiB
