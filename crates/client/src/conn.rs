@@ -501,6 +501,13 @@ pub async fn run(
                     log::info!("Event stream ended");
                     break 'session;
                 }
+                Step::Item(Some(Err(e))) if goodbye_deadline.is_some() => {
+                    // We asked for this: the server closes the socket after
+                    // acknowledging `clientdisconnect`. A stream error during
+                    // that close is the normal teardown, not "connection lost".
+                    log::info!("Event stream ended after the requested goodbye: {e}");
+                    break 'session;
+                }
                 Step::Item(Some(Err(e))) => {
                     log::error!("Event stream failed: {e}");
                     if nickname_in_use(&e) && attempt + 1 < MAX_NAME_ATTEMPTS {
@@ -532,6 +539,12 @@ pub async fn run(
                 }
             }
         }
+        // A session loop only ends when the connection is over; a nickname
+        // refusal is an explicit `continue 'attempt` from inside it. Falling
+        // through to the next candidate would turn a requested disconnect (or
+        // a server that ended the session) into an automatic redial under a
+        // suffixed name.
+        break 'attempt;
     }
 
     // Falling out of the attempt loop without ever reaching the teardown means
