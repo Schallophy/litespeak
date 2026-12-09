@@ -451,6 +451,21 @@ pub async fn serve_with_files(
                                     StreamItem::Command(command) => {
                                         let content = command.data().packet().content().to_vec();
                                         let (name, _) = CommandParser::new(&content);
+                                        if name == b"clientdisconnect" {
+                                            // The client asked to leave before
+                                            // the join announcements finished; a
+                                            // replay through the dispatcher would
+                                            // answer `command not found`.
+                                            goodbye(
+                                                &mut connection,
+                                                &world,
+                                                client_id,
+                                                &content,
+                                                false,
+                                            )
+                                            .await?;
+                                            return Ok(());
+                                        }
                                         // Only these are safe to answer
                                         // before the tree: their replies
                                         // reference no channel, so the
@@ -771,6 +786,13 @@ pub async fn serve_with_files(
                             // the client rejects the duplicate ids/names.
                             if name == b"channellist" || name == b"channelsubscribeall" {
                                 continue;
+                            }
+                            if name == b"clientdisconnect" {
+                                // The leave arrived during the join window.
+                                // Answer it with the same goodbye the runner
+                                // sends, not `command not found`.
+                                goodbye(&mut connection, &world, client_id, &content, true).await?;
+                                return Ok(());
                             }
                             // Replay as the joining client, never as client 0:
                             // a guest's early command must still be checked.
@@ -1181,6 +1203,62 @@ fn sync_connection_stats(world: &Arc<World>, client_id: u16, connection: &Connec
 }
 
 /// Reads commands until the connection ends./// Reads commands until the connection ends.
+/// Answers a `clientdisconnect` and ends the session cleanly.
+///
+/// A stock client does not close on the `error` reply alone: it clears its
+/// resender only when its own `clid` shows up in a `notifyclientleftview`.
+/// Without that packet a manual disconnect waits out the client's five-second
+/// teardown timeout and surfaces as "connection lost".
+///
+/// `send_packet` only queues, so the transport is polled until the left view is
+/// acknowledged or a short grace expires. That keeps the packet around for a
+/// retransmission if the first UDP datagram is lost.
+async fn goodbye(
+    connection: &mut Connection,
+    world: &Arc<World>,
+    client_id: u16,
+    content: &[u8],
+    announce: bool,
+) -> Result<(), SessionError> {
+    let return_code = command_arg(content, b"return_code");
+    let reply = crate::commands::error_packet(0, &return_code);
+    connection.send_packet(reply)?;
+
+    // The departing session first: it needs its own left view before the
+    // transport ends. Everyone else gets the same packet.
+    let left_ack = match world.leave_view(client_id) {
+        Some(packet) => {
+            log_outgoing(&packet);
+            Some(connection.send_packet(packet)?)
+        }
+        None => None,
+    };
+    if let Some(packet) = world.remove(client_id)
+        && announce
+    {
+        world.broadcast(None, &packet);
+    }
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        let mut next = connection.next();
+        match futures::poll!(&mut next) {
+            std::task::Poll::Ready(Some(Ok(StreamItem::AckPacket(ack))))
+                if left_ack.is_some_and(|id| id <= ack) =>
+            {
+                break;
+            }
+            std::task::Poll::Ready(None) => break,
+            _ => {}
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    Ok(())
+}
+
 async fn run_command_loop(
     connection: &mut Connection,
     broadcasts: &mut UnboundedReceiver<OutPacket>,
@@ -1313,17 +1391,7 @@ async fn run_command_loop(
                 }
 
                 if name == b"clientdisconnect" {
-                    // A stock client waits for the `error` reply to its
-                    // `clientdisconnect`. Closing the socket without it makes
-                    // the client report "connection lost" on a clean manual
-                    // disconnect, even though the server did exactly what was
-                    // asked. Flush the acknowledgement before ending.
-                    let return_code = command_arg(&content, b"return_code");
-                    let reply = crate::commands::error_packet(0, &return_code);
-                    connection.send_packet(reply)?;
-                    let mut next = connection.next();
-                    let _ = futures::poll!(&mut next);
-                    return Ok(());
+                    return goodbye(connection, world, client_id, &content, true).await;
                 }
                 if name == b"quit" {
                     return Ok(());
