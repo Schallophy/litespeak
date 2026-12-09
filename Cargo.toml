@@ -15,15 +15,11 @@ members = [
     "crates/protocol/utils/tsproto-structs",
     "crates/protocol/utils/tsproto-types",
 ]
-# The vendored protocol stack used to be upstream's own workspace, excluded here
-# and pulled in by path. It is now part of this workspace so there is one
-# lockfile, one `target/` and one dependency graph. Its layout under
-# `crates/protocol` is upstream's, unchanged — see `crates/protocol/VENDORING.md`.
-#
-# The upstream crates keep upstream's formatting (hard tabs, compressed params)
-# and carry upstream's `.rustfmt.toml`. Reformatting them with a different
-# configuration rewrites ~500 files, and every future re-vendor then conflicts
-# in every file, so do not run a formatter over them with other settings.
+# The protocol stack under `crates/protocol` started as a vendored copy of
+# upstream `tsclientlib`. It is first-party now: provenance, the upstream
+# revision and the initial local changes are recorded in
+# `crates/protocol/VENDORING.md`. The workspace keeps one lockfile, one
+# `target/` and one dependency graph for it, like every other member.
 
 [workspace.package]
 version = "0.1.25"
@@ -43,25 +39,22 @@ zstd = "0.13"
 # writes this server's own JSON, so the runtime never depends on SQLite.
 rusqlite = { version = "0.41", features = ["bundled"] }
 
-# Pinned by revision on purpose: the whole point of this fork is a reproducible
-# build. A floating git dependency means two builds of the same commit can
-# produce different libraries.
+# The protocol crates are first-party, but their origin is recorded in
+# `crates/protocol/VENDORING.md`: upstream ReSpeak/tsclientlib at
+# ee3bc6f45a7137db7793ba5593a321df400d53e5 (master, 2026-07-22; last upstream
+# code push 2026-07-22). They are not tracked against upstream any more; later
+# commits in this tree are ordinary history, not a vendored diff.
 #
-# choose rev = master@2026-07-22, which carries the AudioQueue "partial packet"
-# fix (servers that send more than one frame per packet used to decode as
-# broken audio). crates.io's 0.2.0 predates it.
+# The tree was originally taken at that revision because it carries the
+# AudioQueue "partial packet" fix (servers that send more than one frame per
+# packet used to decode as broken audio); crates.io's 0.2.0 predates it.
 #
-# **Vendored, not a git dependency.** The copy in `crates/protocol` and
-# `crates/client/src/session` is upstream at the revision below, unmodified
-# except where a comment says so. It lives in the tree because the myTeamSpeak ID
-# proof needs two things upstream does not expose: the connection's `shared_iv`
-# (hence `unstable`) and, more importantly, the length of that IV — the server
-# decides between a 20-byte and a 64-byte `beta`, and upstream hardcodes 54.
-# Editing a git dependency is not possible; a fork would be a separate repo to
-# keep in step. Something in the tree is the only form where the change is
-# reviewable next to the reason for it.
+# The myTeamSpeak ID proof needed two things upstream did not expose: the
+# connection's `shared_iv` (hence `unstable`) and the negotiated length of that
+# IV — the server decides between a 20-byte and a 64-byte `beta`, and upstream
+# hardcoded 54. That is why the protocol lives in the tree rather than behind
+# an uneditable dependency.
 #
-# Upstream revision: ee3bc6f45a7137db7793ba5593a321df400d53e5 (master, 2026-07-22)
 # The client session is a module of `litespeak-client` now (`src/session/`), so
 # its features live in `crates/client/Cargo.toml`: `unstable` exposes the shared
 # IV, and `audio` is the Opus path the session uses. Its own nickname lookup

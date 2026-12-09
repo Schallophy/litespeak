@@ -15,14 +15,22 @@ use tsproto_structs::*;
 pub struct MessagesToBookDeclarations<'a>(&'a messages_to_book::MessagesToBookDeclarations<'a>);
 
 impl<'a> Deref for MessagesToBookDeclarations<'a> {
-	type Target = messages_to_book::MessagesToBookDeclarations<'a>;
-	fn deref(&self) -> &Self::Target { self.0 }
+    type Target = messages_to_book::MessagesToBookDeclarations<'a>;
+    fn deref(&self) -> &Self::Target {
+        self.0
+    }
 }
 
 impl Default for MessagesToBookDeclarations<'static> {
-	fn default() -> Self { MessagesToBookDeclarations(&DATA) }
+    fn default() -> Self {
+        MessagesToBookDeclarations(&DATA)
+    }
 }
 
 fn get_property(p: &Property, name: &str) -> String {
-	format!("PropertyValue::{}({})", p.get_inner_type_as_name().unwrap(), name)
+    format!(
+        "PropertyValue::{}({})",
+        p.get_inner_type_as_name().unwrap(),
+        name
+    )
 }

@@ -9,7 +9,8 @@ keywords = ["teamspeak3", "ts3"]
 license = "MIT OR Apache-2.0"
 publish = false
 build = "build/build.rs"
-edition = "2018"
+edition = "2024"
+rust-version.workspace = true
 include = [
 	"/Cargo.toml",
 	"/README.md",

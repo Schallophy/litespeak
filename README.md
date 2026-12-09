@@ -106,7 +106,7 @@ Nothing else needs to be installed on the target machine.
 
 | Path | What it is |
 |---|---|
-| `crates/protocol`, `crates/client/src/session` | Upstream `tsproto` and `tsclientlib` (the latter folded into `litespeak-client` as an internal module), vendored so the handshake IV can be made variable — see [its VENDORING.md](crates/protocol/VENDORING.md). Every local change is marked `Local change (litespeak)` and listed there; the rest is upstream verbatim. |
+| `crates/protocol`, `crates/client/src/session` | The protocol engine and client session, adopted from upstream `tsproto`/`tsclientlib` and now first-party, so the handshake IV can be made variable — see [its VENDORING.md](crates/protocol/VENDORING.md) for provenance. The initial local changes are marked `Local change (litespeak)` and listed there; later changes are ordinary history. |
 | `docs/events.md` | Event names and fields — the cross-language contract. |
 | `docs/identity.md` | The `counterVkey` identity string: format, obfuscation, DER, UID, golden value. |
 | `docs/myteamspeak.md` | myTeamSpeak account side: key chain, sync items and what may be written. |
@@ -171,7 +171,8 @@ knowing before writing a shell:
   makes it log `rejecting myteamspeakid: invalid signature` instead, so the proof
   is really verified. Sign in first, then connect with
   `Session::connect_with_myts` — the parameters have to ride on `clientinit`,
-  which is why the protocol stack is vendored.
+  which is why the protocol stack is maintained in-tree rather than used as an
+  external dependency.
 * **An expired session is replaced, not reported.** Every read path notices
   `102 SESSION_EXPIRED`, signs in again with the credential hash the last login
   already accepted, and repeats once. A refused credential comes back as an
@@ -189,7 +190,7 @@ cargo run -p litespeak-cli -- host 20  # connect with no FFI, print events + sna
 cargo build --release -p litespeak-server   # the server binary
 cargo test --lib \
   -p tsproto -p tsproto-packets -p tsproto-types \
-  -p tsproto-structs -p ts-bookkeeping   # protocol fork unit tests
+  -p tsproto-structs -p ts-bookkeeping   # protocol crate unit tests
 
 cd shells/android
 ./gradlew :app:assembleDebug          # debug APK; compiles the JNI library with cargo-ndk
@@ -258,7 +259,7 @@ Seven jobs, because the things that break here break in different places:
 | job | what it proves |
 |---|---|
 | `lint` | `cargo fmt --check` on the product crates and `cargo clippy --all-targets --no-deps` clean under `-D warnings` |
-| `test` | product tests plus the protocol fork's library tests on ubuntu, macOS **and** Windows; that is the only cross-platform compile check |
+| `test` | product tests plus the protocol crates' library tests on ubuntu, macOS **and** Windows; that is the only cross-platform compile check |
 | `c-abi` | the shared library builds, the C smoke test links and runs against it, and the exported symbols equal `include/litespeak.h` (Linux; the Windows export table is a documented superset) |
 | `android` | the arm64 JNI `.so` cross-compiles and its exported functions equal what `crates/jni` declares |
 | `android-unit` | the JVM tests: the event table, the ABI number and the JNI symbol names against this checkout, plus the licence texts |
