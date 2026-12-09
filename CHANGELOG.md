@@ -1,5 +1,23 @@
 # Changelog
 
+## server-v0.2.2 — 2026-12-09
+
+- Fix the transport idle timeout: the local `NetworkStatsUpdated` event no
+  longer resets the 60-second deadline, so a client that stopped sending
+  packets is removed even while the server keeps sending keepalives. Only
+  inbound commands, audio, acknowledgements and handshake packets count as
+  peer traffic. `client_idle_time` reports 0 until the first command instead
+  of the Unix epoch.
+- Keep group lists in sync: bookkeeping replaces the group table from the full
+  list, and the server broadcasts the updated list after create, rename, copy
+  and delete instead of sending it only to the caller.
+- Client: use an empty default hwid so two installations are clones rather
+  than replacements; preserve the server-assigned nickname and the current
+  channel name across reconnect; treat `notifyclientneededpermissions` as a
+  positive effective-permission table; expose the classic avatar encoded UID,
+  myTeamSpeak fields and the avatar fields in `client_info`, `client_db_info`
+  and the snapshot.
+
 ## server-v0.2.1 — 2026-12-09
 
 - Remove the hard-coded one-off base-nickname migration from the official
