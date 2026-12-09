@@ -19,7 +19,7 @@ jni = "0.21"
 log.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
-android_logger = "0.14"
+android_logger = "0.15"
 # DNS on Android goes through `hickory-resolver`, which reads the system
 # nameservers via `ndk-context`. Without initialization every name lookup panics
 # with "android context was not initialized" and the connection thread dies right
