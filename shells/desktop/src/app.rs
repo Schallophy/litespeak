@@ -129,7 +129,6 @@ impl Render for Desktop {
                                     entity.update(cx, |this, cx| {
                                         this.set_sidebar_width(x, viewport_width, cx);
                                     });
-                                    return;
                                 }
                             }
                         });
@@ -337,7 +336,6 @@ pub fn open_window(cx: &mut App) {
                 title: Some("LiteSpeak".into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(18.), px(20.))),
-                ..Default::default()
             }),
             ..Default::default()
         },
