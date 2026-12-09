@@ -1,22 +1,23 @@
 use base64::prelude::*;
-use criterion::{criterion_group, criterion_main, Bencher, Criterion};
+use criterion::{Bencher, Criterion, criterion_group, criterion_main};
 use tsproto::license::Licenses;
 use tsproto_types::crypto::EccKeyPubEd25519;
 
 fn license_parse(b: &mut Bencher, license: Vec<u8>) {
-	b.iter(|| {
-		Licenses::parse_ignore_expired(license.clone()).unwrap();
-	});
+    b.iter(|| {
+        Licenses::parse_ignore_expired(license.clone()).unwrap();
+    });
 }
 
 fn license_derive_key(b: &mut Bencher, license: Vec<u8>) {
-	let licenses = Licenses::parse_ignore_expired(license).unwrap();
+    let licenses = Licenses::parse_ignore_expired(license).unwrap();
 
-	b.iter(|| {
-		let derived_key =
-			licenses.derive_public_key(EccKeyPubEd25519::from_bytes(tsproto::ROOT_KEY)).unwrap();
-		derived_key.compress().0
-	});
+    b.iter(|| {
+        let derived_key = licenses
+            .derive_public_key(EccKeyPubEd25519::from_bytes(tsproto::ROOT_KEY))
+            .unwrap();
+        derived_key.compress().0
+    });
 }
 
 const STANDARD_LICENSE: &str = "AQA1hUFJiiSs0wFXkYuPUJVcDa6XCrZTcsvkB0\
@@ -31,27 +32,27 @@ const AAL_LICENSE: &str = "AQCvbHFTQDY/terPeilrp/ECU9xCH5U3xC92lY\
 		3B78eHGeePIAm98vQJvpu0";
 
 fn standard_license_parse(b: &mut Bencher) {
-	license_parse(b, BASE64_STANDARD.decode(STANDARD_LICENSE).unwrap());
+    license_parse(b, BASE64_STANDARD.decode(STANDARD_LICENSE).unwrap());
 }
 
 fn aal_license_parse(b: &mut Bencher) {
-	license_parse(b, BASE64_STANDARD.decode(AAL_LICENSE).unwrap());
+    license_parse(b, BASE64_STANDARD.decode(AAL_LICENSE).unwrap());
 }
 
 fn standard_license_derive_key(b: &mut Bencher) {
-	license_derive_key(b, BASE64_STANDARD.decode(STANDARD_LICENSE).unwrap());
+    license_derive_key(b, BASE64_STANDARD.decode(STANDARD_LICENSE).unwrap());
 }
 
 fn aal_license_derive_key(b: &mut Bencher) {
-	license_derive_key(b, BASE64_STANDARD.decode(AAL_LICENSE).unwrap());
+    license_derive_key(b, BASE64_STANDARD.decode(AAL_LICENSE).unwrap());
 }
 
 fn bench_license(c: &mut Criterion) {
-	c.bench_function("parse standard license", standard_license_parse);
-	c.bench_function("parse aal license", aal_license_parse);
+    c.bench_function("parse standard license", standard_license_parse);
+    c.bench_function("parse aal license", aal_license_parse);
 
-	c.bench_function("derive key standard license", standard_license_derive_key);
-	c.bench_function("derive key aal license", aal_license_derive_key);
+    c.bench_function("derive key standard license", standard_license_derive_key);
+    c.bench_function("derive key aal license", aal_license_derive_key);
 }
 
 criterion_group!(benches, bench_license);

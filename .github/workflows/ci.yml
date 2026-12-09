@@ -88,34 +88,29 @@ jobs:
           # keeping them saves a cold rebuild on the next push.
           cache-on-failure: true
 
-      # `cargo fmt --all` is the wrong command here, and not subtly: `--all`
-      # reaches through path dependencies into the protocol fork in
-      # `crates/protocol`, which keeps upstream's `.rustfmt.toml` (hard tabs,
-      # compressed expressions) and is intentionally *not* reformatted --
-      # rewriting it would turn every future upstream comparison into a conflict
-      # in every file. The folded client session in `crates/client/src/session/`
-      # is product code now and is formatted with our style.
-      #
-      # `tools/fmt.sh` is the repository's own answer: it runs rustfmt over the
-      # product crates only. `cargo fmt --package` accepts `--check` the same way.
+      # `tools/fmt.sh` is the repository's own answer: it runs rustfmt over every
+      # workspace crate, including the protocol crates under `crates/protocol`.
+      # They are first-party now and use the repository's default style; the
+      # upstream `.rustfmt.toml` was removed when they were adopted. The
+      # explicit package list keeps new crates a deliberate addition.
       - name: cargo fmt --check
         run: sh tools/fmt.sh --check
 
       # `--all-targets` matters: a lint in a test file is still a lint in this
       # repository.
       #
-      # `--no-deps` and the explicit package list keep upstream's protocol fork
-      # out of this lint. It is a workspace member now, so `--workspace` would
-      # lint its examples, benches and build scripts as first-party code; they
-      # use upstream's style and are not held to our warning policy yet.
-      # `-D warnings` is passed *after* `--` rather than through `RUSTFLAGS`, so
-      # it applies to these packages only.
+      # Every workspace crate is first-party now, including the protocol crates
+      # under `crates/protocol`. `--no-deps` still keeps third-party
+      # dependencies out; `-D warnings` is passed *after* `--` rather than
+      # through `RUSTFLAGS`, so it applies to these packages only.
       - name: cargo clippy
         run: >-
           cargo clippy
           -p litespeak-client -p litespeak-server -p litespeak-cli
           -p litespeak-music-bot -p litespeak -p litespeak-jni
           -p litespeak-account-demo -p litespeak-web-demo
+          -p tsproto -p ts-bookkeeping -p tsproto-packets
+          -p tsproto-structs -p tsproto-types
           --all-targets --no-deps -- -D warnings
 
   test:
@@ -147,8 +142,9 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install cmake ninja
 
-      # Product crates only. `--workspace --all-targets` would also build the
-      # protocol fork's examples and Criterion benches.
+      # Product crates here; the protocol crates are covered by their own
+      # library step below. `--all-targets` would also build the protocol
+      # examples and Criterion benches, which this job does not need.
       - name: cargo test (products)
         run: >-
           cargo test
@@ -157,10 +153,10 @@ jobs:
           -p litespeak-account-demo -p litespeak-web-demo
           --all-targets
 
-      # The fork keeps its own unit tests. `--lib` deliberately skips its
-      # examples and benches; the one upstream resolver test that pins a
-      # third-party server IP is `#[ignore]`d. The client session is part of
-      # `litespeak-client` now, so its tests run with that package above.
+      # The protocol crates are first-party now; `--lib` deliberately skips
+      # their examples and benches. The one upstream resolver test that pins a
+      # third-party server IP is still `#[ignore]`d. The client session is part
+      # of `litespeak-client`, so its tests run with that package above.
       - name: protocol library tests
         run: >-
           cargo test --lib
