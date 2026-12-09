@@ -88,7 +88,7 @@ and `crates/jni` (the Android shim).
 ### The icons
 
 The icon pack lives outside this project, at
-`shells/icons/teamspeak-dark/dark.ts3_iconpack`, because the SwiftUI and desktop
+`shells/icons/teamspeak-dark/dark.ts3_iconpack`, because the Android and desktop
 shells draw the same file. It is the upstream release artifact (v1.0.1), committed
 verbatim; `shells/icons/teamspeak-dark/README.md` records its sha256 and URL. The
 build converts it

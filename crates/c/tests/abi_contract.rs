@@ -121,55 +121,6 @@ fn the_jni_shim_exposes_the_abi_version() {
 }
 
 #[test]
-fn the_swift_wrapper_expects_the_same_abi() {
-    // The Swift wrapper hard-codes the number it was written against — that is
-    // the point of an expectation — but a hard-coded copy is also the easiest
-    // thing to forget on a bump. This fails instead of shipping a package that
-    // refuses to open every session.
-    const SWIFT: &str = include_str!("../../../swift/Sources/LiteSpeak/LiteSpeak.swift");
-    let expected = SWIFT
-        .split("public let litespeakAbiVersion: UInt32 = ")
-        .nth(1)
-        .and_then(|rest| rest.split_whitespace().next())
-        .and_then(|value| value.trim().parse::<u32>().ok())
-        .expect("litespeakAbiVersion in swift/Sources/LiteSpeak/LiteSpeak.swift");
-
-    assert_eq!(
-        litespeak_client::ABI_VERSION,
-        expected,
-        "swift/Sources/LiteSpeak/LiteSpeak.swift expects a different ABI than the \
-         core defines; `Bridge.init` would reject every library this crate builds"
-    );
-}
-
-#[test]
-fn every_place_that_names_the_abi_agrees() {
-    // Four files carry the number and all four must match: the core (the
-    // definition), the C header (which is the ABI), and the two wrappers whose
-    // expectation is deliberately a literal — an expectation read from the
-    // library it checks would always agree with itself. `tools/bump-abi.sh`
-    // writes all four from the core; this test is what notices when someone
-    // edits one by hand.
-    let core = litespeak_client::ABI_VERSION;
-    let header = HEADER
-        .split("#define LITESPEAK_ABI_VERSION ")
-        .nth(1)
-        .and_then(|rest| rest.split_whitespace().next())
-        .and_then(|value| value.trim().parse::<u32>().ok())
-        .expect("LITESPEAK_ABI_VERSION in include/litespeak.h");
-    assert_eq!(core, header, "include/litespeak.h disagrees with the core");
-
-    const SWIFT: &str = include_str!("../../../swift/Sources/LiteSpeak/LiteSpeak.swift");
-    let swift = SWIFT
-        .split("public let litespeakAbiVersion: UInt32 = ")
-        .nth(1)
-        .and_then(|rest| rest.split_whitespace().next())
-        .and_then(|value| value.trim().parse::<u32>().ok())
-        .expect("litespeakAbiVersion in swift/Sources/LiteSpeak/LiteSpeak.swift");
-    assert_eq!(core, swift, "the Swift wrapper disagrees with the core");
-}
-
-#[test]
 fn every_declared_function_is_prefixed() {
     // A stray helper without the prefix would be exported on Windows (Rust's
     // cdylib exports every `no_mangle` symbol) and would not be in the version

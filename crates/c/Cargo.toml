@@ -10,8 +10,8 @@ publish.workspace = true
 
 [lib]
 # cdylib for the shells that load a .so/.dylib/.dll at runtime; staticlib for
-# hosts that would rather link it in (a Rust desktop UI, or an iOS xcframework
-# later). Both come out of the same crate and the same code.
+# hosts that would rather link it in. Both come out of the same crate and the
+# same code.
 name = "litespeak"
 crate-type = ["cdylib", "staticlib"]
 

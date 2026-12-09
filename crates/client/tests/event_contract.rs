@@ -1,6 +1,6 @@
 //! Pins the event names that leave this library.
 //!
-//! The `type` strings in an event are public API: Kotlin, Swift and C shells
+//! The `type` strings in an event are public API: Kotlin and C shells
 //! switch on them, and a rename shows up as "the feature silently stopped
 //! working in one client". Comparing the source against a checked-in list makes
 //! any rename a test failure instead of a surprise in the field.
@@ -357,8 +357,8 @@ fn emitted_fields(event: &str) -> BTreeSet<String> {
 #[test]
 fn every_emitted_field_is_documented() {
     // The old contract test pinned event *names* only, so renaming a field —
-    // `client_id` to `clientId`, say — left every test green and broke the
-    // Swift shell silently. This closes that: a key written by the library has
+    // `client_id` to `clientId`, say — left every test green and broke a
+    // shell silently. This closes that: a key written by the library has
     // to appear in the document, and a documented key has to be written.
     let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/events.md");
     let text = std::fs::read_to_string(&docs).expect("docs/events.md must exist");

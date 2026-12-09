@@ -22,11 +22,8 @@ shell converts it to its own format; the zip itself is not read at runtime.
   One icon, `moderated`, is converted from
   `tools/iconpack-overrides/moderated.svg` instead: the pack draws its "M" as
   `<text>` in a macOS-only font, which cannot be outlined portably.
-- `shells/swiftui` — `scripts/import-icons.sh` extracts the marks the shell
-  draws into `Sources/LiteSpeakDesktop/Resources/Icons`.
 - `shells/desktop` — not wired yet; it reads the same zip when it starts
   drawing the pack.
 
 The pack is BSD-3-Clause. `LICENSE-TEAMSPEAK-ICONS` here is the canonical text;
-the Android shell also copies it into its APK assets, and the SwiftUI shell
-copies it into its resource bundle.
+the Android shell also copies it into its APK assets.
