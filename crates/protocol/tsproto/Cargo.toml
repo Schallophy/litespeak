@@ -20,7 +20,7 @@ include = [
 
 [dependencies]
 aes = "0.8"
-base64 = "0.22"
+base64 = "0.23"
 omnom = "3"
 curve25519-dalek-ng = "4"
 eax = "0.5"

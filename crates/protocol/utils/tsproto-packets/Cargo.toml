@@ -17,7 +17,7 @@ include = [
 ]
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 bitflags = "2"
 num-derive = "0.4"
 num-traits = "0.2"

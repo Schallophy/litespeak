@@ -19,7 +19,7 @@ include = [
 ]
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 bitflags = { version = "2", features = ["serde"] }
 curve25519-dalek-ng = "4"
 elliptic-curve = { version = "0.13", features = ["ecdh"] }

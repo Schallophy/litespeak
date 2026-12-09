@@ -113,7 +113,7 @@ md5 = "0.8"
 hmac = "0.12"
 aes-gcm = "0.10"
 ctr = "0.9"
-base64 = "0.22"
+base64 = "0.23"
 rand = "0.10"
 # No `blocking` feature: the account client is async and driven by its own
 # runtime, so `exec` never spawns a second reactor thread per request.
