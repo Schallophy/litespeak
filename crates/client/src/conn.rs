@@ -1557,6 +1557,34 @@ fn handle_message(
                     .int("talk_power", part.talk_power)
                     .long("channel_group_id", part.channel_group.0 as i64);
                 inner.push_event(event);
+
+                if let Some(id) = requested.as_ref().and_then(|ids| ids.get(index)) {
+                    inner.update_client_details(*id, |details| {
+                        if !part.base64_hash_client_uid.is_empty() {
+                            details.avatar_encoded_uid = part.base64_hash_client_uid.clone();
+                        }
+                        if let Some(myts) = &part.my_team_speak_id
+                            && !myts.is_empty()
+                        {
+                            details.my_teamspeak_id = myts.clone();
+                        }
+                        if let Some(integrations) = &part.integrations {
+                            details.integrations = integrations.clone();
+                        }
+                        if !part.version.is_empty() {
+                            details.version = part.version.clone();
+                        }
+                        if !part.platform.is_empty() {
+                            details.platform = part.platform.clone();
+                        }
+                        details.connected_since = part.last_connected.unix_timestamp();
+                        details.created = part.created.unix_timestamp();
+                    });
+                }
+            }
+            let details = inner.client_details();
+            for event in inner.with_state(|snapshot| snapshot.apply_client_details(&details)) {
+                inner.push_event(event);
             }
         }
 
@@ -1625,18 +1653,20 @@ fn handle_message(
                     || part.created.is_some()
                 {
                     recorded = true;
-                    inner.set_client_details(
-                        part.client_id.0 as i32,
-                        crate::state::ClientDetails {
-                            version: part.version.clone().unwrap_or_default(),
-                            platform: part.platform.clone().unwrap_or_default(),
-                            connected_since: part
-                                .last_connected
-                                .map(|t| t.unix_timestamp())
-                                .unwrap_or(0),
-                            created: part.created.map(|t| t.unix_timestamp()).unwrap_or(0),
-                        },
-                    );
+                    inner.update_client_details(part.client_id.0 as i32, |details| {
+                        if let Some(version) = &part.version {
+                            details.version = version.clone();
+                        }
+                        if let Some(platform) = &part.platform {
+                            details.platform = platform.clone();
+                        }
+                        if let Some(connected) = part.last_connected {
+                            details.connected_since = connected.unix_timestamp();
+                        }
+                        if let Some(created) = part.created {
+                            details.created = created.unix_timestamp();
+                        }
+                    });
                 }
 
                 if let Some(raw) = &part.badges {
