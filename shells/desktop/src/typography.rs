@@ -74,3 +74,33 @@ pub fn line_baseline_offset(window: &Window, text: &str, font_size: f32) -> f32 
     let line_height = font_size * std::f32::consts::GOLDEN_RATIO;
     (line_height - ascent - descent) / 2. + ascent
 }
+
+/// The text position for a header line centred on a given vertical point.
+#[derive(Clone, Copy, Debug)]
+pub struct CenteredText {
+    pub top: f32,
+    pub baseline: f32,
+    pub metrics: Option<Metrics>,
+}
+
+/// Measure `text` and put its font box centre on `center_from_top`.
+///
+/// Both the main window's status line and the connect window's title use this;
+/// the only difference is which vertical point they align to.
+pub fn center_on(
+    window: &Window,
+    text: &str,
+    font_size: f32,
+    center_from_top: f32,
+) -> CenteredText {
+    let baseline = line_baseline_offset(window, text, font_size);
+    let metrics = measure(window, text, font_size);
+    let top = metrics
+        .map(|metrics| metrics.top_for_center(center_from_top, baseline))
+        .unwrap_or(center_from_top - 10.);
+    CenteredText {
+        top,
+        baseline,
+        metrics,
+    }
+}

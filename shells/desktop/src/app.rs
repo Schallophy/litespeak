@@ -42,16 +42,14 @@ impl Desktop {
 
     pub(crate) fn recompute_status(&mut self, window: &Window) {
         let text = self.status_text();
-        self.status_baseline = typography::line_baseline_offset(window, &text, 14.);
-        self.status_metrics = typography::measure(window, &text, 14.);
         let center = self
             .traffic_light_rect
             .map(|rect| rect.top + rect.height / 2.)
             .unwrap_or(HEADER_HEIGHT / 2.);
-        self.status_top = self
-            .status_metrics
-            .map(|metrics| metrics.top_for_center(center, self.status_baseline))
-            .unwrap_or(center - 10.);
+        let layout = typography::center_on(window, &text, 14., center);
+        self.status_top = layout.top;
+        self.status_baseline = layout.baseline;
+        self.status_metrics = layout.metrics;
     }
 }
 
@@ -365,11 +363,10 @@ pub fn open_window(cx: &mut App) {
             let show_alignment_debug = show_alignment_debug();
             let language = cx.global::<LanguagePreference>().0;
             let status_text = i18n::not_connected(language);
-            let status_baseline = typography::line_baseline_offset(window, status_text, 14.);
-            let status_metrics = typography::measure(window, status_text, 14.);
-            let status_top = status_metrics
-                .map(|metrics| metrics.top_for_center(HEADER_HEIGHT / 2., status_baseline))
-                .unwrap_or(17.);
+            let status_layout = typography::center_on(window, status_text, 14., HEADER_HEIGHT / 2.);
+            let status_baseline = status_layout.baseline;
+            let status_metrics = status_layout.metrics;
+            let status_top = status_layout.top;
             let entity = cx.new(|cx| {
                 let focus_handle = cx.focus_handle();
                 focus_handle.focus(window, cx);
