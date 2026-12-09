@@ -1,5 +1,34 @@
 # Changelog
 
+## server-v0.2.0 — 2026-12-09
+
+- A TS6 client's myTeamSpeak account fields are relayed to other clients:
+  `client_myteamspeak_id`, `client_myteamspeak_avatar`, `client_integrations`
+  and `client_active_integrations_info`. The account ID is accepted only after
+  the `clientinit` `authSign` proof; the avatar is relayed verbatim and never
+  fetched or validated by the server. `updatemytsdata` can update the avatar
+  after the join. Known limitation: `authSign` proves possession of a key, not
+  that `myTeamspeakId` belongs to that key; `pubSign`, certificate-chain and
+  revocation checks are still not implemented.
+- An account keeps a base nickname. A reconnect that asks for the
+  server-assigned suffixed name uses the base when it is free, and suffixes are
+  allocated from the base (`name1`, `name2`), never appended to the assigned
+  name, so `Alice11` no longer appears. A same-installation fast reconnect
+  with the same non-empty `hwid` replaces the stale session; a different or
+  empty `hwid` still suffixes. The known `cldbid 1` row (`Alice11`) is
+  initialized with base `Alice` on import; other legacy rows without a
+  base keep their assigned name until an operator sets one.
+- The server is built with Rust 1.100.1 and edition 2024. The protocol stack
+  under `crates/protocol` is first-party edition 2024, forked from
+  `ReSpeak/tsclientlib` at `ee3bc6f` (2026-07-22; no newer upstream code
+  pushes). It no longer tracks upstream; the upstream licence and the initial
+  local-change history remain in `crates/protocol/VENDORING.md`.
+- Known limitations: `serversnapshotdeploy` does not carry the base nickname
+  property; fast reconnect replacement happens after the capacity/channel
+  checks, so an already full server/channel can still refuse it while the
+  stale session occupies the seat; `hwid` is client-supplied and a same-account
+  client can replace its own other session.
+
 ## server-v0.1.25 — 2026-12-08
 
 - Redeeming a privilege key no longer requires a reconnect. The server updated
