@@ -37,6 +37,26 @@ use crate::store::{
 };
 use crate::world::{default_channel_groups, default_server_groups};
 
+/// The `client_properties.ident` that stores an account's base nickname.
+///
+/// The official `clients` schema has no base-name column, and adding one would
+/// make the database unusable by the stock server. A custom property is the
+/// documented extension point: the stock server carries it through, and this
+/// server reads it back on the next import, so the value survives an
+/// official-database round trip.
+pub const BASE_NICKNAME_PROPERTY: &str = "litespeak_base_nickname";
+
+/// One-time initialisation for the legacy row the old allocator mangled.
+///
+/// The pre-base policy appended a suffix to the name the client asked for, so a
+/// stored `Alice11` cannot be split back into `Alice` by a general
+/// rule: `Bob1` can be a legitimate base name. This recognises only the one
+/// production row known to have been produced by that bug. Every other row is
+/// left alone; an operator can set its property explicitly instead.
+fn legacy_base_nickname(database_id: i64, nickname: &str) -> Option<&'static str> {
+    (database_id == 1 && nickname == "Alice11").then_some("Alice")
+}
+
 /// What an official `ts3server.ini` says that this process needs.
 #[derive(Debug, Default, Clone)]
 pub struct OfficialConfig {
@@ -1063,7 +1083,12 @@ fn read_clients(
         clients.push(StoredClient {
             database_id,
             uid,
-            nickname,
+            nickname: nickname.clone(),
+            base_nickname: properties
+                .get(BASE_NICKNAME_PROPERTY)
+                .cloned()
+                .or_else(|| legacy_base_nickname(database_id, &nickname).map(str::to_string))
+                .unwrap_or_default(),
             description: properties
                 .get("client_description")
                 .cloned()
@@ -2695,6 +2720,20 @@ fn write_clients(
         ] {
             set_client_property(tx, sid, client.database_id, ident, &value)?;
         }
+        // The base is a custom property, not a stock column. An empty base is
+        // written as removal so a rename that cleared it cannot leave the old
+        // value behind for the next import.
+        if client.base_nickname.is_empty() {
+            delete_client_property(tx, sid, client.database_id, BASE_NICKNAME_PROPERTY)?;
+        } else {
+            set_client_property(
+                tx,
+                sid,
+                client.database_id,
+                BASE_NICKNAME_PROPERTY,
+                &client.base_nickname,
+            )?;
+        }
         for group in &client.server_groups {
             tx.execute(
                 "insert into group_server_to_client (group_id, server_id, id1, id2) values (?1, ?2, ?3, 0)",
@@ -2776,6 +2815,19 @@ fn set_client_property(
     tx.execute(
         "insert into client_properties (server_id, id, ident, value) values (?1, ?2, ?3, ?4)",
         rusqlite::params![sid, client, ident, value],
+    )?;
+    Ok(())
+}
+
+fn delete_client_property(
+    tx: &rusqlite::Transaction<'_>,
+    sid: i64,
+    client: i64,
+    ident: &str,
+) -> Result<(), rusqlite::Error> {
+    tx.execute(
+        "delete from client_properties where server_id = ?1 and id = ?2 and ident = ?3",
+        rusqlite::params![sid, client, ident],
     )?;
     Ok(())
 }
@@ -2891,5 +2943,19 @@ mod tests {
         assert_eq!(config.db_path.unwrap(), dir.join("db/teamspeak.sqlitedb"));
         assert_eq!(config.files_dir.unwrap(), dir.join("files"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only the one known mangled row is initialised. A legitimate name that
+    /// happens to end in a digit, or the same name under another database id,
+    /// must keep its assigned value as the base.
+    #[test]
+    fn only_the_known_legacy_row_gets_a_base() {
+        assert_eq!(
+            legacy_base_nickname(1, "Alice11"),
+            Some("Alice")
+        );
+        assert_eq!(legacy_base_nickname(1, "Alice1"), None);
+        assert_eq!(legacy_base_nickname(2, "Alice11"), None);
+        assert_eq!(legacy_base_nickname(1, "Bob1"), None);
     }
 }

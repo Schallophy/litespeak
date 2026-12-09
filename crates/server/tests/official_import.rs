@@ -187,7 +187,7 @@ fn create_database(path: &Path) {
             "insert into clients (client_id, server_id, client_unique_id, client_nickname, \
              client_login_name, client_login_password, client_lastconnected, client_totalconnections, \
              client_month_upload, client_month_download, client_total_upload, client_total_download, \
-             client_lastip) values (42, 1, 'uid-42', 'Alice', 'alice-login', 'login-hash', 100, 4, \
+             client_lastip) values (42, 1, 'uid-42', 'Alice1', 'alice-login', 'login-hash', 100, 4, \
              11, 22, 33, 44, '9.9.9.9')",
             [],
         )
@@ -201,6 +201,13 @@ fn create_database(path: &Path) {
     connection
         .execute(
             "insert into client_properties (server_id, id, ident, value) values (1, 42, 'client_description', 'regular')",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "insert into client_properties (server_id, id, ident, value) \
+             values (1, 42, 'litespeak_base_nickname', 'Alice')",
             [],
         )
         .unwrap();
@@ -510,7 +517,11 @@ fn imports_channels_groups_clients_and_blocks() {
         .iter()
         .find(|c| c.database_id == 42)
         .expect("client");
-    assert_eq!(alice.nickname, "Alice");
+    assert_eq!(alice.nickname, "Alice1");
+    assert_eq!(
+        alice.base_nickname, "Alice",
+        "the custom base property was not imported"
+    );
     assert_eq!(alice.description, "regular");
     assert!(
         alice.server_groups.contains(&212),
@@ -698,7 +709,16 @@ fn export_round_trips_through_the_official_schema() {
     let first_client = first.clients.iter().find(|c| c.database_id == 42).unwrap();
     let second_client = second.clients.iter().find(|c| c.database_id == 42).unwrap();
     assert_eq!(first_client.uid, second_client.uid);
+    assert_eq!(first_client.nickname, "Alice1");
     assert_eq!(first_client.nickname, second_client.nickname);
+    assert_eq!(
+        first_client.base_nickname, "Alice",
+        "the base property was not read on the first import"
+    );
+    assert_eq!(
+        first_client.base_nickname, second_client.base_nickname,
+        "the base nickname did not survive the official export/import round trip"
+    );
     assert_eq!(first_client.server_groups, second_client.server_groups);
     assert_eq!(first_client.channel_group, second_client.channel_group);
     assert_eq!(first_client.permissions, second_client.permissions);

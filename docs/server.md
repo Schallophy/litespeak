@@ -794,7 +794,9 @@ What is carried both ways:
   inherits from it, because the stock server treats the two as one group and
   the ids differ;
 - client identities (database id, UID, nickname, description, icon, phonetic
-  name), server-group memberships, channel group and client permissions;
+  name), server-group memberships, channel group and client permissions. The
+  account's base nickname is stored as the `litespeak_base_nickname`
+  client_properties entry, which the stock server carries through;
 - privilege keys, bans, offline messages, complaints and temporary passwords;
 - the server private key (`virtualserver_keypair`), so the UID does not change
   and client bookmarks keep working;
@@ -1059,19 +1061,62 @@ a made-up one makes it order the tree by its own rules.
 
 ## Nickname collisions
 
-A nickname is unique among live connections, the way a stock server checks
-it. The same account (uid) on a second machine is a *clone*: the server
-admits it as the first free suffix — `name`, `name1`, `name2`, ... — and the
-older connection stays online. A client that comes back with the name it was
-given is a *reconnect* and keeps it; the suffix only appears while another
-connection is still online with that name.
+A nickname is unique among live connections. The server also keeps an
+account-level **base nickname** on the client database row: the name the
+account originally asked for, from which every suffix is allocated. In the
+official SQLite database it is the `litespeak_base_nickname` client property;
+in the JSON state it is `StoredClient::base_nickname`. The stock server carries
+unknown client properties through, so the base survives switching between this
+server and an official one.
+
+A first join, or a request that differs from the name the server last assigned
+this account, is a rename: the requested name becomes the new base. If the base
+is already held, the server assigns the first free `base1`, `base2`, ... and
+keeps the requested name as the base. A client that comes back with the name it
+was given is a *reconnect*: the server looks up the stored base and prefers it.
+If the base is free it gets the base back (`Alice1` requested ->
+`Alice`); if it is held it allocates from the base (`Alice` held ->
+`Alice1`, then `Alice2`), never by appending another suffix to the
+assigned name.
+
+This is a deliberate divergence from stock TeamSpeak, which has no base and
+appends the suffix to the requested name. A stock server therefore turns a
+reconnect that asks for its assigned `Alice1` into `Alice11` while the
+old connection is still live; this server cannot produce `name11` or `name111`
+from that path.
+
+A fast reconnect on a new UDP source port still looks like a second connection
+until the old session ends. If the name being chosen is held by a live
+connection with the **same uid and the same non-empty `hwid`** from
+`clientinit`, the server replaces that stale session and keeps the name. A
+different or empty `hwid` is a clone: it gets the next suffix and the older
+connection stays online. The hardware id is kept only on the live client and is
+never persisted.
 
 A name that is only in the database is not taken. It belongs to an offline
 client, and a stock server lets a new identity reuse it; the stored row is
-not a claim on the name. A different uid asking for a *live* name is refused
-with `client_nickname_inuse` (0x0201), which is the case the desktop client
-retries itself. `i_client_max_clones_uid` caps how many extra connections a
-uid may hold (0 means no limit here, matching the stock Guest value).
+not a claim on the name. A different uid asking for a *live* name on a first
+join or rename is refused with `client_nickname_inuse` (0x0201), which is the
+case the desktop client retries itself; a reconnect whose base is held by
+another uid allocates a free suffix instead and never impersonates.
+`i_client_max_clones_uid` caps how many extra connections a uid may hold (0
+means no limit here, matching the stock Guest value).
+
+Rows written before the base existed have an empty base and use their assigned
+name as the base until one is set. The one production row known to have been
+mangled by the old allocator (`cldbid 1`, nickname `Alice11`) is
+initialised to base `Alice` on import. Every other legacy row is left
+alone, because stripping trailing digits would corrupt legitimate names such as
+`Bob1`; an operator can set a base explicitly:
+
+```sql
+insert into client_properties (server_id, id, ident, value)
+values (1, <cldbid>, 'litespeak_base_nickname', '<base>');
+```
+
+A `serversnapshotdeploy` does not carry the base property; it restores the
+assigned nickname, which becomes the base until it is corrected. The official
+database property is the durable store used by production.
 
 ## Verified against a real client
 

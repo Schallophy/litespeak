@@ -44,6 +44,7 @@ fn world_with_three_clients() -> (std::sync::Arc<World>, u16, u16, u16) {
                     database_id,
                     uid: uid.into(),
                     nickname: uid.into(),
+                    base_nickname: String::new(),
                     description: String::new(),
                     icon_id: 0,
                     name_phonetic: String::new(),

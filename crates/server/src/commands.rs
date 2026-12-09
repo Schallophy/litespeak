@@ -3002,6 +3002,19 @@ impl Dispatcher {
             {
                 client.nickname = nickname;
                 nickname_changed = true;
+                // A rename is the account's new base, not a new assigned
+                // suffix. Persist it on the row too, so the next reconnect
+                // recognises the requested name as its own and prefers this
+                // base.
+                let base = client.nickname.clone();
+                if let Some(row) = state
+                    .database
+                    .values_mut()
+                    .find(|row| row.database_id == client.database_id)
+                {
+                    row.nickname = base.clone();
+                    row.base_nickname = base;
+                }
             }
             if let Some(description) = description {
                 client.description = description;
@@ -6584,6 +6597,11 @@ impl Dispatcher {
             if let Some(nickname) = nickname.clone()
                 && !nickname.is_empty()
             {
+                // An explicit rename becomes the account's new base. The
+                // assigned nickname is the same value here; a later reconnect
+                // that asks for it must prefer this base, not append another
+                // suffix.
+                row.base_nickname = nickname.clone();
                 row.nickname = nickname;
             }
             if let Some(icon) = icon_id {
@@ -11653,6 +11671,7 @@ mod tests {
                     database_id,
                     uid: "uid".into(),
                     nickname: "probe".into(),
+                    base_nickname: String::new(),
                     description: String::new(),
                     icon_id: 0,
                     name_phonetic: String::new(),
@@ -11735,6 +11754,7 @@ mod tests {
                     database_id,
                     uid: "uid".into(),
                     nickname: "probe".into(),
+                    base_nickname: String::new(),
                     description: String::new(),
                     icon_id: 0,
                     name_phonetic: String::new(),
@@ -11792,6 +11812,7 @@ mod tests {
                     database_id: 1,
                     uid: "uid".into(),
                     nickname: "probe".into(),
+                    base_nickname: String::new(),
                     description: String::new(),
                     icon_id: 0,
                     name_phonetic: String::new(),
@@ -11925,6 +11946,7 @@ mod tests {
                     database_id,
                     uid: "grantor".into(),
                     nickname: "grantor".into(),
+                    base_nickname: String::new(),
                     description: String::new(),
                     icon_id: 0,
                     name_phonetic: String::new(),
@@ -11975,6 +11997,7 @@ mod tests {
                     database_id: self_dbid,
                     uid: "self-uid".into(),
                     nickname: "self".into(),
+                    base_nickname: String::new(),
                     description: String::new(),
                     icon_id: 0,
                     name_phonetic: String::new(),
@@ -12107,6 +12130,7 @@ mod tests {
                     database_id,
                     uid: UID.into(),
                     nickname: "probe".into(),
+                    base_nickname: String::new(),
                     description: String::new(),
                     icon_id: 0,
                     name_phonetic: String::new(),
@@ -12198,6 +12222,7 @@ mod tests {
                     database_id,
                     uid: UID.into(),
                     nickname: "probe".into(),
+                    base_nickname: String::new(),
                     description: String::new(),
                     icon_id: 0,
                     name_phonetic: String::new(),
@@ -12503,6 +12528,50 @@ mod tests {
         assert!(!stored, "the flag was stored despite the refusal");
     }
 
+    /// A runtime rename becomes the account's new base, so a later reconnect
+    /// does not append a suffix to the old assigned name.
+    #[test]
+    fn a_clientupdate_rename_updates_the_stored_base() {
+        let world = World::new();
+        let id = world.with_state(|state| {
+            let (id, database_id) =
+                state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+            state.promote_to_admin(database_id);
+            state.database.insert(
+                "uid".into(),
+                crate::store::StoredClient {
+                    database_id,
+                    uid: "uid".into(),
+                    nickname: "probe".into(),
+                    base_nickname: "probe".into(),
+                    description: String::new(),
+                    icon_id: 0,
+                    name_phonetic: String::new(),
+                    server_groups: Vec::new(),
+                    channel_group: 0,
+                    first_connected: 0,
+                    last_connected: 0,
+                    total_connections: 1,
+                    permissions: Vec::new(),
+                },
+            );
+            id
+        });
+        let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+        let reply = dispatcher.handle(id, b"clientupdate client_nickname=Renamed");
+        let body = String::from_utf8_lossy(reply.last().unwrap().content()).into_owned();
+        assert!(!body.contains("id=2568"), "the rename was refused: {body}");
+
+        let row = world
+            .with_state(|state| state.database.get("uid").cloned())
+            .expect("the row");
+        assert_eq!(row.nickname, "Renamed");
+        assert_eq!(
+            row.base_nickname, "Renamed",
+            "a runtime rename did not become the new base"
+        );
+    }
+
     /// `logview` answers with the lines the server recorded, and a category that
     /// is switched off is not among them.
     #[test]
@@ -12798,6 +12867,7 @@ mod tests {
                         database_id: i as i64 + 1,
                         uid,
                         nickname: format!("client{i}"),
+                        base_nickname: String::new(),
                         description: String::new(),
                         icon_id: 0,
                         name_phonetic: String::new(),
@@ -13354,6 +13424,7 @@ mod tests {
                         database_id,
                         uid: uid.into(),
                         nickname: nickname.into(),
+                        base_nickname: String::new(),
                         description: String::new(),
                         icon_id: 0,
                         name_phonetic: String::new(),
@@ -13410,6 +13481,7 @@ mod tests {
                     database_id: 1,
                     uid: "uid".into(),
                     nickname: "probe".into(),
+                    base_nickname: String::new(),
                     description: String::new(),
                     icon_id: 0,
                     name_phonetic: String::new(),
@@ -13448,6 +13520,7 @@ mod tests {
                     database_id,
                     uid: "uid".into(),
                     nickname: "probe".into(),
+                    base_nickname: String::new(),
                     description: String::new(),
                     icon_id: 0,
                     name_phonetic: String::new(),
@@ -13482,6 +13555,7 @@ mod tests {
                     database_id,
                     uid: "caller".into(),
                     nickname: "caller".into(),
+                    base_nickname: String::new(),
                     description: String::new(),
                     icon_id: 0,
                     name_phonetic: String::new(),
@@ -13522,6 +13596,7 @@ mod tests {
                     database_id,
                     uid: "uid".into(),
                     nickname: "probe".into(),
+                    base_nickname: String::new(),
                     description: String::new(),
                     icon_id: 0,
                     name_phonetic: String::new(),
@@ -13685,6 +13760,7 @@ mod tests {
                     database_id: 1,
                     uid: "uid".into(),
                     nickname: "probe".into(),
+                    base_nickname: String::new(),
                     description: String::new(),
                     icon_id: 0,
                     name_phonetic: String::new(),
@@ -13745,6 +13821,7 @@ mod tests {
                     database_id: 1,
                     uid: "uid".into(),
                     nickname: "probe".into(),
+                    base_nickname: String::new(),
                     description: String::new(),
                     icon_id: 0,
                     name_phonetic: String::new(),
@@ -13847,6 +13924,7 @@ mod tests {
                     database_id: 99,
                     uid: "admin".into(),
                     nickname: "admin".into(),
+                    base_nickname: String::new(),
                     description: String::new(),
                     icon_id: 0,
                     name_phonetic: String::new(),
@@ -13897,6 +13975,7 @@ mod tests {
                     database_id,
                     uid: "admin-uid".into(),
                     nickname: "admin".into(),
+                    base_nickname: String::new(),
                     description: String::new(),
                     icon_id: 0,
                     name_phonetic: String::new(),
