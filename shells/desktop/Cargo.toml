@@ -10,6 +10,8 @@ publish = false
 anyhow = "1"
 gpui = { package = "gpui-pre", version = "=0.3.16" }
 gpui-pre-platform = { version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
+gpui-kit = "0.13"
+litespeak-client = { path = "../../crates/client" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cocoa = "0.26"

@@ -1,8 +1,10 @@
 //! LiteSpeak desktop shell — GPUI front end.
 
 mod app;
+mod connect;
 mod debug;
 mod i18n;
+mod session;
 mod settings;
 mod theme;
 mod typography;
@@ -11,6 +13,7 @@ mod window;
 use std::borrow::Cow;
 
 use gpui::{App, AssetSource, BorrowAppContext, KeyBinding, Menu, MenuItem, SharedString, actions};
+use gpui_kit::component::{Theme, ThemeMode};
 
 use i18n::Language;
 
@@ -56,7 +59,7 @@ impl AssetSource for Assets {
         Ok(match path {
             "chevron-down.svg" => Some(Cow::Borrowed(include_bytes!("../assets/chevron-down.svg"))),
             "chevron-up.svg" => Some(Cow::Borrowed(include_bytes!("../assets/chevron-up.svg"))),
-            _ => None,
+            _ => gpui_kit::assets::Assets.load(path).unwrap_or_default(),
         })
     }
 
@@ -92,9 +95,7 @@ pub(crate) fn app_menus(language: Language, connections: &[ConnectionSummary]) -
             MenuItem::action(i18n::quit_app(language), Quit),
         ]),
         Menu::new(i18n::connections_menu(language)).items([
-            // The connect page is the next screen; keep the item visible but
-            // disabled until it has somewhere to go.
-            MenuItem::action(i18n::connect_menu(language), Connect).disabled(true),
+            MenuItem::action(i18n::connect_menu(language), Connect),
             MenuItem::submenu(Menu::new(i18n::disconnect_menu(language)).items(disconnect_items)),
         ]),
     ]
@@ -108,6 +109,8 @@ fn main() {
         }
     });
     application.run(|cx: &mut App| {
+        gpui_kit::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
         cx.set_global(LanguagePreference(Language::from_env()));
         cx.set_global(Connections::default());
         cx.bind_keys([
