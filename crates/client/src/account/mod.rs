@@ -4340,12 +4340,7 @@ mod preferred_identity_tests {
 
     #[test]
     fn a_single_identity_needs_no_marker() {
-        let state = state(vec![identity_item(
-            &uuid(1),
-            "100VkeyA",
-            "Alice",
-            false,
-        )]);
+        let state = state(vec![identity_item(&uuid(1), "100VkeyA", "Alice", false)]);
         assert_eq!(
             preferred_identity(&state, None, "", None, None)
                 .expect("only one")

@@ -1,5 +1,19 @@
 # Changelog
 
+## server-v0.2.1 — 2026-12-09
+
+- Remove the hard-coded one-off base-nickname migration from the official
+  import. The server no longer carries a production-specific name or database
+  id and does not rewrite legacy rows. The base is only the stored
+  `client_properties.litespeak_base_nickname`; a fresh client connection or
+  rename records it, a reconnect uses it, and suffixes are allocated from it.
+  Rows without a base use their assigned name until a client restarts from its
+  bookmark or an operator sets the property. No server-side nickname migration
+  is performed.
+- Replace live client and server values in fixtures, docs and history with
+  synthetic ones. No real nickname, UID, avatar hash, server keypair or
+  database row is kept; `AGENTS.md` records the rule for future work.
+
 ## server-v0.2.0 — 2026-12-09
 
 - A TS6 client's myTeamSpeak account fields are relayed to other clients:
