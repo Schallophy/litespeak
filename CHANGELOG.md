@@ -1,5 +1,12 @@
 # Changelog
 
+## server-v0.2.4 — 2026-12-09
+
+- Acknowledge `clientdisconnect` with `error id=0 msg=ok` before closing the
+  socket. A stock client reports "connection lost" on a clean manual
+  disconnect when the server closes without that reply. The acknowledgement is
+  flushed before the session ends; `quit` keeps its direct close.
+
 ## server-v0.2.3 — 2026-12-09
 
 - Fix the 0.2.2 idle-timeout regression. Command/audio items reach
