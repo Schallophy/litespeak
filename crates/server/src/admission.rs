@@ -78,8 +78,22 @@ pub struct Request {
     pub meta_data: String,
     /// `client_key_offset`, the identity level the client's key has.
     pub key_offset: u64,
-    /// The myTeamSpeak id, when the client is signed in.
+    /// The myTeamSpeak id, once the session has verified the account proof.
+    ///
+    /// `parse` never fills this: a client can put any value in
+    /// `client_myteamspeak_id`, and that raw field is not evidence of anything.
+    /// The session sets it after checking `authSign`.
     pub myteamspeak_id: Option<String>,
+    /// The raw `client_myteamspeak_id` a client may send instead of the
+    /// camelCase proof. Parsed and kept separate; never trusted for display.
+    pub client_myteamspeak_id: Option<String>,
+    /// `client_myteamspeak_avatar`, the account avatar the client already has.
+    /// Opaque; the server only relays it.
+    pub myteamspeak_avatar: Option<String>,
+    /// `client_integrations` from the account.
+    pub integrations: Option<String>,
+    /// `client_active_integrations_info` from the account.
+    pub active_integrations_info: Option<String>,
     /// The raw camelCase myTeamSpeak fields a stock client sends: the ID, the
     /// Ed25519 public key and the signature over this connection's challenge.
     pub my_teamspeak_id_raw: Option<String>,
@@ -89,6 +103,38 @@ pub struct Request {
 }
 
 impl Request {
+    /// The myTeamSpeak ID, but only when the camelCase proof verifies.
+    ///
+    /// `authSign` signs `SHA256("30 08 00 00 00 00" || sharedIV) ||
+    /// "MyTeamSpeakID"`, so the signature is per connection and cannot be
+    /// replayed. A client that sends only `client_myteamspeak_id` gets nothing
+    /// here: that field is a claim, not a proof.
+    pub fn verified_myteamspeak_id(&self, shared_iv: &[u8]) -> Option<String> {
+        let id = self.my_teamspeak_id_raw.as_deref()?;
+        let key = self.user_pub_key.as_deref()?;
+        let signature = self.auth_sign.as_deref()?;
+        if crate::mytsid::verify_auth_sign(shared_iv, key, signature) {
+            Some(id.to_string())
+        } else {
+            None
+        }
+    }
+
+    /// Copies the verified account fields onto the live client.
+    ///
+    /// The avatar and integrations are account metadata, so they travel only
+    /// with an ID that `verified_myteamspeak_id` returned; an unverified
+    /// request leaves every field empty.
+    pub fn store_myteamspeak_fields(&self, client: &mut crate::world::Client) {
+        let Some(id) = self.myteamspeak_id.as_ref() else {
+            return;
+        };
+        client.myteamspeak_id = id.clone();
+        client.myteamspeak_avatar = self.myteamspeak_avatar.clone().unwrap_or_default();
+        client.integrations = self.integrations.clone().unwrap_or_default();
+        client.active_integrations_info = self.active_integrations_info.clone().unwrap_or_default();
+    }
+
     /// Reads the parts of `clientinit` this server acts on.
     ///
     /// Everything is optional except the nickname: a client that sends no
@@ -130,7 +176,16 @@ impl Request {
                     request.key_offset = text().and_then(|v| v.parse().ok()).unwrap_or(0)
                 }
                 b"client_myteamspeak_id" => {
-                    request.myteamspeak_id = text().filter(|id| !id.is_empty())
+                    request.client_myteamspeak_id = text().filter(|id| !id.is_empty())
+                }
+                b"client_myteamspeak_avatar" => {
+                    request.myteamspeak_avatar = text().filter(|avatar| !avatar.is_empty())
+                }
+                b"client_integrations" => {
+                    request.integrations = text().filter(|value| !value.is_empty())
+                }
+                b"client_active_integrations_info" => {
+                    request.active_integrations_info = text().filter(|value| !value.is_empty())
                 }
                 b"myTeamspeakId" => {
                     request.my_teamspeak_id_raw = text().filter(|id| !id.is_empty())
@@ -1293,6 +1348,157 @@ mod tests {
             admit(&mut state, &req, |_| false),
             Err(Refused(error::CHANNEL_FULL))
         );
+    }
+
+    /// A valid `authSign` for `shared_iv`, as the stock client builds it.
+    ///
+    /// The helper signs with a fixed scalar so the test exercises the real
+    /// verification equation instead of trusting a fixture.
+    fn signed_proof(shared_iv: &[u8], id: &str) -> (String, String, String) {
+        use base64::prelude::{Engine, BASE64_STANDARD};
+        use curve25519_dalek_ng::constants::ED25519_BASEPOINT_TABLE;
+        use curve25519_dalek_ng::scalar::Scalar;
+        use sha2::{Digest, Sha512};
+
+        let scalar = Scalar::from_bytes_mod_order([7u8; 32]);
+        let public = (&ED25519_BASEPOINT_TABLE * &scalar).compress().to_bytes();
+        let message = crate::mytsid::message(shared_iv);
+        let mut nonce = Sha512::new();
+        nonce.update(scalar.to_bytes());
+        nonce.update(&message);
+        let r = Scalar::from_bytes_mod_order_wide(&nonce.finalize().into());
+        let r_encoded = (&ED25519_BASEPOINT_TABLE * &r).compress().to_bytes();
+        let mut k_hasher = Sha512::new();
+        k_hasher.update(r_encoded);
+        k_hasher.update(public);
+        k_hasher.update(&message);
+        let k = Scalar::from_bytes_mod_order_wide(&k_hasher.finalize().into());
+        let s = r + k * scalar;
+
+        let mut signature = [0u8; 64];
+        signature[..32].copy_from_slice(&r_encoded);
+        signature[32..].copy_from_slice(&s.to_bytes());
+        (
+            id.to_string(),
+            BASE64_STANDARD.encode(public),
+            BASE64_STANDARD.encode(signature),
+        )
+    }
+
+    /// The account fields a TeamSpeak 6 client sends in `clientinit`.
+    #[test]
+    fn clientinit_parses_the_myteamspeak_account_fields() {
+        let iv = [9u8; 64];
+        let (id, key, signature) = signed_proof(&iv, "account-id=");
+        let content = format!(
+            "clientinit client_nickname=probe client_myteamspeak_id=unverified \
+             client_myteamspeak_avatar=avatar client_integrations=twitch \
+             client_active_integrations_info=subscription myTeamspeakId={id} \
+             acTime=123 userPubKey={key} authSign={signature} pubSign pubSignCert"
+        );
+        let request = Request::parse(content.as_bytes());
+        assert_eq!(
+            request.client_myteamspeak_id.as_deref(),
+            Some("unverified"),
+            "the raw field is kept apart from the verified id"
+        );
+        assert_eq!(
+            request.myteamspeak_id, None,
+            "parse must not mark a raw client_myteamspeak_id as verified"
+        );
+        assert_eq!(request.my_teamspeak_id_raw.as_deref(), Some(id.as_str()));
+        assert_eq!(request.myteamspeak_avatar.as_deref(), Some("avatar"));
+        assert_eq!(request.integrations.as_deref(), Some("twitch"));
+        assert_eq!(
+            request.active_integrations_info.as_deref(),
+            Some("subscription")
+        );
+        assert_eq!(
+            request.verified_myteamspeak_id(&iv).as_deref(),
+            Some(id.as_str()),
+            "a valid per-connection proof must verify"
+        );
+        assert_eq!(
+            request.verified_myteamspeak_id(&[8u8; 64]),
+            None,
+            "a proof is bound to the connection's shared IV"
+        );
+    }
+
+    /// Verified account fields land on the live client; an unverified request
+    /// leaves every field empty.
+    #[test]
+    fn verified_account_fields_are_stored_on_the_client() {
+        let iv = [9u8; 64];
+        let (id, key, signature) = signed_proof(&iv, "account-id=");
+        let content = format!(
+            "clientinit client_nickname=probe client_myteamspeak_avatar=avatar \
+             client_integrations=twitch client_active_integrations_info=subscription \
+             myTeamspeakId={id} userPubKey={key} authSign={signature}"
+        );
+        let mut request = Request::parse(content.as_bytes());
+        request.myteamspeak_id = request.verified_myteamspeak_id(&iv);
+        let mut world_state = state();
+        let (live, _) =
+            world_state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+        request.store_myteamspeak_fields(world_state.clients.get_mut(&live).expect("client"));
+        let client = &world_state.clients[&live];
+        assert_eq!(client.myteamspeak_id, id);
+        assert_eq!(client.myteamspeak_avatar, "avatar");
+        assert_eq!(client.integrations, "twitch");
+        assert_eq!(client.active_integrations_info, "subscription");
+
+        // The same request with no verified ID must not copy the avatar or
+        // integrations, even though `parse` read them off the wire.
+        let mut unverified = request;
+        unverified.myteamspeak_id = None;
+        let mut world_state = state();
+        let (live, _) =
+            world_state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+        unverified.store_myteamspeak_fields(world_state.clients.get_mut(&live).expect("client"));
+        let client = &world_state.clients[&live];
+        assert!(client.myteamspeak_id.is_empty());
+        assert!(client.myteamspeak_avatar.is_empty());
+        assert!(client.integrations.is_empty());
+        assert!(client.active_integrations_info.is_empty());
+    }
+
+    /// A client that sends none of the account fields leaves them all absent.
+    #[test]
+    fn clientinit_without_account_fields_leaves_them_empty() {
+        let request = Request::parse(b"clientinit client_nickname=probe");
+        assert_eq!(request.myteamspeak_id, None);
+        assert_eq!(request.client_myteamspeak_id, None);
+        assert_eq!(request.myteamspeak_avatar, None);
+        assert_eq!(request.integrations, None);
+        assert_eq!(request.active_integrations_info, None);
+        assert_eq!(request.my_teamspeak_id_raw, None);
+        assert_eq!(request.user_pub_key, None);
+        assert_eq!(request.auth_sign, None);
+    }
+
+    /// An unverified or malformed proof never yields an account ID, even when
+    /// the client also claims one through `client_myteamspeak_id`.
+    #[test]
+    fn an_unverified_myteamspeak_proof_is_not_relayed() {
+        let iv = [9u8; 64];
+        let (id, key, _) = signed_proof(&iv, "account-id=");
+        let content = format!(
+            "clientinit client_nickname=probe client_myteamspeak_id={id} \
+             client_myteamspeak_avatar=avatar myTeamspeakId={id} \
+             userPubKey={key} authSign=AAAA"
+        );
+        let request = Request::parse(content.as_bytes());
+        assert_eq!(
+            request.verified_myteamspeak_id(&iv),
+            None,
+            "a bad signature verified"
+        );
+
+        // The raw field alone is a claim, not a proof.
+        let request =
+            Request::parse(b"clientinit client_nickname=probe client_myteamspeak_id=account-id=");
+        assert_eq!(request.verified_myteamspeak_id(&iv), None);
     }
 
     #[test]
