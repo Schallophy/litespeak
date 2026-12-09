@@ -19,7 +19,7 @@ include = [
 [dependencies]
 base64 = "0.22"
 bitflags = "2"
-num-derive = "0.4"
+num-derive = "0.5"
 num-traits = "0.2"
 omnom = "3"
 self_cell = "1"

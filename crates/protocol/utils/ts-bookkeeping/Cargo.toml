@@ -22,7 +22,7 @@ include = [
 [dependencies]
 base64 = "0.22"
 num-traits = "0.2"
-num-derive = "0.4"
+num-derive = "0.5"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 time = { version = "0.3", features = ["serde"] }
