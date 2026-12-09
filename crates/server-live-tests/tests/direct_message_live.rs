@@ -6,60 +6,10 @@
 //! real clients and checks the target receives it — and a third client in the
 //! same channel does not.
 
-use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::net::UdpSocket;
-
-use litespeak_client::{ConnectParams, Handle};
-use litespeak_server::commands::ServerConfig;
-use litespeak_server::world::World;
-
-async fn spawn_server() -> SocketAddr {
-    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
-    let addr = socket.local_addr().expect("local addr");
-    let world = World::new();
-    let config = ServerConfig::default();
-
-    let udp = socket.clone();
-    tokio::spawn(async move {
-        let _ = litespeak_server::socket::dispatch(udp, |peer, incoming, _finished| {
-            let udp = socket.clone();
-            let world = world.clone();
-            let config = config.clone();
-            tokio::spawn(async move {
-                let _ = litespeak_server::session::serve(udp, peer, addr, incoming, world, config)
-                    .await;
-            });
-        })
-        .await;
-    });
-
-    addr
-}
-
-fn connect(addr: SocketAddr, nickname: &str) -> Handle {
-    Handle::create(ConnectParams {
-        address: addr.to_string(),
-        identity: String::new(),
-        nickname: nickname.to_string(),
-        ..Default::default()
-    })
-    .expect("the handle starts")
-}
-
-fn wait_connected(handle: &Handle) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while std::time::Instant::now() < deadline {
-        for _ in handle.drain_events() {}
-        if handle.is_connected() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    panic!("the client never connected");
-}
+use litespeak_client::Handle;
+use litespeak_server_live_tests::{connect, spawn_server, wait_connected, wait_for};
 
 /// Finds a client id in `handle`'s member list.
 fn client_id_of(handle: &Handle, nickname: &str) -> Option<i32> {
@@ -69,27 +19,6 @@ fn client_id_of(handle: &Handle, nickname: &str) -> Option<i32> {
         .iter()
         .find(|u| u.nickname == nickname)
         .map(|u| u.id)
-}
-
-/// Waits until both members are known to both clients.
-fn wait_for_members(handles: &[&Handle]) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    loop {
-        for handle in handles {
-            for _ in handle.drain_events() {}
-        }
-        let ready = handles
-            .iter()
-            .all(|h| h.snapshot().users.len() == handles.len());
-        if ready {
-            return;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the members never appeared"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -107,7 +36,10 @@ async fn a_direct_message_reaches_only_its_target() {
     wait_connected(&bystander);
 
     let all = [&sender, &target, &bystander];
-    wait_for_members(&all);
+    wait_for(&all, "every member to appear", |s| {
+        s.iter().all(|s| s.users.len() >= 3)
+    })
+    .await;
 
     let target_id = client_id_of(&sender, "target").expect("the target is known");
     sender.send(

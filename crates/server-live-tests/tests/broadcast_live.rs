@@ -5,80 +5,10 @@
 //! broadcast that never arrives leaves the two clients disagreeing about who is
 //! where, and nothing reports it — the packets are simply absent.
 
-use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::net::UdpSocket;
-
-use litespeak_client::{ConnectParams, Handle, Snapshot};
 use litespeak_server::commands::ServerConfig;
-use litespeak_server::world::World;
-
-async fn spawn_server() -> SocketAddr {
-    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
-    let addr = socket.local_addr().expect("local addr");
-    let world = World::new();
-    let config = ServerConfig::default();
-
-    let udp = socket.clone();
-    tokio::spawn(async move {
-        let _ = litespeak_server::socket::dispatch(udp, |peer, incoming, _finished| {
-            let udp = socket.clone();
-            let world = world.clone();
-            let config = config.clone();
-            tokio::spawn(async move {
-                let _ = litespeak_server::session::serve(udp, peer, addr, incoming, world, config)
-                    .await;
-            });
-        })
-        .await;
-    });
-
-    addr
-}
-
-fn connect(addr: SocketAddr, nickname: &str) -> Handle {
-    Handle::create(ConnectParams {
-        address: addr.to_string(),
-        identity: String::new(),
-        nickname: nickname.to_string(),
-        ..Default::default()
-    })
-    .expect("the handle starts")
-}
-
-/// Waits until `done` holds for every snapshot, driving all event queues.
-async fn wait_for(
-    handles: &[&Handle],
-    what: &str,
-    done: impl Fn(&[Snapshot]) -> bool,
-) -> Vec<Snapshot> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(25);
-    loop {
-        for handle in handles {
-            for _ in handle.drain_events() {}
-        }
-        let snapshots: Vec<_> = handles.iter().map(|h| h.snapshot()).collect();
-        if done(&snapshots) {
-            return snapshots;
-        }
-        if std::time::Instant::now() >= deadline {
-            panic!(
-                "{what} did not happen; users were {:?}",
-                snapshots
-                    .iter()
-                    .map(|s| s
-                        .users
-                        .iter()
-                        .map(|u| u.nickname.clone())
-                        .collect::<Vec<_>>())
-                    .collect::<Vec<_>>()
-            );
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
+use litespeak_server_live_tests::{connect, spawn_server, wait_for};
 
 /// A client that disconnects disappears from the other client's member list.
 ///

@@ -7,61 +7,9 @@
 //! drives two real clients and checks that the kicked one ends up disconnected,
 //! not merely delisted.
 
-use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::net::UdpSocket;
-
-use litespeak_client::{ConnectParams, Handle};
-use litespeak_server::commands::ServerConfig;
-use litespeak_server::world::World;
-
-async fn spawn_server() -> SocketAddr {
-    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
-    let addr = socket.local_addr().expect("local addr");
-    let world = World::new();
-    let config = ServerConfig::default();
-
-    let udp = socket.clone();
-    tokio::spawn(async move {
-        let _ = litespeak_server::socket::dispatch(udp, |peer, incoming, _finished| {
-            let udp = socket.clone();
-            let world = world.clone();
-            let config = config.clone();
-            tokio::spawn(async move {
-                let _ = litespeak_server::session::serve(udp, peer, addr, incoming, world, config)
-                    .await;
-            });
-        })
-        .await;
-    });
-
-    addr
-}
-
-fn connect(addr: SocketAddr, nickname: &str) -> Handle {
-    Handle::create(ConnectParams {
-        address: addr.to_string(),
-        identity: String::new(),
-        nickname: nickname.to_string(),
-        ..Default::default()
-    })
-    .expect("the handle starts")
-}
-
-/// Waits until the client reports itself connected.
-fn wait_connected(handle: &Handle) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while std::time::Instant::now() < deadline {
-        for _ in handle.drain_events() {}
-        if handle.is_connected() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    panic!("the client never connected");
-}
+use litespeak_server_live_tests::{connect, spawn_server, wait_connected};
 
 /// A kicked client ends up disconnected, and the admin's list loses it.
 ///

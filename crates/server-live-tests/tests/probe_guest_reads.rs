@@ -11,7 +11,7 @@
 //!
 //! ```text
 //! LITESPEAK_TEST_SERVER=127.0.0.1:9987 \
-//!   cargo test -p litespeak-server --test probe_guest_reads -- --ignored --nocapture
+//!   cargo test -p litespeak-server-live-tests --test probe_guest_reads -- --ignored --nocapture
 //! ```
 
 use std::time::{Duration, Instant};

@@ -109,6 +109,7 @@ jobs:
           -p litespeak-client -p litespeak-server -p litespeak-cli
           -p litespeak-music-bot -p litespeak -p litespeak-jni
           -p litespeak-account-demo -p litespeak-web-demo
+          -p litespeak-server-live-tests
           -p tsproto -p ts-bookkeeping -p tsproto-packets
           -p tsproto-structs -p tsproto-types
           --all-targets --no-deps -- -D warnings
@@ -151,6 +152,7 @@ jobs:
           -p litespeak-client -p litespeak-server -p litespeak-cli
           -p litespeak-music-bot -p litespeak -p litespeak-jni
           -p litespeak-account-demo -p litespeak-web-demo
+          -p litespeak-server-live-tests
           --all-targets
 
       # The protocol crates are first-party now; `--lib` deliberately skips

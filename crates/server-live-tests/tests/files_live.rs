@@ -6,133 +6,19 @@
 //! the UDP reply and the TCP side have to agree on the port, the key and the
 //! size — and where a mismatch shows up as an empty file rather than an error.
 
-use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use litespeak_server::commands::{Dispatcher, ServerConfig};
 use litespeak_server::transfer::Transfers;
-use litespeak_server::world::World;
-
-/// Starts a UDP server plus the file-transfer TCP listener, sharing one table.
-async fn spawn_server(files: std::path::PathBuf) -> SocketAddr {
-    spawn_server_with(files, |_| {}).await.0
-}
-
-/// The same server with a chance to change the settings first.
-///
-/// Returns the dispatcher too, so a test can drive `instanceedit` through the
-/// same table the sessions use.
-async fn spawn_server_with(
-    files: std::path::PathBuf,
-    configure: impl FnOnce(&World),
-) -> (SocketAddr, Arc<Dispatcher>) {
-    let socket = Arc::new(
-        tokio::net::UdpSocket::bind("127.0.0.1:0")
-            .await
-            .expect("udp"),
-    );
-    let address = socket.local_addr().expect("addr");
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("tcp");
-    let ft_port = listener.local_addr().expect("addr").port();
-    let transfers = Transfers::new(ft_port, files.clone());
-
-    // The world owns the byte counters; wire them the way the binary does.
-    let world = World::new();
-    configure(&world);
-    let counter = world.clone();
-    transfers.set_on_transfer(Arc::new(move |upload, bytes| {
-        counter.with_state(|state| {
-            if upload {
-                state.bytes_uploaded = state.bytes_uploaded.saturating_add(bytes);
-            } else {
-                state.bytes_downloaded = state.bytes_downloaded.saturating_add(bytes);
-            }
-        });
-    }));
-
-    transfers.install_listener(listener.into_std().expect("a std listener"));
-    // The caps are read live, the way the binary wires them.
-    let bandwidth_world = world.clone();
-    transfers.set_bandwidth(Arc::new(move |upload| {
-        bandwidth_world.with_state(|state| {
-            if upload {
-                state.settings.max_upload_bandwidth_total
-            } else {
-                state.settings.max_download_bandwidth_total
-            }
-        })
-    }));
-    let served = transfers.clone();
-    tokio::spawn(async move {
-        litespeak_server::transfer::serve_current(served).await;
-    });
-
-    let config = ServerConfig::default();
-    let dispatcher = Arc::new(Dispatcher::with_files(
-        world.clone(),
-        config.clone(),
-        files.clone(),
-        transfers.clone(),
-    ));
-    let udp = socket.clone();
-    tokio::spawn(async move {
-        let _ = litespeak_server::socket::dispatch(udp, |peer, incoming, finished| {
-            let udp = socket.clone();
-            let world = world.clone();
-            let config = config.clone();
-            let files = files.clone();
-            let transfers = transfers.clone();
-            tokio::spawn(async move {
-                let _ = litespeak_server::session::serve_with_files(
-                    udp, peer, address, incoming, world, config, files, transfers, None, None, 1,
-                    None,
-                )
-                .await;
-                let _ = finished.send(true);
-            });
-        })
-        .await;
-    });
-
-    (address, dispatcher)
-}
+use litespeak_server_live_tests::*;
 
 fn temp_files(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("litespeak-ft-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp");
     dir
-}
-
-fn connect(address: SocketAddr, nickname: &str) -> litespeak_client::Handle {
-    litespeak_client::Handle::create(litespeak_client::ConnectParams {
-        address: address.to_string(),
-        identity: String::new(),
-        nickname: nickname.to_string(),
-        ..Default::default()
-    })
-    .expect("the handle starts")
-}
-
-fn wait_connected(handle: &litespeak_client::Handle) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while std::time::Instant::now() < deadline {
-        for _ in handle.drain_events() {}
-        if handle.is_connected() {
-            // The join's last notifications arrive just after the core flips
-            // its connected flag; give the command loop a moment before the
-            // test sends a command that depends on the book.
-            std::thread::sleep(Duration::from_millis(300));
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    panic!("the client never connected");
 }
 
 /// A local path as a JSON string body. Windows temp paths contain backslashes,
@@ -146,7 +32,7 @@ fn json_path(path: &std::path::Path) -> String {
 async fn an_upload_reaches_the_disk() {
     let _ = env_logger::builder().is_test(true).try_init();
     let files = temp_files("upload");
-    let address = spawn_server(files.clone()).await;
+    let address = spawn_server_with_files(files.clone(), |_| {}).await.0;
     let handle = connect(address, "probe");
     wait_connected(&handle);
 
@@ -193,7 +79,7 @@ async fn a_download_returns_the_file() {
     std::fs::create_dir_all(&channel_dir).expect("dir");
     std::fs::write(channel_dir.join("greeting.txt"), b"from the server").expect("write");
 
-    let address = spawn_server(files).await;
+    let address = spawn_server_with_files(files, |_| {}).await.0;
     let handle = connect(address, "probe");
     wait_connected(&handle);
 
@@ -234,7 +120,7 @@ async fn a_download_returns_the_file() {
 async fn a_unicode_filename_round_trips() {
     let _ = env_logger::builder().is_test(true).try_init();
     let files = temp_files("unicode");
-    let address = spawn_server(files.clone()).await;
+    let address = spawn_server_with_files(files.clone(), |_| {}).await.0;
     let handle = connect(address, "probe");
     wait_connected(&handle);
 
@@ -359,7 +245,7 @@ async fn a_tcp_download_with_the_key_returns_the_bytes() {
 async fn a_transfer_updates_the_byte_counters() {
     let _ = env_logger::builder().is_test(true).try_init();
     let files = temp_files("counters");
-    let address = spawn_server(files.clone()).await;
+    let address = spawn_server_with_files(files.clone(), |_| {}).await.0;
     let handle = connect(address, "probe");
     wait_connected(&handle);
 
@@ -426,7 +312,7 @@ async fn an_over_quota_download_is_refused() {
     std::fs::create_dir_all(&channel_dir).expect("dir");
     std::fs::write(channel_dir.join("large.bin"), vec![0u8; 64]).expect("write");
 
-    let (address, _) = spawn_server_with(files, |world| {
+    let (address, _) = spawn_server_with_files(files, |world| {
         world.with_state(|state| {
             state.settings.download_quota = 16;
         });
@@ -468,7 +354,7 @@ async fn an_over_quota_download_is_refused() {
 async fn a_port_move_takes_effect_for_the_next_transfer() {
     let _ = env_logger::builder().is_test(true).try_init();
     let files = temp_files("ftmove");
-    let (address, dispatcher) = spawn_server_with(files.clone(), |_| {}).await;
+    let (address, dispatcher) = spawn_server_with_files(files.clone(), |_| {}).await;
     let old_port = dispatcher.transfers.port();
 
     let handle = connect(address, "probe");
@@ -535,7 +421,7 @@ async fn a_download_is_paced_by_the_bandwidth_cap() {
     // 64 KiB at 64 KiB/s is about a second.
     std::fs::write(channel_dir.join("paced.bin"), vec![3u8; 64 * 1024]).expect("write");
 
-    let (address, dispatcher) = spawn_server_with(files.clone(), |_| {}).await;
+    let (address, dispatcher) = spawn_server_with_files(files.clone(), |_| {}).await;
     let handle = connect(address, "probe");
     wait_connected(&handle);
 

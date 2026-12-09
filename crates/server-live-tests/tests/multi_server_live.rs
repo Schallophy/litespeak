@@ -5,81 +5,10 @@
 //! names the id later commands address. This checks the round trip through the
 //! real client — create, see it in `serverlist`, delete it, see it gone.
 
-use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::net::UdpSocket;
-
-use litespeak_client::{ConnectParams, Handle, Value};
-use litespeak_server::registry::Registry;
-use litespeak_server::store::Stored;
-
-async fn spawn_server() -> SocketAddr {
-    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
-    let addr = socket.local_addr().expect("local addr");
-    let registry = Registry::with_initial(Stored::fresh(9987));
-
-    let udp = socket.clone();
-    tokio::spawn(async move {
-        let _ = litespeak_server::socket::dispatch(udp, |peer, incoming, finished| {
-            let udp = socket.clone();
-            let registry = registry.clone();
-            tokio::spawn(async move {
-                // Mirrors the binary: land on the first server that accepts
-                // joins, and describe *that* server to the client.
-                let Some(server) = registry.first_running() else {
-                    return;
-                };
-                let config = server.config(addr.port());
-                let _ = litespeak_server::session::serve_with_files(
-                    udp,
-                    peer,
-                    addr,
-                    incoming,
-                    server.world.clone(),
-                    config,
-                    std::path::PathBuf::from("files"),
-                    litespeak_server::transfer::Transfers::new(
-                        30033,
-                        std::path::PathBuf::from("files"),
-                    ),
-                    None,
-                    Some(registry),
-                    server.id,
-                    None,
-                )
-                .await;
-                let _ = finished.send(true);
-            });
-        })
-        .await;
-    });
-
-    addr
-}
-
-fn connect(addr: SocketAddr, nickname: &str) -> Handle {
-    Handle::create(ConnectParams {
-        address: addr.to_string(),
-        identity: String::new(),
-        nickname: nickname.to_string(),
-        ..Default::default()
-    })
-    .expect("the handle starts")
-}
-
-fn wait_connected(handle: &Handle) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    while std::time::Instant::now() < deadline {
-        for _ in handle.drain_events() {}
-        if handle.is_connected() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    panic!("the client never connected");
-}
+use litespeak_client::{Handle, Value};
+use litespeak_server_live_tests::*;
 
 /// Creates a server and returns the id the reply named.
 fn create(handle: &Handle, name: &str) -> i64 {
@@ -161,7 +90,7 @@ fn listed_name(handle: &Handle, id: i64) -> Option<String> {
 async fn a_second_server_can_be_edited_without_touching_the_first() {
     let _ = env_logger::builder().is_test(true).try_init();
 
-    let addr = spawn_server().await;
+    let addr = spawn_registry_server().await;
     let admin = connect(addr, "admin");
     wait_connected(&admin);
     std::thread::sleep(Duration::from_millis(400));
@@ -209,7 +138,7 @@ async fn a_second_server_can_be_edited_without_touching_the_first() {
 async fn a_client_lands_on_a_running_server_and_sees_its_name() {
     let _ = env_logger::builder().is_test(true).try_init();
 
-    let addr = spawn_server().await;
+    let addr = spawn_registry_server().await;
     let admin = connect(addr, "admin");
     wait_connected(&admin);
     std::thread::sleep(Duration::from_millis(400));
@@ -287,7 +216,7 @@ async fn a_client_lands_on_a_running_server_and_sees_its_name() {
 async fn server_settings_round_trip_through_serverinfo() {
     let _ = env_logger::builder().is_test(true).try_init();
 
-    let addr = spawn_server().await;
+    let addr = spawn_registry_server().await;
     let admin = connect(addr, "admin");
     wait_connected(&admin);
     std::thread::sleep(Duration::from_millis(400));
@@ -342,7 +271,7 @@ async fn server_settings_round_trip_through_serverinfo() {
 async fn a_virtual_server_is_created_listed_and_deleted() {
     let _ = env_logger::builder().is_test(true).try_init();
 
-    let addr = spawn_server().await;
+    let addr = spawn_registry_server().await;
     // The first client is the admin, so the commands pass the permission check.
     let admin = connect(addr, "admin");
     wait_connected(&admin);

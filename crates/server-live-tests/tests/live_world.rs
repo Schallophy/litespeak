@@ -8,7 +8,6 @@
 //! Everything here goes through the real `litespeak-client` client, so a reply that
 //! parses nowhere fails this test even if the bytes look right in a unit test.
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,66 +15,7 @@ use tokio::net::UdpSocket;
 
 use litespeak_server::commands::ServerConfig;
 use litespeak_server::world::World;
-
-/// Starts a server on an ephemeral port.
-async fn spawn_server() -> SocketAddr {
-    spawn_server_with_world().await.0
-}
-
-/// The same server, with its world so a test can read what the client did.
-async fn spawn_server_with_world() -> (SocketAddr, Arc<World>) {
-    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
-    let addr = socket.local_addr().expect("local addr");
-    let world = World::new();
-    let config = ServerConfig::default();
-    let returned = world.clone();
-
-    let udp = socket.clone();
-    tokio::spawn(async move {
-        let _ = litespeak_server::socket::dispatch(udp, |peer, incoming, finished| {
-            let udp = socket.clone();
-            let world = world.clone();
-            let config = config.clone();
-            tokio::spawn(async move {
-                let result =
-                    litespeak_server::session::serve(udp, peer, addr, incoming, world, config)
-                        .await;
-                let _ = finished.send(true);
-                if let Err(e) = result {
-                    log::info!("session for {peer} ended: {e}");
-                }
-            });
-        })
-        .await;
-    });
-
-    (addr, returned)
-}
-
-/// Connects a client and drives it until `done` is true or the deadline passes.
-async fn connect_until(
-    addr: SocketAddr,
-    nickname: &str,
-    done: impl Fn(&litespeak_client::Snapshot) -> bool,
-) -> (litespeak_client::Handle, litespeak_client::Snapshot) {
-    let handle = litespeak_client::Handle::create(litespeak_client::ConnectParams {
-        address: addr.to_string(),
-        identity: String::new(),
-        nickname: nickname.to_string(),
-        ..Default::default()
-    })
-    .expect("the handle starts");
-
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    loop {
-        for _ in handle.drain_events() {}
-        let snapshot = handle.snapshot();
-        if done(&snapshot) || std::time::Instant::now() >= deadline {
-            return (handle, snapshot);
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
+use litespeak_server_live_tests::*;
 
 /// The channel list reaches the client's book.
 ///

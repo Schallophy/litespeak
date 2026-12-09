@@ -1285,30 +1285,40 @@ only knows one server can still read a file this one wrote; the others live in
 | `licence.rs` (unit) | The chain derives to the key the server holds |
 | `admission.rs` (unit) | Passwords, capacity, nicknames, bans, tokens, channel limits |
 | `world.rs`, `commands.rs`, `socket.rs`, `settings.rs`, `log.rs` (unit) | Ids, broadcasts, routing, reply shapes, settings defaults, notification filtering, the log ring and `logview` |
-| `tests/handshake_live.rs` | A real client completes the handshake |
-| `tests/live_world.rs` | The channel tree, server info and member list reach the client; a channel keeps its codec; deleting an occupied channel needs `force`; multi-id `clientinfo` answers every id |
-| `tests/broadcast_live.rs` | One client's change reaches another |
-| `tests/permissions_live.rs` | A guest is refused where an admin is allowed |
+| `server-live-tests/handshake_live.rs` | A real client completes the handshake |
+| `server-live-tests/live_world.rs` | The channel tree, server info and member list reach the client; a channel keeps its codec; deleting an occupied channel needs `force`; multi-id `clientinfo` answers every id |
+| `server-live-tests/broadcast_live.rs` | One client's change reaches another |
+| `server-live-tests/permissions_live.rs` | A guest is refused where an admin is allowed |
 | `tests/permission_matrix.rs` | Each gate is the *named* permission: take it away, the command is refused with `failed_permid=<that one>`; put it back, it succeeds. 84 cases: the `serveredit` / `channeledit` / `channelcreate` / `clientedit` field maps, the `i_client_needed_*` rule, the join and channel powers, the grant-power rules 1–5, the group tier and membership powers, the join/talk/channel-modify/permission-modify powers, the ServerQuery view floor, icons end to end, the per-codec create rights, quality/latency caps and private channels, the list commands each naming their own permission, the tree arriving on `channelsubscribeall`, the ban duration cap, the own-vs-any ban / complaint / permission-overview splits, channel commander, sticky, the avatar size and delete gates, the ban/join/ft/file exemptions, custom-field view, channel-group skipping, the group display fields, the talker-flag gate, the permission-edit override, the autostart / min-client-version server properties, the antiflood exemption, the file-transfer bandwidth-cap gate, the voice-port gate, the group auto-update batch semantics, the voice-port rebind hook, and the group `savedb` flag, the machine-id field, the template/query group-type gates, the group `iconid` grant, and the integrations/template-id fields |
-| `tests/fresh_join_reads.rs` | A real client joins and every read it sends on connect is answered — the end-to-end check that no gate broke the join |
-| `tests/probe_guest_reads.rs` | `#[ignore]`d probe against a real 3.13.9: records which reads a Guest may make and the `failed_permid` each refusal names. Run it with the server's default group at Guest (213), not Admin, or the "anonymous" client is an admin and every read succeeds |
-| `tests/probe_power_rules.rs` | `#[ignore]`d probe against a real 3.13.9: records whether the needed-power comparison is `>` or `>=` (it is `>=`), and what a guest may do to a peer |
-| `tests/persistence_live.rs` | A channel, a server setting and the identity survive a restart |
-| `tests/files_live.rs` | An upload lands on disk, a download returns it, the byte counter moves, the download quota refuses an over-quota transfer, and a moved file port serves the next upload |
+| `server-live-tests/fresh_join_reads.rs` | A real client joins and every read it sends on connect is answered — the end-to-end check that no gate broke the join |
+| `server-live-tests/probe_guest_reads.rs` | `#[ignore]`d probe against a real 3.13.9: records which reads a Guest may make and the `failed_permid` each refusal names. Run it with the server's default group at Guest (213), not Admin, or the "anonymous" client is an admin and every read succeeds |
+| `server-live-tests/probe_power_rules.rs` | `#[ignore]`d probe against a real 3.13.9: records whether the needed-power comparison is `>` or `>=` (it is `>=`), and what a guest may do to a peer |
+| `server-live-tests/persistence_live.rs` | A channel, a server setting and the identity survive a restart |
+| `server-live-tests/files_live.rs` | An upload lands on disk, a download returns it, the byte counter moves, the download quota refuses an over-quota transfer, and a moved file port serves the next upload |
 | `tests/query_live.rs` | ServerQuery login and a listing; `servernotifyregister` delivers only the registered categories, and unregistering stops them; a snapshot round-trips through `serversnapshotdeploy` over TCP |
 | `tests/command_coverage.rs` | Every command the generated parser declares *and* every command the ServerQuery docs list reaches a handler; no dispatch arm is a silent `ok` |
 | `tests/command_behaviour.rs` | Every command that takes arguments does what it says: a valid argument set, then the data or state change it promises — including the ones the docs used to call unverified |
 | `tests/reply_contract.rs` | Every reply parses with the client's own parser, including the multi-row list shapes a small fixture hides |
 | `tests/error_contract.rs` | Every error code matches `Errors.csv` |
-| `tests/kick_live.rs` | A kicked session ends and its owner is told |
-| `tests/direct_message_live.rs` | A direct message reaches its target only |
-| `tests/voice.rs` | Voice, whisper targeting, the whisper permission check, and forced silence on both sides of the limit |
+| `server-live-tests/kick_live.rs` | A kicked session ends and its owner is told |
+| `server-live-tests/direct_message_live.rs` | A direct message reaches its target only |
+| `server-live-tests/voice.rs` | Voice, whisper targeting, the whisper permission check, and forced silence on both sides of the limit |
 | `commands.rs` unit tests | Talk power resolved from `i_client_talk_power` and recomputed on change; the in-handler permission gates (priority speaker, talker grant, needed talk power); a priority speaker heard over the forced-silence limit; the channel-kick and needed-power checks |
-| `tests/multi_server_live.rs` | A second server is created, edited by `sid`, listed and deleted; a client lands on a running one and sees its name; server settings round-trip |
+| `server-live-tests/multi_server_live.rs` | A second server is created, edited by `sid`, listed and deleted; a client lands on a running one and sees its name; server settings round-trip |
 
 The live tests run the real `litespeak-client` client against the server. A mock
 would encode the same assumptions as the server and agree with it; the real
 client is what has to be convinced.
+
+The end-to-end tests live in `crates/server-live-tests`, not in `crates/server`.
+That is deliberate: they are the only reason the server would otherwise need the
+client's dependency tree — the audio codec, the TLS stack, the DNS resolver — and
+`cargo test -p litespeak-server` would pay for it on every run. Keeping them
+apart makes the server's own test loop about four times faster. Run them with
+`cargo test -p litespeak-server-live-tests`; `cargo test --workspace` still runs
+both. Their shared fixtures (`spawn_server`, `connect`, `wait_until`, …) live in
+that crate's `src/lib.rs`, so a new test starts with `use
+litespeak_server_live_tests::*;` instead of another copy of the boot code.
 
 ## Known limitations
 

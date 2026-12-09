@@ -17,31 +17,13 @@
 //!
 //! ```text
 //! LITESPEAK_TEST_SERVER=127.0.0.1:9987 \
-//!   cargo test -p litespeak-server --test probe_power_rules -- --ignored --nocapture
+//!   cargo test -p litespeak-server-live-tests --test probe_power_rules -- --ignored --nocapture
 //! ```
 
+use litespeak_server_live_tests::*;
 use std::time::{Duration, Instant};
 
-use litespeak_client::{ConnectParams, Handle};
-
-fn connect(address: &str, nickname: &str) -> Handle {
-    let handle = Handle::create(ConnectParams {
-        address: address.to_string(),
-        identity: String::new(),
-        nickname: nickname.to_string(),
-        ..Default::default()
-    })
-    .expect("the client starts");
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < deadline {
-        for _ in handle.drain_events() {}
-        if handle.is_connected() {
-            return handle;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    panic!("{nickname} never connected");
-}
+use litespeak_client::Handle;
 
 /// Sends a command and returns the `command_error` it produced, if any.
 fn ask(handle: &Handle, name: &str, json: &str) -> Option<String> {
@@ -65,10 +47,13 @@ fn ask(handle: &Handle, name: &str, json: &str) -> Option<String> {
 #[test]
 #[ignore = "needs a real server in LITESPEAK_TEST_SERVER"]
 fn probe_power_rules() {
-    let address = std::env::var("LITESPEAK_TEST_SERVER").expect("LITESPEAK_TEST_SERVER is not set");
+    let address: std::net::SocketAddr = std::env::var("LITESPEAK_TEST_SERVER")
+        .expect("LITESPEAK_TEST_SERVER is not set")
+        .parse()
+        .expect("a host:port");
     let tag = std::process::id();
-    let a = connect(&address, &format!("pw-a-{tag}"));
-    let b = connect(&address, &format!("pw-b-{tag}"));
+    let a = connect(address, &format!("pw-a-{tag}"));
+    let b = connect(address, &format!("pw-b-{tag}"));
 
     // The id the server gave each client, from its own member list.
     let deadline = Instant::now() + Duration::from_secs(10);

@@ -11,14 +11,10 @@
 //! when it has parsed `initserver` — the same moment the server's wait window
 //! is open.
 
-use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use tokio::net::UdpSocket;
-
-use litespeak_server::commands::ServerConfig;
-use litespeak_server::world::World;
+use litespeak_server_live_tests::spawn_server;
 
 /// The server logs every outgoing command; the error this test is about is one
 /// of them (`S2C error id=512`). The core client does not surface an
@@ -39,34 +35,6 @@ impl log::Log for Recorder {
 }
 
 static RECORDER: Recorder = Recorder;
-
-async fn spawn_server() -> SocketAddr {
-    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
-    let addr = socket.local_addr().expect("local addr");
-    let world = World::new();
-    let config = ServerConfig::default();
-
-    let udp = socket.clone();
-    tokio::spawn(async move {
-        let _ = litespeak_server::socket::dispatch(udp, |peer, incoming, finished| {
-            let udp = socket.clone();
-            let world = world.clone();
-            let config = config.clone();
-            tokio::spawn(async move {
-                let result =
-                    litespeak_server::session::serve(udp, peer, addr, incoming, world, config)
-                        .await;
-                let _ = finished.send(true);
-                if let Err(e) = result {
-                    log::info!("session for {peer} ended: {e}");
-                }
-            });
-        })
-        .await;
-    });
-
-    addr
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_join_time_command_is_answered_as_the_joining_client() {

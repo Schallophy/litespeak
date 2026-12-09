@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use litespeak_client::{ConnectParams, Handle, Snapshot};
+use litespeak_server_live_tests::{connect, wait_until};
 
 /// A temporary directory for one test's state file.
 fn temp_dir(name: &str) -> PathBuf {
@@ -90,36 +90,6 @@ impl Drop for Server {
 /// never answered. One at a time is the honest fix.
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn connect(address: SocketAddr, nickname: &str) -> Handle {
-    Handle::create(ConnectParams {
-        address: address.to_string(),
-        identity: String::new(),
-        nickname: nickname.to_string(),
-        ..Default::default()
-    })
-    .expect("the handle starts")
-}
-
-/// Waits until `done` holds, draining the client's events.
-fn wait_for(handle: &Handle, what: &str, done: impl Fn(&Snapshot) -> bool) -> Snapshot {
-    let deadline = std::time::Instant::now() + Duration::from_secs(25);
-    loop {
-        for _ in handle.drain_events() {}
-        let snapshot = handle.snapshot();
-        if done(&snapshot) {
-            return snapshot;
-        }
-        if std::time::Instant::now() >= deadline {
-            panic!(
-                "{what} did not happen; server name `{}`, {} channels",
-                snapshot.server.name,
-                snapshot.channels.len()
-            );
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 /// A channel created before the restart is there after it.
 #[test]
 fn a_channel_survives_a_restart() {
@@ -129,7 +99,7 @@ fn a_channel_survives_a_restart() {
 
     let server = Server::start(&state);
     let handle = connect(server.address, "probe");
-    wait_for(&handle, "connect", |s| {
+    wait_until(&handle, "connect", |s| {
         s.connected && !s.channels.is_empty()
     });
 
@@ -143,7 +113,7 @@ fn a_channel_survives_a_restart() {
         )
         .expect("a valid command"),
     );
-    wait_for(&handle, "the channel to appear", |s| {
+    wait_until(&handle, "the channel to appear", |s| {
         s.channels.iter().any(|c| c.name == "Persisted")
     });
 
@@ -160,7 +130,7 @@ fn a_channel_survives_a_restart() {
 
     let server = Server::start(&state);
     let handle = connect(server.address, "probe");
-    let snapshot = wait_for(&handle, "reconnect", |s| {
+    let snapshot = wait_until(&handle, "reconnect", |s| {
         s.connected && s.channels.iter().any(|c| c.name == "Persisted")
     });
 
@@ -189,7 +159,7 @@ fn a_reconnect_keeps_the_moved_channel() {
 
     let server = Server::start(&state);
     let handle = connect(server.address, "probe");
-    wait_for(&handle, "connect", |s| {
+    wait_until(&handle, "connect", |s| {
         s.connected && !s.channels.is_empty()
     });
 
@@ -200,7 +170,7 @@ fn a_reconnect_keeps_the_moved_channel() {
         )
         .expect("a valid channel create"),
     );
-    let snapshot = wait_for(&handle, "the channel to appear", |s| {
+    let snapshot = wait_until(&handle, "the channel to appear", |s| {
         s.channels.iter().any(|c| c.name == "Moved")
     });
     let channel_id = snapshot
@@ -214,7 +184,7 @@ fn a_reconnect_keeps_the_moved_channel() {
     handle.send(
         litespeak_client::command::parse("join_channel", &join).expect("a valid channel join"),
     );
-    wait_for(&handle, "the move into Moved", |s| {
+    wait_until(&handle, "the move into Moved", |s| {
         s.own_channel_id == Some(channel_id)
     });
 
@@ -225,7 +195,7 @@ fn a_reconnect_keeps_the_moved_channel() {
     drop(server);
 
     let _server = Server::start_on(&state, port);
-    let snapshot = wait_for(&handle, "reconnect into Moved", |s| {
+    let snapshot = wait_until(&handle, "reconnect into Moved", |s| {
         s.connected && s.own_channel_id == Some(channel_id)
     });
     assert_eq!(
@@ -251,7 +221,7 @@ fn the_identity_survives_a_restart() {
 
     let server = Server::start(&state);
     let handle = connect(server.address, "probe");
-    wait_for(&handle, "connect", |s| s.connected);
+    wait_until(&handle, "connect", |s| s.connected);
     drop(handle);
     drop(server);
 
@@ -261,7 +231,7 @@ fn the_identity_survives_a_restart() {
 
     let server = Server::start(&state);
     let handle = connect(server.address, "probe");
-    wait_for(&handle, "reconnect", |s| s.connected);
+    wait_until(&handle, "reconnect", |s| s.connected);
     let after = stored_identity(&state);
 
     assert_eq!(
@@ -280,7 +250,7 @@ fn server_settings_survive_a_restart() {
 
     let server = Server::start(&state);
     let handle = connect(server.address, "probe");
-    wait_for(&handle, "connect", |s| s.connected);
+    wait_until(&handle, "connect", |s| s.connected);
 
     handle.send(
         litespeak_client::command::parse(
@@ -305,7 +275,7 @@ fn server_settings_survive_a_restart() {
     // the wire raced the reconnect and was flaky.
     let server = Server::start(&state);
     let handle = connect(server.address, "probe");
-    wait_for(&handle, "reconnect", |s| s.connected);
+    wait_until(&handle, "reconnect", |s| s.connected);
     let reloaded = std::fs::read_to_string(&state).unwrap_or_default();
     assert!(
         reloaded.contains("Persisted rules"),

@@ -1,0 +1,41 @@
+[package]
+name = "litespeak-server-live-tests"
+description = "End-to-end tests that drive a real litespeak-server with a real litespeak-client"
+version.workspace = true
+edition.workspace = true
+# The server declares 1.89 for `russh`; these tests build against it.
+rust-version = "1.89"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# These tests exist to prove the *actual* client completes the handshake
+# against the *actual* server. Keeping them in their own crate is what lets
+# `litespeak-server` build and test without the client's tree: no audio codec,
+# no TLS stack, no DNS resolver. It is not a versioning boundary — both crates
+# move together in this workspace.
+#
+# The fixtures in `src/lib.rs` are a normal dependency of the test binaries, so
+# the crates they use are listed here rather than under `dev-dependencies`.
+[dependencies]
+litespeak-server = { path = "../server" }
+litespeak-client = { path = "../client" }
+tokio.workspace = true
+log.workspace = true
+# The bin copy in `src/bin` uses these directly.
+env_logger = "0.11"
+serde_json.workspace = true
+time = "0.3"
+
+[dev-dependencies]
+tsproto-packets.workspace = true
+# `persistence_live` starts the real binary and restarts it against the state
+# it wrote, which is the only way to test what survives a process exit.
+
+[[bin]]
+# A copy of the shipped server binary, so `persistence_live` can start it
+# with `CARGO_BIN_EXE_`. The source is kept identical to
+# `crates/server/src/bin/litespeak-server.rs`; the test crate needs its own
+# because `CARGO_BIN_EXE_` is only set for a bin of the crate under test.
+name = "litespeak-server"
+path = "src/bin/litespeak-server.rs"

@@ -9,7 +9,7 @@
 //!
 //! ```text
 //! LITESPEAK_TEST_SERVER=127.0.0.1:9987 \
-//!   cargo test -p litespeak-server --test probe_talk_power -- --ignored --nocapture
+//!   cargo test -p litespeak-server-live-tests --test probe_talk_power -- --ignored --nocapture
 //! ```
 //!
 //! It connects as an anonymous client, sends the request, and prints whatever

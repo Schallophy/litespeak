@@ -19,14 +19,10 @@
 //! `initserver`, landing `channellist`, `notifycliententerview`, the rest of the
 //! tree, `channellistfinished`.
 
-use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 
-use tokio::net::UdpSocket;
-
-use litespeak_server::commands::ServerConfig;
-use litespeak_server::world::{Channel, World};
+use litespeak_server_live_tests::spawn_server;
 
 /// Records the `S2C` command names the server logs, in send order.
 static SENT: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -57,46 +53,6 @@ impl log::Log for Recorder {
 }
 
 static RECORDER: Recorder = Recorder;
-
-/// Starts a server on an ephemeral port.
-async fn spawn_server() -> SocketAddr {
-    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
-    let addr = socket.local_addr().expect("local addr");
-    let world = World::new();
-    // Seed one member in a channel other than the landing channel. Their enter
-    // view carries that channel id, so it must not reach the joining client
-    // before the rest of the tree.
-    world.with_state(|state| {
-        let mut second = Channel::default_channel();
-        second.id = 2;
-        second.name = "Second".into();
-        second.is_default = false;
-        second.order = 1;
-        state.channels.insert(second.id, second);
-        let (other_id, _) =
-            state.add_client("other".into(), "other".into(), String::new(), String::new());
-        if let Some(other) = state.clients.get_mut(&other_id) {
-            other.channel = 2;
-        }
-    });
-    let config = ServerConfig::default();
-
-    let udp = socket.clone();
-    tokio::spawn(async move {
-        let _ = litespeak_server::socket::dispatch(udp, |peer, incoming, _finished| {
-            let udp = socket.clone();
-            let world = world.clone();
-            let config = config.clone();
-            tokio::spawn(async move {
-                let _ = litespeak_server::session::serve(udp, peer, addr, incoming, world, config)
-                    .await;
-            });
-        })
-        .await;
-    });
-
-    addr
-}
 
 /// The enter view follows the landing `channellist`, not the other way round.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -53,10 +53,10 @@ tracing = { version = "0.1", features = ["log"] }
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
 
 [dev-dependencies]
-# The real client. The point of these tests is that the *actual* litespeak
-# connection completes the handshake against this server, not a reimplementation
-# of it — a mock client would only prove the mock agrees with itself.
-litespeak-client = { path = "../client" }
+# The end-to-end tests that drive a real client live in
+# `crates/server-live-tests`, so this crate's own tests never pull the client's
+# tree (audio codec, TLS, DNS resolver). That is what keeps `cargo test -p
+# litespeak-server` fast; see that crate's Cargo.toml.
 # A fixture official database is built with the same driver the importer uses.
 rusqlite.workspace = true
 # The message declarations, so a reply can be checked against the same parser

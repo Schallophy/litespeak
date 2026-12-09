@@ -7,35 +7,9 @@
 //! empty tree. The commands are driven through the same `Handle` the live tests
 //! use, so the wire form is the client's, not a hand-written one.
 
-use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::net::UdpSocket;
-
-use litespeak_server::commands::ServerConfig;
-use litespeak_server::world::World;
-
-async fn spawn_server() -> SocketAddr {
-    let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
-    let addr = socket.local_addr().expect("addr");
-    let world = World::new();
-    let config = ServerConfig::default();
-    let udp = socket.clone();
-    tokio::spawn(async move {
-        let _ = litespeak_server::socket::dispatch(udp, |peer, incoming, _finished| {
-            let udp = socket.clone();
-            let world = world.clone();
-            let config = config.clone();
-            tokio::spawn(async move {
-                let _ = litespeak_server::session::serve(udp, peer, addr, incoming, world, config)
-                    .await;
-            });
-        })
-        .await;
-    });
-    addr
-}
+use litespeak_server_live_tests::spawn_server;
 
 /// A fresh client joins, and every read it asks for on connect is answered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

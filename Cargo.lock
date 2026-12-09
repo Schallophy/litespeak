@@ -2137,7 +2137,6 @@ dependencies = [
  "curve25519-dalek-ng",
  "env_logger",
  "futures",
- "litespeak-client",
  "log",
  "md5",
  "num-bigint 0.4.8",
@@ -2157,6 +2156,20 @@ dependencies = [
  "tsproto-packets",
  "tsproto-types",
  "zstd",
+]
+
+[[package]]
+name = "litespeak-server-live-tests"
+version = "0.2.5"
+dependencies = [
+ "env_logger",
+ "litespeak-client",
+ "litespeak-server",
+ "log",
+ "serde_json",
+ "time",
+ "tokio",
+ "tsproto-packets",
 ]
 
 [[package]]
