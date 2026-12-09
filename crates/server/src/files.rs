@@ -255,29 +255,94 @@ impl ChannelFiles {
     }
 }
 
-/// The server-wide icon store.
+/// The official avatar name for a client uid.
 ///
-/// Icons are not a channel's files: a client fetches one from channel 0 at
-/// `/icon_<id>`, which is why the file-transfer path for an icon has to be
-/// served from here rather than from a channel's tree. The files live under
-/// `virtualserver_1/icons/` so a channel named `icons` cannot collide with them.
-/// Avatars, stored per uid.
+/// `client_base64HashClientUID` is not a hash of the uid despite its name: it is
+/// the file name the official server uses for that client's avatar. The uid is
+/// base64 of the identity's public-key digest — SHA-1 for a TS3 identity (20
+/// bytes, 40 characters) and SHA-256 for TS6 (32 bytes, 64 characters). Every
+/// byte becomes two letters, high nibble first, `a`..`p`, so the mapping is
+/// reversible and the value contains nothing that is unsafe in a path.
+pub fn encode_uid(uid: &str) -> Option<String> {
+    use base64::prelude::*;
+    let bytes = BASE64_STANDARD.decode(uid).ok()?;
+    // A query login or a malformed identity must not produce a file name.
+    if bytes.len() != 20 && bytes.len() != 32 {
+        return None;
+    }
+    Some(
+        bytes
+            .iter()
+            .flat_map(|&byte| {
+                [
+                    char::from(b'a' + (byte >> 4)),
+                    char::from(b'a' + (byte & 0x0f)),
+                ]
+            })
+            .collect(),
+    )
+}
+
+/// The uid a `avatar_<value>` file name or `/avatar_<value>` path refers to.
 ///
-/// An avatar is uploaded as a file transfer to channel 0 at `/avatar`, exactly
-/// like an icon; the difference is that it is keyed by the uploader's uid rather
-/// than a numeric id, so each client has at most one. Kept beside the icons
-/// because both are "channel 0" files that do not live in a channel tree.
+/// `None` for a value that is not 40 or 64 letters `a`..`p`, which is what a
+/// malformed or non-TeamSpeak uid encodes to.
+pub fn decode_uid(value: &str) -> Option<String> {
+    if value.len() != 40 && value.len() != 64 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(value.len() / 2);
+    for pair in value.as_bytes().chunks_exact(2) {
+        let high = pair[0].checked_sub(b'a')?;
+        let low = pair[1].checked_sub(b'a')?;
+        if high >= 16 || low >= 16 {
+            return None;
+        }
+        bytes.push((high << 4) | low);
+    }
+    use base64::prelude::*;
+    Some(BASE64_STANDARD.encode(bytes))
+}
+
+/// The target uid a channel-0 path names.
+///
+/// `Ok(Some(None))` is the bare `/avatar` an older client sends for its own
+/// picture; `Ok(Some(Some(uid)))` is the official `/avatar_<encoded>` form.
+/// `Ok(None)` means the path is not an avatar path. A `/avatar_…` name whose
+/// suffix does not decode is refused rather than looked up in a channel tree.
+pub fn avatar_path_target(path: &str) -> Result<Option<Option<String>>, u32> {
+    if path == "/avatar" {
+        return Ok(Some(None));
+    }
+    if let Some(encoded) = path.strip_prefix("/avatar_") {
+        return decode_uid(encoded)
+            .map(|uid| Some(Some(uid)))
+            .ok_or(error::FILE_INVALID_NAME);
+    }
+    Ok(None)
+}
+
+/// The server-wide avatar store.
+///
+/// An avatar is a channel-0 file named by the client uid, so the official server
+/// keeps it under `virtualserver_<id>/internal/avatar_<encoded>`. The file name
+/// is the same `client_base64HashClientUID` the client sees in its info rows.
+/// Kept beside the icons because both are "channel 0" files that do not live in
+/// a channel tree.
 pub struct AvatarFiles {
     root: PathBuf,
+    /// The old layout (`virtualserver_<id>/avatars/<hex-of-uid>`). Read as a
+    /// fallback so an avatar uploaded to an earlier build does not vanish on
+    /// upgrade; new uploads always use the official path.
+    legacy: PathBuf,
 }
 
 impl AvatarFiles {
     pub fn new(base: impl AsRef<Path>, server: u64) -> Self {
+        let server_root = base.as_ref().join(format!("virtualserver_{server}"));
         Self {
-            root: base
-                .as_ref()
-                .join(format!("virtualserver_{server}"))
-                .join("avatars"),
+            root: server_root.join("internal"),
+            legacy: server_root.join("avatars"),
         }
     }
 
@@ -286,30 +351,101 @@ impl AvatarFiles {
         &self.root
     }
 
-    /// A filesystem-safe file name for a uid.
-    ///
-    /// Uids are base64 and can contain `/`, `+` and `=`, none of which is safe in
-    /// a path. Hex-encoding the bytes keeps the mapping reversible and avoids
-    /// collisions.
-    fn name(uid: &str) -> String {
-        uid.bytes().map(|b| format!("{b:02x}")).collect()
+    /// The official file name, or `None` for an invalid uid.
+    pub fn name(uid: &str) -> Option<String> {
+        encode_uid(uid).map(|encoded| format!("avatar_{encoded}"))
     }
 
-    fn path(&self, uid: &str) -> PathBuf {
-        self.root.join(Self::name(uid))
+    fn path(&self, uid: &str) -> Option<PathBuf> {
+        Self::name(uid).map(|name| self.root.join(name))
+    }
+
+    /// The old hex-named file. Uids are text here, so this stays reversible and
+    /// produces a safe name even for a uid that is not a TeamSpeak identity.
+    fn legacy_path(&self, uid: &str) -> PathBuf {
+        self.legacy
+            .join(uid.bytes().map(|b| format!("{b:02x}")).collect::<String>())
+    }
+
+    /// The file currently backing this uid: official first, then legacy.
+    fn existing(&self, uid: &str) -> Option<PathBuf> {
+        if let Some(path) = self.path(uid) {
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+        let legacy = self.legacy_path(uid);
+        legacy.is_file().then_some(legacy)
     }
 
     pub fn write(&self, uid: &str, bytes: &[u8]) -> Result<(), u32> {
+        let path = self.path(uid).ok_or(error::FILE_INVALID_NAME)?;
         std::fs::create_dir_all(&self.root).map_err(|_| error::FILE_NOT_FOUND)?;
-        std::fs::write(self.path(uid), bytes).map_err(|_| error::FILE_NOT_FOUND)
+        std::fs::write(path, bytes).map_err(|_| error::FILE_NOT_FOUND)
     }
 
     pub fn read(&self, uid: &str) -> Option<Vec<u8>> {
-        std::fs::read(self.path(uid)).ok()
+        let path = self.existing(uid)?;
+        std::fs::read(path).ok()
+    }
+
+    pub fn size(&self, uid: &str) -> Option<u64> {
+        let path = self.existing(uid)?;
+        std::fs::metadata(path)
+            .ok()
+            .filter(|metadata| metadata.is_file())
+            .map(|metadata| metadata.len())
+    }
+
+    /// The size and unix modification time of the avatar, or `None` when there
+    /// is no file.
+    pub fn info(&self, uid: &str) -> Option<(u64, i64)> {
+        let path = self.existing(uid)?;
+        let metadata = std::fs::metadata(path).ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        let datetime = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        Some((metadata.len(), datetime))
+    }
+
+    /// The official `client_flag_avatar` value: lowercase MD5 of the file's
+    /// contents, or empty when there is no file or the file is empty.
+    ///
+    /// The official server stores this in the client's database row and clients
+    /// compare it to decide whether their cached avatar is stale.
+    pub fn hash(&self, uid: &str) -> String {
+        // An invalid uid has no official name, so even a stray legacy file must
+        // not make the row look like it has an avatar.
+        if encode_uid(uid).is_none() {
+            return String::new();
+        }
+        let Some(path) = self.existing(uid) else {
+            return String::new();
+        };
+        let Ok(bytes) = std::fs::read(path) else {
+            return String::new();
+        };
+        if bytes.is_empty() {
+            return String::new();
+        }
+        format!("{:x}", md5::compute(&bytes))
     }
 
     pub fn remove(&self, uid: &str) -> bool {
-        std::fs::remove_file(self.path(uid)).is_ok()
+        let official = self
+            .path(uid)
+            .map(|path| std::fs::remove_file(path).is_ok())
+            .unwrap_or(false);
+        // Removing the legacy copy too means a stale fallback cannot resurface
+        // after the official one is deleted.
+        let legacy = std::fs::remove_file(self.legacy_path(uid)).is_ok();
+        official || legacy
     }
 }
 
@@ -401,6 +537,99 @@ mod tests {
         std::fs::create_dir_all(&base).expect("temp");
         let files = ChannelFiles::new(&base, 1, 4);
         (files, base)
+    }
+
+    fn temp_avatars(name: &str) -> (AvatarFiles, PathBuf) {
+        let base =
+            std::env::temp_dir().join(format!("litespeak-avatars-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("temp");
+        let avatars = AvatarFiles::new(&base, 1);
+        (avatars, base)
+    }
+
+    /// The official `client_base64HashClientUID` value: nibbles of the decoded
+    /// uid, `a`..`p`, high nibble first. It is the avatar file name, not a hash.
+    #[test]
+    fn a_uid_encodes_to_the_official_avatar_name() {
+        let uid = "AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        assert_eq!(
+            encode_uid(uid).as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        // The mapping is reversible, which is how `/avatar_<value>` names a uid.
+        assert_eq!(
+            decode_uid("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").as_deref(),
+            Some(uid)
+        );
+        // A TS6 identity is a SHA-256 digest: 32 bytes, 64 letters.
+        use base64::prelude::*;
+        let ts6 = BASE64_STANDARD.encode([0x5au8; 32]);
+        let encoded = encode_uid(&ts6).expect("a 32-byte identity encodes");
+        assert_eq!(encoded.len(), 64);
+        assert_eq!(decode_uid(&encoded).as_deref(), Some(ts6.as_str()));
+
+        // The query login and malformed values cannot name a file.
+        assert_eq!(encode_uid("serveradmin"), None);
+        assert_eq!(encode_uid("not base64!"), None);
+        assert_eq!(decode_uid("not-an-avatar"), None);
+        // Valid length but outside `a`..`p`.
+        assert_eq!(decode_uid(&"z".repeat(40)), None);
+
+        assert_eq!(
+            avatar_path_target("/avatar"),
+            Ok(Some(None)),
+            "the bare form has no uid of its own"
+        );
+        assert_eq!(
+            avatar_path_target("/avatar_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            Ok(Some(Some(uid.to_string())))
+        );
+        assert_eq!(avatar_path_target("/file"), Ok(None));
+        assert_eq!(
+            avatar_path_target("/avatar_not-an-avatar"),
+            Err(error::FILE_INVALID_NAME)
+        );
+    }
+
+    /// A new avatar uses the official `internal/avatar_<encoded>` layout, and a
+    /// file from the old `avatars/<hex>` layout is still readable.
+    #[test]
+    fn an_avatar_is_stored_under_internal_and_legacy_is_read() {
+        let uid = "AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        let encoded = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let (avatars, base) = temp_avatars("layout");
+
+        avatars.write(uid, b"picture").expect("write");
+        assert_eq!(
+            std::fs::read(
+                base.join("virtualserver_1")
+                    .join("internal")
+                    .join(format!("avatar_{encoded}"))
+            )
+            .expect("the official file"),
+            b"picture"
+        );
+        assert_eq!(avatars.read(uid).as_deref(), Some(b"picture".as_slice()));
+        assert_eq!(avatars.size(uid), Some(7));
+        assert_eq!(avatars.hash(uid), format!("{:x}", md5::compute(b"picture")));
+        assert!(!avatars.hash(uid).is_empty());
+
+        // An empty file has no usable hash.
+        avatars.write(uid, b"").expect("empty write");
+        assert_eq!(avatars.hash(uid), "");
+
+        // The old layout is a fallback read, not a write target.
+        let legacy_name: String = uid.bytes().map(|b| format!("{b:02x}")).collect();
+        std::fs::create_dir_all(avatars.legacy.clone()).expect("legacy dir");
+        std::fs::write(avatars.legacy.join(&legacy_name), b"legacy").expect("legacy file");
+        std::fs::remove_file(avatars.path(uid).expect("official path")).expect("remove official");
+        assert_eq!(avatars.read(uid).as_deref(), Some(b"legacy".as_slice()));
+        assert_eq!(avatars.hash(uid), format!("{:x}", md5::compute(b"legacy")));
+
+        // Removing the uid clears the fallback too, so it cannot resurface.
+        assert!(avatars.remove(uid));
+        assert_eq!(avatars.read(uid), None);
     }
 
     #[test]
