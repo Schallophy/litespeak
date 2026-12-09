@@ -115,15 +115,17 @@ pub fn read_ini(path: &Path) -> std::io::Result<OfficialConfig> {
     // Only the SQLite backend can be imported. Refusing is better than reading
     // a stale `ts3server.sqlitedb` left behind after a switch to MariaDB and
     // silently starting with the wrong data.
-    if let Some(plugin) = dbplugin {
-        if !plugin.is_empty() && plugin != "ts3db_sqlite3" && plugin != "sqlite3" {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                format!(
-                    "database backend `{plugin}` is not SQLite; only ts3db_sqlite3 can be imported"
-                ),
-            ));
-        }
+    if let Some(plugin) = dbplugin
+        && !plugin.is_empty()
+        && plugin != "ts3db_sqlite3"
+        && plugin != "sqlite3"
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            format!(
+                "database backend `{plugin}` is not SQLite; only ts3db_sqlite3 can be imported"
+            ),
+        ));
     }
     // `dbplugin` names the backend. An unsupported backend still has a path in
     // `dbpluginparameter`; rather than parse that format, only default to SQLite
@@ -264,10 +266,10 @@ fn read_server(
     // The official server keeps its private key here, in the same `to_ts`
     // format this server uses. Carrying it over keeps the server UID unchanged,
     // which is what makes a client's bookmark survive the migration.
-    if let Some(key) = properties.get("virtualserver_keypair") {
-        if tsproto_types::crypto::EccKeyPrivP256::from_ts(key).is_ok() {
-            stored.identity = key.clone();
-        }
+    if let Some(key) = properties.get("virtualserver_keypair")
+        && tsproto_types::crypto::EccKeyPrivP256::from_ts(key).is_ok()
+    {
+        stored.identity = key.clone();
     }
     if let Some(name) = properties.get("virtualserver_name") {
         stored.name = name.clone();
@@ -275,10 +277,10 @@ fn read_server(
     if let Some(welcome) = properties.get("virtualserver_welcomemessage") {
         stored.welcome_message = welcome.clone();
     }
-    if let Some(value) = properties.get("virtualserver_maxclients") {
-        if let Ok(value) = value.parse() {
-            stored.max_clients = value;
-        }
+    if let Some(value) = properties.get("virtualserver_maxclients")
+        && let Ok(value) = value.parse()
+    {
+        stored.max_clients = value;
     }
     if let Some(value) = properties.get("virtualserver_password") {
         stored.password = value.clone();
@@ -309,28 +311,26 @@ fn read_server(
 
     // The default group settings name official ids; rewrite them to this
     // server's ids, or leave the stock default when the group is missing.
-    if let Some(value) = properties.get("virtualserver_default_server_group") {
-        if let Some(id) = value.parse::<i64>().ok().and_then(|id| server_map.get(&id)) {
-            stored.settings.default_server_group = *id;
-        }
+    if let Some(value) = properties.get("virtualserver_default_server_group")
+        && let Some(id) = value.parse::<i64>().ok().and_then(|id| server_map.get(&id))
+    {
+        stored.settings.default_server_group = *id;
     }
-    if let Some(value) = properties.get("virtualserver_default_channel_group") {
-        if let Some(id) = value
+    if let Some(value) = properties.get("virtualserver_default_channel_group")
+        && let Some(id) = value
             .parse::<i64>()
             .ok()
             .and_then(|id| channel_map.get(&id))
-        {
-            stored.settings.default_channel_group = *id;
-        }
+    {
+        stored.settings.default_channel_group = *id;
     }
-    if let Some(value) = properties.get("virtualserver_default_channel_admin_group") {
-        if let Some(id) = value
+    if let Some(value) = properties.get("virtualserver_default_channel_admin_group")
+        && let Some(id) = value
             .parse::<i64>()
             .ok()
             .and_then(|id| channel_map.get(&id))
-        {
-            stored.settings.default_channel_admin_group = *id;
-        }
+    {
+        stored.settings.default_channel_admin_group = *id;
     }
 
     let (channels, channel_remap) = read_channels(connection, sid)?;
@@ -448,10 +448,10 @@ fn read_settings(stored: &mut Stored, properties: &HashMap<String, String>) {
     if let Some(value) = number("virtualserver_min_clients_in_channel_before_forced_silence") {
         settings.min_clients_in_channel_before_forced_silence = value as u32;
     }
-    if let Some(value) = get("virtualserver_priority_speaker_dimm_modificator") {
-        if let Ok(value) = value.parse() {
-            settings.priority_speaker_dimm_modificator = value;
-        }
+    if let Some(value) = get("virtualserver_priority_speaker_dimm_modificator")
+        && let Ok(value) = value.parse()
+    {
+        settings.priority_speaker_dimm_modificator = value;
     }
     if let Some(value) = number("virtualserver_channel_temp_delete_delay_default") {
         settings.channel_temp_delete_delay_default = value as u32;
@@ -564,19 +564,18 @@ fn read_server_groups(
         // permissions at all — `i_client_max_channel_subscriptions` resolved to
         // 0 and `channelsubscribe` was refused. Copy the template's grants when
         // the live group has none.
-        if permissions.is_empty() {
-            if let Some(template) = org_group_id {
-                let grants = match template_cache.get(&template) {
-                    Some(grants) => grants.clone(),
-                    None => {
-                        let grants =
-                            read_permissions(connection, "perm_server_group", 0, template)?;
-                        template_cache.insert(template, grants.clone());
-                        grants
-                    }
-                };
-                permissions = grants;
-            }
+        if permissions.is_empty()
+            && let Some(template) = org_group_id
+        {
+            let grants = match template_cache.get(&template) {
+                Some(grants) => grants.clone(),
+                None => {
+                    let grants = read_permissions(connection, "perm_server_group", 0, template)?;
+                    template_cache.insert(template, grants.clone());
+                    grants
+                }
+            };
+            permissions = grants;
         }
         // The server's own minimum grants are merged under the official set:
         // a stock Server Admin often carries more, but this server checks a few
@@ -1023,10 +1022,10 @@ fn read_clients(
             )?;
             let rows = statement.query_map([sid, database_id], |row| row.get::<_, i64>(0))?;
             for group in rows {
-                if let Some(id) = server_map.get(&group?) {
-                    if !server_groups.contains(id) {
-                        server_groups.push(*id);
-                    }
+                if let Some(id) = server_map.get(&group?)
+                    && !server_groups.contains(id)
+                {
+                    server_groups.push(*id);
                 }
             }
         }
@@ -1044,10 +1043,10 @@ fn read_clients(
                 // is remapped to 1); otherwise take the first one. This server
                 // stores one channel group per client.
                 let channel = channel_remap_channel(channel_map, channel);
-                if channel_group == 0 || channel == 1 {
-                    if let Some(id) = channel_map.get(&group) {
-                        channel_group = *id;
-                    }
+                if (channel_group == 0 || channel == 1)
+                    && let Some(id) = channel_map.get(&group)
+                {
+                    channel_group = *id;
                 }
             }
         }
@@ -1858,8 +1857,8 @@ fn write_server(
     }
 
     for password in &server.temp_passwords {
-        use base64::prelude::BASE64_STANDARD;
         use base64::Engine;
+        use base64::prelude::BASE64_STANDARD;
         use sha1::{Digest, Sha1};
         let hash = BASE64_STANDARD.encode(Sha1::digest(password.password.as_bytes()));
         tx.execute(

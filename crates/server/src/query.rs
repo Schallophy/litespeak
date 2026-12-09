@@ -511,13 +511,13 @@ fn dispatch(
 
     // Query-only verbs are gated on this connection's Admin Server Query grants.
     // `quit` and `logout` are not — they end the session, like a handshake verb.
-    if let Some(permid) = query_verb_permission(name) {
-        if !session_allows(session, permid) {
-            return (
-                "error id=2568 msg=insufficient\\sclient\\spermissions\n\r".to_string(),
-                true,
-            );
-        }
+    if let Some(permid) = query_verb_permission(name)
+        && !session_allows(session, permid)
+    {
+        return (
+            "error id=2568 msg=insufficient\\sclient\\spermissions\n\r".to_string(),
+            true,
+        );
     }
 
     match name {

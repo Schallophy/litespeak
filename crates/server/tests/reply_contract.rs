@@ -17,8 +17,8 @@
 //! match it, and `InMessage::new_response` parses it against the name the request
 //! expects. Both are checked, because getting either wrong loses the reply.
 
-use ts_bookkeeping::messages::s2c::InMessage;
 use ts_bookkeeping::messages::InMessageTrait;
+use ts_bookkeeping::messages::s2c::InMessage;
 use tsproto_packets::packets::{Direction, InPacket};
 
 use litespeak_server::commands::{Dispatcher, ServerConfig};

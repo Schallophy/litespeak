@@ -20,7 +20,7 @@ use tsproto_packets::packets::{AudioData, CodecType, Direction, Flags, InPacket}
 use litespeak_client::{ConnectParams, Handle};
 use litespeak_server::commands::{Dispatcher, ServerConfig};
 use litespeak_server::session::{relay_audio, relay_audio_with_flags};
-use litespeak_server::world::{Channel, World, DEFAULT_CHANNEL};
+use litespeak_server::world::{Channel, DEFAULT_CHANNEL, World};
 
 /// A world with `speaker` and `listener` in one channel, and a third client in
 /// another.
@@ -572,13 +572,13 @@ async fn spawn_capture_proxy(target: SocketAddr) -> (SocketAddr, Arc<Mutex<Vec<b
             };
 
             if from == target {
-                if let Ok(packet) = InPacket::try_new(Direction::S2C, &datagram[..len]) {
-                    if packet.header().packet_type().is_voice() {
-                        frames
-                            .lock()
-                            .expect("proxy capture")
-                            .push(packet.header().flags().contains(Flags::UNENCRYPTED));
-                    }
+                if let Ok(packet) = InPacket::try_new(Direction::S2C, &datagram[..len])
+                    && packet.header().packet_type().is_voice()
+                {
+                    frames
+                        .lock()
+                        .expect("proxy capture")
+                        .push(packet.header().flags().contains(Flags::UNENCRYPTED));
                 }
                 if let Some(peer) = client {
                     let _ = udp.send_to(&datagram[..len], peer).await;

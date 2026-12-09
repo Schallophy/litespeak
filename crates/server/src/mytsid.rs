@@ -66,8 +66,8 @@ pub fn verify(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bo
 
 /// Verifies the base64 `authSign` over `shared_iv` with the base64 `userPubKey`.
 pub fn verify_auth_sign(shared_iv: &[u8], user_pub_key: &str, auth_sign: &str) -> bool {
-    use base64::prelude::BASE64_STANDARD;
     use base64::Engine;
+    use base64::prelude::BASE64_STANDARD;
 
     let Ok(public_key) = BASE64_STANDARD.decode(user_pub_key) else {
         return false;

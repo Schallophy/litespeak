@@ -93,9 +93,11 @@ fn a_wrong_account_key_is_refused_not_used() {
 #[test]
 fn no_identity_is_none_not_an_error() {
     let item_key = [0x51u8; 32];
-    assert!(MytsIdentity::from_login(&serde_json::json!({}), &item_key)
-        .expect("no error")
-        .is_none());
+    assert!(
+        MytsIdentity::from_login(&serde_json::json!({}), &item_key)
+            .expect("no error")
+            .is_none()
+    );
 
     // A public key without a wrapped private key: the account has an ID but this
     // login cannot sign with it.
@@ -105,9 +107,11 @@ fn no_identity_is_none_not_an_error() {
             "mytsId": B64.encode([1u8, 0x20]),
         }
     });
-    assert!(MytsIdentity::from_login(&login, &item_key)
-        .expect("no error")
-        .is_none());
+    assert!(
+        MytsIdentity::from_login(&login, &item_key)
+            .expect("no error")
+            .is_none()
+    );
 }
 
 /// The signature is per connection: a different shared IV is a different
