@@ -27,14 +27,34 @@ fn out_dir() -> PathBuf {
         panic!("target/debug/build is missing ({e}); build the workspace first")
     });
     let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    // Cargo puts the build-script `OUT_DIR` either at
+    // `build/ts-bookkeeping-<hash>/out` (the old layout) or at
+    // `build/ts-bookkeeping/<hash>/out` (1.100's per-package layout). Both have
+    // to be scanned; the newest table wins.
     for entry in entries.flatten() {
-        let out = entry.path().join("out");
-        let table = out.join("s2c_messages.rs");
-        if !table.is_file() || !out.join("c2s_messages.rs").is_file() {
+        let path = entry.path();
+        if !path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("ts-bookkeeping"))
+        {
             continue;
         }
-        if let Ok(modified) = std::fs::metadata(&table).and_then(|m| m.modified()) {
-            found.push((modified, out));
+        let mut candidates = vec![path.join("out")];
+        if let Ok(subentries) = std::fs::read_dir(&path) {
+            for subentry in subentries.flatten() {
+                if subentry.path().is_dir() {
+                    candidates.push(subentry.path().join("out"));
+                }
+            }
+        }
+        for out in candidates {
+            let table = out.join("s2c_messages.rs");
+            if !table.is_file() || !out.join("c2s_messages.rs").is_file() {
+                continue;
+            }
+            if let Ok(modified) = std::fs::metadata(&table).and_then(|m| m.modified()) {
+                found.push((modified, out));
+            }
         }
     }
     found.sort_by_key(|(when, _)| *when);

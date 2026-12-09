@@ -38,7 +38,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::commands::Dispatcher;
 use crate::query::{
-    ConnectionLimiter, ConnectionSlot, QueryAccount, QueryConfig, Session, GREETING,
+    ConnectionLimiter, ConnectionSlot, GREETING, QueryAccount, QueryConfig, Session,
 };
 
 /// The prompt the official SSH shell shows. It is printed only when the
@@ -501,10 +501,7 @@ async fn answer_line(
         let _ = handle.close(channel).await;
         return false;
     }
-    if pty && write(handle, channel, PROMPT).await.is_err() {
-        return false;
-    }
-    true
+    !(pty && write(handle, channel, PROMPT).await.is_err())
 }
 
 /// Writes bytes to the channel, mapping a closed channel to a unit error.

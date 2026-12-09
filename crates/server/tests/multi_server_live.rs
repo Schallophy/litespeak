@@ -119,10 +119,10 @@ fn listed_id(handle: &Handle, name: &str) -> Option<i64> {
                 Some(Value::Str(text)) => text.clone(),
                 _ => continue,
             };
-            if event_name == name {
-                if let Some(Value::Long(id)) = field("server_id") {
-                    return Some(*id);
-                }
+            if event_name == name
+                && let Some(Value::Long(id)) = field("server_id")
+            {
+                return Some(*id);
             }
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -140,12 +140,11 @@ fn listed_name(handle: &Handle, id: i64) -> Option<String> {
                 continue;
             }
             let field = |key: &str| event.data.iter().find(|(k, _)| k == key).map(|(_, v)| v);
-            if let Some(Value::Long(listed)) = field("server_id") {
-                if *listed == id {
-                    if let Some(Value::Str(name)) = field("name") {
-                        return Some(name.clone());
-                    }
-                }
+            if let Some(Value::Long(listed)) = field("server_id")
+                && *listed == id
+                && let Some(Value::Str(name)) = field("name")
+            {
+                return Some(name.clone());
             }
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -242,12 +241,11 @@ async fn a_client_lands_on_a_running_server_and_sees_its_name() {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while std::time::Instant::now() < deadline && joined.is_none() {
         for event in guest.drain_events() {
-            if event.kind == "who_am_i" {
-                if let Some((_, Value::Long(id))) =
+            if event.kind == "who_am_i"
+                && let Some((_, Value::Long(id))) =
                     event.data.iter().find(|(k, _)| k == "server_id")
-                {
-                    joined = Some(*id);
-                }
+            {
+                joined = Some(*id);
             }
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -264,10 +262,10 @@ async fn a_client_lands_on_a_running_server_and_sees_its_name() {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while std::time::Instant::now() < deadline && name.is_none() {
         for event in guest.drain_events() {
-            if event.kind == "server_info" {
-                if let Some((_, Value::Str(text))) = event.data.iter().find(|(k, _)| k == "name") {
-                    name = Some(text.clone());
-                }
+            if event.kind == "server_info"
+                && let Some((_, Value::Str(text))) = event.data.iter().find(|(k, _)| k == "name")
+            {
+                name = Some(text.clone());
             }
         }
         std::thread::sleep(Duration::from_millis(50));

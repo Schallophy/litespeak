@@ -14,8 +14,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::session::messages::{c2s, OutMessageTrait};
 use crate::session::PacketStat;
+use crate::session::messages::{OutMessageTrait, c2s};
 use crate::session::{
     ChannelGroupId, ChannelId, ClientDbId, ClientId, ClientType, Connection, DisconnectOptions,
     GroupType, Identity, InMessage, LogLevel, MessageTarget, OutCommandExt, Permission,
@@ -30,7 +30,7 @@ use crate::audio::{AudioEngine, WhisperTargets};
 use crate::events::QueuedEvent;
 use crate::handle::{Command, ConnectParams, Inner, TextTarget};
 use crate::state::badges_from_property;
-use crate::state::{compute_file_permission_hints, FileEntry, GroupEntry, WhisperGroupEntry};
+use crate::state::{FileEntry, GroupEntry, WhisperGroupEntry, compute_file_permission_hints};
 
 /// How long the speaking indicator stays lit after the last transmitted frame.
 const OWN_TALK_HOLD: Duration = Duration::from_millis(300);
@@ -5338,11 +5338,13 @@ mod tests {
     #[test]
     fn an_empty_instance_edit_is_detected() {
         assert!(InstanceSettings::default().is_empty());
-        assert!(!InstanceSettings {
-            serverquery_flood_time: Some(1),
-            ..InstanceSettings::default()
-        }
-        .is_empty());
+        assert!(
+            !InstanceSettings {
+                serverquery_flood_time: Some(1),
+                ..InstanceSettings::default()
+            }
+            .is_empty()
+        );
     }
 
     /// `clientdbedit` carries the description, not just the id.

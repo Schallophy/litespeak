@@ -561,9 +561,11 @@ mod tests {
     #[test]
     fn an_account_without_a_myts_id_is_not_an_error() {
         let login = serde_json::json!({ "email": "a@b.c" });
-        assert!(MytsIdentity::from_login(&login, &[0u8; 32])
-            .expect("no error")
-            .is_none());
+        assert!(
+            MytsIdentity::from_login(&login, &[0u8; 32])
+                .expect("no error")
+                .is_none()
+        );
     }
 
     /// The remembered-login file's identity must survive a process restart, or
