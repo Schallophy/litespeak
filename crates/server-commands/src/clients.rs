@@ -991,7 +991,7 @@ impl Dispatcher {
 
         out.push(packet.clone());
         self.log.record(
-            crate::log::Category::Client,
+            crate::logs::Category::Client,
             format!(
                 "client `{}` ({}) moved from channel {from} to {target}",
                 client.nickname, client.id

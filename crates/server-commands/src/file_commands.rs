@@ -46,7 +46,7 @@ impl Dispatcher {
             return code;
         }
         self.log.record(
-            crate::log::Category::FileTransfer,
+            crate::logs::Category::FileTransfer,
             format!("icon {id} stored ({} bytes)", bytes.len()),
         );
         let mut cmd = new_command("notifyiconuploaded");
@@ -624,7 +624,7 @@ impl Dispatcher {
             return ERROR_FILE_INVALID_TRANSFER_ID;
         };
         self.log.record(
-            crate::log::Category::FileTransfer,
+            crate::logs::Category::FileTransfer,
             format!("upload of `{path}` ({size} bytes) started in channel {channel}"),
         );
         let clientftfid = command.number::<u32>("clientftfid").unwrap_or(0);
@@ -685,7 +685,7 @@ impl Dispatcher {
                         return ERROR_FILE_INVALID_TRANSFER_ID;
                     };
                     self.log.record(
-                        crate::log::Category::FileTransfer,
+                        crate::logs::Category::FileTransfer,
                         format!("download of `{path}` ({size} bytes) started in channel 0"),
                     );
                     let clientftfid = command.number::<u32>("clientftfid").unwrap_or(0);
@@ -745,7 +745,7 @@ impl Dispatcher {
             return ERROR_FILE_INVALID_TRANSFER_ID;
         };
         self.log.record(
-            crate::log::Category::FileTransfer,
+            crate::logs::Category::FileTransfer,
             format!("download of `{path}` ({size} bytes) started in channel {channel}"),
         );
         let clientftfid = command.number::<u32>("clientftfid").unwrap_or(0);
@@ -775,7 +775,7 @@ impl Dispatcher {
             return ERROR_FILE_INVALID_TRANSFER_ID;
         }
         self.log.record(
-            crate::log::Category::FileTransfer,
+            crate::logs::Category::FileTransfer,
             "a pending file transfer was cancelled".to_string(),
         );
         0

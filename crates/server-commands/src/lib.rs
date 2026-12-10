@@ -25,7 +25,8 @@ use std::sync::Arc;
 
 use tsproto_packets::commands::{CommandItem, CommandParser};
 use tsproto_packets::packets::{OutCommand, OutPacket};
-use tsproto_types::crypto::EccKeyPrivP256;
+
+use litespeak_server_core::*;
 
 use crate::permissions;
 use crate::wire::{WriteArg, command as new_command, nameless};
@@ -34,7 +35,7 @@ use crate::world::{Channel, Client, EventCategory, Group, State, World};
 mod bans;
 mod channels;
 mod clients;
-mod files;
+mod file_commands;
 mod grants;
 mod groups;
 mod messages;
@@ -42,11 +43,15 @@ mod myts;
 mod server;
 mod tokens;
 mod views;
+pub mod registry;
+pub use litespeak_server_core::file_errors as error;
+pub use litespeak_server_core::{
+    ServerConfig, instance_started_at, mark_instance_start, platform_name, random_token,
+};
 use views::*;
-pub(crate) use views::{channel_created_packet, write_channel_list_part};
+pub use views::{channel_created_packet, write_channel_list_part};
 pub use views::{
-    client_enter_view, client_enter_view_with_avatar, client_left_view, join, random_token,
-    sweep_temp_channels,
+    client_enter_view, client_enter_view_with_avatar, client_left_view, join, sweep_temp_channels,
 };
 
 /// `client_idle_time` in milliseconds, or zero before the first command.
@@ -62,35 +67,6 @@ fn client_idle_ms(last_activity: i64, now: i64) -> i64 {
     }
 }
 
-/// What the server calls itself.
-/// Unix seconds when this process started, for `instance_uptime`.
-///
-/// The binary marks it at startup; a test or embedder that never marks it gets
-/// "now" on the first read, which is still a truthful lower bound.
-static INSTANCE_STARTED: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
-
-/// How a stock server names its host OS in `virtualserver_platform`.
-///
-/// Rust says `macos`, `linux` and `windows`; the 3.x servers say `OS X`,
-/// `Linux` and `Windows`. A client shows this string verbatim.
-pub fn platform_name() -> &'static str {
-    match std::env::consts::OS {
-        "macos" => "OS X",
-        "linux" => "Linux",
-        "windows" => "Windows",
-        other => other,
-    }
-}
-
-pub fn mark_instance_start() {
-    let _ = INSTANCE_STARTED.set(time::OffsetDateTime::now_utc().unix_timestamp());
-}
-
-pub fn instance_started_at() -> i64 {
-    *INSTANCE_STARTED.get_or_init(|| time::OffsetDateTime::now_utc().unix_timestamp())
-}
-
-/// What the server calls itself.
 /// The wire value for an unlimited bandwidth or quota setting.
 ///
 /// The server keeps `0` for "no limit" internally (the transfer code treats it
@@ -198,55 +174,6 @@ fn connection_totals(world: &World) -> ConnectionTotals {
     })
 }
 
-/// What the server calls itself.
-#[derive(Debug, Clone)]
-pub struct ServerConfig {
-    pub name: String,
-    pub welcome_message: String,
-    pub port: u16,
-    pub max_clients: u16,
-    /// The server's long-term identity, the key clients remember as its UID.
-    ///
-    /// Shared across connections on purpose: a fresh key per handshake makes the
-    /// server a different server on every connect, and a client that pinned the
-    /// UID then refuses it.
-    pub identity: EccKeyPrivP256,
-    /// The rest of `serveredit`'s properties. A session needs them because
-    /// `initserver` carries the host message, the default groups and the banner,
-    /// and a client that saw the stock values would show a stale banner until it
-    /// asked for `serverinfo`.
-    pub settings: crate::settings::ServerSettings,
-    /// The instance ServerQuery flood settings, as `instanceinfo` reports them.
-    /// A stock database stores these in `instance_properties`; the binary reads
-    /// them and passes them here so the reply is the live value, not a literal.
-    pub query_flood_commands: u32,
-    pub query_flood_time: u64,
-    pub query_flood_ban_time: u64,
-    /// How many query connections one address may hold; 0 means unlimited.
-    pub query_max_connections_per_ip: u32,
-    /// Unix seconds when this virtual server last started. `virtualserver_uptime`
-    /// is the distance from here; a server stop/start resets it.
-    pub started_at: i64,
-}
-
-impl Default for ServerConfig {
-    fn default() -> Self {
-        Self {
-            name: "litespeak".to_string(),
-            welcome_message: String::new(),
-            port: 9987,
-            max_clients: 32,
-            identity: EccKeyPrivP256::create(),
-            settings: crate::settings::ServerSettings::default(),
-            query_flood_commands: 10,
-            query_flood_time: 3,
-            query_flood_ban_time: 600,
-            query_max_connections_per_ip: 5,
-            started_at: instance_started_at(),
-        }
-    }
-}
-
 /// Handles commands for one server instance.
 pub struct Dispatcher {
     pub world: Arc<World>,
@@ -256,7 +183,7 @@ pub struct Dispatcher {
     /// The pending TCP transfers and the port they listen on.
     pub transfers: Arc<crate::transfer::Transfers>,
     /// The lines `logview` reads, and the switches that decide what is recorded.
-    pub log: Arc<crate::log::Log>,
+    pub log: Arc<crate::logs::Log>,
     /// Set by `serverprocessstop`, so the process can shut down.
     ///
     /// A dispatcher cannot end its own process — it is called from inside a
@@ -467,7 +394,7 @@ impl Dispatcher {
             config,
             files_dir,
             transfers,
-            log: crate::log::Log::new(),
+            log: crate::logs::Log::new(),
             shutdown: None,
             registry: None,
             server_id: 1,
@@ -489,7 +416,7 @@ impl Dispatcher {
             config,
             files_dir,
             transfers,
-            log: crate::log::Log::new(),
+            log: crate::logs::Log::new(),
             shutdown: None,
             registry: Some(registry),
             server_id,
@@ -509,7 +436,7 @@ impl Dispatcher {
             config,
             files_dir,
             transfers,
-            log: crate::log::Log::new(),
+            log: crate::logs::Log::new(),
             shutdown: None,
             registry: None,
             server_id: 1,
@@ -1855,7 +1782,7 @@ impl Dispatcher {
 
 /// One line in the format `logview` exposes: the same shape a stock server's
 /// log file uses, with pipes escaped as `\p` by the command writer.
-fn format_log_line(line: &crate::log::Line, server_id: u64) -> String {
+fn format_log_line(line: &crate::logs::Line, server_id: u64) -> String {
     let datetime = time::OffsetDateTime::from_unix_timestamp(line.timestamp)
         .map(|time| {
             format!(
@@ -1871,23 +1798,14 @@ fn format_log_line(line: &crate::log::Line, server_id: u64) -> String {
         })
         .unwrap_or_default();
     let category = match line.category {
-        crate::log::Category::Server => "VirtualServerBase",
-        crate::log::Category::Client => "VirtualServerClient",
-        crate::log::Category::Query => "VirtualServerQuery",
-        crate::log::Category::Channel => "VirtualServerChannel",
-        crate::log::Category::Permissions => "VirtualServerPermission",
-        crate::log::Category::FileTransfer => "VirtualServerFileTransfer",
+        crate::logs::Category::Server => "VirtualServerBase",
+        crate::logs::Category::Client => "VirtualServerClient",
+        crate::logs::Category::Query => "VirtualServerQuery",
+        crate::logs::Category::Channel => "VirtualServerChannel",
+        crate::logs::Category::Permissions => "VirtualServerPermission",
+        crate::logs::Category::FileTransfer => "VirtualServerFileTransfer",
     };
     format!("{datetime}|INFO    |{category}|{server_id}  |{}", line.text)
-}
-
-/// The file errors `files.rs` returns, mirrored here so that module does not
-/// depend on this one.
-pub mod error {
-    pub const FILE_INVALID_NAME: u32 = 0x0800;
-    pub const FILE_ALREADY_EXISTS: u32 = 0x0802;
-    pub const FILE_NOT_FOUND: u32 = 0x0803;
-    pub const FILE_NOT_EMPTY: u32 = 0x0804;
 }
 
 /// TeamSpeak error codes, named so the handlers read as intent.
@@ -1963,7 +1881,7 @@ fn missing_permission_packet(permid: u32, return_code: &str) -> OutPacket {
 }
 
 /// The `error` packet that ends every reply.
-pub(crate) fn error_packet(code: u32, return_code: &str) -> OutPacket {
+pub fn error_packet(code: u32, return_code: &str) -> OutPacket {
     let mut cmd = new_command("error");
     cmd.arg("id", code);
     cmd.arg(
@@ -1998,5 +1916,3 @@ pub(crate) fn error_packet(code: u32, return_code: &str) -> OutPacket {
     cmd.into_packet()
 }
 
-#[cfg(test)]
-mod tests;

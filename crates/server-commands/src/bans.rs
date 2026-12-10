@@ -279,7 +279,7 @@ impl Dispatcher {
         let packet = kick.into_packet();
         out.push(packet.clone());
         self.log.record(
-            crate::log::Category::Server,
+            crate::logs::Category::Server,
             format!("client `{}` ({}) banned", client.nickname, client.id),
         );
         // Told first, then dropped: the drop closes its broadcast channel, which

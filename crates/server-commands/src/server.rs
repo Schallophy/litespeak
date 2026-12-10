@@ -925,7 +925,7 @@ impl Dispatcher {
         // that were on at startup.
         let enabled = target_world.with_state(|state| {
             let settings = &state.settings;
-            crate::log::Enabled {
+            crate::logs::Enabled {
                 server: settings.log_server,
                 client: settings.log_client,
                 query: settings.log_query,
@@ -1802,7 +1802,7 @@ impl Dispatcher {
             }
         });
         self.log.record(
-            crate::log::Category::Server,
+            crate::logs::Category::Server,
             "server snapshot deployed".to_string(),
         );
         // A `-mapping` option arrives with the dash in the name; the parser only
