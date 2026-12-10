@@ -28,24 +28,14 @@
 // Needed for the future combinators in the folded upstream session.
 #![recursion_limit = "128"]
 
-pub mod account;
-mod audio;
-pub mod command;
-mod conn;
-pub mod events;
-mod files;
-mod handle;
-pub mod icons;
-mod recording;
-pub mod state;
-pub mod version;
+pub use litespeak_client_base::{account, command, events, icons, session, state, version};
 
-/// The internal protocol session: connection state machine, protocol parsing,
-/// audio queues and name resolution. This is the upstream `tsclientlib` session
-/// folded into this crate and maintained here as first-party protocol code. It
-/// is **not** the stable shell API: shells and `docs/` refer to the types in
-/// [`crate`] instead, and this module may change with the protocol.
-pub mod session;
+use litespeak_client_base::files;
+
+mod audio;
+mod conn;
+mod handle;
+mod recording;
 
 use std::sync::Arc;
 
@@ -59,6 +49,8 @@ pub use crate::version::{ResolvedVersion, VersionChoice, VersionEntry};
 /// string in the same format [`identity_to_ts_str`] emits, without reaching into
 /// the internal session module.
 pub use session::Identity;
+
+pub use litespeak_client_base::identity_to_ts_str;
 
 /// Builds the six myTeamSpeak `clientinit` parameters from a connection's
 /// handshake IV.
@@ -424,23 +416,4 @@ impl Session {
     pub fn audio_reset(&self) {
         self.handle.inner().clear_audio();
     }
-}
-
-/// Compiles the platform string into the identity form TS3 expects.
-///
-/// Lives here, not in a shell, because every shell needs the same bytes: the
-/// key is what the server hashes into the UID.
-///
-/// The key part is the *obfuscated* encoding, not the plain base64 DER. Both
-/// parse (upstream `EccKeyPrivP256::import_str` tries plain first, then
-/// obfuscated), but the obfuscated form is what the real client writes into its
-/// settings database, so a string produced here can be pasted into a running
-/// client's `unique_identity` and vice versa. Verified byte-for-byte against two
-/// live identities: decode → re-encode reproduces the stored string exactly.
-pub fn identity_to_ts_str(identity: &crate::session::Identity) -> String {
-    format!(
-        "{}V{}",
-        identity.counter(),
-        identity.key().to_ts_obfuscated()
-    )
 }

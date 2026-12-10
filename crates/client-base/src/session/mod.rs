@@ -384,7 +384,7 @@ enum IdentityIncreaseLevelState {
 ///
 /// ```no_run
 /// use futures::prelude::*;
-/// use litespeak_client::session::{Connection, StreamItem};
+/// use litespeak_client_base::session::{Connection, StreamItem};
 ///
 /// #[tokio::main]
 /// async fn main() {
@@ -412,7 +412,7 @@ impl Connection {
     ///
     /// ```no_run
     /// # use futures::prelude::*;
-    /// # use litespeak_client::session::{Connection, StreamItem};
+    /// # use litespeak_client_base::session::{Connection, StreamItem};
     ///
     /// # #[tokio::main]
     /// # async fn main() {
@@ -465,7 +465,7 @@ impl Connection {
     ///
     /// ```no_run
     /// # use futures::prelude::*;
-    /// # use litespeak_client::session::{Connection, ConnectOptions, StreamItem};
+    /// # use litespeak_client_base::session::{Connection, ConnectOptions, StreamItem};
     ///
     /// # #[tokio::main]
     /// # async fn main() {
@@ -1036,7 +1036,7 @@ impl Connection {
     ///
     /// ```no_run
     /// # use futures::prelude::*;
-    /// # use litespeak_client::session::{Connection, DisconnectOptions, StreamItem};
+    /// # use litespeak_client_base::session::{Connection, DisconnectOptions, StreamItem};
     ///
     /// # #[tokio::main]
     /// # async fn main() {
@@ -1059,7 +1059,7 @@ impl Connection {
     ///
     /// ```no_run
     /// # use futures::prelude::*;
-    /// # use litespeak_client::session::{Connection, DisconnectOptions, Reason, StreamItem};
+    /// # use litespeak_client_base::session::{Connection, DisconnectOptions, Reason, StreamItem};
     ///
     /// # #[tokio::main]
     /// # async fn main() {
@@ -1099,7 +1099,7 @@ impl Connection {
     /// # Examples
     ///
     /// ```no_run
-    /// # let con: litespeak_client::session::Connection = panic!();
+    /// # let con: litespeak_client_base::session::Connection = panic!();
     /// use tsproto_packets::packets::{AudioData, CodecType, OutAudio};
     /// let codec = CodecType::OpusVoice;
     /// // Send an empty packet to signal audio end
@@ -1131,8 +1131,8 @@ impl Connection {
     /// Download an icon.
     ///
     /// ```no_run
-    /// # use litespeak_client::session::ChannelId;
-    /// # let con: litespeak_client::session::Connection = panic!();
+    /// # use litespeak_client_base::session::ChannelId;
+    /// # let con: litespeak_client_base::session::Connection = panic!();
     /// # let id = 0;
     /// let handle_future = con.download_file(ChannelId(0), &format!("/icon_{}", id), None, None);
     /// # // TODO Show rest of download
@@ -1160,8 +1160,8 @@ impl Connection {
     /// Upload an avatar.
     ///
     /// ```no_run
-    /// # use litespeak_client::session::ChannelId;
-    /// # let con: litespeak_client::session::Connection = panic!();
+    /// # use litespeak_client_base::session::ChannelId;
+    /// # let con: litespeak_client_base::session::Connection = panic!();
     /// # let size = 0;
     /// let handle_future = con.upload_file(ChannelId(0), "/avatar", None, size, true, false);
     /// # // TODO Show rest of upload
@@ -1188,7 +1188,7 @@ impl Connection {
     /// Get the fraction of packets that are currently lost.
     ///
     /// ```no_run
-    /// # let con: litespeak_client::session::Connection = panic!();
+    /// # let con: litespeak_client_base::session::Connection = panic!();
     /// let loss: f32 = con.get_network_stats().unwrap().get_packetloss();
     /// ```
     ///
@@ -1981,7 +1981,7 @@ impl ConnectedConnection {
 /// # Example
 ///
 /// ```
-/// # use litespeak_client::session::Connection;
+/// # use litespeak_client_base::session::Connection;
 /// let config = Connection::build("localhost")
 ///     .name("MyUser")
 ///     .channel("Default Channel/Nested");
@@ -2106,7 +2106,7 @@ impl ConnectOptions {
     ///
     /// ```no_run
     /// # use futures::prelude::*;
-    /// # use litespeak_client::session::{Connection, StreamItem};
+    /// # use litespeak_client_base::session::{Connection, StreamItem};
     ///
     /// # #[tokio::main]
     /// # async fn main() {
@@ -2233,13 +2233,13 @@ impl ConnectOptions {
     ///
     /// # Example
     /// ```
-    /// # use litespeak_client::session::Connection;
+    /// # use litespeak_client_base::session::Connection;
     /// let opts = Connection::build("localhost").channel("Default Channel");
     /// ```
     ///
     /// Connecting to a channel further down in the hierarchy.
     /// ```
-    /// # use litespeak_client::session::Connection;
+    /// # use litespeak_client_base::session::Connection;
     /// let opts = Connection::build("localhost").channel("Default Channel/Nested");
     /// ```
     #[inline]
@@ -2254,7 +2254,7 @@ impl ConnectOptions {
     ///
     /// # Example
     /// ```
-    /// # use litespeak_client::session::{ChannelId, Connection};
+    /// # use litespeak_client_base::session::{ChannelId, Connection};
     /// let opts = Connection::build("localhost").channel_id(ChannelId(2));
     /// ```
     #[inline]
@@ -2267,7 +2267,7 @@ impl ConnectOptions {
     ///
     /// # Example
     /// ```
-    /// # use litespeak_client::session::Connection;
+    /// # use litespeak_client_base::session::Connection;
     /// let opts = Connection::build("localhost")
     ///     .channel("Secret Channel")
     ///     .channel_password("My secret password");
@@ -2282,7 +2282,7 @@ impl ConnectOptions {
     ///
     /// # Example
     /// ```
-    /// # use litespeak_client::session::Connection;
+    /// # use litespeak_client_base::session::Connection;
     /// let opts = Connection::build("localhost").password("My secret password");
     /// ```
     #[inline]
@@ -2295,7 +2295,7 @@ impl ConnectOptions {
     ///
     /// # Example
     /// ```
-    /// # use litespeak_client::session::Connection;
+    /// # use litespeak_client_base::session::Connection;
     /// let opts = Connection::build("localhost").input_muted(true);
     /// ```
     #[inline]
@@ -2308,7 +2308,7 @@ impl ConnectOptions {
     ///
     /// # Example
     /// ```
-    /// # use litespeak_client::session::Connection;
+    /// # use litespeak_client_base::session::Connection;
     /// let opts = Connection::build("localhost").output_muted(true);
     /// ```
     #[inline]
@@ -2321,7 +2321,7 @@ impl ConnectOptions {
     ///
     /// # Example
     /// ```
-    /// # use litespeak_client::session::Connection;
+    /// # use litespeak_client_base::session::Connection;
     /// let opts = Connection::build("localhost").input_hardware_enabled(true);
     /// ```
     #[inline]
@@ -2334,7 +2334,7 @@ impl ConnectOptions {
     ///
     /// # Example
     /// ```
-    /// # use litespeak_client::session::Connection;
+    /// # use litespeak_client_base::session::Connection;
     /// let opts = Connection::build("localhost").output_hardware_enabled(true);
     /// ```
     #[inline]
@@ -2347,7 +2347,7 @@ impl ConnectOptions {
     ///
     /// # Example
     /// ```
-    /// # use litespeak_client::session::Connection;
+    /// # use litespeak_client_base::session::Connection;
     /// let opts = Connection::build("localhost").away("Buying groceries");
     /// ```
     #[inline]

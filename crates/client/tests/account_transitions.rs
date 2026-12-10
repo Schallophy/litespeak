@@ -17,8 +17,10 @@
 use std::path::Path;
 
 fn account_source() -> String {
-    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/account/mod.rs"))
-        .expect("read account/mod.rs")
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../client-base/src/account/mod.rs"),
+    )
+    .expect("read account/mod.rs")
 }
 
 /// Every command goes through the one reporting path.

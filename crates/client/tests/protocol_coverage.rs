@@ -136,9 +136,10 @@ fn core_sources() -> String {
             out.push('\n');
         }
     }
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut out = String::new();
-    scan(&src, &mut out);
+    for dir in ["src", "../client-base/src"] {
+        scan(&Path::new(env!("CARGO_MANIFEST_DIR")).join(dir), &mut out);
+    }
     out
 }
 
@@ -360,9 +361,10 @@ fn every_reason_is_verified_against_its_source() {
     }
 
     // The StreamItem variants the session defines and the core handles.
-    let session_source =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/session/mod.rs"))
-            .expect("read session source");
+    let session_source = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../client-base/src/session/mod.rs"),
+    )
+    .expect("read session source");
     let stream_item_body = session_source
         .split("pub enum StreamItem {")
         .nth(1)

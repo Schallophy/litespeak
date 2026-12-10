@@ -74,8 +74,10 @@ fn property_ids(file: &Path) -> BTreeSet<String> {
 }
 
 fn state_source() -> String {
-    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/state.rs"))
-        .expect("read state.rs")
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../client-base/src/state.rs"),
+    )
+    .expect("read state.rs")
 }
 
 /// The snapshot structs and their fields, as `Struct.field`.

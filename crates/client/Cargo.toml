@@ -15,6 +15,7 @@ publish.workspace = true
 # target the desktop and mobile shells need, so nothing in it may mention
 # Android, JNI, or any app-defined type.
 [dependencies]
+litespeak-client-base = { path = "../client-base" }
 tsproto.workspace = true
 ts-bookkeeping.workspace = true
 tsproto-packets.workspace = true

@@ -370,8 +370,8 @@ impl SyncConnectionHandle {
     ///
     /// ```no_run
     /// # use futures::prelude::*;
-    /// # use litespeak_client::session::{Connection, ConnectOptions, DisconnectOptions, StreamItem};
-    /// # use litespeak_client::session::sync::SyncConnection;
+    /// # use litespeak_client_base::session::{Connection, ConnectOptions, DisconnectOptions, StreamItem};
+    /// # use litespeak_client_base::session::sync::SyncConnection;
     ///
     /// # #[tokio::main]
     /// # async fn main() {
@@ -390,8 +390,8 @@ impl SyncConnectionHandle {
     ///
     /// ```no_run
     /// # use futures::prelude::*;
-    /// # use litespeak_client::session::{Connection, ConnectOptions, DisconnectOptions, Reason, StreamItem};
-    /// # use litespeak_client::session::sync::SyncConnection;
+    /// # use litespeak_client_base::session::{Connection, ConnectOptions, DisconnectOptions, Reason, StreamItem};
+    /// # use litespeak_client_base::session::sync::SyncConnection;
     ///
     /// # #[tokio::main]
     /// # async fn main() {
@@ -425,8 +425,8 @@ impl SyncConnectionHandle {
     /// Download an icon.
     ///
     /// ```no_run
-    /// # use litespeak_client::session::ChannelId;
-    /// # let handle: litespeak_client::session::sync::SyncConnectionHandle = panic!();
+    /// # use litespeak_client_base::session::ChannelId;
+    /// # let handle: litespeak_client_base::session::sync::SyncConnectionHandle = panic!();
     /// # let id = 0;
     /// let download = handle.download_file(ChannelId(0), format!("/icon_{}", id), None, None);
     /// ```
@@ -460,8 +460,8 @@ impl SyncConnectionHandle {
     /// Upload an avatar.
     ///
     /// ```no_run
-    /// # use litespeak_client::session::ChannelId;
-    /// # let handle: litespeak_client::session::sync::SyncConnectionHandle = panic!();
+    /// # use litespeak_client_base::session::ChannelId;
+    /// # let handle: litespeak_client_base::session::sync::SyncConnectionHandle = panic!();
     /// # let size = 0;
     /// let upload = handle.upload_file(ChannelId(0), "/avatar".to_string(), None, size, true, false);
     /// ```
