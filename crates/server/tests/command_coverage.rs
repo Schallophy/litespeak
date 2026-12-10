@@ -364,7 +364,7 @@ fn every_declared_command_is_handled() {
 #[test]
 fn no_dispatch_arm_is_a_silent_success() {
     let source =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands.rs"))
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands/mod.rs"))
             .expect("read commands.rs");
 
     let start = source.find("fn dispatch(").expect("the dispatch fn");
