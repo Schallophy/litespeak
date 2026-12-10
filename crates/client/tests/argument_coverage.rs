@@ -13,8 +13,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 fn read(name: &str) -> String {
-    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(name))
-        .unwrap_or_else(|e| panic!("read {name}: {e}"))
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for dir in ["../client-base/src", "src"] {
+        if let Ok(text) = std::fs::read_to_string(root.join(dir).join(name)) {
+            return text;
+        }
+    }
+    panic!("read {name}: not found in src or client-base/src")
 }
 
 /// The `Command` variants and their field names, in source order.

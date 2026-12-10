@@ -39,9 +39,13 @@ fn emitted_names() -> BTreeSet<String> {
             }
         }
     }
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut names = BTreeSet::new();
-    scan(&src, &mut names);
+    for dir in ["src", "../client-base/src"] {
+        scan(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir),
+            &mut names,
+        );
+    }
     names
 }
 
@@ -349,9 +353,14 @@ fn emitted_fields(event: &str) -> BTreeSet<String> {
         }
     }
 
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut fields = BTreeSet::new();
-    scan(&src, event, &mut fields);
+    for dir in ["src", "../client-base/src"] {
+        scan(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir),
+            event,
+            &mut fields,
+        );
+    }
     fields
 }
 

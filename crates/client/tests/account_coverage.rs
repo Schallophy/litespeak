@@ -31,8 +31,10 @@ fn balanced_body(after: &str) -> &str {
 }
 
 fn account_source() -> String {
-    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/account/mod.rs"))
-        .expect("read account/mod.rs")
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../client-base/src/account/mod.rs"),
+    )
+    .expect("read account/mod.rs")
 }
 
 /// `account/command.rs`, where the command surface lives.
@@ -42,8 +44,10 @@ fn account_source() -> String {
 /// instead of four. Reading the table is therefore the same as reading the
 /// dispatch, and reading `mod.rs` would find nothing.
 fn command_source() -> String {
-    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/account/command.rs"))
-        .expect("read account/command.rs")
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../client-base/src/account/command.rs"),
+    )
+    .expect("read account/command.rs")
 }
 
 /// The names `AccountCommand::parse` accepts, read from `NAMES`.

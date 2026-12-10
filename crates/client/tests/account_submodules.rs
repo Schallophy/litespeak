@@ -26,7 +26,7 @@ const SUBMODULES: &[&str] = &[
 ];
 
 fn account_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/account")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../client-base/src/account")
 }
 
 /// Every Rust source in the workspace, for the caller search.

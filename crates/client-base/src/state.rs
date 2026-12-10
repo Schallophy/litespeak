@@ -25,7 +25,7 @@ use crate::events::QueuedEvent;
 /// `OpusMusic` while every other field on the wire is the server's own
 /// lowercase spelling. Keeping the same vocabulary here means a shell that
 /// already knows TeamSpeak's names does not need a second table.
-pub(crate) fn codec_name(codec: &crate::session::Codec) -> String {
+pub fn codec_name(codec: &crate::session::Codec) -> String {
     use crate::session::Codec;
     match codec {
         Codec::SpeexNarrowband => "speex_narrowband",
@@ -209,7 +209,7 @@ fn prev_created(users: &BTreeMap<i32, UserEntry>, id: i32) -> i64 {
 ///
 /// `clientlist -badges` writes them as `badges=<uuid>,<uuid>,…`; integration
 /// badges in the same string look like `Overwolf=0` and are not ours to draw.
-pub(crate) fn badges_from_property(raw: &str) -> Vec<String> {
+pub fn badges_from_property(raw: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut in_badges = false;
     for part in raw.split(',') {
