@@ -9,6 +9,9 @@ rust-version = "1.89"
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+# Explicit test targets below; `tests/*.rs` are modules of those suites, not
+# one binary per file. See the note on the `[[test]]` list.
+autotests = false
 
 # No platform dependencies, same rule as the core: this crate has to build for
 # every target a server might run on. The one C dependency is the bundled
@@ -65,3 +68,36 @@ rusqlite.workspace = true
 # the client uses before it goes on the wire. Test-only: the server does not
 # depend on the client's bookkeeping to produce packets.
 ts-bookkeeping.workspace = true
+
+# One binary per test area instead of one per file. Each suite includes the
+# files in `tests/` as modules; adding a test file means adding it to the
+# matching suite.
+[[test]]
+name = "protocol"
+path = "tests/protocol.rs"
+
+[[test]]
+name = "permissions"
+path = "tests/permissions.rs"
+
+[[test]]
+name = "features"
+path = "tests/features.rs"
+
+[[test]]
+name = "query"
+path = "tests/query.rs"
+
+[[test]]
+name = "voice"
+path = "tests/voice.rs"
+
+# These two install a process-wide logger and capture its records; they need
+# one process each, so they keep their own binary.
+[[test]]
+name = "join_order"
+path = "tests/join_order.rs"
+
+[[test]]
+name = "join_early_command"
+path = "tests/join_early_command.rs"
