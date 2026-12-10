@@ -1251,6 +1251,11 @@ only knows one server can still read a file this one wrote; the others live in
 
 ## Tests
 
+The integration files are grouped into a few test binaries (`protocol`,
+`permissions`, `features`, `query`, `voice`). `join_order` and
+`join_early_command` stay standalone because each installs a process-wide log
+recorder. The table names the source file each test still lives in.
+
 | File | What it pins |
 | --- | --- |
 | `handshake.rs` (unit) | Init1 echo, the puzzle, the IV length, identity reuse |
