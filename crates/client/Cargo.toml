@@ -7,6 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+# Explicit test targets below; `tests/*.rs` are modules of those suites or the
+# live-test binaries, not one target per file.
+autotests = false
 
 # `audio` and `unstable` are not optional in this product: the session module
 # and the client's own audio/connection code use them unconditionally. The
@@ -64,3 +67,37 @@ once_cell = "1"
 quickcheck = "1"
 quickcheck_macros = "1"
 tracing-subscriber = "0.3"
+
+# Static contract tests run together; the live tests stay separate because
+# docs and manual runs address them by name and they need `--ignored`.
+[[test]]
+name = "contracts_account"
+path = "tests/contracts_account.rs"
+
+[[test]]
+name = "contracts_protocol"
+path = "tests/contracts_protocol.rs"
+
+[[test]]
+name = "contracts_api"
+path = "tests/contracts_api.rs"
+
+[[test]]
+name = "join_probe"
+path = "tests/join_probe.rs"
+
+[[test]]
+name = "live_commands"
+path = "tests/live_commands.rs"
+
+[[test]]
+name = "live_delete"
+path = "tests/live_delete.rs"
+
+[[test]]
+name = "live_parallel"
+path = "tests/live_parallel.rs"
+
+[[test]]
+name = "live_server"
+path = "tests/live_server.rs"
