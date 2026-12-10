@@ -346,7 +346,7 @@ impl Dispatcher {
                 return ERROR_INVALID_GROUP_ID;
             }
             self.log.record(
-                crate::log::Category::Permissions,
+                crate::logs::Category::Permissions,
                 format!(
                     "server group {group} granted {} ({}) = {}",
                     permissions::name(permid),

@@ -110,7 +110,7 @@ impl VirtualServer {
     /// The name, welcome message and limit are read from the *live* world: a
     /// `serveredit` changes them, and a session that used the stored template
     /// would hand the next client a name the server no longer has.
-    pub fn config(&self, port: u16) -> crate::commands::ServerConfig {
+    pub fn config(&self, port: u16) -> crate::ServerConfig {
         let (name, welcome_message, max_clients, settings) = self.world.with_state(|state| {
             (
                 state.name.clone(),
@@ -119,7 +119,7 @@ impl VirtualServer {
                 state.settings.clone(),
             )
         });
-        crate::commands::ServerConfig {
+        crate::ServerConfig {
             name,
             welcome_message,
             port,

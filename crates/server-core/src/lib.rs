@@ -10,7 +10,7 @@ pub mod file_errors;
 pub mod files;
 pub mod handshake;
 pub mod licence;
-pub mod log;
+pub mod logs;
 pub mod metrics;
 pub mod mytsid;
 pub mod official;
@@ -28,5 +28,8 @@ pub mod world;
 
 pub use config::ServerConfig;
 pub use handshake::{Handshake, HandshakeError, HandshakeResult};
-pub use util::{instance_started_at, mark_instance_start, platform_name, random_token};
+pub use util::{
+    SERVER_VERSION, instance_started_at, mark_instance_start, platform_name, random_token,
+    server_build, server_version, server_version_name,
+};
 pub use world::World;

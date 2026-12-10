@@ -3095,7 +3095,7 @@ fn every_gated_command_has_a_matrix_case() {
         "customdelete",
     ];
 
-    let source = include_str!("../src/commands/mod.rs");
+    let source = include_str!("../../server-commands/src/lib.rs");
     let start = source
         .find("fn required_permission")
         .expect("required_permission");
