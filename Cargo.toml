@@ -40,7 +40,7 @@ serde_json = "1"
 zstd = "0.13"
 # The official server keeps its state in SQLite. Migration reads it once and
 # writes this server's own JSON, so the runtime never depends on SQLite.
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 # The protocol crates are first-party, but their origin is recorded in
 # `crates/protocol/VENDORING.md`: upstream ReSpeak/tsclientlib at
