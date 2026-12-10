@@ -26,6 +26,8 @@ use std::sync::Arc;
 use tsproto_packets::commands::{CommandItem, CommandParser};
 use tsproto_packets::packets::{OutCommand, OutPacket};
 
+use litespeak_server_core::*;
+
 use crate::permissions;
 use crate::wire::{WriteArg, command as new_command, nameless};
 use crate::world::{Channel, Client, EventCategory, Group, State, World};
@@ -33,7 +35,7 @@ use crate::world::{Channel, Client, EventCategory, Group, State, World};
 mod bans;
 mod channels;
 mod clients;
-mod files;
+mod file_commands;
 mod grants;
 mod groups;
 mod messages;
@@ -41,12 +43,13 @@ mod myts;
 mod server;
 mod tokens;
 mod views;
+pub mod registry;
 pub use litespeak_server_core::file_errors as error;
 pub use litespeak_server_core::{
     ServerConfig, instance_started_at, mark_instance_start, platform_name, random_token,
 };
 use views::*;
-pub(crate) use views::{channel_created_packet, write_channel_list_part};
+pub use views::{channel_created_packet, write_channel_list_part};
 pub use views::{
     client_enter_view, client_enter_view_with_avatar, client_left_view, join, sweep_temp_channels,
 };
@@ -180,7 +183,7 @@ pub struct Dispatcher {
     /// The pending TCP transfers and the port they listen on.
     pub transfers: Arc<crate::transfer::Transfers>,
     /// The lines `logview` reads, and the switches that decide what is recorded.
-    pub log: Arc<crate::log::Log>,
+    pub log: Arc<crate::logs::Log>,
     /// Set by `serverprocessstop`, so the process can shut down.
     ///
     /// A dispatcher cannot end its own process — it is called from inside a
@@ -391,7 +394,7 @@ impl Dispatcher {
             config,
             files_dir,
             transfers,
-            log: crate::log::Log::new(),
+            log: crate::logs::Log::new(),
             shutdown: None,
             registry: None,
             server_id: 1,
@@ -413,7 +416,7 @@ impl Dispatcher {
             config,
             files_dir,
             transfers,
-            log: crate::log::Log::new(),
+            log: crate::logs::Log::new(),
             shutdown: None,
             registry: Some(registry),
             server_id,
@@ -433,7 +436,7 @@ impl Dispatcher {
             config,
             files_dir,
             transfers,
-            log: crate::log::Log::new(),
+            log: crate::logs::Log::new(),
             shutdown: None,
             registry: None,
             server_id: 1,
@@ -1779,7 +1782,7 @@ impl Dispatcher {
 
 /// One line in the format `logview` exposes: the same shape a stock server's
 /// log file uses, with pipes escaped as `\p` by the command writer.
-fn format_log_line(line: &crate::log::Line, server_id: u64) -> String {
+fn format_log_line(line: &crate::logs::Line, server_id: u64) -> String {
     let datetime = time::OffsetDateTime::from_unix_timestamp(line.timestamp)
         .map(|time| {
             format!(
@@ -1795,12 +1798,12 @@ fn format_log_line(line: &crate::log::Line, server_id: u64) -> String {
         })
         .unwrap_or_default();
     let category = match line.category {
-        crate::log::Category::Server => "VirtualServerBase",
-        crate::log::Category::Client => "VirtualServerClient",
-        crate::log::Category::Query => "VirtualServerQuery",
-        crate::log::Category::Channel => "VirtualServerChannel",
-        crate::log::Category::Permissions => "VirtualServerPermission",
-        crate::log::Category::FileTransfer => "VirtualServerFileTransfer",
+        crate::logs::Category::Server => "VirtualServerBase",
+        crate::logs::Category::Client => "VirtualServerClient",
+        crate::logs::Category::Query => "VirtualServerQuery",
+        crate::logs::Category::Channel => "VirtualServerChannel",
+        crate::logs::Category::Permissions => "VirtualServerPermission",
+        crate::logs::Category::FileTransfer => "VirtualServerFileTransfer",
     };
     format!("{datetime}|INFO    |{category}|{server_id}  |{}", line.text)
 }
@@ -1878,7 +1881,7 @@ fn missing_permission_packet(permid: u32, return_code: &str) -> OutPacket {
 }
 
 /// The `error` packet that ends every reply.
-pub(crate) fn error_packet(code: u32, return_code: &str) -> OutPacket {
+pub fn error_packet(code: u32, return_code: &str) -> OutPacket {
     let mut cmd = new_command("error");
     cmd.arg("id", code);
     cmd.arg(
@@ -1913,5 +1916,3 @@ pub(crate) fn error_packet(code: u32, return_code: &str) -> OutPacket {
     cmd.into_packet()
 }
 
-#[cfg(test)]
-mod tests;

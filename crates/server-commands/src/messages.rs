@@ -47,7 +47,7 @@ impl Dispatcher {
 
         let packet = cmd.into_packet();
         self.log.record(
-            crate::log::Category::Client,
+            crate::logs::Category::Client,
             format!("`{}` said: {message}", sender.nickname),
         );
         out.push(packet.clone());

@@ -416,7 +416,7 @@ impl Dispatcher {
         }
 
         self.log.record(
-            crate::log::Category::Channel,
+            crate::logs::Category::Channel,
             format!("channel `{}` ({}) created", channel.name, channel.id),
         );
         0
@@ -845,7 +845,7 @@ impl Dispatcher {
         self.world
             .broadcast_event(Some(client_id), &packet, EventCategory::Channel(channel.id));
         self.log.record(
-            crate::log::Category::Channel,
+            crate::logs::Category::Channel,
             format!("channel `{}` ({}) deleted", channel.name, channel.id),
         );
         0

@@ -10,6 +10,7 @@ members = [
     "crates/music-bot",
     "crates/server",
     "crates/server-core",
+    "crates/server-commands",
     "crates/protocol/tsproto",
     "crates/protocol/utils/ts-bookkeeping",
     "crates/protocol/utils/tsproto-packets",

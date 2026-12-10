@@ -2138,6 +2138,7 @@ dependencies = [
  "env_logger",
  "futures",
  "litespeak-client",
+ "litespeak-server-commands",
  "litespeak-server-core",
  "log",
  "md5",
@@ -2158,6 +2159,18 @@ dependencies = [
  "tsproto-packets",
  "tsproto-types",
  "zstd",
+]
+
+[[package]]
+name = "litespeak-server-commands"
+version = "0.2.5"
+dependencies = [
+ "base64 0.22.1",
+ "litespeak-server-core",
+ "log",
+ "sha2 0.10.9",
+ "time",
+ "tsproto-packets",
 ]
 
 [[package]]

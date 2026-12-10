@@ -16,6 +16,7 @@ publish.workspace = true
 # from source, so it does not depend on a system library.
 [dependencies]
 litespeak-server-core = { path = "../server-core" }
+litespeak-server-commands = { path = "../server-commands" }
 # The protocol engine, not the client session. `tsproto` is direction-agnostic
 # (`Connection::new(is_client, …)`), so the packet codec, resender, encryption
 # and licence code are used as-is. The client session (upstream `tsclientlib`,
