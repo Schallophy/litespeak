@@ -26,3 +26,7 @@ myteamspeak-sync.json
 .vscode/
 *.swp
 .DS_Store
+
+# The music bot takes its recording as an argument. A local copy under its old
+# default directory must not be committed.
+crates/music-bot/audio/

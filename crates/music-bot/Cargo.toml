@@ -1,5 +1,6 @@
 [package]
 name = "litespeak-music-bot"
+default-run = "litespeak-music-bot"
 description = "A bot that joins a channel and plays an audio file, for testing playback"
 version.workspace = true
 edition.workspace = true
