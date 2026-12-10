@@ -377,7 +377,7 @@ pub(super) fn write_channel_list_query_part(
 }
 
 /// One row of `channellist`.
-pub(crate) fn write_channel_list_part(
+pub fn write_channel_list_part(
     cmd: &mut OutCommand,
     channel: &Channel,
     clients: u32,
@@ -859,7 +859,7 @@ pub(super) fn write_client_info_part(
 /// for with `channellist` (which needs `b_virtualserver_channel_list`, and a
 /// stock Guest holds none of the list permissions). A real server delivers the
 /// tree the same way, so a guest with no list rights still draws every channel.
-pub(crate) fn channel_created_packet(
+pub fn channel_created_packet(
     channel: &Channel,
     invoker_id: u16,
     invoker: &(String, String),
@@ -1112,18 +1112,6 @@ pub(super) fn wildcard(pattern: &str, value: &str) -> bool {
     } else {
         true
     }
-}
-
-/// A random privilege key: 20 bytes, base64, no padding — the shape the client
-/// expects to paste.
-pub fn random_token() -> String {
-    use base64::prelude::*;
-    use rand::RngExt;
-    let bytes: [u8; 20] = rand::rng().random();
-    BASE64_STANDARD
-        .encode(bytes)
-        .trim_end_matches('=')
-        .to_string()
 }
 
 pub(super) fn join_ids(ids: &[u64]) -> String {
