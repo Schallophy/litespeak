@@ -80,34 +80,20 @@ pub fn server_build() -> u64 {
     version_parts(server_version()).1
 }
 
-pub mod admission;
+pub use litespeak_server_core::{
+    admission, files, handshake, licence, log, metrics, mytsid, official, official_ids, perm,
+    permissions, settings, snapshot, stock_groups, store, transfer, wire, world,
+};
+
 pub mod commands;
-pub mod files;
-pub mod handshake;
-pub mod licence;
-pub mod log;
-pub mod metrics;
-pub mod mytsid;
-pub mod official;
-pub mod official_ids;
-pub mod perm;
-pub mod permissions;
 pub mod query;
 pub mod registry;
 pub mod session;
-pub mod settings;
-pub mod snapshot;
 pub mod socket;
 pub mod ssh_query;
-pub mod stock_groups;
-pub mod store;
-pub mod transfer;
 pub mod webquery;
-pub mod wire;
-pub mod world;
 
-pub use handshake::{Handshake, HandshakeError, HandshakeResult};
-pub use world::World;
+pub use litespeak_server_core::{Handshake, HandshakeError, HandshakeResult, World};
 
 #[cfg(test)]
 mod tests {

@@ -2138,6 +2138,7 @@ dependencies = [
  "env_logger",
  "futures",
  "litespeak-client",
+ "litespeak-server-core",
  "log",
  "md5",
  "num-bigint 0.4.8",
@@ -2153,6 +2154,32 @@ dependencies = [
  "tokio",
  "tracing",
  "ts-bookkeeping",
+ "tsproto",
+ "tsproto-packets",
+ "tsproto-types",
+ "zstd",
+]
+
+[[package]]
+name = "litespeak-server-core"
+version = "0.2.5"
+dependencies = [
+ "base64 0.22.1",
+ "curve25519-dalek-ng",
+ "futures",
+ "log",
+ "md5",
+ "num-bigint 0.4.8",
+ "rand 0.10.4",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tracing",
  "tsproto",
  "tsproto-packets",
  "tsproto-types",

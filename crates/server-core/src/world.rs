@@ -1617,7 +1617,7 @@ impl State {
     /// The bootstrap path: a fresh or recovered server has no way in without
     /// one, and printing it is what a real server does on first start.
     pub fn issue_token(&mut self, group: u64, description: &str) -> String {
-        let token = crate::commands::random_token();
+        let token = crate::random_token();
         self.tokens.push(crate::store::StoredToken {
             token: token.clone(),
             description: description.to_string(),
@@ -1714,7 +1714,7 @@ impl State {
     /// with one row per object. Only the fields a deploy could restore are
     /// included; a full snapshot also carries every permission, which this
     /// server can regenerate.
-    pub fn snapshot_text(&self, config: &crate::commands::ServerConfig) -> String {
+    pub fn snapshot_text(&self, config: &crate::ServerConfig) -> String {
         let escape = |value: &str| {
             value
                 .replace('\\', "\\\\")
@@ -1763,7 +1763,7 @@ impl State {
     pub fn deploy_snapshot(
         &mut self,
         data: &str,
-        config: &crate::commands::ServerConfig,
+        config: &crate::ServerConfig,
     ) -> Vec<(u64, u64)> {
         // Split on `|`, then on spaces, then on the first `=`. Values were
         // escaped on the way out; this reads them back the way `CommandParser`

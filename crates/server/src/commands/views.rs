@@ -1114,18 +1114,6 @@ pub(super) fn wildcard(pattern: &str, value: &str) -> bool {
     }
 }
 
-/// A random privilege key: 20 bytes, base64, no padding — the shape the client
-/// expects to paste.
-pub fn random_token() -> String {
-    use base64::prelude::*;
-    use rand::RngExt;
-    let bytes: [u8; 20] = rand::rng().random();
-    BASE64_STANDARD
-        .encode(bytes)
-        .trim_end_matches('=')
-        .to_string()
-}
-
 pub(super) fn join_ids(ids: &[u64]) -> String {
     ids.iter()
         .map(|id| id.to_string())
