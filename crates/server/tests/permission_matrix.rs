@@ -3142,7 +3142,7 @@ fn every_gated_command_has_a_matrix_case() {
 /// renamed constant fails here rather than silently testing nothing.
 #[test]
 fn every_matrix_permission_exists_in_the_source() {
-    let source = include_str!("../src/perm.rs");
+    let source = include_str!("../../server-core/src/perm.rs");
     let ids = [
         (
             "b_virtualserver_modify_password",

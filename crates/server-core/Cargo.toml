@@ -1,0 +1,37 @@
+[package]
+name = "litespeak-server-core"
+description = "The world, persistence and protocol helpers a LiteSpeak server runs on"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.88"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# No platform dependencies: this crate has to build for every target a server
+# might run on. The one C dependency is the bundled SQLite used to read and
+# write the official database; it compiles from source.
+[dependencies]
+tsproto.workspace = true
+tsproto-packets.workspace = true
+tsproto-types.workspace = true
+tokio.workspace = true
+futures.workspace = true
+log.workspace = true
+rand.workspace = true
+base64.workspace = true
+num-bigint.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+zstd.workspace = true
+thiserror = "2"
+sha1.workspace = true
+sha2.workspace = true
+md5.workspace = true
+curve25519-dalek-ng = "4.1.1"
+time = "0.3"
+# `tracing`'s `log` feature makes tsproto's own `tracing` events reach
+# `env_logger` in the binary, so a stuck packet can be seen with
+# `RUST_LOG=tsproto=trace` instead of staying invisible.
+tracing = { version = "0.1", features = ["log"] }

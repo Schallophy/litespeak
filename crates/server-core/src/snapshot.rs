@@ -10,7 +10,7 @@ use std::io::Cursor;
 
 use base64::prelude::*;
 
-use crate::commands::ServerConfig;
+use crate::ServerConfig;
 use crate::perm::Grant;
 
 type PendingGroup = (bool, u64, String, Vec<(u32, Grant)>);
@@ -81,7 +81,7 @@ fn permission_name(permid: u32) -> Option<String> {
         .then_some(name)
 }
 
-pub(crate) fn channel_uuid(id: u64) -> String {
+pub fn channel_uuid(id: u64) -> String {
     let hash = id.wrapping_mul(1_000_003);
     format!(
         "{:08x}-{:04x}-4{:03x}-a{:03x}-{:012x}",
@@ -708,7 +708,7 @@ fn finish_group(state: &mut State, group: Option<PendingGroup>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::ServerConfig;
+    use crate::ServerConfig;
     use crate::store::Stored;
 
     /// A Grant-Power is stored above the permission table under a synthetic

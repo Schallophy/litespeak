@@ -22,7 +22,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use crate::commands::error;
+use crate::file_errors as error;
 
 /// One entry in a listing.
 #[derive(Debug, Clone)]
