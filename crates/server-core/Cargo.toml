@@ -2,7 +2,7 @@
 name = "litespeak-server-core"
 description = "The world, persistence and protocol helpers a LiteSpeak server runs on"
 # Tracks the server release version.
-version = "0.2.7"
+version = "0.3.0"
 edition.workspace = true
 rust-version = "1.88"
 license.workspace = true

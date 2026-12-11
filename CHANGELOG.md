@@ -6,6 +6,21 @@ and [`shells/android/CHANGELOG.md`](shells/android/CHANGELOG.md). Entries below
 predate that split and may mention client changes because the packages shared
 one version then.
 
+## server-v0.3.0 — 2026-12-12
+
+- Report what each side of a connection last did. A session that ends now
+  logs one line naming the verdict — "the peer stopped answering" or "the
+  server stopped sending" — together with the last send and receive time, the
+  round-trip time, the loss and the number of refused socket writes. The
+  error before it ("Connection timed out: Packet was not acked") says the
+  peer went quiet, but not whether the server had already stopped writing;
+  the two have very different causes.
+- Report a still-running connection as well, every `LITESPEAK_DIAGNOSTIC_INTERVAL`
+  seconds. A session that hangs never ends, so it never reports; the
+  snapshot is what tells a stuck server apart from a stuck network. The
+  interval is unset by default, because a healthy server has nothing to say
+  every few seconds.
+
 ## server-v0.2.7 — 2026-12-11
 
 - Fix the client identity in the official-database mode. An official client

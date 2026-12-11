@@ -121,10 +121,62 @@ pub async fn serve_with_files(
     server_id: u64,
     voice_bind: Option<Arc<dyn Fn(u16) -> std::io::Result<u16> + Send + Sync>>,
 ) -> Result<(), SessionError> {
-    let socket = ClientSocket::new(udp, peer, incoming, local);
+    // The socket counts the sends, so the report can tell a server that stopped
+    // writing from a peer that stopped answering.
+    let sent = Arc::new(std::sync::Mutex::new(crate::diagnostics::Sent::default()));
+    let socket = ClientSocket::with_sent(udp, peer, incoming, local, Arc::clone(&sent));
     let mut connection = Connection::new(false, peer, Box::new(socket));
     connection.resender.set_state(ResenderState::Connecting);
+    // What this connection last did, so a session that ends can say whether
+    // the server stopped sending or the peer stopped answering.
+    let mut diagnostics = crate::diagnostics::Diagnostics::new(peer);
+    let result = serve_inner(
+        &mut connection,
+        &mut diagnostics,
+        &sent,
+        peer,
+        world,
+        config,
+        files_dir,
+        transfers,
+        shutdown,
+        registry,
+        server_id,
+        voice_bind,
+    )
+    .await;
+    // A session that ended is worth a line: "connection timed out" says the
+    // peer stopped answering, but not whether the server had already given up
+    // on it.
+    let sent = read_sent(&sent);
+    diagnostics.last_sent = sent.last.or(diagnostics.last_sent);
+    log::info!(
+        "session for {peer} ended: {} | {}",
+        match &result {
+            Ok(()) => "closed".to_string(),
+            Err(error) => error.to_string(),
+        },
+        diagnostics.summary(std::time::Instant::now(), &connection.resender.stats, &sent),
+    );
+    result
+}
 
+/// The session itself, with the diagnostics threaded through.
+#[allow(clippy::too_many_arguments)]
+async fn serve_inner(
+    connection: &mut Connection,
+    diagnostics: &mut crate::diagnostics::Diagnostics,
+    sent: &Arc<std::sync::Mutex<crate::diagnostics::Sent>>,
+    peer: SocketAddr,
+    world: Arc<World>,
+    config: ServerConfig,
+    files_dir: std::path::PathBuf,
+    transfers: Arc<crate::transfer::Transfers>,
+    shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
+    registry: Option<Arc<crate::registry::Registry>>,
+    server_id: u64,
+    voice_bind: Option<Arc<dyn Fn(u16) -> std::io::Result<u16> + Send + Sync>>,
+) -> Result<(), SessionError> {
     let mut handshake = Handshake::with_identity(peer, config.identity.clone());
     let mut client_key: Option<EccKeyPubP256> = None;
     let mut negotiated = false;
@@ -289,7 +341,7 @@ pub async fn serve_with_files(
                                 // instead of the refusal — it would never learn
                                 // the nickname is taken, so it would never retry
                                 // with a different one.
-                                flush(&mut connection).await;
+                                flush(connection).await;
                                 return Err(SessionError::Refused(refused.0));
                             }
                         };
@@ -338,6 +390,7 @@ pub async fn serve_with_files(
                             client.clone()
                         });
                         let client_id = client.id;
+                        diagnostics.client_id = Some(client_id);
                         let experiment = JoinExperiment::from_env();
                         let has_token = |token: &str| {
                             std::env::var("LITESPEAK_EXPERIMENT")
@@ -456,14 +509,8 @@ pub async fn serve_with_files(
                                             // the join announcements finished; a
                                             // replay through the dispatcher would
                                             // answer `command not found`.
-                                            goodbye(
-                                                &mut connection,
-                                                &world,
-                                                client_id,
-                                                &content,
-                                                false,
-                                            )
-                                            .await?;
+                                            goodbye(connection, &world, client_id, &content, false)
+                                                .await?;
                                             return Ok(());
                                         }
                                         // Only these are safe to answer
@@ -791,7 +838,7 @@ pub async fn serve_with_files(
                                 // The leave arrived during the join window.
                                 // Answer it with the same goodbye the runner
                                 // sends, not `command not found`.
-                                goodbye(&mut connection, &world, client_id, &content, true).await?;
+                                goodbye(connection, &world, client_id, &content, true).await?;
                                 return Ok(());
                             }
                             // Replay as the joining client, never as client 0:
@@ -859,11 +906,13 @@ pub async fn serve_with_files(
     log::info!("client {client_id} (`{nickname}`) joined from {peer}");
 
     let result = run_command_loop(
-        &mut connection,
+        connection,
         &mut broadcasts,
         &dispatcher,
         client_id,
         &world,
+        diagnostics,
+        sent,
     )
     .await;
 
@@ -1122,6 +1171,16 @@ fn command_arg(content: &[u8], wanted: &[u8]) -> String {
     String::new()
 }
 
+/// Reads the socket's send counters.
+///
+/// The socket counts the sends under its own lock, so the read is a copy:
+/// the report is made after the session is over, and nothing writes to the
+/// counter by then.
+fn read_sent(sent: &Arc<std::sync::Mutex<crate::diagnostics::Sent>>) -> crate::diagnostics::Sent {
+    let sent = sent.lock().unwrap_or_else(|error| error.into_inner());
+    *sent
+}
+
 /// Copies the transport's own packet/byte counters into the world.
 ///
 /// A stock server reports what it measured on the connection, not what the
@@ -1259,12 +1318,15 @@ async fn goodbye(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_command_loop(
     connection: &mut Connection,
     broadcasts: &mut UnboundedReceiver<OutPacket>,
     dispatcher: &Dispatcher,
     client_id: u16,
     world: &Arc<World>,
+    diagnostics: &mut crate::diagnostics::Diagnostics,
+    sent: &Arc<std::sync::Mutex<crate::diagnostics::Sent>>,
 ) -> Result<(), SessionError> {
     // The stock client drops an otherwise healthy connection after ~30 s
     // without server traffic; a real server sends a Ping keepalive. Send one
@@ -1288,6 +1350,10 @@ async fn run_command_loop(
     // client that is merely idle would be dropped every 60 seconds — which is
     // exactly what 0.2.2 did.
     let mut last_inbound_packets = inbound_packet_count(connection);
+    // How often to report a still-running session, in seconds. Off by default:
+    // a healthy server has nothing to say every few seconds.
+    let snapshot_interval = crate::diagnostics::interval();
+    let mut snapshot_counter: u64 = 0;
     let idle = tokio::time::sleep(IDLE_TIMEOUT);
     tokio::pin!(idle);
     loop {
@@ -1305,8 +1371,33 @@ async fn run_command_loop(
                     last_inbound_packets = inbound_packets;
                     idle.as_mut()
                         .reset(tokio::time::Instant::now() + IDLE_TIMEOUT);
+                    diagnostics.received();
                 }
                 sync_connection_stats(world, client_id, connection);
+                // A session that ends reports itself; a session that hangs
+                // never does. The snapshot is how a stuck server is told
+                // apart from a stuck network.
+                //
+                // The report waits for the send queue to drain, so "the server
+                // stopped sending" means the server really did stop, rather
+                // than that the packets were still waiting to be written.
+                if let Some(interval) = snapshot_interval {
+                    snapshot_counter += 1;
+                    if snapshot_counter.is_multiple_of(interval) {
+                        let mut next = connection.next();
+                        let _ = futures::poll!(&mut next);
+                        let sent = read_sent(sent);
+                        diagnostics.last_sent = sent.last.or(diagnostics.last_sent);
+                        log::info!(
+                            "client {client_id} snapshot: {}",
+                            diagnostics.summary(
+                                std::time::Instant::now(),
+                                &connection.resender.stats,
+                                &sent
+                            )
+                        );
+                    }
+                }
                 continue;
             }
             _ = &mut idle => {
@@ -1365,6 +1456,7 @@ async fn run_command_loop(
         if peer_traffic {
             idle.as_mut()
                 .reset(tokio::time::Instant::now() + IDLE_TIMEOUT);
+            diagnostics.received();
         }
 
         match item? {

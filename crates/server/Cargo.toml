@@ -2,7 +2,7 @@
 name = "litespeak-server"
 description = "A TeamSpeak 3 server: the other end of the protocol litespeak speaks"
 # The server release version. A `server-vX.Y.Z` tag must match this.
-version = "0.2.7"
+version = "0.3.0"
 edition.workspace = true
 # `russh` 0.65 is edition 2024 and declares 1.89; the workspace's 1.85 no
 # longer covers this crate.

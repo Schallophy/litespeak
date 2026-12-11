@@ -27,6 +27,8 @@ use tokio::sync::mpsc;
 
 use tsproto::connection::Socket;
 
+use crate::diagnostics::Sent;
+
 /// The largest UDP payload a connection can receive.
 ///
 /// `tsproto` sizes its own buffer the same way; a datagram longer than this is
@@ -44,6 +46,11 @@ pub struct ClientSocket {
     incoming: Mutex<mpsc::UnboundedReceiver<Vec<u8>>>,
     /// The address the socket is bound to, for `Connection`'s span.
     local: SocketAddr,
+    /// When the last packet left for this peer, and how many have.
+    ///
+    /// Every send goes through this one place, so it is the only honest place
+    /// to learn whether the server actually managed to write.
+    sent: Arc<Mutex<Sent>>,
 }
 
 impl ClientSocket {
@@ -54,11 +61,29 @@ impl ClientSocket {
         incoming: mpsc::UnboundedReceiver<Vec<u8>>,
         local: SocketAddr,
     ) -> Self {
+        Self::with_sent(
+            udp,
+            peer,
+            incoming,
+            local,
+            Arc::new(Mutex::new(Sent::default())),
+        )
+    }
+
+    /// Wraps the shared socket for one peer, with a shared view of its sends.
+    pub fn with_sent(
+        udp: Arc<UdpSocket>,
+        peer: SocketAddr,
+        incoming: mpsc::UnboundedReceiver<Vec<u8>>,
+        local: SocketAddr,
+        sent: Arc<Mutex<Sent>>,
+    ) -> Self {
         Self {
             udp,
             peer,
             incoming: Mutex::new(incoming),
             local,
+            sent,
         }
     }
 }
@@ -99,7 +124,22 @@ impl Socket for ClientSocket {
         buf: &[u8],
         target: SocketAddr,
     ) -> Poll<io::Result<usize>> {
-        self.udp.poll_send_to(cx, buf, target)
+        let result = self.udp.poll_send_to(cx, buf, target);
+        // Only a settled answer says anything, so the counter is not touched
+        // for a pending write: this runs on every poll of every connection.
+        match &result {
+            Poll::Ready(Ok(_)) => {
+                let mut sent = self.sent.lock().unwrap_or_else(|error| error.into_inner());
+                sent.last = Some(std::time::Instant::now());
+                sent.count += 1;
+            }
+            Poll::Ready(Err(_)) => {
+                let mut sent = self.sent.lock().unwrap_or_else(|error| error.into_inner());
+                sent.failures += 1;
+            }
+            Poll::Pending => {}
+        }
+        result
     }
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
