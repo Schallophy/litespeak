@@ -192,6 +192,27 @@ fn create_database(path: &Path) {
             [],
         )
         .unwrap();
+    // The two official query accounts. A stock database always has them, and a
+    // client reconnects to the `serveradmin` row.
+    connection
+        .execute(
+            "insert into clients (client_id, server_id, client_unique_id, client_nickname, \
+             client_login_name, client_login_password, client_lastconnected, \
+             client_totalconnections, client_month_upload, client_month_download, \
+             client_total_upload, client_total_download) values (1, 1, 'serveradmin', \
+             'serveradmin', 'serveradmin', 'admin-hash', 0, 0, 0, 0, 0, 0)",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "insert into clients (client_id, server_id, client_unique_id, client_nickname, \
+             client_lastconnected, client_totalconnections, client_month_upload, \
+             client_month_download, client_total_upload, client_total_download) \
+             values (2, 1, 'ServerQuery', 'ServerQuery Guest', 0, 0, 0, 0, 0, 0)",
+            [],
+        )
+        .unwrap();
     connection
         .execute(
             "insert into custom_fields (server_id, client_id, ident, value)              values (1, 42, 'audit', 'custom-value')",
@@ -909,6 +930,97 @@ fn export_round_trips_through_the_official_schema() {
             .unwrap();
         assert_eq!(stored, value, "channel property {ident} was overwritten");
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The official query accounts have to survive the import and the write-back.
+///
+/// A stock client logs in as `serveradmin` and reconnects to the row that
+/// carries that identity. Dropping the row made the server treat the client as
+/// a new account, which the client reports as "invalid clientID" and an
+/// identity change; the second attempt landed on a different client id.
+#[test]
+fn the_official_query_accounts_survive_the_round_trip() {
+    let dir = fixture("query-accounts");
+    let db = dir.join("ts3server.sqlitedb");
+    create_database(&db);
+
+    let stored = official::import(&db).expect("import");
+
+    let admin = stored
+        .clients
+        .iter()
+        .find(|client| client.uid == "serveradmin")
+        .expect("the serveradmin row");
+    assert_eq!(admin.database_id, 1);
+    assert_eq!(admin.nickname, "serveradmin");
+    // A query account is not a member of the server, so it holds no groups.
+    assert!(admin.server_groups.is_empty());
+
+    let query = stored
+        .clients
+        .iter()
+        .find(|client| client.uid == "ServerQuery")
+        .expect("the ServerQuery row");
+    assert_eq!(query.database_id, 2);
+
+    official::export(&stored, &db).expect("export");
+
+    let connection = rusqlite::Connection::open(&db).unwrap();
+    let admin: (String, Option<String>) = connection
+        .query_row(
+            "select client_login_name, client_unique_id from clients where client_id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("the serveradmin row");
+    assert_eq!(
+        admin,
+        ("serveradmin".to_string(), Some("serveradmin".to_string())),
+        "the serveradmin login did not survive the write back"
+    );
+
+    let query: Option<String> = connection
+        .query_row(
+            "select client_unique_id from clients where client_id = 2",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the ServerQuery row");
+    assert_eq!(
+        query,
+        Some("ServerQuery".to_string()),
+        "the ServerQuery row did not survive the write back"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The protocol id and the database row id are two different numbers, and a
+/// client pairs them up from the enter-view notification.
+///
+/// The stock server numbers its sessions from a counter that has grown past
+/// every row. Starting the session ids at 1 handed a new client the id of the
+/// `serveradmin` row, so the client saw a `clid` that belonged to somebody else.
+#[test]
+fn a_new_session_id_does_not_collide_with_an_existing_row() {
+    let dir = fixture("session-ids");
+    let db = dir.join("ts3server.sqlitedb");
+    create_database(&db);
+
+    let stored = official::import(&db).expect("import");
+    let highest = stored
+        .clients
+        .iter()
+        .map(|client| client.database_id)
+        .max()
+        .expect("rows");
+    assert!(
+        stored.next_client_id as i64 > highest,
+        "the next session id ({}) is not past the highest row ({highest})",
+        stored.next_client_id
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
