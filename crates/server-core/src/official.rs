@@ -356,14 +356,22 @@ fn read_server(
     stored.custom_fields = read_custom_fields(connection, sid)?;
     stored.client_traffic = read_client_traffic(connection, sid)?;
     stored.query_logins = read_query_logins(connection, sid)?;
-    stored.next_database_id = stored
+    let highest_row = stored
         .clients
         .iter()
         .map(|c| c.database_id)
         .max()
-        .unwrap_or(0)
-        + 1;
-    stored.next_client_id = 1;
+        .unwrap_or(0);
+    stored.next_database_id = highest_row + 1;
+    // The protocol id and the database row id are two different numbers: the
+    // protocol calls one `clid` and the database calls the other
+    // `client_id`, and a client pairs them up from the enter-view
+    // notification. A stock server keeps the two apart by numbering its
+    // sessions from a counter that has grown past every row. Starting at 1
+    // gave a new session the id of an existing row — the `serveradmin` row at
+    // id 1 — so a client saw a `clid` that belonged to somebody else and
+    // reported "invalid clientID".
+    stored.next_client_id = u16::try_from(highest_row + 1).unwrap_or(u16::MAX);
 
     stored.tokens = read_tokens(connection, sid, &server_map, &channel_map, &channel_remap)?;
     stored.bans = read_bans(connection, sid)?;
@@ -1016,11 +1024,14 @@ fn read_clients(
     let mut clients = Vec::new();
     for row in rows {
         let (database_id, uid, nickname, last_connected, total_connections) = row?;
-        // Query identities are not voice clients. Their logins are hashes this
-        // server cannot use, so importing them would only create dead rows.
-        if uid == "serveradmin" || uid == "ServerQuery" {
-            continue;
-        }
+        // The query accounts are not voice clients: they never join a channel
+        // and their logins are hashes this server cannot use. Their rows still
+        // have to be imported, because they are the rows an official client
+        // reconnects to — the client logs in as `serveradmin` and the server
+        // answers with the row that carries that identity. Dropping the row
+        // made the server treat the client as a new account, which is what a
+        // stock client reports as "invalid clientID" and an identity change.
+        let is_query_account = uid == "serveradmin" || uid == "ServerQuery";
         let properties = properties(connection, "client_properties", "id", database_id)?;
         let mut server_groups = Vec::new();
         let mut channel_group = 0u64;
@@ -1099,6 +1110,15 @@ fn read_clients(
                 .map(|(id, grant)| (id, grant.value, grant.negated, grant.skip))
                 .collect(),
         });
+        if is_query_account {
+            // A query account is not a member of the server, so it holds no
+            // groups and no channel group. It is a row the query login and a
+            // reconnecting client recognise, not a client that can talk.
+            let last = clients.len() - 1;
+            clients[last].server_groups = Vec::new();
+            clients[last].channel_group = 0;
+            clients[last].permissions = Vec::new();
+        }
     }
     Ok(clients)
 }
