@@ -147,7 +147,10 @@ fn handle(app: Arc<App>, stream: TcpStream) -> std::io::Result<()> {
     };
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or_default().to_string();
-    let path = parts.next().unwrap_or("/").to_string();
+    // Only `/api/avatar` uses a query (a cache-busting key), and every route
+    // matches on the path alone. Dropping it here keeps the router from growing
+    // a second matching rule for one endpoint.
+    let path = request_path(parts.next().unwrap_or("/"));
 
     // Headers we actually care about. Everything else is ignored, which is
     // correct for a page we wrote ourselves.
@@ -221,6 +224,24 @@ fn handle(app: Arc<App>, stream: TcpStream) -> std::io::Result<()> {
             let text = serde_json::to_vec(&state).unwrap_or_else(|_| b"{}".to_vec());
             reply(stream, 200, "application/json", &text)
         }
+        // The image is fetched only when the page actually draws it, never on
+        // the 2 Hz state poll. The library answers `None` for "this account has
+        // no avatar" and an error only when the fetch itself failed.
+        ("GET", "/api/avatar") => match app.session.account_avatar() {
+            Ok(Some(avatar)) => reply(stream, 200, &avatar.content_type, &avatar.bytes),
+            Ok(None) => reply(
+                stream,
+                404,
+                "application/json",
+                b"{\"error\":\"this account has no avatar\"}",
+            ),
+            Err(error) => {
+                let status = avatar_error_status(error.kind);
+                let body = json!({ "error": error.message, "kind": error.kind });
+                let text = serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec());
+                reply(stream, status, "application/json", &text)
+            }
+        },
         ("POST", "/api/login") => {
             // The database path is a *configuration*, not a login argument: apply
             // it first so `fromTs3Client` has something to read. Doing it here
@@ -386,6 +407,11 @@ fn build_state(app: &App) -> Value {
     snapshot
 }
 
+/// The route path from a request target, without its query string.
+fn request_path(target: &str) -> String {
+    target.split('?').next().unwrap_or("/").to_string()
+}
+
 fn is_loopback_host(host: &str) -> bool {
     let host = host.trim();
     if host.is_empty() {
@@ -421,6 +447,19 @@ fn origin_matches(origin: &str, port: u16) -> bool {
     allowed.iter().any(|candidate| candidate == origin)
 }
 
+/// The HTTP status for an avatar error.
+///
+/// "Not signed in" is the caller's problem; an expired session is the same
+/// answer a browser already understands. Everything else is the upstream
+/// service or storage host failing, not this page.
+fn avatar_error_status(kind: &str) -> u16 {
+    match kind {
+        litespeak_client::account::kind::NOT_LOGGED_IN
+        | litespeak_client::account::kind::SESSION => 401,
+        _ => 502,
+    }
+}
+
 fn read_line(reader: &mut BufReader<TcpStream>) -> std::io::Result<Option<String>> {
     let mut line = String::new();
     if reader.read_line(&mut line)? == 0 {
@@ -437,9 +476,11 @@ fn reply(
 ) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK",
+        401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         413 => "Payload Too Large",
+        502 => "Bad Gateway",
         _ => "Error",
     };
     // No caching: a page that re-renders a snapshot must never be served from a
@@ -457,6 +498,18 @@ fn reply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The avatar `<img>` adds a cache-busting query; every route matches on the
+    /// path, so the query must not turn `/api/avatar` into a 404.
+    #[test]
+    fn a_query_string_does_not_change_the_route() {
+        assert_eq!(
+            request_path("/api/avatar?v=Alice%7Cavatar.png"),
+            "/api/avatar"
+        );
+        assert_eq!(request_path("/api/state"), "/api/state");
+        assert_eq!(request_path("/"), "/");
+    }
 
     /// The Host guard is what stops DNS rebinding: a remote name that resolves to
     /// 127.0.0.1 arrives here with the attacker's name in `Host`, and the only
@@ -549,6 +602,7 @@ mod tests {
         for endpoint in [
             "/api/state",
             "/api/login",
+            "/api/avatar",
             "/api/sync-list",
             "/api/sync-backup",
             "/api/sync-merge",
@@ -565,6 +619,44 @@ mod tests {
         assert!(
             PAGE.contains("account.hierarchy"),
             "the page must render the hierarchy"
+        );
+        // The account profile carries no avatar reference from the REST login
+        // reply, so the page asks for the image for any signed-in account and
+        // lets the endpoint's 404 hide it.
+        assert!(
+            PAGE.contains("/api/avatar"),
+            "the page must request the avatar endpoint"
+        );
+        assert!(
+            PAGE.contains("response.status === 404"),
+            "a missing avatar must be a quiet 404, not a failed image"
+        );
+        // The avatar is the original image file, not a cropped circle.
+        assert!(
+            !PAGE.contains("border-radius: 50%"),
+            "the avatar must not be clipped into a circle"
+        );
+        assert!(
+            PAGE.contains("object-fit: contain"),
+            "the avatar must keep the whole image and its aspect ratio"
+        );
+    }
+
+    /// The page distinguishes "no avatar" from "the fetch failed", and the
+    /// browser distinguishes "not signed in" from an upstream failure.
+    #[test]
+    fn avatar_errors_get_a_status_a_browser_understands() {
+        assert_eq!(
+            avatar_error_status(litespeak_client::account::kind::NOT_LOGGED_IN),
+            401
+        );
+        assert_eq!(
+            avatar_error_status(litespeak_client::account::kind::SESSION),
+            401
+        );
+        assert_eq!(
+            avatar_error_status(litespeak_client::account::kind::ACCOUNT),
+            502
         );
     }
 }

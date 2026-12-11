@@ -1,7 +1,7 @@
 //! Every public function in the account submodules has a caller.
 //!
-//! Only `account/mod.rs` was audited before. The seven modules under it —
-//! `merge`, `sqlite`, `http`, `proto`, `crypto`, `credentials`, `sync` — hold
+//! Only `account/mod.rs` was audited before. The modules under it — `merge`,
+//! `sqlite`, `http`, `proto`, `avatar`, `crypto`, `credentials`, `sync` — hold
 //! the protocol work, and a public function with no caller there is a feature
 //! that was written and never wired up: the same shape as a command with no
 //! handler, one layer down.
@@ -18,6 +18,7 @@ const SUBMODULES: &[&str] = &[
     "sqlite",
     "http",
     "proto",
+    "avatar",
     "crypto",
     "credentials",
     "sync",

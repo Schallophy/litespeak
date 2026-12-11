@@ -306,6 +306,25 @@ impl Session {
         }
     }
 
+    /// Fetches the signed-in account's myTeamSpeak avatar.
+    ///
+    /// `Ok(None)` means this account has no avatar. A failure means the session
+    /// is not signed in or the service/storage host could not be reached. The
+    /// call blocks for the duration of one signed-URL exchange plus one image
+    /// download, so a UI thread should call it off its render path.
+    ///
+    /// The bytes are not part of the snapshot: a 50 Hz state poll must not carry
+    /// an image, and only a page that draws one needs it.
+    pub fn account_avatar(&self) -> account::AccountResult<Option<account::Avatar>> {
+        match self.handle.inner().account_engine() {
+            Some(engine) => engine.avatar(),
+            None => Err(account::AccountError::new(
+                account::kind::NOT_LOGGED_IN,
+                "this session has no account side; create it with account_only or attach one",
+            )),
+        }
+    }
+
     /// Whether the socket and the server handshake are up right now.
     pub fn is_connected(&self) -> bool {
         self.handle.is_connected()

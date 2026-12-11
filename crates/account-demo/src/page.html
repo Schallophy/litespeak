@@ -42,6 +42,14 @@
   .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 13px; }
   .kv dt { color: var(--muted); }
   .kv dd { margin: 0; word-break: break-all; font-variant-numeric: tabular-nums; }
+  .identity { display: flex; gap: 14px; align-items: flex-start; }
+  .avatar { flex: 0 0 auto; display: flex; align-items: flex-start; justify-content: center;
+            color: var(--muted); font-size: 12px; }
+  .avatar[hidden] { display: none; }
+  .avatar img { display: block; width: auto; height: auto; max-width: 320px; max-height: 320px;
+                object-fit: contain; }
+  .avatar img[hidden] { display: none; }
+  .avatar span { padding-top: 2px; }
   .pill { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 12px;
           border: 1px solid var(--line); }
   .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
@@ -112,7 +120,13 @@
 
   <section class="card">
     <h2>账号状态</h2>
-    <dl class="kv" id="status"></dl>
+    <div class="identity">
+      <div class="avatar" id="avatarBox" hidden>
+        <img id="avatar" alt="myTeamSpeak 头像" hidden>
+        <span id="avatarFallback">?</span>
+      </div>
+      <dl class="kv" id="status"></dl>
+    </div>
   </section>
 
   <section class="card">
@@ -179,10 +193,76 @@
 
   let lastRev = -1;
   let lastLoggedIn = false;
+  // The reference the current avatar was loaded for. The image is only
+  // re-requested when the account or the profile reference changes, not on
+  // every poll. The fetch itself answers 404 for "no avatar", which an <img>
+  // error could not distinguish from a transient failure.
+  let avatarKey = "";
+  let avatarToken = 0;
+  let avatarObjectUrl = "";
   // The reveal setting the current item list was fetched with. Comparing against
   // it is what makes "the checkbox flipped" a one-shot refetch rather than a
   // request on every poll.
   let revealApplied = null;
+
+  async function renderAvatar(account) {
+    const box = $("avatarBox");
+    const img = $("avatar");
+    const fallback = $("avatarFallback");
+    const profile = account.profile || {};
+    if (!account.loggedIn) {
+      avatarKey = "";
+      avatarToken += 1;
+      box.hidden = true;
+      img.hidden = true;
+      img.removeAttribute("src");
+      if (avatarObjectUrl) {
+        URL.revokeObjectURL(avatarObjectUrl);
+        avatarObjectUrl = "";
+      }
+      return;
+    }
+    // A profile reference is optional. When it is absent the library still
+    // asks the user service for the account's own avatar, so the page draws
+    // the image for any signed-in account and lets 404 hide it.
+    const ref = profile.avatar
+      ? (profile.avatar.url || profile.avatar.fileName || "")
+      : "";
+    const key = `${account.uuid || ""}|${ref}`;
+    // The letter is a placeholder while the image loads and the fallback for a
+    // broken image, never a second avatar.
+    fallback.textContent = (account.username || "?").slice(0, 1);
+    fallback.hidden = false;
+    box.hidden = false;
+    if (avatarKey === key) return;
+    avatarKey = key;
+    const token = ++avatarToken;
+    img.hidden = true;
+    try {
+      const response = await fetch(`/api/avatar?v=${encodeURIComponent(key)}`, {
+        cache: "no-store",
+      });
+      if (token !== avatarToken) return;
+      if (response.status === 404) {
+        box.hidden = true;
+        img.hidden = true;
+        return;
+      }
+      if (!response.ok) {
+        fallback.textContent = "加载失败";
+        return;
+      }
+      const blob = await response.blob();
+      if (token !== avatarToken) return;
+      if (avatarObjectUrl) URL.revokeObjectURL(avatarObjectUrl);
+      avatarObjectUrl = URL.createObjectURL(blob);
+      img.src = avatarObjectUrl;
+      img.hidden = false;
+      fallback.hidden = true;
+    } catch (e) {
+      if (token === avatarToken) fallback.textContent = "加载失败";
+    }
+  }
 
   function render(state) {
     const account = state.account || {};
@@ -239,6 +319,7 @@
     if (account.lastBackup) kv("最近备份", account.lastBackup);
     kv("忙", account.busy ? "是" : "否");
     $("busy").textContent = account.busy ? `正在执行 ${account.command}…` : "";
+    renderAvatar(account);
 
     // ── bookmarks ──
     const bookmarks = items.filter((i) => i.class === "BOOKMARK");
