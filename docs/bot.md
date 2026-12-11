@@ -33,8 +33,9 @@ starting point. The important parts:
   default; moderation is off.
 - `[permissions]`: `mode = "allow-all"` by default. `mode = "groups"` uses
   `owners` (UIDs) plus server/channel group IDs.
-- `[music]`: target channel, idle channel, queue/time limits, volume and the
-  optional `media_dir`. URLs are disabled unless `allow_urls = true`.
+- `[music]`: target channel, idle channel, queue/time limits, volume, the
+  optional `media_dir`, the `ffmpeg` program and the `login_file` that holds the
+  music account.
 
 The bot never logs a password, privilege key or the identity string.
 
@@ -45,18 +46,51 @@ The prefix defaults to `!`.
 ### Music
 
 ```text
-!play <file|URL>   !queue       !np
-!pause             !resume      !skip
-!stop              !volume [0-100]
-!join [channel]    !leave
+!play <歌名 歌手>   !search <关键词>   !pick <序号>
+!queue               !np
+!pause               !resume           !skip
+!stop                !volume [0-100]
+!join [频道]         !leave
 ```
+
+`!play` searches and plays the first match, the way a music app does. `!search`
+lists five results without playing; `!pick <序号>` plays one of them. The
+results expire after two minutes.
 
 `!stop` stays in the channel and clears the queue. `!leave` stops playback and
 moves to `music.idle_channel`; it is an error when that is not configured.
 
-Music commands must be sent from the channel the bot is in. A local file must be
-inside `media_dir` when that is set. `http(s)` sources are rejected unless
-`music.allow_urls` is enabled.
+Music commands must be sent from the channel the bot is in.
+
+### The music account
+
+The source is Kugou. Playback needs a login, so the bot asks for one:
+
+```text
+!login <手机号>   →  the code is sent to that phone
+!code <验证码>    →  the code completes the login
+!logout          →  forgets the login, so another account can be used
+```
+
+Anyone can log in, and the login is global to the bot: whoever logs in last is
+the account the bot plays with, and `!logout` hands the bot back to the pool.
+The phone number is never stored — it is only in the request that asks for the
+code, and it is gone once the code comes back.
+
+The stored state is the token, the user id and the device identity the upstream
+binds the token to. It lives in `music.login_file` with mode 600 and is never
+logged. The device identity survives a logout, so the next login is the same
+device rather than a new one.
+
+The upstream token lasts about 30 days. The bot renews it three days before it
+expires, and a failed renewal is not fatal: the current token keeps working
+until it really is gone.
+
+The bot does not report plays back to the upstream, so it does not appear in the
+account's listening history.
+
+A track that the account does not hold the rights to is reported as such
+instead of failing silently.
 
 ### Information
 

@@ -10,6 +10,7 @@
 pub mod bot;
 pub mod command;
 pub mod config;
+pub mod music;
 pub mod permissions;
 pub mod plugin;
 pub mod plugins;

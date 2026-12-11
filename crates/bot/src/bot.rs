@@ -38,7 +38,10 @@ impl BotCore {
             plugins.push(Box::new(InfoPlugin));
         }
         if config.plugins.music {
-            plugins.push(Box::new(MusicPlugin::new(config.music.clone())));
+            plugins.push(Box::new(MusicPlugin::new(
+                config.music.clone(),
+                config.music.login_file.clone(),
+            )));
         }
         if config.plugins.moderation {
             plugins.push(Box::new(ModerationPlugin));
@@ -471,6 +474,38 @@ mod tests {
         assert!(message.contains("!play"));
         assert!(!message.contains("!stop"));
         assert!(!message.contains("!kick"));
+    }
+
+    #[test]
+    fn the_music_commands_are_registered_when_the_plugin_is_on() {
+        let config = config("[bot]\naddress = \"127.0.0.1:9987\"\n");
+        let (session, handle) = FakeSession::new(snapshot());
+        handle.event(text_event("!play 晴天 周杰伦"));
+        let mut bot = BotCore::new(config, Box::new(session)).expect("bot");
+        bot.step(Instant::now());
+        // Without a login the source cannot play, and the reply says so rather
+        // than failing silently.
+        let messages = handle.messages();
+        assert!(
+            messages.iter().any(|message| message.contains("无法播放")),
+            "{messages:?}"
+        );
+    }
+
+    #[test]
+    fn a_logout_is_a_music_command_and_not_a_disconnect() {
+        let config = config("[bot]\naddress = \"127.0.0.1:9987\"\n");
+        let (session, handle) = FakeSession::new(snapshot());
+        handle.event(text_event("!logout"));
+        let mut bot = BotCore::new(config, Box::new(session)).expect("bot");
+        bot.step(Instant::now());
+        let messages = handle.messages();
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("已退出酷狗登录")),
+            "{messages:?}"
+        );
     }
 
     #[test]
