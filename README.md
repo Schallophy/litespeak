@@ -95,7 +95,7 @@ Nothing else needs to be installed on the target machine.
 | `crates/c` | The C ABI. `cdylib` + `staticlib`, one opaque handle, JSON everywhere except audio. |
 | `crates/jni` | The Android shim. `JNI_OnLoad`, `android_logger`, `ndk-context` for DNS, `HashMap[]` events. |
 | `crates/cli` | Smoke binary that links the client library directly, with no FFI in between. |
-| `crates/music-bot` | A client that joins a server and plays a file into its channel, so the far end can be checked for audibility. |
+| `crates/bot` | Resident bot: music, info and moderation commands, with a service supervisor. |
 | `shells/android` | The Android client: Compose UI in Kotlin over the JNI shim, plus the Gradle tasks that compile the client library for arm64. |
 | `shells/desktop` | The GPUI desktop client: links `litespeak-client` directly and currently provides the two-column window, settings page and live language switching. |
 | `crates/account-demo` | Local web page for trying the account side by hand: log in, read bookmarks, back up. Links the client library exactly as a shell does. |
@@ -112,6 +112,7 @@ Nothing else needs to be installed on the target machine.
 | `docs/identity.md` | The `counterVkey` identity string: format, obfuscation, DER, UID, golden value. |
 | `docs/myteamspeak.md` | myTeamSpeak account side: key chain, sync items and what may be written. |
 | `docs/testing.md` | How this is tested, and the traps that made passing tests verify nothing. |
+| [`docs/bot.md`](docs/bot.md) | The resident bot: config, commands, permissions and service setup. |
 | [`SECURITY.md`](SECURITY.md) | Reporting a vulnerability and safe deployment defaults. |
 | [`CHANGELOG.md`](CHANGELOG.md) | Server release notes. |
 | [`crates/client/CHANGELOG.md`](crates/client/CHANGELOG.md) | Rust client library release notes. |
@@ -344,7 +345,7 @@ Each server release is built natively on its own runner and started before it
 is packaged, so a binary that cannot run is never published.
 
 The Android app ships from `v*` tags and through the app store. The desktop app
-uses `desktop-v*`. Internal tools (CLI, demos, music bot) are not released.
+uses `desktop-v*`. Internal tools (CLI, demos, bot) are not released.
 
 ## License
 

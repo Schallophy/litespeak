@@ -30,7 +30,7 @@ const INTERNAL: &[&str] = &[
     "crates/cli",
     "crates/account-demo",
     "crates/web-demo",
-    "crates/music-bot",
+    "crates/bot",
 ];
 
 #[derive(Debug)]

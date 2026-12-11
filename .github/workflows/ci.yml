@@ -119,7 +119,7 @@ jobs:
         run: >-
           cargo clippy
           -p litespeak-client -p litespeak-server -p litespeak-cli
-          -p litespeak-music-bot -p litespeak -p litespeak-jni
+          -p litespeak-bot -p litespeak -p litespeak-jni
           -p litespeak-account-demo -p litespeak-web-demo -p xtask
           -p tsproto -p ts-bookkeeping -p tsproto-packets
           -p tsproto-structs -p tsproto-types
@@ -161,7 +161,7 @@ jobs:
         run: >-
           cargo test
           -p litespeak-client -p litespeak-server -p litespeak-cli
-          -p litespeak-music-bot -p litespeak -p litespeak-jni
+          -p litespeak-bot -p litespeak -p litespeak-jni
           -p litespeak-account-demo -p litespeak-web-demo
           --all-targets
 

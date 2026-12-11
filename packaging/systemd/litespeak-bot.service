@@ -1,0 +1,21 @@
+[Unit]
+Description=LiteSpeak bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=litespeak
+Group=litespeak
+ExecStart=/usr/local/bin/litespeak-bot --config /etc/litespeak/bot.toml
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/litespeak
+
+[Install]
+WantedBy=multi-user.target

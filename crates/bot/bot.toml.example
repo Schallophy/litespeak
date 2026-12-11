@@ -1,0 +1,47 @@
+# LiteSpeak bot example. Copy this file, then replace the synthetic values.
+# Keep the real file at mode 600: it may contain a server or channel password.
+
+[bot]
+address = "127.0.0.1:9987"
+nickname = "LiteBot"
+identity_file = "bot.identity"
+command_prefix = "!"
+log_level = "info"
+# server_password = ""
+# channel = "Lobby"
+# channel_password = ""
+# privilege_key = ""
+reconnect_min_secs = 1
+reconnect_max_secs = 60
+connect_timeout_secs = 20
+disconnect_grace_secs = 5
+
+[plugins]
+music = true
+info = true
+moderation = false
+
+[permissions]
+mode = "allow-all"
+owners = []
+allow_all_moderation = false
+
+# Group mode example (synthetic ids; use !groups to find real ones):
+# mode = "groups"
+# owners = ["uid-1"]
+#
+# [permissions.server_groups]
+# admin = [10]
+# dj = [11]
+#
+# [permissions.channel_groups]
+# dj = [12]
+
+[music]
+channel = "Lobby"
+idle_channel = "AFK"
+max_queue = 20
+max_track_seconds = 600
+volume = 80
+allow_urls = false
+media_dir = "media"
