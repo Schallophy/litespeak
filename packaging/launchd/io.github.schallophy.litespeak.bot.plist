@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>io.github.schallophy.litespeak.bot</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/litespeak/bin/litespeak-bot</string>
+        <string>--config</string>
+        <string>/opt/litespeak/etc/bot.toml</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/opt/litespeak</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>StandardOutPath</key>
+    <string>/opt/litespeak/log/bot.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/opt/litespeak/log/bot.err.log</string>
+</dict>
+</plist>

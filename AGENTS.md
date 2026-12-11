@@ -26,7 +26,7 @@ Repository-specific rules for agents working in `litespeak`.
   `cargo run -p xtask -- check-versions` runs in CI and rejects a group whose
   members disagree.
 - Internal tools (`litespeak-cli`, `litespeak-account-demo`,
-  `litespeak-web-demo`, `litespeak-music-bot`) are not released: no tag, no
+  `litespeak-web-demo`, `litespeak-bot`) are not released: no tag, no
   version bump, no release-note entry. Their package version stays `0.0.0`.
 - Before a tag is pushed, the matching component changelog must have an entry
   that names the tag and date and covers user-visible changes, migrations,

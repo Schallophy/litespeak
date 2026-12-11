@@ -8,7 +8,7 @@ members = [
     "crates/cli",
     "crates/account-demo",
     "crates/web-demo",
-    "crates/music-bot",
+    "crates/bot",
     "xtask",
     "crates/server",
     "crates/server-core",

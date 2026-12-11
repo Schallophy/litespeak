@@ -1,11 +1,11 @@
 //! Listens to a channel and reports whether any audio actually arrives.
 //!
-//! The counterpart to `music-bot`: one client speaks a known file, this one
+//! The counterpart to `litespeak-bot`: one client speaks a known file, this one
 //! reports what came back. Neither can answer the question alone — a bot that
 //! claims to be playing proves nothing if nobody can hear it.
 //!
 //! ```
-//! cargo run -p litespeak-music-bot --bin audio-probe -- 127.0.0.1:9987 12
+//! cargo run -p litespeak-bot --bin audio-probe -- 127.0.0.1:9987 12
 //! ```
 
 use std::thread;

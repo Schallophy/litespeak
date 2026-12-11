@@ -13,7 +13,7 @@ set -- \
     -p litespeak-client \
     -p litespeak-server \
     -p litespeak-cli \
-    -p litespeak-music-bot \
+    -p litespeak-bot \
     -p litespeak \
     -p litespeak-jni \
     -p litespeak-account-demo \
