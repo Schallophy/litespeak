@@ -5,6 +5,8 @@ mod channels;
 mod connect;
 mod debug;
 mod i18n;
+#[cfg(test)]
+mod layout_test;
 mod log_pane;
 mod persist;
 mod session;
@@ -56,19 +58,32 @@ pub(crate) struct DisconnectServer {
 pub(crate) struct LanguagePreference(pub(crate) Language);
 impl gpui::Global for LanguagePreference {}
 
+// The Lucide icons this shell uses.
+//
+// Only the icons named here are embedded. The catalogue has over eighteen
+// hundred of them, and embedding all of them would add a megabyte to the
+// binary for icons the shell never draws.
+gpui_kit_assets::icon_assets!(
+    LucideIcons,
+    [ChevronDown, ChevronUp, PanelLeft, PanelRight,]
+);
+
 struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
-        Ok(match path {
-            "chevron-down.svg" => Some(Cow::Borrowed(include_bytes!("../assets/chevron-down.svg"))),
-            "chevron-up.svg" => Some(Cow::Borrowed(include_bytes!("../assets/chevron-up.svg"))),
-            _ => gpui_kit::assets::Assets.load(path).unwrap_or_default(),
-        })
+        if let Some(bytes) = LucideIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        Ok(gpui_kit::assets::Assets.load(path).unwrap_or_default())
     }
 
-    fn list(&self, _path: &str) -> anyhow::Result<Vec<SharedString>> {
-        Ok(Vec::new())
+    fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
+        let mut paths = LucideIcons.list(path)?;
+        paths.extend(gpui_kit::assets::Assets.list(path).unwrap_or_default());
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
     }
 }
 

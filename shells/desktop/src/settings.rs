@@ -1,6 +1,9 @@
 //! Settings page shown in the right column.
 
-use gpui::{Context, Div, MouseButton, div, prelude::*, px, rgb, svg};
+use gpui::{Context, Div, MouseButton, div, prelude::*, px, rgb};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
+use gpui_kit::component::Sizable;
 
 use crate::app::Desktop;
 use crate::i18n::{self, Language};
@@ -13,18 +16,20 @@ impl Desktop {
             Language::ZhHans => "简体中文",
             Language::En => "English",
         };
-        let chevron = svg()
-            .path(if self.language_dropdown_open {
-                "chevron-up.svg"
-            } else {
-                "chevron-down.svg"
-            })
-            .w(px(10.))
-            .h(px(10.))
-            .text_color(rgb(MUTED));
+        let chevron = Icon::new(if self.language_dropdown_open {
+            IconName::ChevronUp
+        } else {
+            IconName::ChevronDown
+        })
+        .with_size(px(12.))
+        .text_color(rgb(MUTED));
 
         div()
             .flex_1()
+            // The column is the one that gives way when the window is too
+            // narrow: it may shrink below its comfortable width. The tree
+            // beside it keeps its own minimum, and the layout gives the
+            // column whatever the tree leaves over.
             .min_w(px(0.))
             .h_full()
             .bg(rgb(BG))
@@ -33,6 +38,7 @@ impl Desktop {
             .pt(px(SETTINGS_PAD))
             .px(px(SETTINGS_PAD))
             .pb(px(SETTINGS_PAD))
+            .debug_selector(|| "right-column".to_string())
             .child(
                 div().h(px(SETTINGS_TITLE_H)).flex().items_center().child(
                     div()
@@ -45,6 +51,8 @@ impl Desktop {
                 div()
                     .mt(px(SETTINGS_GAP))
                     .flex()
+                    .flex_wrap()
+                    .gap(px(SETTINGS_GAP))
                     .items_center()
                     .justify_between()
                     .child(
@@ -60,7 +68,13 @@ impl Desktop {
                         div()
                             .id("language-combo")
                             .h(px(CONTROL_HEIGHT))
-                            .w(px(COMBO_WIDTH))
+                            // The control takes what the column has and gives
+                            // the rest back; below its own minimum the label
+                            // above it wraps onto its own line instead, so the
+                            // pair never overlaps.
+                            .flex_1()
+                            .min_w(px(140.))
+                            .max_w(px(COMBO_WIDTH))
                             .px(px(10.))
                             .flex()
                             .items_center()
@@ -79,7 +93,7 @@ impl Desktop {
                                     cx.notify();
                                 }),
                             )
-                            .child(current)
+                            .child(div().flex_1().min_w(px(0.)).truncate().child(current))
                             .child(chevron),
                     ),
             )

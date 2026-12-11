@@ -21,7 +21,14 @@ impl Desktop {
                     .collect::<Vec<_>>(),
                 connection.log_revision,
             ),
-            None => return div().flex_1().min_w(px(0.)).h_full().bg(rgb(BG)),
+            None => {
+                return div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h_full()
+                    .bg(rgb(BG))
+                    .debug_selector(|| "right-column".to_string());
+            }
         };
 
         if revision != self.seen_log_revision {
@@ -42,10 +49,15 @@ impl Desktop {
 
         div()
             .flex_1()
+            // The column is the one that gives way when the window is too
+            // narrow: it may shrink below its comfortable width. The tree
+            // beside it keeps its own minimum, and the layout gives the
+            // column whatever the tree leaves over.
             .min_w(px(0.))
             .h_full()
             .bg(rgb(BG))
             .pt(px(HEADER_HEIGHT))
+            .debug_selector(|| "right-column".to_string())
             .flex()
             .flex_col()
             .child(
@@ -101,6 +113,8 @@ fn log_row(stamp: String, text: String, color: u32) -> Div {
         .pr(px(24.))
         .py(px(5.))
         .child(
+            // The timestamp keeps its width so the messages stay aligned in a
+            // column; it is the one thing in the row that must not reflow.
             div()
                 .w(px(44.))
                 .flex_none()
