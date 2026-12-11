@@ -13,7 +13,8 @@ pub const DANGER: u32 = 0xD98282;
 
 pub const SIDEBAR_MIN: f32 = 170.0;
 pub const SIDEBAR_MAX: f32 = 420.0;
-pub const CONTENT_MIN: f32 = 300.0;
+/// The width the channel tree starts at.
+pub const SIDEBAR_DEFAULT: f32 = 280.0;
 pub const DIVIDER_HIT: f32 = 8.0;
 pub const HEADER_HEIGHT: f32 = 52.0;
 pub const SETTINGS_PAD: f32 = 24.0;
@@ -32,22 +33,8 @@ pub const CONTROL_HEIGHT: f32 = 32.0;
 ///
 /// The floor is the channel tree's own minimum: the tree is navigation and it
 /// is always on screen, so a window narrower than this would have to cut into
-/// it. The right-hand column is the one that gives way — see
-/// `CONTENT_COLLAPSE_WIDTH`.
+/// it. The column beside it is the one that gives way.
 pub const WINDOW_MIN_WIDTH: f32 = SIDEBAR_MIN + 20.0;
 
 /// The narrowest a window may be, in points.
 pub const WINDOW_MIN_HEIGHT: f32 = 240.0;
-
-/// The width below which the right-hand column is folded away.
-///
-/// The channel tree is navigation and stays on screen; the column beside it
-/// holds the log or the settings, and it is the one that can be set aside.
-/// Below this width the two cannot both have what they need — the tree wants
-/// `SIDEBAR_MIN`, the column wants `CONTENT_MIN` — so the column folds and the
-/// tree takes the room it frees, up to `SIDEBAR_MAX`.
-///
-/// This is where the column stops being comfortable, not where it stops being
-/// possible: a narrower window that the user pinned open keeps the column and
-/// lets it get narrower instead.
-pub const CONTENT_COLLAPSE_WIDTH: f32 = SIDEBAR_MIN + CONTENT_MIN + 1.0;

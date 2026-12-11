@@ -25,13 +25,8 @@ impl Desktop {
         .text_color(rgb(MUTED));
 
         div()
-            .flex_1()
-            // The column is the one that gives way when the window is too
-            // narrow: it may shrink below its comfortable width. The tree
-            // beside it keeps its own minimum, and the layout gives the
-            // column whatever the tree leaves over.
-            .min_w(px(0.))
-            .h_full()
+            // The panel group owns the column's width; this fills it.
+            .size_full()
             .bg(rgb(BG))
             .flex()
             .flex_col()

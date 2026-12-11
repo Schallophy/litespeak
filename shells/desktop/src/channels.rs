@@ -9,16 +9,14 @@ use crate::app::Desktop;
 use crate::theme::*;
 
 impl Desktop {
-    pub(crate) fn render_channels(&self, _cx: &mut Context<Self>, width: f32) -> Div {
-        // The tree takes the width the layout gave it, not the width the user
-        // last dragged to: the two differ when the window is too narrow for
-        // both columns, and the tree gives ground down to its own minimum
-        // first — but no further.
+    /// The channel tree.
+    ///
+    /// Its width is the panel group's business: the group lays it out at the
+    /// width the user gave it and draws the divider beside it.
+    pub(crate) fn render_channels(&self, _cx: &mut Context<Self>) -> Div {
         let Some(connection) = &self.connection else {
             return div()
-                .w(px(width))
-                .flex_shrink_0()
-                .h_full()
+                .size_full()
                 .bg(rgb(SIDEBAR))
                 .debug_selector(|| "channel-tree".to_string());
         };
@@ -84,13 +82,7 @@ impl Desktop {
         }
 
         div()
-            .w(px(width))
-            // The tree is navigation: it is always on screen and it never
-            // gives ground to the column beside it. Flexbox shrinks items by
-            // default, so without this the column's own minimum width would
-            // take the deficit straight out of the tree.
-            .flex_shrink_0()
-            .h_full()
+            .size_full()
             .bg(rgb(SIDEBAR))
             .flex()
             .flex_col()

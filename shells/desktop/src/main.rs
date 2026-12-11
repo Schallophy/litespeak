@@ -7,6 +7,8 @@ mod debug;
 mod i18n;
 #[cfg(test)]
 mod layout_test;
+#[cfg(test)]
+mod listener_test;
 mod log_pane;
 mod persist;
 mod session;
