@@ -6,6 +6,20 @@ and [`shells/android/CHANGELOG.md`](shells/android/CHANGELOG.md). Entries below
 predate that split and may mention client changes because the packages shared
 one version then.
 
+## server-v0.2.7 — 2026-12-11
+
+- Fix the client identity in the official-database mode. An official client
+  logs in as `serveradmin` and reconnects to the row that carries that
+  identity; the import dropped that row, so the server answered with a
+  different client id and the client reported "invalid clientID" and an
+  identity change. The two official query accounts are imported now.
+- Number the sessions past the rows the database already holds. The
+  protocol id and the database row id are two different numbers, and the
+  import started the session counter at 1, so a new session took the id
+  of the `serveradmin` row. A stock server keeps the two apart by
+  numbering its sessions past every row.
+- The write-back no longer loses the `ServerQuery` row.
+
 ## server-v0.2.6 — 2026-12-11
 
 - Fix a save that failed in the official-database mode. The official server
