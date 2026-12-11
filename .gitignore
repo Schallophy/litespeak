@@ -18,6 +18,10 @@ account.json
 myteamspeak-sync.json
 *.json.tmp
 
+# The bot's music-account login: a token and the device identity it is bound
+# to. A credential in the tree is a leak waiting to happen.
+bot-login.json
+
 # The server's default file-transfer root when run from the repository.
 /files/
 

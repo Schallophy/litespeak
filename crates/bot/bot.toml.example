@@ -45,3 +45,7 @@ max_track_seconds = 600
 volume = 80
 allow_urls = false
 media_dir = "media"
+# The decoder program. Empty means the one on PATH.
+ffmpeg = ""
+# Where the music account's login state is kept. Mode 600, never logged.
+login_file = "bot-login.json"

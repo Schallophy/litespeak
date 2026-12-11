@@ -48,6 +48,9 @@ impl Config {
                 *media_dir = base.join(&*media_dir);
             }
         }
+        if !config.music.login_file.is_absolute() {
+            config.music.login_file = base.join(&config.music.login_file);
+        }
         config.validate()?;
         Ok(config)
     }
@@ -261,6 +264,11 @@ pub struct MusicConfig {
     /// If set, local files must resolve inside this directory. Relative paths
     /// are resolved against the config file.
     pub media_dir: Option<PathBuf>,
+    /// The `ffmpeg` executable. Empty means the one on `PATH`.
+    pub ffmpeg: String,
+    /// Where the music account's login state is kept. Relative paths resolve
+    /// against the config file.
+    pub login_file: PathBuf,
 }
 
 impl Default for MusicConfig {
@@ -273,6 +281,8 @@ impl Default for MusicConfig {
             volume: 100,
             allow_urls: false,
             media_dir: None,
+            ffmpeg: String::new(),
+            login_file: PathBuf::from("bot-login.json"),
         }
     }
 }

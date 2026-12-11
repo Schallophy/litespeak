@@ -20,5 +20,14 @@ serde.workspace = true
 serde_json.workspace = true
 toml = "1.2"
 
+# The Kugou protocol needs MD5 for the request signature, AES-CBC for the login
+# boxes and a big integer for the RSA step of the token exchange.
+md5 = "0.8"
+aes = "0.8"
+cbc = "0.1"
+cipher = { version = "0.4", features = ["block-padding"] }
+num-bigint = "0.4"
+ureq.workspace = true
+
 [target.'cfg(unix)'.dependencies]
 signal-hook = "0.3"
