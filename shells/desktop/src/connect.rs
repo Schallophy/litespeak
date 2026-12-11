@@ -264,8 +264,14 @@ impl Render for ConnectWindow {
                     .w_full()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, _, _| {
-                            this.window_move.press(event);
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            if this.window_move.press(event) {
+                                // A double click in the title bar zooms the
+                                // window, the way the platform's own title
+                                // bar does.
+                                window.zoom_window();
+                                cx.stop_propagation();
+                            }
                         }),
                     )
                     .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {

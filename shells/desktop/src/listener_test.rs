@@ -171,3 +171,51 @@ fn a_window_move_is_asked_for_once(_cx: &mut TestAppContext) {
         "the move was started again after it had already begun"
     );
 }
+
+/// A double click is a request to zoom the window, not the start of a drag.
+///
+/// The two would otherwise fight: the second press would both zoom the window
+/// and be remembered as the beginning of a move, and the window would be
+/// dragged out from under the pointer as it was being zoomed.
+#[gpui::test]
+fn a_double_click_zooms_instead_of_starting_a_drag(_cx: &mut TestAppContext) {
+    let mut state = WindowMoveState::default();
+
+    let press = |click_count: usize| MouseDownEvent {
+        position: gpui::point(px(10.), px(10.)),
+        button: MouseButton::Left,
+        modifiers: gpui::Modifiers::default(),
+        click_count,
+        first_mouse: false,
+    };
+
+    // The first click of a double click is an ordinary press.
+    assert!(
+        !state.press(&press(1)),
+        "a single click was taken for a double click"
+    );
+    assert!(
+        state.is_dragging(&MouseMoveEvent {
+            position: gpui::point(px(20.), px(10.)),
+            pressed_button: Some(MouseButton::Left),
+            modifiers: gpui::Modifiers::default(),
+        }),
+        "a single click did not start a drag"
+    );
+
+    // The second one is the double click.
+    state.release();
+    assert!(
+        state.press(&press(2)),
+        "a double click was not taken for one"
+    );
+    // And it is not the start of a drag.
+    assert!(
+        !state.is_dragging(&MouseMoveEvent {
+            position: gpui::point(px(20.), px(10.)),
+            pressed_button: Some(MouseButton::Left),
+            modifiers: gpui::Modifiers::default(),
+        }),
+        "the double click also started a drag"
+    );
+}

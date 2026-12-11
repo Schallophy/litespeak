@@ -49,13 +49,22 @@ pub(crate) struct WindowMoveState {
 
 impl WindowMoveState {
     /// Notes a press. The window does not move yet.
-    pub(crate) fn press(&mut self, event: &MouseDownEvent) {
+    ///
+    /// A second click in the same place is a double click, and a double click
+    /// in the title bar is the platform's way of asking for the window to be
+    /// zoomed. It is not the start of a drag, so the press is not remembered.
+    pub(crate) fn press(&mut self, event: &MouseDownEvent) -> bool {
         if event.button != MouseButton::Left {
-            return;
+            return false;
+        }
+        if event.click_count >= 2 {
+            self.pending = None;
+            return true;
         }
         self.pending = Some(PendingWindowMove {
             origin: event.position,
         });
+        false
     }
 
     /// Gives up on the press, so a later press starts over.
