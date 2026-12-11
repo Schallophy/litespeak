@@ -1,7 +1,8 @@
 [package]
 name = "litespeak"
 description = "C ABI over litespeak-client: one shared library for macOS, Windows and Linux"
-version.workspace = true
+# Tracks litespeak-client; the C ABI reports this as its core version.
+version = "0.2.5"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

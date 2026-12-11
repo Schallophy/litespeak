@@ -4,14 +4,37 @@ Repository-specific rules for agents working in `litespeak`.
 
 ## Releases
 
-- Every release must update `CHANGELOG.md` before the tag is pushed. The entry
-  names the tag and date and covers user-visible changes, migrations, fixes and
-  known limitations. If a release changes nothing user-visible, say that
-  instead of leaving the entry out.
+- A release belongs to one component. Versions, tags and changelogs are per
+  component:
+  - **server**: `crates/server` owns the version; `server-core` and
+    `server-commands` follow it. Tag `server-v*`. Changelog `CHANGELOG.md`.
+  - **Rust client library**: `crates/client` owns the version;
+    `client-base`, the C ABI and the JNI shim follow it. Tag `client-v*` only
+    when the library is actually published. Changelog
+    `crates/client/CHANGELOG.md`.
+  - **Android app**: `shells/android` owns `versionName` and `versionCode`.
+    Tag `v*`. Changelog `shells/android/CHANGELOG.md`. Do not rename the tag
+    prefix to `android-v*`: existing updaters and the release workflow read
+    `v*`.
+  - **desktop app**: `shells/desktop` owns its version. Tag `desktop-v*`.
+    Changelog `shells/desktop/CHANGELOG.md`.
+- Do not bump one component because another changed. The workspace version in
+  the root `Cargo.toml` is the internal-tools placeholder and is never a
+  release version.
+- Bump a release group with `cargo run -p xtask -- set-version <server|client>
+  X.Y.Z`, never by editing each member manifest by hand.
+  `cargo run -p xtask -- check-versions` runs in CI and rejects a group whose
+  members disagree.
+- Internal tools (`litespeak-cli`, `litespeak-account-demo`,
+  `litespeak-web-demo`, `litespeak-music-bot`) are not released: no tag, no
+  version bump, no release-note entry. Their package version stays `0.0.0`.
+- Before a tag is pushed, the matching component changelog must have an entry
+  that names the tag and date and covers user-visible changes, migrations,
+  fixes and known limitations. If the release changes nothing user-visible,
+  say that instead of leaving the entry out.
 - Server release assets contain only the platform binaries. Do not attach
   `LICENSE-APACHE`, `LICENSE-MIT`, `NOTICE`, or a `SHA256SUMS` file. Licensing
   and attribution stay in the repository.
-- The server release tag prefix is `server-v*`; the Android app keeps `v*`.
 
 ## History rewrites
 
@@ -19,8 +42,9 @@ Repository-specific rules for agents working in `litespeak`.
   release workflows. Before pushing rewritten history, disable `CI`, `Release`
   and `Server release`, push the rewritten refs, then re-enable them.
 - CI ignores documentation-only paths, so a rewrite whose only tree change is
-  `AGENTS.md`, `CHANGELOG.md`, `docs/` or the licence files does not start a
-  test run.
+  `AGENTS.md`, `CHANGELOG.md`, `crates/client/CHANGELOG.md`,
+  `shells/android/CHANGELOG.md`, `shells/desktop/CHANGELOG.md`, `docs/` or the
+  licence files does not start a test run.
 
 ## No real user data
 
@@ -42,11 +66,16 @@ Repository-specific rules for agents working in `litespeak`.
 
 ## Versioning
 
-- Use plain versions by default: `server-v0.1.1`, `server-v0.1.2`,
-  `server-v0.2.0`. Do not add `-alpha`, `-beta` or `-rc` unless the user asks
-  for a pre-release.
+- Use plain versions per component by default: `server-v0.1.1`,
+  `server-v0.2.0`, `v0.1.0`, `desktop-v0.1.0`. Do not add `-alpha`, `-beta` or
+  `-rc` unless the user asks for a pre-release.
 - Patch releases fix bugs only. New features or user-visible behaviour changes
-  bump the minor version.
+  bump that component's minor version.
+- The server's protocol version (`3.13.9 [Build: …]`) is what TeamSpeak
+  clients see. It is not the LiteSpeak server release version and is kept
+  independent from it.
+- The server and client versions may happen to share a number, but they must
+  move separately; one bump never forces the other.
 
 ## Build cache
 

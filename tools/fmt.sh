@@ -18,6 +18,7 @@ set -- \
     -p litespeak-jni \
     -p litespeak-account-demo \
     -p litespeak-web-demo \
+    -p xtask \
     -p tsproto \
     -p ts-bookkeeping \
     -p tsproto-packets \

@@ -2054,7 +2054,7 @@ dependencies = [
 
 [[package]]
 name = "litespeak-account-demo"
-version = "0.2.5"
+version = "0.0.0"
 dependencies = [
  "litespeak-client",
  "serde_json",
@@ -2062,7 +2062,7 @@ dependencies = [
 
 [[package]]
 name = "litespeak-cli"
-version = "0.2.5"
+version = "0.0.0"
 dependencies = [
  "litespeak-client",
  "serde_json",
@@ -2166,7 +2166,7 @@ dependencies = [
 
 [[package]]
 name = "litespeak-music-bot"
-version = "0.2.5"
+version = "0.0.0"
 dependencies = [
  "litespeak-client",
 ]
@@ -2243,7 +2243,7 @@ dependencies = [
 
 [[package]]
 name = "litespeak-web-demo"
-version = "0.2.5"
+version = "0.0.0"
 dependencies = [
  "litespeak-client",
  "serde_json",
@@ -4772,6 +4772,10 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "xtask"
+version = "0.0.0"
 
 [[package]]
 name = "yoke"

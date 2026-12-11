@@ -116,6 +116,10 @@ jobs:
               echo "versionName '$actual' does not match tag '$tag'" >&2
               exit 1
             fi
+            grep -q "^## ${GITHUB_REF_NAME} " shells/android/CHANGELOG.md || {
+              echo "shells/android/CHANGELOG.md has no ${GITHUB_REF_NAME} entry" >&2
+              exit 1
+            }
           fi
 
           # A debug certificate would verify too. Catching that name here turns

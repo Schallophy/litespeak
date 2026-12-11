@@ -1,7 +1,8 @@
 [package]
 name = "litespeak-server-commands"
 description = "The LiteSpeak server command dispatcher"
-version.workspace = true
+# Tracks the server release version.
+version = "0.2.5"
 edition.workspace = true
 rust-version = "1.88"
 license.workspace = true

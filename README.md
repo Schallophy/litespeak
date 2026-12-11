@@ -100,6 +100,7 @@ Nothing else needs to be installed on the target machine.
 | `shells/desktop` | The GPUI desktop client: links `litespeak-client` directly and currently provides the two-column window, settings page and live language switching. |
 | `crates/account-demo` | Local web page for trying the account side by hand: log in, read bookmarks, back up. Links the client library exactly as a shell does. |
 | `crates/web-demo` | Local web page for trying the session window's layout against a real server. The content of the window, not its chrome — see below. |
+| `xtask` | Repository maintenance: `check-versions` and `set-version` for the independent server/client groups. Not released. |
 | `include/litespeak.h` | The C contract, with the JSON shapes documented inline. |
 
 ### Shared
@@ -112,7 +113,9 @@ Nothing else needs to be installed on the target machine.
 | `docs/myteamspeak.md` | myTeamSpeak account side: key chain, sync items and what may be written. |
 | `docs/testing.md` | How this is tested, and the traps that made passing tests verify nothing. |
 | [`SECURITY.md`](SECURITY.md) | Reporting a vulnerability and safe deployment defaults. |
-| [`CHANGELOG.md`](CHANGELOG.md) | User-visible changes. |
+| [`CHANGELOG.md`](CHANGELOG.md) | Server release notes. |
+| [`crates/client/CHANGELOG.md`](crates/client/CHANGELOG.md) | Rust client library release notes. |
+| [`shells/android/CHANGELOG.md`](shells/android/CHANGELOG.md) | Android app release notes. |
 | `tools/` | Build and smoke-test scripts. |
 
 ## Design in one paragraph
@@ -320,7 +323,16 @@ filesystem for user data.
 
 ## Releases
 
-The server ships on its own, from the `server-v*` tags:
+Components version and release independently:
+
+| component | version | tag | release notes |
+|---|---|---|---|
+| server | `crates/server` | `server-v*` | [`CHANGELOG.md`](CHANGELOG.md) |
+| Rust client library | `crates/client` | `client-v*` when published | [`crates/client/CHANGELOG.md`](crates/client/CHANGELOG.md) |
+| Android app | `shells/android` `versionName` | `v*` | [`shells/android/CHANGELOG.md`](shells/android/CHANGELOG.md) |
+| desktop app | `shells/desktop` | `desktop-v*` | `shells/desktop/CHANGELOG.md` |
+
+The server ships from the `server-v*` tags:
 
 | platform | file |
 |---|---|
@@ -328,12 +340,11 @@ The server ships on its own, from the `server-v*` tags:
 | macOS x86_64 / arm64 | `litespeak-server-macos-<arch>` |
 | Windows x86_64 | `litespeak-server-windows-x86_64.exe` |
 
-Each release is built natively on its own runner and started before it is
-packaged, so a binary that cannot run is never published. The release notes
-are the matching section of [CHANGELOG.md](CHANGELOG.md).
+Each server release is built natively on its own runner and started before it
+is packaged, so a binary that cannot run is never published.
 
-The client shells are released from the `v*` tags and through the Android app
-store.
+The Android app ships from `v*` tags and through the app store. The desktop app
+uses `desktop-v*`. Internal tools (CLI, demos, music bot) are not released.
 
 ## License
 

@@ -26,6 +26,9 @@ on:
     paths-ignore:
       - AGENTS.md
       - CHANGELOG.md
+      - crates/client/CHANGELOG.md
+      - shells/android/CHANGELOG.md
+      - shells/desktop/CHANGELOG.md
       - README.md
       - SECURITY.md
       - "docs/**"
@@ -36,6 +39,9 @@ on:
     paths-ignore:
       - AGENTS.md
       - CHANGELOG.md
+      - crates/client/CHANGELOG.md
+      - shells/android/CHANGELOG.md
+      - shells/desktop/CHANGELOG.md
       - README.md
       - SECURITY.md
       - "docs/**"
@@ -88,6 +94,12 @@ jobs:
           # keeping them saves a cold rebuild on the next push.
           cache-on-failure: true
 
+      # The server, client and shell versions are independent. This rejects a
+      # group whose members drifted apart; `cargo run -p xtask -- set-version`
+      # is how a group is bumped.
+      - name: Check independent versions
+        run: cargo run --locked -p xtask -- check-versions
+
       # `tools/fmt.sh` is the repository's own answer: it runs rustfmt over every
       # workspace crate, including the protocol crates under `crates/protocol`.
       # They are first-party now and use the repository's default style; the
@@ -108,7 +120,7 @@ jobs:
           cargo clippy
           -p litespeak-client -p litespeak-server -p litespeak-cli
           -p litespeak-music-bot -p litespeak -p litespeak-jni
-          -p litespeak-account-demo -p litespeak-web-demo
+          -p litespeak-account-demo -p litespeak-web-demo -p xtask
           -p tsproto -p ts-bookkeeping -p tsproto-packets
           -p tsproto-structs -p tsproto-types
           --all-targets --no-deps -- -D warnings

@@ -1,5 +1,11 @@
 # Changelog
 
+Server releases are recorded here. The Rust client library and the shells
+have their own files: [`crates/client/CHANGELOG.md`](crates/client/CHANGELOG.md)
+and [`shells/android/CHANGELOG.md`](shells/android/CHANGELOG.md). Entries below
+predate that split and may mention client changes because the packages shared
+one version then.
+
 ## server-v0.2.5 — 2026-12-09
 
 - Confirm a clean manual disconnect to the departing client itself:
