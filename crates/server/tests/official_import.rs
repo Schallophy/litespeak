@@ -913,6 +913,157 @@ fn export_round_trips_through_the_official_schema() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The official bootstrap privilege key has no `token_from_client_id`: the
+/// server created it, so no client is behind it.
+///
+/// The column is nullable in the official schema, and reading it as a plain
+/// integer failed on exactly that row — every save of a database in official
+/// mode died with "Invalid column type Null". A 3.13 database triggers it just
+/// as much as a 3.15 one: the row and the schema are the same in both.
+#[test]
+fn a_null_token_from_client_id_survives_the_write_back() {
+    let dir = fixture("null-token");
+    let db = dir.join("ts3server.sqlitedb");
+    create_database(&db);
+
+    // The fixture has one token with a sender. A second one stands in for the
+    // official bootstrap key, which has none.
+    let connection = rusqlite::Connection::open(&db).unwrap();
+    connection
+        .execute(
+            "insert into tokens (server_id, token_key, token_type, token_id1, token_id2, \
+             token_created, token_description, token_customset, token_from_client_id) \
+             values (1, 'token-2', 0, 211, 0, 6, 'bootstrap key', '', null)",
+            [],
+        )
+        .unwrap();
+    drop(connection);
+
+    let stored = official::import(&db).expect("import");
+    official::export(&stored, &db).expect("export with a null token column");
+
+    let connection = rusqlite::Connection::open(&db).unwrap();
+    let value: Option<i64> = connection
+        .query_row(
+            "select token_from_client_id from tokens where token_key = 'token-2'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the bootstrap token row");
+    assert_eq!(
+        value, None,
+        "the null sender did not survive the write back"
+    );
+
+    // The row that has a sender keeps it.
+    let value: Option<i64> = connection
+        .query_row(
+            "select token_from_client_id from tokens where token_key = 'token-1'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the token row");
+    assert_eq!(value, Some(42), "the sender of the other token was lost");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The ban and message rows have the same shape: the official schema leaves
+/// their sender and counter columns nullable, and a row the server filed
+/// itself has no value there.
+#[test]
+fn null_ban_and_message_columns_survive_the_write_back() {
+    let dir = fixture("null-extras");
+    let db = dir.join("ts3server.sqlitedb");
+    create_database(&db);
+
+    let connection = rusqlite::Connection::open(&db).unwrap();
+    connection
+        .execute(
+            "update bans set ban_enforcements = null where ban_id = 7",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "update messages set message_from_client_id = null, message_from_client_uid = null",
+            [],
+        )
+        .unwrap();
+    drop(connection);
+
+    let stored = official::import(&db).expect("import");
+    official::export(&stored, &db).expect("export with null columns");
+
+    let connection = rusqlite::Connection::open(&db).unwrap();
+    let enforcements: Option<i64> = connection
+        .query_row(
+            "select ban_enforcements from bans where ban_id = 7",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the ban row");
+    // The official schema defaults this to 0, so a missing count becomes 0
+    // rather than a null the official server would not expect.
+    assert_eq!(enforcements, Some(0));
+
+    let (from_client_id, from_uid): (Option<i64>, Option<String>) = connection
+        .query_row(
+            "select message_from_client_id, message_from_client_uid from messages",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("the message row");
+    assert_eq!(from_client_id, None);
+    assert_eq!(from_uid, None);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The write-back against a real official database.
+///
+/// This is the probe that found the null column: the official server creates
+/// its bootstrap privilege key with no `token_from_client_id`, and every save
+/// of that database failed with "Invalid column type Null".
+///
+/// ```
+/// LITESPEAK_OFFICIAL_DB=/path/to/ts3server.sqlitedb \
+///   cargo test -p litespeak-server --test features -- --ignored a_real_database_writes_back
+/// ```
+#[test]
+#[ignore]
+fn a_real_database_writes_back() {
+    let path = std::env::var("LITESPEAK_OFFICIAL_DB").expect("LITESPEAK_OFFICIAL_DB");
+    let path = PathBuf::from(path);
+    let stored = official::import(&path).expect("import");
+    official::export(&stored, &path).expect("export");
+
+    // The columns that are nullable in the official schema stay as they were.
+    let connection = rusqlite::Connection::open(&path).expect("open");
+    let mut statement = connection
+        .prepare("select token_key, token_from_client_id from tokens")
+        .expect("prepare");
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
+        })
+        .expect("query");
+    for row in rows {
+        let (key, from_client_id) = row.expect("a token row");
+        // A bootstrap key has no sender and must not gain one.
+        if from_client_id.is_none() {
+            let after: Option<i64> = connection
+                .query_row(
+                    "select token_from_client_id from tokens where token_key = ?1",
+                    [&key],
+                    |row| row.get(0),
+                )
+                .expect("the token row");
+            assert_eq!(after, None, "the null sender of {key} was overwritten");
+        }
+    }
+}
+
 /// Probe against a real 3.13.9 database:
 /// `LITESPEAK_OFFICIAL_DB=/path/to/ts3server.sqlitedb cargo test -p litespeak-server --test official_import -- --ignored a_real_database_imports`.
 #[test]
