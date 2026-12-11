@@ -1410,27 +1410,39 @@ struct ClientExtras {
     org_client_id: Option<i64>,
 }
 
+/// The extra columns of a ban row.
+///
+/// `enforcements` is nullable in the official schema, so a ban the official
+/// server wrote before it counted one has no value there.
 #[derive(Default, Clone)]
 struct BanExtras {
     name: String,
     invoker_uid: String,
     invoker_name: String,
-    enforcements: i64,
+    enforcements: Option<i64>,
     hash: String,
     mytsid: String,
     lastnickname: String,
 }
 
+/// The extra columns of a token row.
+///
+/// `from_client_id` is nullable in the official schema, and the bootstrap
+/// privilege key the official server creates has no value there. Reading it as
+/// a plain integer fails on exactly that row, so it stays optional and is
+/// written back unchanged.
 #[derive(Default, Clone)]
 struct TokenExtras {
     customset: String,
-    from_client_id: i64,
+    from_client_id: Option<i64>,
 }
 
+/// The extra columns of a message row. Both are nullable in the official
+/// schema: a message the server filed on its own has no sender.
 #[derive(Default, Clone)]
 struct MessageExtras {
-    from_client_id: i64,
-    from_uid: String,
+    from_client_id: Option<i64>,
+    from_uid: Option<String>,
 }
 
 fn read_client_traffic(
@@ -1808,7 +1820,7 @@ fn write_server(
                 invoker_uid,
                 invoker_name,
                 ban.reason,
-                extras.enforcements,
+                extras.enforcements.unwrap_or(0),
                 extras.hash,
                 extras.mytsid,
                 extras.lastnickname,
