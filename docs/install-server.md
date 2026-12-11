@@ -52,6 +52,7 @@ Useful environment variables:
 | `LITESPEAK_FT_IP` | File-transfer bind address (default `0.0.0.0`; ini `filetransfer_ip`). |
 | `LITESPEAK_FILES_DIR` | File tree; defaults to the ini's directory or `files/`. |
 | `LITESPEAK_LICENSE_FILE` | Optional `licensekey.dat`; an unlicensed server caps slots at 32. |
+| `LITESPEAK_DIAGNOSTIC_INTERVAL` | Seconds between per-connection diagnostics (unset means off). See [connection diagnostics](#connection-diagnostics). |
 | `LITESPEAK_METRICS` | Optional JSONL metrics path; unset means no sampling. |
 | `LITESPEAK_METRICS_INTERVAL` | Seconds between metric samples (default 60, minimum 5). |
 | `LITESPEAK_METRICS_MAX_BYTES` | Rotate the metrics file at this size (default 10 MiB; `0` disables). Keeps one `.1` backup. |
@@ -90,6 +91,38 @@ locally, not part of this server metric.
 Logs go to standard error; under the systemd unit below they land in journald.
 For a non-systemd deployment redirect stderr to a file and rotate it with logrotate
 or the supervisor's own rotation. The server does not keep a fixed-size log file.
+
+
+## Connection diagnostics
+
+Every session that ends logs one line naming what each side last did:
+
+```
+session for 203.0.113.9:52015 ended: closed | peer=203.0.113.9:52015 client=3 \
+sent=91 recv=10 write_failures=0 last_sent=0.8s ago last_recv=63.0s ago \
+rtt=1ms loss=0.0% packets=120 — the peer stopped answering
+```
+
+The line answers one question: did the server stop sending, or did the peer
+stop answering? `last_sent` and `last_recv` say which. A fresh `last_sent`
+next to an old `last_recv` is a peer that went quiet — the network, not the
+server. Both old means the server itself stopped writing, which is ours.
+
+A session that hangs never ends, so it never reports. Set
+`LITESPEAK_DIAGNOSTIC_INTERVAL=10` to also report every still-running
+connection that often:
+
+```
+client 3 snapshot: peer=203.0.113.9:52015 client=3 sent=85 recv=31 \
+write_failures=0 last_sent=0.0s ago last_recv=24.0s ago — the peer stopped answering
+```
+
+The snapshot is off by default: a healthy server has nothing to say every few
+seconds, and a line per connection per interval would bury the events that
+matter. Turn it on while watching a session, not all the time.
+
+`write_failures` counts the socket writes the OS refused. It is the one number
+that names the server as the party at fault; it should stay at zero.
 
 
 ## Release targets

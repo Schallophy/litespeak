@@ -776,6 +776,9 @@ fn spawn_session(
         // Tells the dispatcher this peer is free, so its next packet starts a
         // new session rather than joining a dead queue.
         let _ = finished.send(true);
+        // The session logs its own end, with what each side last did; this
+        // line is the same event without the detail, for a reader that only
+        // looks for the error.
         if let Err(e) = result {
             log::info!("session for {peer} ended: {e}");
         }
