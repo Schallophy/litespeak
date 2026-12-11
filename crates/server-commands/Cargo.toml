@@ -2,7 +2,7 @@
 name = "litespeak-server-commands"
 description = "The LiteSpeak server command dispatcher"
 # Tracks the server release version.
-version = "0.2.5"
+version = "0.2.6"
 edition.workspace = true
 rust-version = "1.88"
 license.workspace = true

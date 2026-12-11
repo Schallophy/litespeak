@@ -6,6 +6,18 @@ and [`shells/android/CHANGELOG.md`](shells/android/CHANGELOG.md). Entries below
 predate that split and may mention client changes because the packages shared
 one version then.
 
+## server-v0.2.6 — 2026-12-11
+
+- Fix a save that failed in the official-database mode. The official server
+  creates its bootstrap privilege key with no sender, because the server made
+  the key and no client is behind it, and the official schema leaves that
+  column nullable. The write-back read it as a plain integer, so every save
+  of such a database failed with `Invalid column type Null` and the server
+  stopped rather than run with edits it would lose. The nullable columns are
+  now read as optional and written back unchanged. A 3.13 database triggers
+  this just as much as a 3.15 one: the schema and the row are the same in
+  both.
+
 ## server-v0.2.5 — 2026-12-09
 
 - Confirm a clean manual disconnect to the departing client itself:
