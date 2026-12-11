@@ -9,7 +9,7 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
-use litespeak_client::{Session, SessionConfig, account::AccountConfig};
+use litespeak_client::{Session, SessionConfig, account::AccountConfig, account::kind};
 
 /// A session with no address and no socket, which is all these tests need.
 fn account_session() -> Session {
@@ -26,6 +26,18 @@ fn a_snapshot_comes_back_typed() {
     assert!(snapshot.users.is_empty());
     // And the JSON path still exists for the other shells.
     assert!(session.snapshot_json().contains("\"rev\""));
+}
+
+/// The avatar accessor is part of the Rust surface, but it must not invent an
+/// avatar before anyone has signed in: a shell painting a logged-out pane gets
+/// the same `not_logged_in` kind it gets from every other account call.
+#[test]
+fn an_avatar_without_a_login_is_a_not_logged_in_error() {
+    let session = account_session();
+    let error = session
+        .account_avatar()
+        .expect_err("a logged-out session has no avatar");
+    assert_eq!(error.kind, kind::NOT_LOGGED_IN);
 }
 
 /// The panic this guards against is not reproducible on every run — it depends

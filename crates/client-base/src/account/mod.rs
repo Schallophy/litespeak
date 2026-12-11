@@ -13,6 +13,7 @@
 //! | [`crypto`] | the three derivations, the sjcl GCM blob, AES-CTR XOR, uuids |
 //! | [`proto`] | a byte-preserving protobuf reader/writer |
 //! | [`http`] | the REST surface and the `application/ts3cloud` envelope |
+//! | [`avatar`] | the avatar reference, the signed-URL RPC and the image bytes |
 //! | [`sqlite`] | a read-only reader for the client's `settings.db` |
 //! | [`sync`] | item classes, capability tiers, write shapes, backups |
 //!
@@ -33,6 +34,7 @@
 //! to do with the connection: it lives on the handle and keeps working across a
 //! disconnect and reconnect.
 
+pub mod avatar;
 pub mod command;
 pub mod credentials;
 pub mod crypto;
@@ -49,6 +51,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
+pub use avatar::Avatar;
 pub use command::{AccountCommand, NAMES};
 
 use crate::events::QueuedEvent;
@@ -357,7 +360,9 @@ pub struct AccountReport {
     /// how another machine's edit disappears.
     pub merge: Value,
     /// `/me` reduced to the fields a client shows. Never the push token or the
-    /// wrapped key.
+    /// wrapped key. `avatar` is a normalized reference (`{"url": …}` or
+    /// `{"fileName": …}`), and `hasAvatar` says whether one exists; the image
+    /// itself is fetched through `Session::account_avatar`.
     pub profile: Value,
     /// The identities the account stores (`IDENTITY` items): the `counterVkey`
     /// strings a returning client must reuse to keep its UID — which is what
@@ -2419,6 +2424,55 @@ impl AccountEngine {
         }
     }
 
+    /// Fetches the signed-in account's myTeamSpeak avatar.
+    ///
+    /// **Blocking on purpose**: this is a read-only call a shell makes when it
+    /// paints an account pane, not a command that mutates the account. It runs
+    /// on the engine's own runtime, so it must be called from the thread that
+    /// reads the snapshot, never from inside an async runtime (a nested
+    /// `block_on` panics); a call made from a Tokio context is refused instead.
+    ///
+    /// `Ok(None)` means the account has no avatar: the profile names no
+    /// reference and `requestContactsAvatar` returned no usable name. An error
+    /// means the account is not signed in or the service/URL could not be
+    /// reached.
+    pub fn avatar(&self) -> AccountResult<Option<Avatar>> {
+        let account = self.require_account()?;
+        let Some(runtime) = self.runtime.as_ref() else {
+            return Err(AccountError::new(
+                kind::ACCOUNT,
+                "the account side is shutting down",
+            ));
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            return Err(AccountError::new(
+                kind::ACCOUNT,
+                "account_avatar cannot be called from inside an async runtime; \
+                 call it from the thread that reads the snapshot",
+            ));
+        }
+        let profile = self
+            .handle()
+            .map(|inner| inner.with_state(|snapshot| snapshot.account.profile.clone()))
+            .unwrap_or_default();
+        // `requestContactsAvatar` identifies the account by the 33-byte myTS ID
+        // recovered from the login, not by a REST profile field. An account
+        // without one still asks with an empty key and lets the service answer.
+        let myts_id = account
+            .identity
+            .as_ref()
+            .map(|identity| identity.my_teamspeak_id.clone());
+        let http = self.http.clone();
+        runtime.block_on(async move {
+            if let Some(reference) = avatar::reference_from_profile(&profile) {
+                return avatar::fetch(&http, &account.session, &reference)
+                    .await
+                    .map(Some);
+            }
+            avatar::fetch_self(&http, &account.session, myts_id.as_deref()).await
+        })
+    }
+
     fn require_account(&self) -> AccountResult<Account> {
         self.account()
             .filter(|account| !account.session.is_empty())
@@ -3479,7 +3533,11 @@ fn account_row(path: &Path) -> Result<(Vec<u8>, proto::Message), String> {
 /// the point of display: once they are in a snapshot they end up in a log.
 fn profile_of(reply: &Value) -> Value {
     let pick = |value: &Value| {
-        serde_json::json!({
+        // The avatar reference is normalized here, not copied raw: `/me` has
+        // carried `userAvatar` as a string and as an object, and a profile is a
+        // snapshot a log may capture. `account_avatar` reads this metadata.
+        let avatar = value.get("userAvatar").and_then(avatar::metadata);
+        let mut profile = serde_json::json!({
             "username": value.get("username").cloned().unwrap_or(Value::Null),
             "uuid": value.get("uuid").cloned().unwrap_or(Value::Null),
             "email": value.get("email").cloned().unwrap_or(Value::Null),
@@ -3495,8 +3553,12 @@ fn profile_of(reply: &Value) -> Value {
                 .map(|limits| limits.len())
                 .unwrap_or(0),
             "hasMytsId": value.get("mytsIdData").is_some(),
-            "hasAvatar": value.get("userAvatar").is_some(),
-        })
+            "hasAvatar": avatar.is_some(),
+        });
+        if let Some(avatar) = avatar {
+            profile["avatar"] = avatar;
+        }
+        profile
     };
     // `/me` nests the account under `user`; the login reply does not. Handle both
     // so one renderer works for either source.
@@ -4045,6 +4107,29 @@ mod tests {
         assert_eq!(profile_of(&flat)["username"], "a");
         assert_eq!(profile_of(&nested)["username"], "a");
         assert_eq!(profile_of(&nested)["recoveryKeyCount"], 3);
+    }
+
+    /// The profile carries only the normalized avatar reference, never the raw
+    /// `userAvatar` object: the page needs to know one exists and the fetch needs
+    /// a URL or a file name, and nothing else belongs in a snapshot.
+    #[test]
+    fn a_profile_reports_the_avatar_reference_without_the_raw_value() {
+        let reply = serde_json::json!({
+            "username": "Alice",
+            "uuid": "uid-1",
+            "userAvatar": { "file_name": "avatar-alice.png", "state": "uploaded" }
+        });
+        let profile = profile_of(&reply);
+        assert_eq!(profile["hasAvatar"], true);
+        assert_eq!(profile["avatar"]["fileName"], "avatar-alice.png");
+        assert!(
+            profile.get("userAvatar").is_none(),
+            "the raw avatar value leaked: {profile}"
+        );
+
+        let no_avatar = profile_of(&serde_json::json!({ "username": "Bob" }));
+        assert_eq!(no_avatar["hasAvatar"], false);
+        assert!(no_avatar.get("avatar").is_none());
     }
 
     /// Nothing that belonged to a signed-in session may survive a logout. This

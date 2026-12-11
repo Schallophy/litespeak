@@ -103,6 +103,9 @@ pub struct LoginRequest {
 pub struct RawReply {
     pub status: u16,
     pub body: Vec<u8>,
+    /// The reply's `Content-Type`, before truncation or sniffing. `None` when
+    /// the header was absent or not valid UTF-8.
+    pub content_type: Option<String>,
 }
 
 impl RawReply {
@@ -127,6 +130,11 @@ fn truncate(text: &str) -> String {
     } else {
         cleaned
     }
+}
+
+/// The only hosts a test may point a plain-`http` avatar URL at.
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
 }
 
 #[derive(Clone)]
@@ -242,6 +250,44 @@ impl Http {
         .await
     }
 
+    /// A `GET` on an avatar's signed storage URL.
+    ///
+    /// Deliberately not a REST call: no account bearer token goes to the storage
+    /// host. Production accepts `https` only; a test may use a loopback `http`
+    /// URL through [`Endpoints::allow_plain_http`], exactly like the account
+    /// surfaces.
+    pub async fn download(&self, url: &str) -> Result<RawReply, String> {
+        let parsed =
+            url::Url::parse(url).map_err(|e| format!("avatar URL {url:?} is not valid: {e}"))?;
+        let acceptable = match parsed.scheme() {
+            "https" => true,
+            "http" => {
+                self.endpoints.allow_plain_http && parsed.host_str().is_some_and(is_loopback_host)
+            }
+            _ => false,
+        };
+        if !acceptable {
+            return Err(format!(
+                "refusing to download an avatar from {url:?}: only https is acceptable \
+                 (a test may set Endpoints::allow_plain_http for a loopback address)"
+            ));
+        }
+        let agent = self.agent.clone();
+        // Validate with `url`, but request the exact string the service signed:
+        // a signed query is sensitive to percent-encoding, and `Url::to_string()`
+        // is free to normalize escapes the signature covered.
+        let url = url.to_string();
+        blocking(move || {
+            let response = agent
+                .get(&url)
+                .header("Accept", "image/*, */*;q=0.5")
+                .call()
+                .map_err(|e| format!("GET avatar failed: {e}"))?;
+            read_reply(response, "avatar download")
+        })
+        .await
+    }
+
     /// One `application/ts3cloud` call: `<varint name length><method name><payload>`.
     ///
     /// The length prefix is a *bare* varint over the UTF-8 name, not a protobuf
@@ -293,24 +339,35 @@ where
 
 fn read_reply(response: ureq::http::Response<ureq::Body>, what: &str) -> Result<RawReply, String> {
     let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
     let body = response
         .into_body()
         .read_to_vec()
         .map_err(|e| format!("{what}: could not read the reply body: {e}"))?;
-    Ok(RawReply { status, body })
+    Ok(RawReply {
+        status,
+        body,
+        content_type,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Every cloud call in the crate goes to the one path the server measured.
+    /// Every cloud call goes to one of the two measured paths.
     ///
     /// The call sites pass the path literally, so this reads the sources rather
     /// than calling a helper: a typo in one call site would send that request to
-    /// a 404 and the account would look empty rather than broken.
+    /// a 404 and the account would look empty (or the avatar missing) rather
+    /// than broken. `/synchronization` owns the items and `/user` owns the
+    /// account services, including `requestAvatarSignedUrl`.
     #[test]
-    fn every_cloud_call_uses_the_synchronization_path() {
+    fn every_cloud_call_uses_a_measured_path() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/account");
         let mut paths = std::collections::BTreeSet::new();
         let mut calls = 0;
@@ -336,8 +393,8 @@ mod tests {
         );
         assert_eq!(
             paths.into_iter().collect::<Vec<_>>(),
-            vec!["/synchronization".to_string()],
-            "a cloud call goes somewhere other than the measured path"
+            vec!["/synchronization".to_string(), "/user".to_string()],
+            "a cloud call goes somewhere the transport was not measured against"
         );
     }
 
