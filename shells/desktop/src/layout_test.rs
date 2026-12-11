@@ -27,6 +27,7 @@ fn two_columns(cx: &mut TestAppContext, width: f32, pinned: bool) -> VisualTestC
             content_collapsed: false,
             content_pinned: pinned,
             resizing: false,
+            window_move: crate::window_move::WindowMoveState::default(),
             show_drag_region: false,
             show_alignment_debug: false,
             language: Language::En,

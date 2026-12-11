@@ -14,6 +14,7 @@ mod settings;
 mod theme;
 mod typography;
 mod window;
+mod window_move;
 mod window_root;
 
 use std::borrow::Cow;

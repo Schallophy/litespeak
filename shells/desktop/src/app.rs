@@ -17,6 +17,7 @@ use crate::i18n::{self, Language};
 use crate::theme::*;
 use crate::typography;
 use crate::window::{self, DebugRect};
+use crate::window_move::{self, WindowMoveState};
 use crate::window_root::WindowRoot;
 
 pub struct Desktop {
@@ -37,6 +38,12 @@ pub struct Desktop {
     /// until they fold it again.
     pub(crate) content_pinned: bool,
     pub(crate) resizing: bool,
+    /// A press on the title bar that may yet become a window move.
+    ///
+    /// The move is not asked for on the press itself: macOS starts a drag
+    /// session for a press that never moved and complains about it. The press
+    /// is remembered here and the move is asked for once the pointer travels.
+    pub(crate) window_move: WindowMoveState,
     pub(crate) show_drag_region: bool,
     pub(crate) show_alignment_debug: bool,
     pub(crate) language: Language,
@@ -323,6 +330,22 @@ impl Render for Desktop {
                                     entity.update(cx, |this, cx| {
                                         this.set_sidebar_width(x, viewport_width, cx);
                                     });
+                                    return;
+                                }
+                                // A press on the title bar becomes a window
+                                // move once the pointer has travelled. Asking
+                                // for the move on the press alone starts a drag
+                                // session that never begins, which AppKit
+                                // complains about.
+                                let moved = entity.update(cx, |this, _| {
+                                    window_move::move_window_on_drag(
+                                        &mut this.window_move,
+                                        event,
+                                        window,
+                                    )
+                                });
+                                if moved {
+                                    cx.stop_propagation();
                                 }
                             }
                         });
@@ -331,6 +354,7 @@ impl Render for Desktop {
                             move |_: &MouseUpEvent, _, _, cx| {
                                 entity.update(cx, |this, _| {
                                     this.resizing = false;
+                                    this.window_move.release();
                                 });
                             }
                         });
@@ -364,7 +388,12 @@ impl Render for Desktop {
                             .text_color(rgb(MUTED))
                             .child(status),
                     )
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, _| {
+                            this.window_move.press(event);
+                        }),
+                    ),
             )
             .child(
                 div()
@@ -375,7 +404,12 @@ impl Render for Desktop {
                     .w(px((viewport_width - sidebar_width - DIVIDER_HIT).max(0.)))
                     .h(px(HEADER_HEIGHT))
                     .bg(header_bg)
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, _| {
+                            this.window_move.press(event);
+                        }),
+                    ),
             )
             .child(self.render_content_toggle(content_hidden, too_narrow, cx))
             .child(
@@ -574,6 +608,7 @@ pub fn open_window(cx: &mut App) {
                     content_collapsed: false,
                     content_pinned: false,
                     resizing: false,
+                    window_move: WindowMoveState::default(),
                     show_drag_region,
                     show_alignment_debug,
                     language,

@@ -3,8 +3,9 @@
 use std::time::Duration;
 
 use gpui::{
-    App, Context, Entity, KeyDownEvent, MouseButton, Render, WeakEntity, Window, WindowBounds,
-    WindowOptions, canvas, div, point, prelude::*, px, rgb, rgba, size,
+    App, Context, Entity, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Render,
+    WeakEntity, Window, WindowBounds, WindowOptions, canvas, div, point, prelude::*, px, rgb, rgba,
+    size,
 };
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use litespeak_client::SessionConfig;
@@ -16,6 +17,7 @@ use crate::app_menus;
 use crate::i18n::{self, Language};
 use crate::session::Connection;
 use crate::theme::*;
+use crate::window_move::{self, WindowMoveState};
 use crate::window_root::WindowRoot;
 
 pub(crate) struct ConnectWindow {
@@ -30,6 +32,12 @@ pub(crate) struct ConnectWindow {
     nickname: Entity<InputState>,
     password: Entity<InputState>,
     error: Option<String>,
+    /// A press on the title bar that may yet become a window move.
+    ///
+    /// The move is not asked for on the press itself: macOS starts a drag
+    /// session for a press that never moved and complains about it. The press
+    /// is remembered here and the move is asked for once the pointer travels.
+    window_move: WindowMoveState,
 }
 
 impl ConnectWindow {
@@ -80,6 +88,7 @@ impl ConnectWindow {
             nickname,
             password,
             error: None,
+            window_move: WindowMoveState::default(),
         };
         this.refresh_text_metrics(window);
 
@@ -253,7 +262,27 @@ impl Render for ConnectWindow {
                     .relative()
                     .h(px(52.))
                     .w_full()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, _| {
+                            this.window_move.press(event);
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                        // The window moves once the pointer has travelled:
+                        // asking for the move on the press alone starts a
+                        // drag session that never begins, which AppKit
+                        // complains about.
+                        if window_move::move_window_on_drag(&mut this.window_move, event, window) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| {
+                            this.window_move.release();
+                        }),
+                    )
                     .child(
                         div()
                             .absolute()
