@@ -1,7 +1,8 @@
 [package]
 name = "litespeak-jni"
 description = "JNI shim over litespeak-client, for the Android client"
-version.workspace = true
+# Tracks litespeak-client; both ship inside the Android app.
+version = "0.2.5"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

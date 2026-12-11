@@ -121,7 +121,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: CHANGELOG.md
+          sparse-checkout: |
+            CHANGELOG.md
+            crates/server/Cargo.toml
+          sparse-checkout-cone-mode: false
+
+      - name: Check tag matches the server version
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#server-v}"
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/server/Cargo.toml | head -n1)
+          if [ "$tag" != "$version" ]; then
+            echo "tag $GITHUB_REF_NAME does not match crates/server version $version" >&2
+            exit 1
+          fi
 
       - uses: actions/download-artifact@v8
         with:

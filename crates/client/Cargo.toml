@@ -1,7 +1,8 @@
 [package]
 name = "litespeak-client"
 description = "Platform-neutral TeamSpeak 3 client session: connection, state, events, voice, file transfers"
-version.workspace = true
+# The Rust client library version. Shells keep their own versions.
+version = "0.2.5"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

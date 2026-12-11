@@ -9,6 +9,7 @@ members = [
     "crates/account-demo",
     "crates/web-demo",
     "crates/music-bot",
+    "xtask",
     "crates/server",
     "crates/server-core",
     "crates/server-commands",
@@ -25,7 +26,9 @@ members = [
 # `target/` and one dependency graph for it, like every other member.
 
 [workspace.package]
-version = "0.2.5"
+# Default for internal tools only. The shipped server and client crates pin
+# their own versions and release independently; see AGENTS.md.
+version = "0.0.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
