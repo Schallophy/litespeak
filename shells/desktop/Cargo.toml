@@ -16,12 +16,14 @@ opt-level = 3
 
 [dependencies]
 anyhow = "1"
-gpui = { package = "gpui-pre", version = "=0.3.16" }
-gpui-pre-platform = { version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
-gpui-kit = "0.13"
+# The optimised GPUI fork: `retained` reuses a subtree that changed nothing
+# instead of rebuilding and laying it out again.
+gpui = { package = "gpui-fast", version = "=0.1.22" }
+gpui-fast-platform = { version = "=0.1.22", default-features = false, features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
+gpui-kit = { version = "0.13", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "web-threads"] }
 # The Lucide icon catalogue. `gpui-kit` re-exports it as `gpui_kit::assets`,
 # but the `icon_assets!` macro has to be named from this crate directly.
-gpui-kit-assets = "0.13"
+gpui-kit-assets = { version = "0.13", default-features = false, features = ["gpui-fast"] }
 litespeak-client = { path = "../../crates/client" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -30,7 +32,7 @@ directories = "6"
 [dev-dependencies]
 # `test-support` gives the crate the layout test harness: it opens a real
 # window of a chosen size and reports where each element landed.
-gpui = { package = "gpui-pre", version = "=0.3.16", features = ["test-support"] }
+gpui = { package = "gpui-fast", version = "=0.1.22", features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cocoa = "0.26"
