@@ -4,6 +4,7 @@
 //! runtime (`litespeak-server`) and the dispatcher depend on them, never the
 //! other way around.
 
+pub mod live;
 pub mod admission;
 pub mod config;
 pub mod file_errors;

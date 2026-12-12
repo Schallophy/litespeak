@@ -171,6 +171,13 @@ WorkingDirectory=/srv/litespeak
 Environment=LITESPEAK_SERVER_STATE=/srv/litespeak/state.json
 Environment=LITESPEAK_QUERY_PASSWORD=change-me
 ExecStart=/usr/local/bin/litespeak-server 0.0.0.0:9987
+# `Type=notify` is what lets a handover keep the service alive: the server
+# reports readiness once it serves, and a handover tells systemd which process
+# is the main one now. With the default `Type=simple` the service would stop
+# when the old process exits and the new one would run unmanaged.
+Type=notify
+ExecReload=/bin/kill -USR2 $MAINPID
+TimeoutStopSec=20
 Restart=on-failure
 RestartSec=2
 # The server writes its state and files here.
@@ -181,6 +188,41 @@ PrivateTmp=true
 [Install]
 WantedBy=multi-user.target
 ```
+
+## Updating without dropping the clients
+
+A restart ends every session, and a stock client takes about forty seconds to
+notice and reconnect. `systemctl reload` avoids that: the running server starts
+the new binary, hands its socket and its sessions over, and exits.
+
+```sh
+# Copy the new binary into place first, then:
+systemctl reload litespeak
+```
+
+What happens:
+
+1. The old process stops reading the socket. The datagrams that arrive from
+   then on wait in the kernel's receive buffer.
+2. The sessions publish their state — the negotiated keys and the packet
+   numbering — and stop sending, so that numbering cannot move while it is
+   being copied.
+3. The old process writes the database one last time, then starts the new
+   binary and passes it the socket (as a file descriptor) and the state.
+4. The new process picks the socket up, rebuilds the sessions, and serves. The
+   datagrams that queued up are delivered to it, so nothing is lost.
+5. The old process exits, and systemd is told the new process is the main one.
+
+The clients never see the server go away: the socket is the same, the keys are
+the same, and the packet numbering continues where the old process left it.
+
+If the handover fails — the new binary does not start, or does not connect —
+the old process still exits (that is the point of the reload), so keep the
+previous binary at hand. A plain `systemctl restart` is always available and
+costs one reconnect cycle.
+
+The handover needs `Type=notify` and `ExecReload` as in the unit above. It is
+not used on Windows or macOS, where the process is replaced by restarting it.
 
 ## Migration from a stock server
 

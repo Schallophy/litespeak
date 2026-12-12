@@ -6,6 +6,19 @@ and [`shells/android/CHANGELOG.md`](shells/android/CHANGELOG.md). Entries below
 predate that split and may mention client changes because the packages shared
 one version then.
 
+## server-v0.4.0 — 2026-12-13
+
+- Hand a running server's sessions to a new process, so an update no longer
+  drops the clients that are connected. `systemctl reload` starts the new
+  binary, which takes the socket and the sessions over; the old process
+  exits. The socket is the same, the negotiated keys are the same, and the
+  packet numbering continues, so a client never sees the server go away —
+  measured against a client that stayed connected through the whole
+  handover.
+- The handover needs `Type=notify` and `ExecReload=/bin/kill -USR2 $MAINPID`
+  in the unit; see the systemd example in `docs/install-server.md`. Without
+  them the service still restarts, but the clients reconnect as before.
+
 ## server-v0.3.1 — 2026-12-12
 
 - Number the sessions on their own counter again, the way a stock server

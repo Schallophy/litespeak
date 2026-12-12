@@ -97,23 +97,53 @@ async fn main() -> std::io::Result<()> {
         None => Arc::new(Store::new(&state_path)),
     };
 
-    // A corrupt file is an error, not a reason to start fresh: starting fresh
-    // would silently delete every channel the operator built.
-    let stored = match store.load()? {
-        Some(stored) => {
-            log::info!(
-                "loaded `{}` ({} channels, {} known clients)",
-                stored.name,
-                stored.channels.len(),
-                stored.clients.len()
-            );
-            stored
+    // A process that was started to take over another's sessions receives
+    // them here, before it reads the database: the state it is given is newer
+    // than the file, because the old process writes the file on its way out.
+    let handover_path = std::env::var("LITESPEAK_HANDOVER_SOCKET").ok();
+    // The variable is only meant for this one start. Leaving it in the
+    // environment would make a restart by the service manager wait forever
+    // for a handover that is never coming.
+    if handover_path.is_some() {
+        // SAFETY: startup, before any other thread reads the environment.
+        unsafe {
+            std::env::remove_var("LITESPEAK_HANDOVER_SOCKET");
         }
-        None => {
-            log::info!("no state at {state_path}; starting a new server");
-            Stored::fresh(0)
-        }
+    }
+    // A handover is Unix-only: it passes the socket as a file descriptor
+    // through `SCM_RIGHTS`, which Windows does not have.
+    #[cfg(unix)]
+    let mut taken_over: Option<(litespeak_server::handover::Handover, std::net::UdpSocket)> = None;
+    // The members and the sessions a handover brought, kept for after the
+    // registry is built: the world is rebuilt from the stored state, and then
+    // the members are put back into it.
+    #[cfg(unix)]
+    let mut taken_members: Vec<litespeak_server::live::LiveClient> = Vec::new();
+    #[cfg(unix)]
+    let mut taken_sessions: Vec<litespeak_server::handover::SessionHandover> = Vec::new();
+
+    #[cfg(unix)]
+    let stored = if let Some(path) = &handover_path {
+        let receiver = litespeak_server::handover::Receiver::bind(std::path::Path::new(path))?;
+        // Receiving blocks until the old process sends, which happens while it
+        // is being replaced. Nothing else is running yet.
+        let (handover, socket) = tokio::task::spawn_blocking(move || receiver.receive())
+            .await
+            .map_err(std::io::Error::other)??;
+        log::info!(
+            "taking over {} sessions from another process",
+            handover.sessions.len()
+        );
+        let stored = handover.world.clone();
+        taken_members = handover.members.clone();
+        taken_sessions = handover.sessions.clone();
+        taken_over = Some((handover, socket));
+        stored
+    } else {
+        load_stored(&store, &state_path)?
     };
+    #[cfg(not(unix))]
+    let stored = load_stored(&store, &state_path)?;
 
     // The bootstrap key. A server whose administrator identity is gone — a
     // fresh install, or a restored backup — has no way to be administered: the
@@ -151,6 +181,18 @@ async fn main() -> std::io::Result<()> {
         .expect("a registry starts with one server")
         .world
         .clone();
+    // A handover brings the members that are connected: the stored state holds
+    // their accounts, not their sessions, and without them the permission
+    // check would refuse every command.
+    #[cfg(unix)]
+    if !taken_members.is_empty() {
+        world.with_state(|state| {
+            for member in &taken_members {
+                state.restore_member(member);
+            }
+        });
+        log::info!("put {} handed-over members back", taken_members.len());
+    }
     let bootstrap = world.with_state(|state| {
         let admin = state.admin_group();
         if state.has_admin() || state.tokens.iter().any(|t| t.group == admin) {
@@ -177,6 +219,21 @@ async fn main() -> std::io::Result<()> {
         .or_else(|| official.as_ref().and_then(|config| config.voice_port))
         .unwrap_or(9987);
     let address = positional.unwrap_or_else(|| format!("0.0.0.0:{voice_port}"));
+    #[cfg(unix)]
+    let socket = match taken_over {
+        Some((_, received)) => {
+            // The socket a handover passed on is already bound; the clients
+            // are talking to it, so it must not be rebound. The descriptor is
+            // taken out of the value it arrived in, so it is closed once.
+            use std::os::fd::{FromRawFd, IntoRawFd};
+            let raw = received.into_raw_fd();
+            let std_socket = unsafe { std::net::UdpSocket::from_raw_fd(raw) };
+            std_socket.set_nonblocking(true)?;
+            Arc::new(UdpSocket::from_std(std_socket)?)
+        }
+        None => Arc::new(UdpSocket::bind(&address).await?),
+    };
+    #[cfg(not(unix))]
     let socket = Arc::new(UdpSocket::bind(&address).await?);
     let local = socket.local_addr()?;
     log::info!("listening on {local}");
@@ -209,8 +266,7 @@ async fn main() -> std::io::Result<()> {
         .ok()
         .or_else(|| official.as_ref().and_then(|config| config.ft_ip.clone()))
         .unwrap_or_else(|| "0.0.0.0".to_string());
-    let transfer_listener =
-        tokio::net::TcpListener::bind((transfer_ip.as_str(), transfer_port)).await?;
+    let transfer_listener = bind_listener_retrying((transfer_ip.as_str(), transfer_port)).await?;
     // With `LITESPEAK_FT_PORT=0` the OS picks; the advertised port has to be the
     // one actually bound, or every `ftinit*` reply points at nothing.
     let transfer_port = transfer_listener.local_addr()?.port();
@@ -619,6 +675,8 @@ async fn main() -> std::io::Result<()> {
     // `serverprocessstop` raises this flag; the process saves and exits. A
     // dispatcher cannot end the process it runs inside, so it asks here.
     let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // The state of the connected sessions, so a handover can pick them up.
+    let sessions = Arc::new(litespeak_server::sessions::Sessions::new());
 
     // A rebindable voice listener. The hook binds a new socket on the requested
     // port and starts a second dispatch loop on it; the original loop keeps
@@ -633,6 +691,7 @@ async fn main() -> std::io::Result<()> {
         let transfers = transfers.clone();
         let shutdown = shutdown.clone();
         let registry = registry.clone();
+        let sessions = sessions.clone();
         Arc::new(move |port: u16| -> std::io::Result<u16> {
             let std = std::net::UdpSocket::bind(("0.0.0.0", port))?;
             std.set_nonblocking(true)?;
@@ -648,13 +707,31 @@ async fn main() -> std::io::Result<()> {
                 shutdown.clone(),
                 registry.clone(),
                 hook,
+                sessions.clone(),
+                Arc::new(std::collections::HashMap::new()),
             );
             Ok(bound)
         })
     };
     let _ = voice_hook_cell.set(voice_hook.clone());
 
-    spawn_dispatch(
+    #[cfg(unix)]
+    let handed_over: Arc<
+        std::collections::HashMap<
+            std::net::SocketAddr,
+            litespeak_server::handover::SessionHandover,
+        >,
+    > = Arc::new(taken_sessions.into_iter().map(|s| (s.peer, s)).collect());
+    #[cfg(not(unix))]
+    let handed_over: Arc<
+        std::collections::HashMap<
+            std::net::SocketAddr,
+            litespeak_server::handover::SessionHandover,
+        >,
+    > = Arc::new(std::collections::HashMap::new());
+    #[cfg(unix)]
+    let handover_socket = socket.clone();
+    let stop = spawn_dispatch(
         socket,
         local,
         files_dir.clone(),
@@ -662,12 +739,38 @@ async fn main() -> std::io::Result<()> {
         shutdown.clone(),
         registry.clone(),
         Some(voice_hook),
+        sessions.clone(),
+        handed_over,
     );
+
+    // On Windows there is no handover, so the stop flag is never read.
+    #[cfg(not(unix))]
+    let _ = &stop;
+
+    // A service under `Type=notify` waits for this before it considers the
+    // start complete.
+    notify_systemd("READY=1");
 
     // Wait for a stop request, then save and exit. A service manager usually
     // sends SIGTERM, so that has to flush too; only the periodic save would
     // otherwise lose the last few seconds of changes.
     let reason = wait_for_shutdown(&shutdown).await;
+    #[cfg(unix)]
+    if reason == "handover" {
+        log::info!("handing the sessions to a new process");
+        hand_over(
+            &handover_socket,
+            local,
+            &store,
+            &registry,
+            &sessions,
+            &stop,
+            &state_path,
+            transfers.port(),
+        )
+        .await?;
+        return Ok(());
+    }
     log::info!("{reason}; saving and shutting down");
     save(&store, &registry, transfers.port(), local.port());
     Ok(())
@@ -678,10 +781,14 @@ async fn wait_for_shutdown(shutdown: &Arc<std::sync::atomic::AtomicBool>) -> &'s
     {
         use tokio::signal::unix::{SignalKind, signal};
         let mut terminate = signal(SignalKind::terminate()).expect("SIGTERM handler");
+        // `SIGUSR2` asks for a handover rather than a stop: the process starts
+        // the binary that replaces it, hands its sessions over, and exits.
+        let mut handover = signal(SignalKind::user_defined2()).expect("SIGUSR2 handler");
         loop {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => return "interrupt",
                 _ = terminate.recv() => return "SIGTERM",
+                _ = handover.recv() => return "handover",
                 _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {
                     if shutdown.load(std::sync::atomic::Ordering::Acquire) {
                         return "serverprocessstop";
@@ -701,6 +808,195 @@ async fn wait_for_shutdown(shutdown: &Arc<std::sync::atomic::AtomicBool>) -> &'s
     }
 }
 
+/// Reads the stored state, or starts a fresh server when there is none.
+///
+/// A corrupt or missing file is handled by the caller; this only decides
+/// between "there is state" and "there is none yet".
+fn load_stored(store: &Store, state_path: &str) -> std::io::Result<Stored> {
+    match store.load()? {
+        Some(stored) => {
+            log::info!(
+                "loaded `{}` ({} channels, {} known clients)",
+                stored.name,
+                stored.channels.len(),
+                stored.clients.len()
+            );
+            Ok(stored)
+        }
+        None => {
+            log::info!("no state at {state_path}; starting a new server");
+            Ok(Stored::fresh(0))
+        }
+    }
+}
+
+/// Binds a listener, waiting for the port to be free.
+///
+/// A process that took over another's sessions starts while the old one is
+/// still exiting, so its ports — the file-transfer port above all — may be
+/// held for a moment. Waiting is correct here: the old process is on its way
+/// out and the port is free almost immediately.
+async fn bind_listener_retrying(
+    address: impl tokio::net::ToSocketAddrs,
+) -> std::io::Result<tokio::net::TcpListener> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match tokio::net::TcpListener::bind(&address).await {
+            Ok(listener) => return Ok(listener),
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(error);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Hands this process's sessions to the binary that replaces it.
+///
+/// The old process owns the socket and the sessions. It stops reading the
+/// socket, freezes the sessions so their packet numbering stops moving, writes
+/// the database one last time, starts the new binary, and passes the socket
+/// and the state over. The new process picks them up and the clients never
+/// notice that the process under them changed.
+///
+/// The order matters at every step:
+///
+/// * the sessions are frozen before the state is read, because their numbering
+///   moves with every packet and a stale numbering makes the client drop what
+///   the new process sends;
+/// * the dispatcher stops before the socket is passed on, because a descriptor
+///   passed with `SCM_RIGHTS` is shared — both processes reading would split
+///   the datagrams between them;
+/// * the new process is started before the state is sent, because it is the
+///   one that listens for it.
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+async fn hand_over(
+    socket: &Arc<UdpSocket>,
+    local: std::net::SocketAddr,
+    store: &Store,
+    registry: &Arc<Registry>,
+    sessions: &Arc<litespeak_server::sessions::Sessions>,
+    stop: &Arc<std::sync::atomic::AtomicBool>,
+    state_path: &str,
+    transfer_port: u16,
+) -> std::io::Result<()> {
+    // The sessions publish their final state and stop sending.
+    sessions.freeze().await;
+    log::info!("froze {} sessions", sessions.snapshot().len());
+
+    // The database is written once more. The new process does not read it — it
+    // receives the state directly — but a crash after the handover must not
+    // lose the last few seconds of changes.
+    save(store, registry, transfer_port, local.port());
+
+    // The state that travels.
+    let servers = registry.snapshot_all();
+    let Some((_, first)) = servers.first() else {
+        return Err(std::io::Error::other("the registry has no server"));
+    };
+    let mut world = first.clone();
+    world.virtual_servers = servers
+        .iter()
+        .skip(1)
+        .map(|(id, server)| litespeak_server::store::StoredServer {
+            id: *id,
+            server: server.clone(),
+        })
+        .collect();
+    let members: Vec<litespeak_server::live::LiveClient> = registry
+        .list()
+        .iter()
+        .flat_map(|server| {
+            server.world.with_state(|state| {
+                state
+                    .clients
+                    .values()
+                    .map(litespeak_server::live::LiveClient::from_client)
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect();
+
+    let handover = litespeak_server::handover::Handover {
+        world,
+        members,
+        sessions: sessions.snapshot(),
+    };
+
+    // From here on the old process stops serving: the new one is the server.
+    stop.store(true, std::sync::atomic::Ordering::Release);
+
+    // The path the new process listens on. It is derived from the state file,
+    // so both processes agree without anybody configuring it twice.
+    let path = litespeak_server::handover::socket_path(std::path::Path::new(state_path));
+
+    // Start the binary that replaces this one. It inherits the environment,
+    // which is where the ports, the state file and the database path live.
+    let executable = std::env::current_exe()?;
+    let child = std::process::Command::new(&executable)
+        // The same arguments the operator used: `--config` selects the
+        // official database and the positional argument the address.
+        .args(std::env::args().skip(1))
+        .env("LITESPEAK_HANDOVER_SOCKET", &path)
+        .spawn()?;
+    log::info!("started {} as pid {}", executable.display(), child.id());
+
+    // The socket travels as a file descriptor, and the state follows it.
+    let mut sender = litespeak_server::handover::Sender::connect(&path)?;
+    use std::os::fd::AsRawFd;
+    sender.send(&handover, socket.as_raw_fd())?;
+    log::info!("the handover is sent; the new process owns the socket");
+
+    // Tell the service manager the new process is the one to watch, so the
+    // service does not stop when this process exits.
+    notify_main_pid(child.id());
+
+    // The new process has the descriptor; this one is done. It must not wait
+    // for the child — the child is the server now, and this process exits so
+    // the ports it still holds are released.
+    Ok(())
+}
+
+/// Tells a service manager that another process is the main one now.
+///
+/// systemd sets `NOTIFY_SOCKET` and watches it for `MAINPID=`. Without this a
+/// handover would leave the service stopped: the manager sees its main process
+/// exit and the child it never knew about running unmanaged.
+#[cfg(unix)]
+fn notify_main_pid(pid: u32) {
+    notify_systemd(&format!("MAINPID={pid}"));
+}
+
+/// Writes one message to the service manager's notify socket.
+///
+/// A service under `Type=notify` sends `READY=1` once it is serving, so its
+/// start completes; a handover sends `MAINPID=` so the manager watches the
+/// process that actually serves. Both are plain text datagrams.
+#[cfg(unix)]
+fn notify_systemd(message: &str) {
+    let Some(socket) = std::env::var_os("NOTIFY_SOCKET") else {
+        return;
+    };
+    let socket = std::path::PathBuf::from(socket);
+    match std::os::unix::net::UnixDatagram::unbound() {
+        Ok(notifier) => {
+            if let Err(error) = notifier.send_to(message.as_bytes(), &socket) {
+                log::warn!("could not notify the service manager: {error}");
+            }
+        }
+        Err(error) => log::warn!("could not open the notify socket: {error}"),
+    }
+}
+
+/// A service manager that sends readiness notifications is a Unix idea; on
+/// Windows there is nothing to tell.
+#[cfg(not(unix))]
+fn notify_systemd(_message: &str) {}
+
 /// The voice-port rebind hook's shared type.
 type VoiceBind = dyn Fn(u16) -> std::io::Result<u16> + Send + Sync;
 
@@ -714,25 +1010,48 @@ fn spawn_dispatch(
     shutdown: Arc<std::sync::atomic::AtomicBool>,
     registry: Arc<Registry>,
     voice_bind: Option<Arc<VoiceBind>>,
-) {
+    sessions: Arc<litespeak_server::sessions::Sessions>,
+    handed_over: Arc<
+        std::collections::HashMap<
+            std::net::SocketAddr,
+            litespeak_server::handover::SessionHandover,
+        >,
+    >,
+) -> Arc<std::sync::atomic::AtomicBool> {
+    // The stop flag, so a handover can stop this dispatcher. A dispatcher that
+    // keeps reading the socket would take the datagrams the new process
+    // needs: a descriptor passed with `SCM_RIGHTS` is shared, so whichever
+    // process reads first gets the datagram.
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_flag = stop.clone();
     let accept_udp = socket.clone();
-    tokio::spawn(litespeak_server::socket::dispatch(
-        socket,
-        move |peer, incoming, finished| {
-            spawn_session(
-                accept_udp.clone(),
-                local,
-                peer,
-                incoming,
-                finished,
-                files_dir.clone(),
-                transfers.clone(),
-                shutdown.clone(),
-                registry.clone(),
-                voice_bind.clone(),
-            );
-        },
-    ));
+    tokio::spawn(async move {
+        let stopper = litespeak_server::socket::FlagStop(stop_flag);
+        let resumed = litespeak_server::socket::Resumed::new(handed_over.keys().copied());
+        let _ = litespeak_server::socket::dispatch_until(
+            socket,
+            move |peer, incoming, finished| {
+                spawn_session(
+                    accept_udp.clone(),
+                    local,
+                    peer,
+                    incoming,
+                    finished,
+                    files_dir.clone(),
+                    transfers.clone(),
+                    shutdown.clone(),
+                    registry.clone(),
+                    voice_bind.clone(),
+                    sessions.clone(),
+                    handed_over.get(&peer).cloned(),
+                );
+            },
+            &stopper,
+            &resumed,
+        )
+        .await;
+    });
+    stop
 }
 
 /// Serves one peer on the server it lands on.
@@ -748,6 +1067,8 @@ fn spawn_session(
     shutdown: Arc<std::sync::atomic::AtomicBool>,
     registry: Arc<Registry>,
     voice_bind: Option<Arc<VoiceBind>>,
+    sessions: Arc<litespeak_server::sessions::Sessions>,
+    resumed: Option<litespeak_server::handover::SessionHandover>,
 ) {
     // A client lands on the first server that accepts joins; the query picks
     // with `use sid=`. The handshake carries no server id.
@@ -758,7 +1079,7 @@ fn spawn_session(
     let world = server.world.clone();
     let config = server.config(local.port());
     tokio::spawn(async move {
-        let result = litespeak_server::session::serve_with_files(
+        let result = litespeak_server::session::serve_resumed(
             udp,
             peer,
             local,
@@ -771,6 +1092,8 @@ fn spawn_session(
             Some(registry),
             server_id,
             voice_bind,
+            resumed,
+            sessions,
         )
         .await;
         // Tells the dispatcher this peer is free, so its next packet starts a

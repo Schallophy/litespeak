@@ -10,6 +10,7 @@ use std::task::{Context, Poll};
 use futures::prelude::*;
 use num_traits::ToPrimitive;
 use pin_project_lite::pin_project;
+use serde::{Deserialize, Serialize};
 use tokio::time::{Duration, Instant, Sleep};
 use tracing::{info, trace, warn};
 use tsproto_packets::packets::*;
@@ -55,7 +56,11 @@ pub enum ResenderState {
     Disconnected,
 }
 
-#[derive(Clone, Copy, Default, Eq, Hash, PartialEq)]
+/// The id of a packet within its type, and the generation it belongs to.
+///
+/// The generation id is part of the key derivation, so it travels with the
+/// id when a connection is handed to another process.
+#[derive(Clone, Copy, Default, Eq, Hash, PartialEq, Deserialize, Serialize)]
 pub struct PartialPacketId {
     pub generation_id: u32,
     pub packet_id: u16,

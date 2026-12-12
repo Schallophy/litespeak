@@ -48,6 +48,7 @@ async fn spawn_server() -> SocketAddr {
                     Some(registry),
                     server.id,
                     None,
+                    std::sync::Arc::new(litespeak_server::sessions::Sessions::new()),
                 )
                 .await;
                 let _ = finished.send(true);

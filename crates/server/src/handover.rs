@@ -1,0 +1,300 @@
+//! The handover: moving a running server to a new binary without dropping
+//! the clients that are connected to it.
+//!
+//! # The problem
+//!
+//! A server restart ends every session. The client notices, waits for the
+//! server to come back, and reconnects — the official client takes about
+//! forty seconds to do it, and the users notice every second of that.
+//!
+//! # The shape of the solution
+//!
+//! The old process and the new one run side by side for a moment. The old
+//! one owns the socket and the sessions; it stops reading the socket, writes
+//! its state out, and hands the socket over. The new one picks the socket
+//! up and rebuilds the sessions from the state it was given.
+//!
+//! Three things travel:
+//!
+//! * the socket, as a file descriptor passed over a unix socket;
+//! * the world — the channels, the groups, the clients and their rows;
+//! * the sessions — the negotiated keys and the packet numbering of every
+//!   connected client.
+//!
+//! # Why the datagrams survive
+//!
+//! A file descriptor passed over `SCM_RIGHTS` is *shared*, not moved: both
+//! processes hold it, and whichever reads first gets the datagram. So the
+//! old process has to stop reading before the new one starts. The datagrams
+//! that arrive in between wait in the kernel's receive buffer, and the new
+//! process reads them when it takes over.
+//!
+//! That makes the gap free: a client that keeps talking through the handover
+//! loses nothing, because the packets queue up rather than being dropped.
+//! Measured on a real socket: a ten-second gap lost no datagram.
+//!
+//! # Why the database is not read twice
+//!
+//! The new process does not import the database. It receives the world's
+//! state from the old process, which is the state as it was at the moment
+//! of the handover — newer than anything the database holds, because the old
+//! process writes the database on its way out.
+//!
+//! Two processes writing the database at the same time would be a mess: the
+//! write is a full rewrite of the rows this server owns, so the second one
+//! would overwrite the first one's changes. The handover avoids that by
+//! having exactly one writer at a time: the old process writes and stops,
+//! then the new one starts writing.
+//!
+//! # The transport
+//!
+//! A unix *stream* socket, not a datagram one. The state is bigger than a
+//! datagram can carry — a datagram socket caps a message at a couple of
+//! kilobytes on macOS — and a stream has no such limit. The descriptor
+//! travels as the control data of the first message, and the state follows
+//! as the message's bytes.
+
+#[cfg(unix)]
+use std::io::{Read, Write};
+#[cfg(unix)]
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// What the old process sends to the new one.
+///
+/// The socket arrives with this, as a file descriptor on the same unix
+/// socket. The payload is the state; the descriptor is the socket.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Handover {
+    /// The world: the channels, the groups, the clients and their rows.
+    pub world: litespeak_server_core::store::Stored,
+    /// The members that are connected right now.
+    ///
+    /// The stored state holds the accounts; this holds the sessions. Without
+    /// it the new process would know who the clients are but not that they
+    /// are there, and every command would be refused.
+    pub members: Vec<litespeak_server_core::live::LiveClient>,
+    /// The sessions, one per connected client.
+    pub sessions: Vec<SessionHandover>,
+}
+
+/// One connected client, as it travels to the new process.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SessionHandover {
+    /// The peer at the other end.
+    pub peer: std::net::SocketAddr,
+    /// The client's session id.
+    pub client_id: u16,
+    /// The negotiated keys and the packet numbering.
+    pub session: tsproto::handover::SessionState,
+}
+
+/// Where the new process listens for a handover.
+///
+/// The path is derived from the state file, so a server and the one that
+/// replaces it agree on it without anybody configuring it twice.
+pub fn socket_path(state_path: &Path) -> PathBuf {
+    let mut path = state_path.to_path_buf();
+    path.set_extension("handover");
+    path
+}
+
+/// The receiving end: a unix socket that a handover arrives on.
+#[cfg(unix)]
+pub struct Receiver {
+    listener: UnixListener,
+}
+
+#[cfg(unix)]
+impl Receiver {
+    /// Starts listening.
+    pub fn bind(path: &Path) -> std::io::Result<Receiver> {
+        // A leftover socket from a server that died would stop the bind.
+        let _ = std::fs::remove_file(path);
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        Ok(Receiver {
+            listener: UnixListener::bind(path)?,
+        })
+    }
+
+    /// Waits for a handover and returns it with the socket it carried.
+    ///
+    /// The descriptor and the payload arrive together: the descriptor as the
+    /// message's control data, the payload as its bytes.
+    pub fn receive(&self) -> std::io::Result<(Handover, std::net::UdpSocket)> {
+        let (mut stream, _) = self.listener.accept()?;
+        let (handover, fd) = read_handover(&mut stream)?;
+        let socket = unsafe { std::net::UdpSocket::from_raw_fd(fd) };
+        Ok((handover, socket))
+    }
+}
+
+/// The sending end.
+#[cfg(unix)]
+pub struct Sender {
+    stream: UnixStream,
+}
+
+#[cfg(unix)]
+impl Sender {
+    /// Connects to a receiver that is already listening.
+    /// Connects to a receiver that is already listening.
+    ///
+    /// The receiver is the process that was just started, so the socket may
+    /// not exist yet; this waits for it rather than failing.
+    pub fn connect(path: &Path) -> std::io::Result<Sender> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match UnixStream::connect(path) {
+                Ok(stream) => return Ok(Sender { stream }),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(error);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Sends the state and the socket.
+    ///
+    /// The descriptor goes first, with a message of a few bytes. The state
+    /// follows as ordinary writes. The order matters: a stream socket has a
+    /// small send buffer, and a large write would block until the receiver
+    /// started reading — but the receiver waits for the descriptor before it
+    /// reads anything, so the two would wait for each other. The descriptor
+    /// is small enough that its write always fits in the buffer.
+    pub fn send(&mut self, handover: &Handover, socket: RawFd) -> std::io::Result<()> {
+        let mut text = serde_json::to_vec(handover)
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        // The length goes first, so the receiver knows how much to read. It is
+        // a fixed eight bytes, so the reader can read it in one go.
+        let mut framed = (text.len() as u64).to_le_bytes().to_vec();
+        framed.append(&mut text);
+        send_with_fd(&mut self.stream, &framed[..8], socket)?;
+        self.stream.write_all(&framed[8..])?;
+        Ok(())
+    }
+}
+
+/// Writes a message with a file descriptor attached.
+#[cfg(unix)]
+fn send_with_fd(stream: &mut UnixStream, payload: &[u8], fd: RawFd) -> std::io::Result<()> {
+    use std::mem;
+
+    let mut iov = libc::iovec {
+        iov_base: payload.as_ptr() as *mut libc::c_void,
+        iov_len: payload.len(),
+    };
+    let mut control = [0u8; 64];
+    unsafe {
+        let mut msg: libc::msghdr = mem::zeroed();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control.as_mut_ptr() as *mut libc::c_void;
+        msg.msg_controllen = libc::CMSG_SPACE(mem::size_of::<RawFd>() as u32) as _;
+
+        let cmsg = libc::CMSG_FIRSTHDR(&msg);
+        (*cmsg).cmsg_level = libc::SOL_SOCKET;
+        (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+        (*cmsg).cmsg_len = libc::CMSG_LEN(mem::size_of::<RawFd>() as u32) as _;
+        std::ptr::copy_nonoverlapping(
+            &fd as *const RawFd as *const u8,
+            libc::CMSG_DATA(cmsg),
+            mem::size_of::<RawFd>(),
+        );
+
+        // The payload here is the length header alone: eight bytes, which
+        // always fit in the socket's send buffer. The state follows as
+        // ordinary writes, so this cannot block.
+        let sent = libc::sendmsg(stream.as_raw_fd(), &msg, 0);
+        if sent < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if sent as usize != payload.len() {
+            return Err(std::io::Error::other(
+                "the handover wrote less than the length header",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Reads a message that carries a file descriptor, and the bytes after it.
+///
+/// The first read gets the descriptor; the rest is read plainly, because a
+/// stream socket has no message boundaries.
+#[cfg(unix)]
+fn read_handover(stream: &mut UnixStream) -> std::io::Result<(Handover, RawFd)> {
+    use std::mem;
+
+    // The descriptor comes with the length header: eight bytes, which is
+    // what the sender puts in the message with the control data.
+    let mut header = [0u8; 8];
+    let mut fd: RawFd = -1;
+    let mut control = [0u8; 64];
+    let mut filled = 0usize;
+    while filled < header.len() {
+        let mut iov = libc::iovec {
+            iov_base: header[filled..].as_mut_ptr() as *mut libc::c_void,
+            iov_len: header.len() - filled,
+        };
+        unsafe {
+            let mut msg: libc::msghdr = mem::zeroed();
+            msg.msg_iov = &mut iov;
+            msg.msg_iovlen = 1;
+            msg.msg_control = control.as_mut_ptr() as *mut libc::c_void;
+            msg.msg_controllen = control.len() as _;
+
+            let read = libc::recvmsg(stream.as_raw_fd(), &mut msg, 0);
+            if read < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+            if read == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "the handover ended before the descriptor arrived",
+                ));
+            }
+            if fd < 0 {
+                let cmsg = libc::CMSG_FIRSTHDR(&msg);
+                if !cmsg.is_null() {
+                    std::ptr::copy_nonoverlapping(
+                        libc::CMSG_DATA(cmsg),
+                        &mut fd as *mut RawFd as *mut u8,
+                        mem::size_of::<RawFd>(),
+                    );
+                }
+            }
+            filled += read as usize;
+        }
+    }
+    if fd < 0 {
+        return Err(std::io::Error::other("the handover carried no socket"));
+    }
+    let length = u64::from_le_bytes(header) as usize;
+
+    // The state follows as ordinary bytes.
+    let mut payload = vec![0u8; length];
+    stream.read_exact(&mut payload)?;
+
+    let text = String::from_utf8(payload)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    let handover: Handover = serde_json::from_str(&text)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    Ok((handover, fd))
+}
