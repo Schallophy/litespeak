@@ -6,6 +6,17 @@ and [`shells/android/CHANGELOG.md`](shells/android/CHANGELOG.md). Entries below
 predate that split and may mention client changes because the packages shared
 one version then.
 
+## server-v0.3.1 — 2026-12-12
+
+- Number the sessions on their own counter again, the way a stock server
+  does. The session id and the database row id are two different numbers,
+  and the import had started both counters at the same place, so a session
+  id and a row id were always the same value. The ids a client saw then
+  depended on how many rows the database happened to hold, so every restart
+  and every new account moved them. Measured against a live 3.13.9: its
+  session ids ran 1, 2, 3, 4, 5 while its database rows ran 121 to 125 for
+  the same connections, and its session ids restarted at 1 on every start.
+
 ## server-v0.3.0 — 2026-12-12
 
 - Report what each side of a connection last did. A session that ends now

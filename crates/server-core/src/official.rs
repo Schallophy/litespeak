@@ -366,12 +366,24 @@ fn read_server(
     // The protocol id and the database row id are two different numbers: the
     // protocol calls one `clid` and the database calls the other
     // `client_id`, and a client pairs them up from the enter-view
-    // notification. A stock server keeps the two apart by numbering its
-    // sessions from a counter that has grown past every row. Starting at 1
-    // gave a new session the id of an existing row — the `serveradmin` row at
-    // id 1 — so a client saw a `clid` that belonged to somebody else and
-    // reported "invalid clientID".
-    stored.next_client_id = u16::try_from(highest_row + 1).unwrap_or(u16::MAX);
+    // notification.
+    //
+    // A stock server counts them separately. Measured against a live 3.13.9:
+    // the protocol ids ran 1, 2, 3, 4, 5 while the database rows ran 121 to
+    // 125 for the same connections, and the protocol ids went on to 161 while
+    // the rows stopped at 125 — two independent sequences that happen to
+    // overlap. The `clients` table is an `AUTOINCREMENT` primary key, so the
+    // row ids come from the database, and the protocol ids come from the
+    // server's own connection counter.
+    //
+    // This server used to number its sessions from the highest row instead,
+    // and to start the row counter at the same place, so a session id and a
+    // row id were always the same number. That is not what a stock server
+    // does, and it has two visible effects: the ids a client sees then
+    // depend on how many rows the database happens to hold, so every restart
+    // and every new account moves them, and the two numbers never carry
+    // different information.
+    stored.next_client_id = 1;
 
     stored.tokens = read_tokens(connection, sid, &server_map, &channel_map, &channel_remap)?;
     stored.bans = read_bans(connection, sid)?;

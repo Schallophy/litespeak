@@ -1912,6 +1912,13 @@ impl State {
         version: String,
         platform: String,
     ) -> (u16, i64) {
+        // The session id and the database row id are two different numbers, and
+        // they come from two counters that run independently: the row ids
+        // come from the database and the session ids from this server's own
+        // connection counter. A stock server counts them the same way, and the
+        // two sequences overlap there too — an id that is both is not an
+        // error, because a client pairs the two from the enter-view
+        // notification.
         let id = self.next_client_id;
         self.next_client_id = self.next_client_id.wrapping_add(1);
         if self.next_client_id == 0 {
