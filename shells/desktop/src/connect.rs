@@ -452,6 +452,48 @@ impl Desktop {
         }
     }
 
+    /// Sends what was typed in the chat.
+    ///
+    /// The scope decides where it goes: the channel, the server, or the
+    /// client the private conversation is with. An empty message is not sent
+    /// at all — the server would answer it with nothing.
+    pub(crate) fn send_chat_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.chat_input.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let Some(connection) = &self.connection else {
+            return;
+        };
+        let Some(args) = send_text_args(self.chat_scope, self.chat_peer, &text) else {
+            // A private message with nobody to send it to is not a message.
+            return;
+        };
+        let error = connection.exec("send_text", &args);
+        // The box is emptied either way: a message the server refused is
+        // still a message the user wrote, and they may want to send it
+        // again.
+        self.chat_input
+            .update(cx, |state, cx| state.set_value(String::new(), window, cx));
+        if !error.is_empty() {
+            self.connection
+                .as_mut()
+                .expect("the connection is there")
+                .push_error(&error);
+        }
+    }
+
+    /// Opens the private conversation with a client.
+    ///
+    /// The conversation is a scope of the one log of every message, so
+    /// switching to it shows what was already said to that client.
+    pub(crate) fn open_private_chat(&mut self, peer_id: i32, peer_name: String) {
+        self.chat_peer = peer_id;
+        self.chat_peer_name = peer_name;
+        self.chat_scope = crate::chat::ChatScope::Private;
+        self.right_tab = crate::app::RightTab::Chat;
+    }
+
     /// Folds a channel's member list away, or unfolds it.
     ///
     /// Everything starts expanded. Folding one channel says nothing about
@@ -727,5 +769,41 @@ pub(crate) fn join_channel_args(channel_id: i64, password: Option<&str>) -> Stri
             serde_json::to_string(password).unwrap_or_default()
         ),
         None => format!(r#"{{"channelId":{channel_id}}}"#),
+    }
+}
+
+/// A string as a JSON value.
+///
+/// A message is a message: it may hold a quote, a backslash or a newline,
+/// and the command it travels in is JSON.
+fn json(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+/// The arguments of the command that sends a message.
+///
+/// The scope decides the target: the channel this client is in, the whole
+/// server, or one other client by id.
+pub(crate) fn send_text_args(
+    scope: crate::chat::ChatScope,
+    peer_id: i32,
+    text: &str,
+) -> Option<String> {
+    let quoted = json(text);
+    match scope {
+        crate::chat::ChatScope::Channel => {
+            Some(format!(r#"{{"target":"channel","message":{quoted}}}"#))
+        }
+        crate::chat::ChatScope::Server => {
+            Some(format!(r#"{{"target":"server","message":{quoted}}}"#))
+        }
+        crate::chat::ChatScope::Private => {
+            if peer_id == 0 {
+                return None;
+            }
+            Some(format!(
+                r#"{{"target":"client","clientId":{peer_id},"message":{quoted}}}"#
+            ))
+        }
     }
 }

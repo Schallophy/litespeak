@@ -48,7 +48,7 @@ fn channel(id: i64, name: &str) -> ChannelEntry {
 fn tree_with_a_member(cx: &mut TestAppContext) -> (Entity<Desktop>, VisualTestContext) {
     // The divider's appearance asks the theme for its colours.
     cx.update(gpui_kit::init);
-    let window = cx.open_window(size(px(1000.), px(600.)), |_, cx| {
+    let window = cx.open_window(size(px(1000.), px(600.)), |window, cx| {
         let mut snapshot = litespeak_client::Snapshot::default();
         snapshot.channel_tree = vec![ChannelNode {
             id: CHANNEL_ID,
@@ -78,6 +78,13 @@ fn tree_with_a_member(cx: &mut TestAppContext) -> (Entity<Desktop>, VisualTestCo
             seen_log_revision: 0,
             folded_channels: std::collections::HashSet::new(),
             password_prompt: None,
+            chat_scope: crate::chat::ChatScope::Channel,
+            chat_peer: 0,
+            chat_peer_name: String::new(),
+            chat_input: cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx)),
+            chat_scroll: gpui::ScrollHandle::new(),
+            seen_chat_count: 0,
+            right_tab: crate::app::RightTab::Chat,
         }
     });
     let mut cx = VisualTestContext::from_window(window.into(), cx);

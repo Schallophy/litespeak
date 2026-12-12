@@ -65,6 +65,36 @@ pub struct Desktop {
     /// floating layer over the window, not a row in the layout, so the tree
     /// does not jump when it opens.
     pub(crate) password_prompt: Option<ChannelPrompt>,
+    /// Which conversation the chat is showing.
+    pub(crate) chat_scope: crate::chat::ChatScope,
+    /// The client the private conversation is with, or `0` for none.
+    ///
+    /// The private scope is only offered when there is a client to talk to:
+    /// a private chat with nobody is an empty box.
+    pub(crate) chat_peer: i32,
+    /// The name of that client, shown in the scope row.
+    pub(crate) chat_peer_name: String,
+    /// The message being typed.
+    pub(crate) chat_input: Entity<gpui_kit::component::input::InputState>,
+    pub(crate) chat_scroll: ScrollHandle,
+    /// How many messages were on screen last frame.
+    ///
+    /// A new message means the view should follow it: a chat that stays
+    /// scrolled where it was hides the thing the user is waiting for.
+    pub(crate) seen_chat_count: usize,
+    /// Which pane the right column is showing.
+    pub(crate) right_tab: RightTab,
+}
+
+/// Which pane the right column is showing.
+///
+/// The chat is what the user is there for; the log is what they read when
+/// something went wrong. Both are worth having on screen at once, so they
+/// are tabs rather than one replacing the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RightTab {
+    Chat,
+    Log,
 }
 
 /// A channel whose password the shell is asking for.
@@ -131,7 +161,7 @@ impl Render for Desktop {
         let right_pane = if self.show_settings {
             self.render_settings(cx).into_any_element()
         } else {
-            self.render_connection_log(cx).into_any_element()
+            self.render_right_column(cx).into_any_element()
         };
         let dropdown_open = self.show_settings && self.language_dropdown_open;
         let dropdown_top = SETTINGS_PAD + SETTINGS_TITLE_H + SETTINGS_GAP + CONTROL_HEIGHT + 2.;
@@ -475,6 +505,14 @@ pub fn open_window(cx: &mut App) {
                     seen_log_revision: 0,
                     folded_channels: HashSet::new(),
                     password_prompt: None,
+                    chat_scope: crate::chat::ChatScope::Channel,
+                    chat_peer: 0,
+                    chat_peer_name: String::new(),
+                    chat_input: cx
+                        .new(|cx| gpui_kit::component::input::InputState::new(window, cx)),
+                    chat_scroll: ScrollHandle::new(),
+                    seen_chat_count: 0,
+                    right_tab: crate::app::RightTab::Chat,
                 };
                 cx.observe_global_in::<LanguagePreference>(
                     window,

@@ -1,0 +1,161 @@
+//! The chat: what was said, and to whom.
+//!
+//! Three scopes, the way TeamSpeak has them: the channel the client is in,
+//! the whole server, and one other client. A message belongs to exactly one
+//! of them, and the scope row at the top of the chat says which one is on
+//! screen.
+//!
+//! A poke is a private message that is not text. It arrives in the same
+//! conversation as the text sent to that client, so it is kept there and
+//! marked, rather than being pushed somewhere of its own.
+
+use litespeak_client::{QueuedEvent, Value};
+
+/// Which conversation a message belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChatScope {
+    /// The channel this client is in.
+    Channel,
+    /// The whole server.
+    Server,
+    /// One other client.
+    Private,
+}
+
+/// One line in the chat.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ChatMessage {
+    pub(crate) scope: ChatScope,
+    /// The client id of the other side, for a private message. `0` otherwise.
+    pub(crate) peer_id: i32,
+    pub(crate) from_id: i32,
+    pub(crate) from_name: String,
+    pub(crate) text: String,
+    /// Whether this client wrote it. Own messages are the only right-aligned
+    /// ones, which is what makes a busy channel readable at a glance.
+    pub(crate) mine: bool,
+    /// Whether it was a poke rather than typed text.
+    pub(crate) poke: bool,
+}
+
+/// How many messages the chat keeps.
+///
+/// The chat is a window onto a conversation, not the whole of it: a server
+/// that talks all evening would otherwise grow the shell's memory without
+/// bound.
+pub(crate) const MAX_MESSAGES: usize = 500;
+
+/// The chat's messages, newest last.
+pub(crate) type ChatLog = Vec<ChatMessage>;
+
+/// Reads a chat message out of a `text_message` event.
+///
+/// Returns `None` for an event that is not one, so the caller can go on to
+/// the next kind.
+pub(crate) fn message_from_event(event: &QueuedEvent) -> Option<ChatMessage> {
+    if event.kind != "text_message" {
+        return None;
+    }
+    let target = text_field(event, "target")?;
+    let scope = match target.as_str() {
+        "channel" => ChatScope::Channel,
+        "server" => ChatScope::Server,
+        _ => ChatScope::Private,
+    };
+    let from_id = int_field(event, "from_id");
+    let mine = bool_field(event, "from_self");
+    Some(ChatMessage {
+        scope,
+        // The other side of a private message. A message this client sent
+        // names the recipient in `to_id`; one that arrived names the sender
+        // in `from_id`. The conversation is the same either way.
+        peer_id: if mine {
+            int_field(event, "to_id")
+        } else {
+            from_id
+        },
+        from_id,
+        from_name: text_field(event, "from_name").unwrap_or_default(),
+        text: text_field(event, "message").unwrap_or_default(),
+        mine,
+        poke: false,
+    })
+}
+
+/// Reads a poke out of a `poked` event.
+///
+/// A poke is addressed to one client and belongs in that client's
+/// conversation, so it carries the sender's id as the peer.
+pub(crate) fn poke_from_event(event: &QueuedEvent) -> Option<ChatMessage> {
+    if event.kind != "poked" {
+        return None;
+    }
+    Some(ChatMessage {
+        scope: ChatScope::Private,
+        peer_id: int_field(event, "from_id"),
+        from_id: int_field(event, "from_id"),
+        from_name: text_field(event, "from_name").unwrap_or_default(),
+        text: text_field(event, "message").unwrap_or_default(),
+        mine: false,
+        poke: true,
+    })
+}
+
+/// Adds a message, keeping the log to its size.
+///
+/// The oldest message goes: a chat that only ever grows is a leak, and the
+/// part of a conversation that matters is the recent one.
+pub(crate) fn push_message(log: &mut ChatLog, message: ChatMessage) {
+    log.push(message);
+    let excess = log.len().saturating_sub(MAX_MESSAGES);
+    if excess > 0 {
+        log.drain(..excess);
+    }
+}
+
+/// Whether a message belongs on screen.
+///
+/// The private scope shows one conversation at a time: the one with the
+/// client the user is talking to.
+pub(crate) fn is_in_scope(message: &ChatMessage, scope: ChatScope, peer_id: i32) -> bool {
+    match scope {
+        ChatScope::Channel => message.scope == ChatScope::Channel,
+        ChatScope::Server => message.scope == ChatScope::Server,
+        ChatScope::Private => {
+            message.scope == ChatScope::Private
+                && (peer_id == 0 || message.peer_id == peer_id || message.from_id == peer_id)
+        }
+    }
+}
+
+fn text_field(event: &QueuedEvent, key: &str) -> Option<String> {
+    event
+        .data
+        .iter()
+        .find(|(name, _)| name == key)
+        .and_then(|(_, value)| match value {
+            Value::Str(text) => Some(text.clone()),
+            _ => None,
+        })
+}
+
+fn int_field(event: &QueuedEvent, key: &str) -> i32 {
+    event
+        .data
+        .iter()
+        .find(|(name, _)| name == key)
+        .and_then(|(_, value)| match value {
+            Value::Int(number) => Some(*number),
+            Value::Long(number) => Some(*number as i32),
+            _ => None,
+        })
+        .unwrap_or(0)
+}
+
+fn bool_field(event: &QueuedEvent, key: &str) -> bool {
+    event
+        .data
+        .iter()
+        .find(|(name, _)| name == key)
+        .is_some_and(|(_, value)| matches!(value, Value::Bool(true)))
+}

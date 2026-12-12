@@ -1,0 +1,200 @@
+//! The chat: which conversation a message belongs to, and what the log keeps.
+//!
+//! A message arrives as an event with a target and a sender, and the shell
+//! decides from that which conversation it belongs to. That decision is the
+//! thing worth pinning: a message filed under the wrong scope disappears
+//! from the conversation it was said in.
+
+use litespeak_client::QueuedEvent;
+
+use crate::chat::{
+    ChatMessage, ChatScope, MAX_MESSAGES, is_in_scope, message_from_event, poke_from_event,
+    push_message,
+};
+
+/// A `text_message` event the server would send for a channel message.
+fn channel_message(from_id: i32, from_name: &str, text: &str, mine: bool) -> QueuedEvent {
+    QueuedEvent::new("text_message")
+        .str("target", "channel")
+        .int("from_id", from_id)
+        .str("from_name", from_name)
+        .str("from_uid", "uid-1")
+        .str("message", text)
+        .int("to_id", 0)
+        .bool("from_self", mine)
+        .long("timestamp", 0)
+        .long("timestamp_ms", 0)
+}
+
+/// A private message this client sent, addressed to `to_id`.
+fn private_message_mine(to_id: i32, text: &str) -> QueuedEvent {
+    QueuedEvent::new("text_message")
+        .str("target", "client")
+        .int("from_id", 1)
+        .str("from_name", "Me")
+        .str("from_uid", "uid-2")
+        .str("message", text)
+        .int("to_id", to_id)
+        .bool("from_self", true)
+        .long("timestamp", 0)
+        .long("timestamp_ms", 0)
+}
+
+/// A private message that arrived, sent by `from_id`.
+fn private_message_from(from_id: i32, from_name: &str, text: &str) -> QueuedEvent {
+    QueuedEvent::new("text_message")
+        .str("target", "client")
+        .int("from_id", from_id)
+        .str("from_name", from_name)
+        .str("from_uid", "uid-3")
+        .str("message", text)
+        .int("to_id", 1)
+        .bool("from_self", false)
+        .long("timestamp", 0)
+        .long("timestamp_ms", 0)
+}
+
+#[test]
+fn a_channel_message_is_filed_under_the_channel() {
+    let message =
+        message_from_event(&channel_message(2, "Bob", "hello", false)).expect("a message");
+    assert_eq!(message.scope, ChatScope::Channel);
+    assert_eq!(message.from_id, 2);
+    assert_eq!(message.from_name, "Bob");
+    assert_eq!(message.text, "hello");
+    assert!(!message.mine);
+}
+
+#[test]
+fn an_event_that_is_not_a_message_is_not_one() {
+    let other = QueuedEvent::new("disconnected");
+    assert!(message_from_event(&other).is_none());
+    assert!(poke_from_event(&other).is_none());
+}
+
+#[test]
+fn a_message_i_sent_names_the_recipient_as_the_peer() {
+    // A private message this client sent carries the recipient in `to_id`.
+    // The conversation is with them, not with this client.
+    let message = message_from_event(&private_message_mine(9, "hi")).expect("a message");
+    assert_eq!(message.scope, ChatScope::Private);
+    assert!(message.mine);
+    assert_eq!(
+        message.peer_id, 9,
+        "the peer was not the client the message was sent to"
+    );
+}
+
+#[test]
+fn a_message_i_received_names_the_sender_as_the_peer() {
+    // A private message that arrived carries the sender in `from_id`, and
+    // the recipient in `to_id` is this client. The conversation is with the
+    // sender.
+    let message = message_from_event(&private_message_from(9, "Bob", "hi")).expect("a message");
+    assert_eq!(message.scope, ChatScope::Private);
+    assert!(!message.mine);
+    assert_eq!(
+        message.peer_id, 9,
+        "the peer was not the client who sent the message"
+    );
+}
+
+#[test]
+fn a_poke_lands_in_the_private_conversation_with_its_sender() {
+    let poke = QueuedEvent::new("poked")
+        .int("from_id", 9)
+        .str("from_name", "Bob")
+        .str("message", "hey");
+    let message = poke_from_event(&poke).expect("a poke");
+    assert_eq!(message.scope, ChatScope::Private);
+    assert_eq!(message.peer_id, 9);
+    assert!(message.poke);
+    assert!(!message.mine);
+}
+
+#[test]
+fn the_private_scope_shows_one_conversation() {
+    let to_nine = message_from_event(&private_message_from(9, "Bob", "hi")).expect("a message");
+    let to_ten = message_from_event(&private_message_from(10, "Carol", "hi")).expect("a message");
+
+    assert!(is_in_scope(&to_nine, ChatScope::Private, 9));
+    assert!(!is_in_scope(&to_ten, ChatScope::Private, 9));
+}
+
+#[test]
+fn the_channel_scope_hides_private_and_server_messages() {
+    let channel = message_from_event(&channel_message(2, "Bob", "hi", false)).expect("a message");
+    let private = message_from_event(&private_message_from(9, "Bob", "hi")).expect("a message");
+    let server = {
+        let mut event = channel_message(2, "Bob", "hi", false);
+        event.data[0].1 = litespeak_client::Value::Str("server".to_string());
+        event
+    };
+    let server = message_from_event(&server).expect("a message");
+
+    assert!(is_in_scope(&channel, ChatScope::Channel, 0));
+    assert!(!is_in_scope(&private, ChatScope::Channel, 0));
+    assert!(!is_in_scope(&server, ChatScope::Channel, 0));
+}
+
+#[test]
+fn the_log_stops_growing() {
+    let mut log = Vec::new();
+    for index in 0..(MAX_MESSAGES + 20) {
+        push_message(
+            &mut log,
+            ChatMessage {
+                scope: ChatScope::Channel,
+                peer_id: 0,
+                from_id: 1,
+                from_name: "Me".to_string(),
+                text: format!("{index}"),
+                mine: true,
+                poke: false,
+            },
+        );
+    }
+    assert_eq!(log.len(), MAX_MESSAGES, "the log grew past its bound");
+    // The oldest went, and the newest stayed: the recent part of a
+    // conversation is the part that matters.
+    assert_eq!(log.first().expect("a message").text, "20");
+    assert_eq!(
+        log.last().expect("a message").text,
+        (MAX_MESSAGES + 19).to_string()
+    );
+}
+
+#[test]
+fn a_channel_message_goes_to_the_channel() {
+    assert_eq!(
+        crate::connect::send_text_args(ChatScope::Channel, 0, "hi").expect("args"),
+        r#"{"target":"channel","message":"hi"}"#
+    );
+}
+
+#[test]
+fn a_private_message_goes_to_the_client() {
+    assert_eq!(
+        crate::connect::send_text_args(ChatScope::Private, 9, "hi").expect("args"),
+        r#"{"target":"client","clientId":9,"message":"hi"}"#
+    );
+}
+
+#[test]
+fn a_private_message_with_nobody_to_send_to_is_not_sent() {
+    // The private scope with no peer has no recipient, so there is no command
+    // to build: sending one would be a command the server refuses.
+    assert!(crate::connect::send_text_args(ChatScope::Private, 0, "hi").is_none());
+}
+
+#[test]
+fn a_message_with_a_quote_in_it_survives_the_trip() {
+    // The command is JSON, so a raw quote in the text would end the string
+    // early and change the command.
+    let args =
+        crate::connect::send_text_args(ChatScope::Channel, 0, r#"he said "hi""#).expect("args");
+    assert_eq!(args, r#"{"target":"channel","message":"he said \"hi\""}"#);
+    // And the server-side parser has to read it back as what was typed.
+    let parsed: serde_json::Value = serde_json::from_str(&args).expect("valid JSON");
+    assert_eq!(parsed["message"], r#"he said "hi""#);
+}

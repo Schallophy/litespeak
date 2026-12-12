@@ -78,6 +78,8 @@ pub(crate) struct Connection {
     pub(crate) snapshot: Snapshot,
     pub(crate) log: Vec<LogEntry>,
     pub(crate) log_revision: u64,
+    /// What was said, in every scope.
+    pub(crate) chat: crate::chat::ChatLog,
     pub(crate) ended: bool,
     pub(crate) failed: bool,
     pub(crate) was_connected: bool,
@@ -93,6 +95,7 @@ impl Connection {
             session: Some(session),
             snapshot: Snapshot::default(),
             log: Vec::new(),
+            chat: Vec::new(),
             log_revision: 0,
             ended: false,
             failed: false,
@@ -116,6 +119,7 @@ impl Connection {
             session: None,
             snapshot,
             log: Vec::new(),
+            chat: Vec::new(),
             log_revision: 0,
             ended: false,
             failed: false,
@@ -232,9 +236,24 @@ impl Connection {
                 message: text_field(&event, "message"),
                 permission: text_field(&event, "missing_permission"),
             },
-            _ => return,
+            _ => {
+                // Not a log entry: it may be a message. A message is not a
+                // log line — it belongs in the chat, not in the record of
+                // what went wrong.
+                self.record_chat(event);
+                return;
+            }
         };
         self.push(kind);
+    }
+
+    /// Puts a message into the chat, if the event carries one.
+    fn record_chat(&mut self, event: QueuedEvent) {
+        if let Some(message) = crate::chat::message_from_event(&event) {
+            crate::chat::push_message(&mut self.chat, message);
+        } else if let Some(message) = crate::chat::poke_from_event(&event) {
+            crate::chat::push_message(&mut self.chat, message);
+        }
     }
 
     fn push(&mut self, kind: LogKind) {

@@ -160,6 +160,86 @@ pub fn away_label(language: Language) -> &'static str {
     }
 }
 
+/// The tab that shows the chat.
+pub fn tab_chat(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "聊天",
+        Language::En => "Chat",
+    }
+}
+
+/// The tab that shows the connection log.
+pub fn tab_log(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "日志",
+        Language::En => "Log",
+    }
+}
+
+/// The chat scope that shows the channel this client is in.
+pub fn chat_scope_channel(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "频道",
+        Language::En => "Channel",
+    }
+}
+
+/// The chat scope that shows the whole server.
+pub fn chat_scope_server(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "服务器",
+        Language::En => "Server",
+    }
+}
+
+/// The name of this client in its own messages.
+pub fn chat_you(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "我",
+        Language::En => "Me",
+    }
+}
+
+/// A poke, drawn as a line of its own.
+pub fn chat_poke(language: Language, from: &str, text: &str) -> String {
+    match language {
+        Language::ZhHans => format!("{from} 戳了你：{text}"),
+        Language::En => format!("{from} poked you: {text}"),
+    }
+}
+
+/// The button that sends the message.
+pub fn chat_send(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "发送",
+        Language::En => "Send",
+    }
+}
+
+/// The placeholder in the channel chat's box.
+pub fn chat_hint_channel(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "说点什么…",
+        Language::En => "Message the channel…",
+    }
+}
+
+/// The placeholder in the server chat's box.
+pub fn chat_hint_server(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "对整个服务器说…",
+        Language::En => "Message the server…",
+    }
+}
+
+/// The placeholder in the private chat's box.
+pub fn chat_hint_private(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "私聊…",
+        Language::En => "Message…",
+    }
+}
+
 /// The title of the prompt that asks for a channel's password.
 pub fn channel_password_title(language: Language) -> &'static str {
     match language {

@@ -66,6 +66,7 @@ impl Desktop {
                         .iter()
                         .filter(|user| user.channel_id == channel.id)
                         .map(|user| Member {
+                            id: user.id,
                             nickname: user.nickname.clone(),
                             talking: user.talking,
                             away: user.away,
@@ -80,7 +81,7 @@ impl Desktop {
             let channel_id = row.id;
             let mut members = div().flex().flex_col();
             for member in &row.members {
-                members = members.child(self.render_member(member));
+                members = members.child(self.render_member(cx, member));
             }
 
             rows = rows.child(
@@ -190,7 +191,13 @@ impl Desktop {
     }
 
     /// One client in a channel's member list.
-    fn render_member(&self, member: &Member) -> Div {
+    ///
+    /// A double click on a member opens the private conversation with them:
+    /// the name is the only handle a member has, so it is also the way to
+    /// talk to them.
+    fn render_member(&self, cx: &mut Context<Self>, member: &Member) -> Div {
+        let id = member.id;
+        let nickname = member.nickname.clone();
         let mut row = div()
             .flex()
             .items_center()
@@ -199,6 +206,17 @@ impl Desktop {
             .pl(px(MEMBER_INDENT))
             .pr(px(12.))
             .debug_selector(|| member.nickname.clone())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    if event.click_count < 2 {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    this.open_private_chat(id, nickname.clone());
+                    cx.notify();
+                }),
+            )
             .child(
                 div()
                     .flex_1()
@@ -237,6 +255,7 @@ struct ChannelRow {
 
 /// One client as a member list draws it.
 struct Member {
+    id: i32,
     nickname: String,
     talking: bool,
     away: bool,

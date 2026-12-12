@@ -2,6 +2,10 @@
 
 mod app;
 mod channels;
+mod chat;
+mod chat_pane;
+#[cfg(test)]
+mod chat_test;
 mod connect;
 mod debug;
 mod divider;
@@ -13,6 +17,7 @@ mod listener_test;
 mod log_pane;
 mod password_prompt;
 mod persist;
+mod right_column;
 mod session;
 mod settings;
 mod theme;
