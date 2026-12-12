@@ -139,10 +139,24 @@ pub struct Sender {
 
 impl Sender {
     /// Connects to a receiver that is already listening.
+    /// Connects to a receiver that is already listening.
+    ///
+    /// The receiver is the process that was just started, so the socket may
+    /// not exist yet; this waits for it rather than failing.
     pub fn connect(path: &Path) -> std::io::Result<Sender> {
-        Ok(Sender {
-            stream: UnixStream::connect(path)?,
-        })
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match UnixStream::connect(path) {
+                Ok(stream) => return Ok(Sender { stream }),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(error);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     /// Sends the state and the socket.
