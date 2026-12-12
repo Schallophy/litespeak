@@ -41,6 +41,7 @@ pub use litespeak_server_core::{
 };
 
 pub use litespeak_server_commands as commands;
+pub mod capture;
 pub mod diagnostics;
 pub mod handover;
 pub mod query;

@@ -28,6 +28,8 @@ async fn main() -> std::io::Result<()> {
     litespeak_server::commands::mark_instance_start();
     let process_started = std::time::Instant::now();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    // A plaintext command capture, when one was asked for.
+    litespeak_server::capture::init();
 
     // `--config <ts3server.ini>` makes this server read an official config and,
     // when its own state is still missing, import the official SQLite database

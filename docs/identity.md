@@ -141,3 +141,69 @@ These are two unrelated secrets and a shell should not conflate them.
 
 The account key does not contain the identity private key. See
 `docs/myteamspeak.md` for the account side.
+
+## `invalid clientID`: what the stock client refuses
+
+The stock client keys its member book by the session id (`clid`) and pairs each
+entry with an account row (`client_database_id`). "invalid clientID" is the
+family name for a reply that breaks one of those pairs. The server has to keep
+five things true; each one, when broken, is a report of that error:
+
+| # | invariant | the stock client's reaction |
+|---|---|---|
+| 1 | the client's own `clid` (from `initserver`) is in the member list | "you are not connected to this server" |
+| 2 | two members never share a `clid` | the second silently overwrites the first, then an update refers to the wrong one |
+| 3 | a `clid` is announced (enter-view) once per session | `clientID != m_clientID` assertion |
+| 4 | an account (`uid`) keeps its row across a reconnect | identity changed |
+| 5 | an account never has two live sessions with one row | identity changed, or a stale session's leave removes the live one |
+
+Two things that look like violations and are **not**:
+
+* A `clid` equal to *another* member's row id. Measured on a live 3.13.9: its
+  `clid`s ran 1–161 while its rows ran 1–125, so the two sets overlap and the
+  stock client is fine with it — the enter-view pairs them explicitly.
+* A different `clid` after a reconnect. Session ids are per connection; only
+  the row is per account.
+
+The server's own counters must therefore be independent: `next_client_id`
+starts at 1 on every launch and has nothing to do with the database's row ids.
+Binding the two was the original bug (`server-v0.3.1`).
+
+## Checking it without the stock client
+
+`crates/server/tests/identity.rs` drives the real client against the real
+server and checks the invariants above, so a regression fails in CI instead of
+on a user's screen:
+
+| test | what it pins |
+|---|---|
+| `a_reconnect_keeps_the_account_row` | the same identity lands on the same row |
+| `two_devices_share_an_account_without_confusing_ids` | one account, two machines: distinct `clid`s, one row |
+| `many_fresh_clients_get_distinct_ids` | fresh accounts get distinct rows and `clid`s |
+| `a_reconnect_storm_keeps_the_row` | eight immediate reconnects keep the row |
+| `churn_never_confuses_a_watching_client` | an observer sees every join and leave by the announced `clid` |
+
+Verified that the checks bite: giving every connection a fresh row fails the
+first test with `the reconnect landed on a different account row`, and making
+session ids collide fails two others.
+
+## Seeing what the server actually sent
+
+A bug that only the stock client reports is hard to reproduce without its
+traffic. `LITESPEAK_CAPTURE=<path>` writes every decrypted command in both
+directions, one per line:
+
+```sh
+LITESPEAK_CAPTURE=/tmp/commands.log litespeak-server 127.0.0.1:9987
+# 1797107156 C2S clientinit client_nickname=Alice ...
+# 1797107156 S2C initserver virtualserver_name=... client_id=1 ...
+# 1797107156 S2C notifycliententerview clid=1 client_database_id=1 ...
+```
+
+Handshake packets are encrypted before they reach the command layer, so they
+appear as `<n bytes, not a readable command>`; everything after the handshake
+is plaintext. It is off unless the variable is set.
+
+The file holds command text, which includes what the commands carry: nicknames,
+UIDs, channel names. Treat it like a server log — turn it on for the debugging
+window, then turn it off and delete it.
