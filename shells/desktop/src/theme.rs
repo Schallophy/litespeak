@@ -11,6 +11,11 @@ pub const INPUT: u32 = 0x1B1B1B;
 pub const SUCCESS: u32 = 0x9CC28A;
 pub const DANGER: u32 = 0xD98282;
 
+/// The divider between the columns while the pointer is on it.
+pub const DIVIDER_HOVER: u32 = 0x4A4A4A;
+/// The accent the divider takes while it is being dragged.
+pub const DIVIDER_ACTIVE: u32 = 0x83A39A;
+
 pub const SIDEBAR_MIN: f32 = 170.0;
 pub const SIDEBAR_MAX: f32 = 420.0;
 /// The width the channel tree starts at.

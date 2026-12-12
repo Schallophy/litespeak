@@ -11,6 +11,7 @@ use crate::Connections;
 use crate::LanguagePreference;
 use crate::app_menus;
 use crate::debug::{show_alignment_debug, show_drag_region};
+use crate::divider;
 use crate::i18n::{self, Language};
 use crate::theme::*;
 use crate::typography;
@@ -142,6 +143,7 @@ impl Render for Desktop {
                 // its width when the window changes size.
                 h_resizable("columns")
                     .with_state(&self.columns)
+                    .with_handle_appearance(divider::divider_appearance())
                     .child(
                         resizable_panel()
                             .size(px(SIDEBAR_DEFAULT))

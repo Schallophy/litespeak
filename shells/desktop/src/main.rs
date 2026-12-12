@@ -4,6 +4,7 @@ mod app;
 mod channels;
 mod connect;
 mod debug;
+mod divider;
 mod i18n;
 #[cfg(test)]
 mod layout_test;
