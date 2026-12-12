@@ -319,7 +319,7 @@ fn read_handover(stream: &mut UnixStream) -> std::io::Result<(Handover, RawFd)> 
     Ok((handover, fd))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::fd::AsRawFd;
