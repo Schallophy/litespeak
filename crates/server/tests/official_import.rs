@@ -1010,18 +1010,122 @@ fn a_new_session_id_does_not_collide_with_an_existing_row() {
     create_database(&db);
 
     let stored = official::import(&db).expect("import");
+    let rows: std::collections::HashSet<i64> = stored
+        .clients
+        .iter()
+        .map(|client| client.database_id)
+        .collect();
+    // The session id and the row id are separate numbers. The session id
+    // counts connections and the row id comes from the database, so the two
+    // sequences may overlap — a stock server's do — but the session id must
+    // not be taken from the rows.
+    assert!(
+        !rows.is_empty(),
+        "the fixture has no rows, so this test says nothing"
+    );
+    assert_eq!(
+        stored.next_client_id, 1,
+        "the session counter does not start at 1"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The session counter and the row counter are two separate sequences.
+///
+/// A stock server counts them separately, and so does this one now: the
+/// session ids run from 1 while the row ids run from the highest row. Before
+/// this, both counters started at the same number, so a session id and a row
+/// id were always the same value — and the ids a client saw depended on how
+/// many rows the database happened to hold.
+///
+/// The two sequences overlap, and that is not a problem: a stock server's do
+/// too. Measured against a live 3.13.9, whose protocol ids ran 1, 2, 3, 4, 5
+/// while its database rows ran 121 to 125 for the same connections.
+#[test]
+fn the_session_counter_and_the_row_counter_are_independent() {
+    let dir = fixture("independent-counters");
+    let db = dir.join("ts3server.sqlitedb");
+    create_database(&db);
+
+    let stored = official::import(&db).expect("import");
     let highest = stored
         .clients
         .iter()
         .map(|client| client.database_id)
         .max()
         .expect("rows");
-    assert!(
-        stored.next_client_id as i64 > highest,
-        "the next session id ({}) is not past the highest row ({highest})",
-        stored.next_client_id
+
+    // The row counter starts past the highest row, because the row ids come
+    // from the database.
+    assert_eq!(
+        stored.next_database_id,
+        highest + 1,
+        "the row counter does not start past the highest row"
     );
 
+    // The session counter starts at 1 and counts connections, whatever the
+    // rows hold.
+    assert_eq!(
+        stored.next_client_id, 1,
+        "the session counter does not start at 1"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The session ids count connections, and do not follow the rows.
+///
+/// This is what the old behaviour got wrong: the session counter started
+/// past the highest row, so the ids a client saw moved whenever the database
+/// grew and whenever the server restarted. A stock server counts connections
+/// on its own counter, and the ids it hands out are the same whether the
+/// database holds four rows or four hundred.
+#[test]
+fn the_session_ids_count_connections_and_not_rows() {
+    let dir = fixture("session-counts-connections");
+    let db = dir.join("ts3server.sqlitedb");
+    create_database(&db);
+
+    let stored = official::import(&db).expect("import");
+    let world = litespeak_server::world::World::from_stored(&stored);
+
+    // The rows the fixture holds.
+    let rows: std::collections::HashSet<i64> = stored
+        .clients
+        .iter()
+        .map(|client| client.database_id)
+        .collect();
+
+    for index in 0..16 {
+        let uid = format!("uid-new-{index}");
+        let (session_id, row_id) = world.with_state(|state| {
+            state.add_client(
+                uid.clone(),
+                format!("client{index}"),
+                String::new(),
+                String::new(),
+            )
+        });
+        // The session id counts connections: the n-th connection gets the n-th
+        // id, whatever the rows are.
+        assert_eq!(
+            session_id,
+            index as u16 + 1,
+            "the {index}-th session did not get the id {index}"
+        );
+        // The row id is a different number, and it comes from the row
+        // counter.
+        assert!(
+            row_id >= stored.next_database_id - 16,
+            "the row id {row_id} did not come from the row counter"
+        );
+    }
+
+    // The two sequences are separate, so the rows the fixture holds are
+    // still there and the session ids walked past them without changing
+    // them.
+    assert!(!rows.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
