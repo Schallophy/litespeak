@@ -1659,6 +1659,7 @@ async fn run_command_loop(
 
         match item? {
             StreamItem::Command(command) => {
+                crate::capture::record("C2S", command.data().packet().content());
                 let content = command.data().packet().content().to_vec();
                 let (name, _) = CommandParser::new(&content);
                 log::debug!("C2S {}", String::from_utf8_lossy(name));
@@ -2150,6 +2151,7 @@ fn refusal_message(code: u32) -> &'static str {
 /// The field set is pinned by `crates/client/tests/handshake_contract.rs`, which
 /// parses bodies captured from 3.11 and 3.13 servers.
 fn log_outgoing(packet: &tsproto_packets::packets::OutPacket) {
+    crate::capture::record("S2C", packet.content());
     let content = String::from_utf8_lossy(packet.content());
     let name = content.split(' ').next().unwrap_or("");
     // The error body carries the code the client turns into a message or a

@@ -6,6 +6,22 @@ and [`shells/android/CHANGELOG.md`](shells/android/CHANGELOG.md). Entries below
 predate that split and may mention client changes because the packages shared
 one version then.
 
+## server-v0.5.0 — 2026-12-13
+
+- `LITESPEAK_CAPTURE=<path>` writes every decrypted command in both directions
+  to a file, one per line. The stock client is hard to automate and a fault it
+  alone reports is hard to reproduce without its traffic; this makes what the
+  server actually sent it readable. Off unless the variable is set.
+- Pin the identity invariants the stock client enforces, which is what it
+  reports as `invalid clientID`: a client's own session id is in the member
+  list, no two members share one, an account keeps its database row across a
+  reconnect, and a joining member is announced once. Five tests in
+  `crates/server/tests/identity.rs` drive the real client against the real
+  server, including a reconnect storm and an observer watching others churn.
+- `docs/identity.md` records which of these are real invariants and which only
+  look like one — a session id equal to another member's row is fine, measured
+  against a live 3.13.9, and so is a new session id after a reconnect.
+
 ## server-v0.4.1 — 2026-12-13
 
 - Make a second handover work. The socket a handover listens on was left
