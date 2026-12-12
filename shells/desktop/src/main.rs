@@ -11,10 +11,13 @@ mod layout_test;
 #[cfg(test)]
 mod listener_test;
 mod log_pane;
+mod password_prompt;
 mod persist;
 mod session;
 mod settings;
 mod theme;
+#[cfg(test)]
+mod tree_test;
 mod typography;
 mod window;
 mod window_move;

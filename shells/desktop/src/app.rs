@@ -1,10 +1,13 @@
 //! Main view state and root layout.
 
+use std::collections::HashSet;
+
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds,
     WindowOptions, anchored, canvas, deferred, div, point, prelude::*, px, rgb, rgba, size,
 };
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ResizableState, h_resizable, resizable_panel};
 
 use crate::Connections;
@@ -48,6 +51,30 @@ pub struct Desktop {
     pub(crate) connect_window: Option<AnyWindowHandle>,
     pub(crate) log_scroll: ScrollHandle,
     pub(crate) seen_log_revision: u64,
+    /// The channels whose member list the user has folded away.
+    ///
+    /// Every channel starts expanded, and a channel the user folds stays
+    /// folded until they unfold it. The set is the folded ones, not the open
+    /// ones, because a channel that has not arrived yet is not folded — it is
+    /// simply not there.
+    pub(crate) folded_channels: HashSet<i64>,
+    /// The channel whose password is being asked for.
+    ///
+    /// A channel with a password cannot be entered without it, so the click
+    /// that would enter it opens a small prompt instead. The prompt is a
+    /// floating layer over the window, not a row in the layout, so the tree
+    /// does not jump when it opens.
+    pub(crate) password_prompt: Option<ChannelPrompt>,
+}
+
+/// A channel whose password the shell is asking for.
+pub(crate) struct ChannelPrompt {
+    /// The channel to enter once the password is given.
+    pub(crate) channel_id: i64,
+    /// The channel's name, shown so the prompt says what it is for.
+    pub(crate) channel_name: String,
+    /// The password field.
+    pub(crate) password: Entity<InputState>,
 }
 
 impl Desktop {
@@ -386,6 +413,7 @@ impl Render for Desktop {
                     }))
                     .child("×")
             }))
+            .children(self.render_password_prompt(cx))
     }
 }
 
@@ -445,6 +473,8 @@ pub fn open_window(cx: &mut App) {
                     connect_window: None,
                     log_scroll: ScrollHandle::new(),
                     seen_log_revision: 0,
+                    folded_channels: HashSet::new(),
+                    password_prompt: None,
                 };
                 cx.observe_global_in::<LanguagePreference>(
                     window,

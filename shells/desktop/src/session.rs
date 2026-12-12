@@ -69,7 +69,12 @@ const MAX_LOG_ENTRIES: usize = 200;
 pub(crate) struct Connection {
     pub(crate) id: u64,
     pub(crate) address: String,
-    pub(crate) session: Session,
+    /// The live session, when there is one.
+    ///
+    /// The tree draws the snapshot, not the session, so a connection that
+    /// holds only a snapshot is a thing the shell can have: the tests build
+    /// one, and a session that has been dropped leaves one behind.
+    pub(crate) session: Option<Session>,
     pub(crate) snapshot: Snapshot,
     pub(crate) log: Vec<LogEntry>,
     pub(crate) log_revision: u64,
@@ -85,7 +90,7 @@ impl Connection {
         let mut connection = Self {
             id,
             address,
-            session,
+            session: Some(session),
             snapshot: Snapshot::default(),
             log: Vec::new(),
             log_revision: 0,
@@ -99,13 +104,36 @@ impl Connection {
         Ok(connection)
     }
 
+    /// A connection that holds only a snapshot.
+    ///
+    /// The tree draws the snapshot, so a test can put one on screen without a
+    /// server behind it.
+    #[cfg(test)]
+    pub(crate) fn for_test(id: u64, snapshot: Snapshot) -> Self {
+        Self {
+            id,
+            address: "127.0.0.1:9987".to_string(),
+            session: None,
+            snapshot,
+            log: Vec::new(),
+            log_revision: 0,
+            ended: false,
+            failed: false,
+            was_connected: false,
+            started: Instant::now(),
+        }
+    }
+
     pub(crate) fn poll(&mut self) -> bool {
-        let events = self.session.drain_events();
+        let Some(session) = &self.session else {
+            return false;
+        };
+        let events = session.drain_events();
+        let snapshot = session.snapshot();
         let mut changed = !events.is_empty();
         for event in events {
             self.record_event(event);
         }
-        let snapshot = self.session.snapshot();
         if snapshot.rev != self.snapshot.rev {
             self.snapshot = snapshot;
             changed = true;
@@ -114,7 +142,9 @@ impl Connection {
     }
 
     pub(crate) fn is_connected(&self) -> bool {
-        self.session.is_connected()
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.is_connected())
     }
 
     pub(crate) fn label(&self) -> String {
@@ -126,7 +156,37 @@ impl Connection {
     }
 
     pub(crate) fn disconnect(&self) {
-        self.session.disconnect();
+        if let Some(session) = &self.session {
+            session.disconnect();
+        }
+    }
+
+    /// Sends one command to the server.
+    ///
+    /// Returns the error the shell itself produced, if any. A connection
+    /// without a session answers every command with one: there is nothing to
+    /// send it to.
+    pub(crate) fn exec(&self, name: &str, args: &str) -> String {
+        match &self.session {
+            Some(session) => session.exec(name, args),
+            None => String::new(),
+        }
+    }
+
+    /// Records a command the shell could not even send.
+    ///
+    /// The connection thread answers a command it refused with a
+    /// `command_error` event, which arrives in the log like any other. A
+    /// command the shell rejected on its own — a malformed argument, say —
+    /// never reaches the server, so the shell has to say so itself.
+    pub(crate) fn push_error(&mut self, message: &str) {
+        if message.is_empty() {
+            return;
+        }
+        self.push(LogKind::Error {
+            kind: "command".to_string(),
+            message: message.to_string(),
+        });
     }
 
     fn record_event(&mut self, event: QueuedEvent) {

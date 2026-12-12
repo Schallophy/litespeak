@@ -1,19 +1,34 @@
 //! The left-column channel tree for a live session.
+//!
+//! The tree shows every channel the server has, and under each one the
+//! clients sitting in it. Two gestures drive it:
+//!
+//! * The arrow beside a channel name folds that channel's member list away.
+//!   Everything starts expanded, and folding one channel leaves the others as
+//!   they were.
+//! * A double click on the channel name moves this client into that channel.
+//!   A channel with a password asks for it first, because the server refuses
+//!   the move without one.
+//!
+//! The tree's width belongs to the panel group: the group lays it out at the
+//! width the user gave it and draws the divider beside it.
 
 use std::collections::HashMap;
 
-use gpui::{Context, Div, div, prelude::*, px, rgb};
+use gpui::{Context, Div, MouseButton, MouseDownEvent, div, prelude::*, px, rgb};
+use gpui_kit::component::Icon;
+use gpui_kit::component::Sizable;
 use gpui_kit::component::scroll::ScrollableElement;
 
 use crate::app::Desktop;
 use crate::theme::*;
 
+/// How far the members of a channel are indented under it.
+const MEMBER_INDENT: f32 = 26.;
+
 impl Desktop {
     /// The channel tree.
-    ///
-    /// Its width is the panel group's business: the group lays it out at the
-    /// width the user gave it and draws the divider beside it.
-    pub(crate) fn render_channels(&self, _cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_channels(&mut self, cx: &mut Context<Self>) -> Div {
         let Some(connection) = &self.connection else {
             return div()
                 .size_full()
@@ -31,53 +46,92 @@ impl Desktop {
             *counts.entry(user.channel_id).or_insert(0usize) += 1;
         }
 
+        // The tree is built from owned copies: the listeners below outlive
+        // this call, so they cannot borrow the snapshot.
+        let own_channel_id = snapshot.own_channel_id;
+        let tree: Vec<ChannelRow> = snapshot
+            .channel_tree
+            .iter()
+            .filter_map(|node| {
+                let channel = channels.get(&node.id)?;
+                Some(ChannelRow {
+                    id: channel.id,
+                    name: channel.name.clone(),
+                    depth: node.depth,
+                    is_current: own_channel_id == Some(channel.id),
+                    user_count: counts.get(&channel.id).copied().unwrap_or(0),
+                    folded: self.folded_channels.contains(&channel.id),
+                    members: snapshot
+                        .users
+                        .iter()
+                        .filter(|user| user.channel_id == channel.id)
+                        .map(|user| Member {
+                            nickname: user.nickname.clone(),
+                            talking: user.talking,
+                            away: user.away,
+                        })
+                        .collect(),
+                })
+            })
+            .collect();
+
         let mut rows = div().flex().flex_col().py(px(4.));
-        for node in &snapshot.channel_tree {
-            let Some(channel) = channels.get(&node.id) else {
-                continue;
-            };
-            let is_current = snapshot.own_channel_id == Some(channel.id);
-            let user_count = counts.get(&channel.id).copied().unwrap_or(0);
-            let indent = 12. + node.depth as f32 * 14.;
+        for row in tree {
+            let channel_id = row.id;
+            let mut members = div().flex().flex_col();
+            for member in &row.members {
+                members = members.child(self.render_member(member));
+            }
 
             rows = rows.child(
                 div()
+                    .id(("channel-row", row.id as usize))
                     .relative()
                     .flex()
-                    .items_center()
-                    .h(px(28.))
-                    .pl(px(indent))
-                    .pr(px(12.))
-                    .when(is_current, |this| this.bg(rgb(SELECTED)))
-                    .hover(|this| this.bg(rgb(HOVER)))
+                    .flex_col()
+                    .when(row.is_current, |this| this.bg(rgb(SELECTED)))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .text_sm()
-                            .text_color(if is_current { rgb(TEXT) } else { rgb(MUTED) })
-                            .truncate()
-                            .child(channel.name.clone()),
+                            .flex()
+                            .items_center()
+                            .h(px(28.))
+                            .pl(px(12. + row.depth as f32 * 14.))
+                            .pr(px(12.))
+                            .hover(|this| this.bg(rgb(HOVER)))
+                            .child(self.render_fold_arrow(cx, row.id, row.folded))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .text_sm()
+                                    .text_color(if row.is_current {
+                                        rgb(TEXT)
+                                    } else {
+                                        rgb(MUTED)
+                                    })
+                                    .truncate()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(
+                                            move |this, event: &MouseDownEvent, window, cx| {
+                                                this.on_channel_name_click(
+                                                    event, channel_id, window, cx,
+                                                );
+                                            },
+                                        ),
+                                    )
+                                    .child(row.name.clone()),
+                            )
+                            .when(row.user_count > 0, |this| {
+                                this.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(MUTED))
+                                        .child(format!("{}", row.user_count)),
+                                )
+                            }),
                     )
-                    .when(user_count > 0, |this| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child(format!("{user_count}")),
-                        )
-                    })
-                    .when(is_current, |this| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top_0()
-                                .w(px(2.))
-                                .h_full()
-                                .bg(rgb(TEXT)),
-                        )
-                    }),
+                    .when(!row.folded, |this| this.child(members)),
             );
         }
 
@@ -96,4 +150,94 @@ impl Desktop {
                     .child(rows),
             )
     }
+
+    /// The arrow that folds a channel's member list away.
+    ///
+    /// The arrow is its own target: a click on it folds the channel and does
+    /// not reach the name, so the two gestures never fight over one click.
+    fn render_fold_arrow(
+        &mut self,
+        cx: &mut Context<Self>,
+        channel_id: i64,
+        folded: bool,
+    ) -> impl IntoElement {
+        div()
+            .id(("channel-fold", channel_id as usize))
+            .flex_none()
+            .w(px(18.))
+            .h(px(18.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .child(
+                Icon::new(if folded {
+                    gpui_kit::assets::IconName::ChevronRight
+                } else {
+                    gpui_kit::assets::IconName::ChevronDown
+                })
+                .with_size(px(12.))
+                .text_color(rgb(MUTED)),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    this.toggle_channel_folded(channel_id);
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// One client in a channel's member list.
+    fn render_member(&self, member: &Member) -> Div {
+        let mut row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(24.))
+            .pl(px(MEMBER_INDENT))
+            .pr(px(12.))
+            .debug_selector(|| member.nickname.clone())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_sm()
+                    .text_color(if member.away { rgb(MUTED) } else { rgb(TEXT) })
+                    .truncate()
+                    .child(member.nickname.clone()),
+            );
+
+        if member.talking {
+            row = row.child(div().text_xs().text_color(rgb(SUCCESS)).child("●"));
+        }
+        if member.away {
+            row = row.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child(crate::i18n::away_label(self.language)),
+            );
+        }
+        row
+    }
+}
+
+/// One channel as the tree draws it.
+struct ChannelRow {
+    id: i64,
+    name: String,
+    depth: i32,
+    is_current: bool,
+    user_count: usize,
+    folded: bool,
+    members: Vec<Member>,
+}
+
+/// One client as a member list draws it.
+struct Member {
+    nickname: String,
+    talking: bool,
+    away: bool,
 }

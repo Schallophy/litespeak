@@ -1,0 +1,203 @@
+//! The channel tree: folding a channel's member list, and moving into a
+//! channel.
+//!
+//! The tree is the shell's navigation, so its two gestures are pinned here:
+//! the arrow folds one channel's members away without touching the others,
+//! and a double click on a channel name asks the server to move this client
+//! into it.
+//!
+//! The server is not involved. The tree draws what the snapshot holds, and
+//! the move is a command the shell sends; what the server does with it is
+//! the server's own test's business.
+
+use gpui::{AppContext, Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::component::ResizableState;
+use litespeak_client::state::ChannelNode;
+use litespeak_client::{ChannelEntry, UserEntry};
+
+use crate::app::Desktop;
+use crate::i18n::Language;
+
+/// The channel the fixture server has.
+const CHANNEL_ID: i64 = 7;
+/// A second channel, so the tests can tell one channel's fold from another's.
+const OTHER_CHANNEL_ID: i64 = 8;
+
+/// A member of the fixture server's channel.
+fn member(id: i32, nickname: &str, channel_id: i64) -> UserEntry {
+    UserEntry {
+        id,
+        database_id: id as i64,
+        uid: String::new(),
+        nickname: nickname.to_string(),
+        channel_id,
+        ..UserEntry::default()
+    }
+}
+
+/// A channel of the fixture server.
+fn channel(id: i64, name: &str) -> ChannelEntry {
+    ChannelEntry {
+        id,
+        name: name.to_string(),
+        ..ChannelEntry::default()
+    }
+}
+
+/// Opens a window showing a tree with one channel and one member in it.
+fn tree_with_a_member(cx: &mut TestAppContext) -> (Entity<Desktop>, VisualTestContext) {
+    // The divider's appearance asks the theme for its colours.
+    cx.update(gpui_kit::init);
+    let window = cx.open_window(size(px(1000.), px(600.)), |_, cx| {
+        let mut snapshot = litespeak_client::Snapshot::default();
+        snapshot.channel_tree = vec![ChannelNode {
+            id: CHANNEL_ID,
+            depth: 0,
+        }];
+        snapshot.channels = vec![channel(CHANNEL_ID, "Lobby")];
+        snapshot.users = vec![member(1, "Alice", CHANNEL_ID)];
+        let connection = crate::session::Connection::for_test(1, snapshot);
+        Desktop {
+            focus_handle: cx.focus_handle(),
+            columns: cx.new(|_| ResizableState::default()),
+            window_move: crate::window_move::WindowMoveState::default(),
+            show_drag_region: false,
+            show_alignment_debug: false,
+            language: Language::En,
+            status_top: 0.,
+            status_baseline: 0.,
+            status_metrics: None,
+            traffic_light_rect: None,
+            show_settings: false,
+            language_dropdown_open: false,
+            status_cache: String::new(),
+            connection: Some(connection),
+            poll_task: None,
+            connect_window: None,
+            log_scroll: gpui::ScrollHandle::new(),
+            seen_log_revision: 0,
+            folded_channels: std::collections::HashSet::new(),
+            password_prompt: None,
+        }
+    });
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    cx.run_until_parked();
+    let desktop = cx
+        .update(|window, _| window.root::<Desktop>())
+        .flatten()
+        .expect("the window had no root");
+    (desktop, cx)
+}
+
+#[gpui::test]
+fn a_folded_channel_hides_its_members(cx: &mut TestAppContext) {
+    let (desktop, mut cx) = tree_with_a_member(cx);
+    cx.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+
+    // The member is there to begin with: the tree starts expanded.
+    assert!(
+        cx.debug_bounds("Alice").is_some(),
+        "the member was not drawn"
+    );
+
+    cx.update(|_, cx| {
+        desktop.update(cx, |this, cx| {
+            this.toggle_channel_folded(CHANNEL_ID);
+            cx.notify();
+        });
+    });
+    cx.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+
+    assert!(
+        cx.debug_bounds("Alice").is_none(),
+        "the member was still drawn after the channel was folded"
+    );
+}
+
+#[gpui::test]
+fn unfolding_a_channel_shows_its_members_again(cx: &mut TestAppContext) {
+    let (desktop, mut cx) = tree_with_a_member(cx);
+
+    cx.update(|_, cx| {
+        desktop.update(cx, |this, cx| {
+            this.toggle_channel_folded(CHANNEL_ID);
+            this.toggle_channel_folded(CHANNEL_ID);
+            cx.notify();
+        });
+    });
+    cx.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+
+    assert!(
+        cx.debug_bounds("Alice").is_some(),
+        "the member was not drawn after the channel was unfolded"
+    );
+}
+
+#[gpui::test]
+fn folding_one_channel_leaves_the_others_alone(cx: &mut TestAppContext) {
+    let (desktop, mut cx) = tree_with_a_member(cx);
+
+    // A channel that was never folded is not folded. The set holds the
+    // folded ones, so a channel that is not in it shows its members.
+    cx.update(|_, cx| {
+        desktop.update(cx, |this, cx| {
+            this.toggle_channel_folded(OTHER_CHANNEL_ID);
+            cx.notify();
+        });
+    });
+    cx.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+
+    assert!(
+        cx.debug_bounds("Alice").is_some(),
+        "folding another channel took this one's members away"
+    );
+}
+
+#[gpui::test]
+fn only_a_double_click_asks_to_move_into_a_channel(_cx: &mut TestAppContext) {
+    let click = |count: usize| gpui::MouseDownEvent {
+        position: gpui::Point::new(px(10.), px(10.)),
+        button: gpui::MouseButton::Left,
+        click_count: count,
+        ..Default::default()
+    };
+
+    // A click that never becomes a double click asks for nothing: the shell
+    // has no way to enter a channel by accident.
+    assert!(
+        !crate::connect::asks_for_channel(&click(1)),
+        "a single click asked to move into the channel"
+    );
+    assert!(
+        crate::connect::asks_for_channel(&click(2)),
+        "a double click did not ask to move into the channel"
+    );
+}
+
+/// The command that moves into a channel carries the channel and the
+/// password, and quotes the password the way JSON wants it quoted.
+#[gpui::test]
+fn the_move_into_a_channel_carries_its_password(_cx: &mut TestAppContext) {
+    assert_eq!(
+        crate::connect::join_channel_args(CHANNEL_ID, None),
+        r#"{"channelId":7}"#
+    );
+    assert_eq!(
+        crate::connect::join_channel_args(CHANNEL_ID, Some("secret")),
+        r#"{"channelId":7,"password":"secret"}"#
+    );
+    // A password with a quote in it has to survive the trip: the command is
+    // JSON, and a raw quote would end the string early.
+    assert_eq!(
+        crate::connect::join_channel_args(CHANNEL_ID, Some(r#"a"b"#)),
+        r#"{"channelId":7,"password":"a\"b"}"#
+    );
+}

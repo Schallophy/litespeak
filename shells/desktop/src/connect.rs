@@ -439,6 +439,110 @@ impl Render for ConnectWindow {
 }
 
 impl Desktop {
+    /// The prompt's field was used.
+    fn on_password_event(
+        &mut self,
+        _: &Entity<InputState>,
+        event: &InputEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(event, InputEvent::PressEnter { .. }) {
+            self.submit_channel_password(cx);
+        }
+    }
+
+    /// Folds a channel's member list away, or unfolds it.
+    ///
+    /// Everything starts expanded. Folding one channel says nothing about
+    /// the others, so the folded set is the state: a channel that is not in
+    /// it shows its members.
+    pub(crate) fn toggle_channel_folded(&mut self, channel_id: i64) {
+        if !self.folded_channels.remove(&channel_id) {
+            self.folded_channels.insert(channel_id);
+        }
+    }
+
+    /// A click on a channel name.
+    ///
+    /// A single click selects nothing and does nothing: only a double click
+    /// asks to move into the channel. The count comes from the platform, which
+    /// counts the clicks itself.
+    pub(crate) fn on_channel_name_click(
+        &mut self,
+        event: &MouseDownEvent,
+        channel_id: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !asks_for_channel(event) {
+            return;
+        }
+        cx.stop_propagation();
+        self.request_channel(channel_id, window, cx);
+    }
+
+    /// Asks the server to move this client into a channel.
+    ///
+    /// A channel with a password cannot be entered without one, so the move
+    /// waits for the password: the prompt is a layer over the window, and the
+    /// move goes out once the password is given.
+    pub(crate) fn request_channel(
+        &mut self,
+        channel_id: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(connection) = &self.connection else {
+            return;
+        };
+        let Some(channel) = connection
+            .snapshot
+            .channels
+            .iter()
+            .find(|channel| channel.id == channel_id)
+        else {
+            return;
+        };
+
+        if !channel.has_password {
+            self.join_channel(channel_id, None);
+            return;
+        }
+
+        let password = cx.new(|cx| InputState::new(window, cx));
+        password.update(cx, |state, cx| state.set_masked(true, window, cx));
+        // Enter in the field is the same gesture as the button.
+        cx.subscribe_in(&password, window, Self::on_password_event)
+            .detach();
+        self.password_prompt = Some(crate::app::ChannelPrompt {
+            channel_id,
+            channel_name: channel.name.clone(),
+            password: password.clone(),
+        });
+        // The prompt is a question, so the field that answers it has the
+        // keyboard: the user should be able to type straight away.
+        password.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Sends the move into a channel.
+    pub(crate) fn join_channel(&mut self, channel_id: i64, password: Option<String>) {
+        let Some(connection) = &self.connection else {
+            return;
+        };
+        let error = connection.exec(
+            "join_channel",
+            &join_channel_args(channel_id, password.as_deref()),
+        );
+        if !error.is_empty() {
+            self.connection
+                .as_mut()
+                .expect("the connection is there")
+                .push_error(&error);
+        }
+    }
+
     pub(crate) fn open_connect(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let desktop = cx.entity().downgrade();
         let language = self.language;
@@ -601,4 +705,27 @@ fn check_close_position(window: &mut Window, entity: Entity<ConnectWindow>, rema
             check_close_position(window, entity.clone(), remaining - 1);
         }
     });
+}
+
+/// Whether a click on a channel name asks to move into that channel.
+///
+/// Only a double click does. A single click asks for nothing, so the tree
+/// cannot be entered by accident — and the fold arrow, which is a target of
+/// its own, does not have to be careful about the click reaching the name.
+pub(crate) fn asks_for_channel(event: &MouseDownEvent) -> bool {
+    event.button == MouseButton::Left && event.click_count >= 2
+}
+
+/// The arguments of the command that moves this client into a channel.
+///
+/// A password is quoted as JSON, so a password with a quote or a backslash in
+/// it says what it is instead of breaking the command.
+pub(crate) fn join_channel_args(channel_id: i64, password: Option<&str>) -> String {
+    match password {
+        Some(password) => format!(
+            r#"{{"channelId":{channel_id},"password":{}}}"#,
+            serde_json::to_string(password).unwrap_or_default()
+        ),
+        None => format!(r#"{{"channelId":{channel_id}}}"#),
+    }
 }

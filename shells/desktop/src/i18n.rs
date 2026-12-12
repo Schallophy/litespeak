@@ -152,6 +152,46 @@ pub fn connection_log_title(language: Language) -> &'static str {
     }
 }
 
+/// The mark next to a member who is away.
+pub fn away_label(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "离开",
+        Language::En => "Away",
+    }
+}
+
+/// The title of the prompt that asks for a channel's password.
+pub fn channel_password_title(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "频道密码",
+        Language::En => "Channel password",
+    }
+}
+
+/// The prompt that asks for a channel's password.
+pub fn channel_password_prompt(language: Language, channel: &str) -> String {
+    match language {
+        Language::ZhHans => format!("进入「{channel}」需要密码"),
+        Language::En => format!("\"{channel}\" needs a password"),
+    }
+}
+
+/// The button that enters the channel.
+pub fn enter_channel(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "进入",
+        Language::En => "Enter",
+    }
+}
+
+/// The button that gives up on entering the channel.
+pub fn cancel(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "取消",
+        Language::En => "Cancel",
+    }
+}
+
 pub fn log_connecting(language: Language, address: &str) -> String {
     match language {
         Language::ZhHans => format!("正在连接 {address}"),

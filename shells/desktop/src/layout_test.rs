@@ -37,6 +37,8 @@ fn two_columns(cx: &mut TestAppContext, width: f32) -> (Entity<Desktop>, VisualT
         connect_window: None,
         log_scroll: gpui::ScrollHandle::new(),
         seen_log_revision: 0,
+        folded_channels: std::collections::HashSet::new(),
+        password_prompt: None,
     });
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     cx.run_until_parked();
