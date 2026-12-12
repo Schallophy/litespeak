@@ -211,16 +211,21 @@ impl Desktop {
     /// A double click on a member opens the private conversation with them:
     /// the name is the only handle a member has, so it is also the way to
     /// talk to them.
-    fn render_member(&self, cx: &mut Context<Self>, member: &Member) -> Div {
+    fn render_member(&self, cx: &mut Context<Self>, member: &Member) -> impl IntoElement {
         let id = member.id;
         let nickname = member.nickname.clone();
         let mut row = div()
+            // A member is a target too — a double click opens the private
+            // conversation — so it answers the pointer the way the channel
+            // rows above it do.
+            .id(("member-row", member.id as usize))
             .flex()
             .items_center()
             .gap_2()
             .h(px(24.))
             .pl(px(MEMBER_INDENT))
             .pr(px(12.))
+            .hover(|this| this.bg(rgb(HOVER)))
             .debug_selector(|| member.nickname.clone())
             .on_mouse_down(
                 MouseButton::Left,
