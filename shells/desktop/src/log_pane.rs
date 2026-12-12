@@ -103,16 +103,22 @@ fn log_row(stamp: String, text: String, color: u32) -> Div {
     div()
         .flex()
         .items_start()
-        .gap_3()
+        .gap_2()
         .pl(px(16.))
         .pr(px(24.))
-        .py(px(5.))
+        .py(px(4.))
         .child(
             // The timestamp keeps its width so the messages stay aligned in a
             // column; it is the one thing in the row that must not reflow.
+            //
+            // It is right-aligned inside that width. Left-aligned, a short
+            // stamp like `0.0s` left twenty points of its box empty and the
+            // gap before the message read as twice the one the row asks for.
             div()
-                .w(px(44.))
+                .w(px(40.))
                 .flex_none()
+                .flex()
+                .justify_end()
                 .text_xs()
                 .text_color(rgb(MUTED))
                 .child(stamp),
