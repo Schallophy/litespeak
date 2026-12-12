@@ -20,6 +20,9 @@ tsproto-structs.workspace = true
 audiopus.workspace = true
 tokio.workspace = true
 tokio-stream = "0.1"
+# Already in the tree through tokio's own feature set; naming it directly is
+# what lets the session size its UDP receive buffer before the first packet.
+socket2 = "0.6"
 futures.workspace = true
 log.workspace = true
 tracing = "0.1"

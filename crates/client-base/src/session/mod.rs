@@ -560,6 +560,7 @@ impl Connection {
             .await
             .map_err(Error::Io)?,
         );
+        widen_receive_buffer(socket.as_ref());
         let mut client = client::Client::new(
             addr,
             socket,
@@ -2459,5 +2460,29 @@ impl ConnectOptions {
     #[inline]
     pub fn get_log_udp_packets(&self) -> bool {
         self.log_udp_packets
+    }
+}
+
+/// How large the UDP receive buffer is asked to be.
+///
+/// A server answers a join with a burst: the channel tree arrives in batches
+/// of four rows, and every other client on the server hears about the new
+/// member at the same time. The OS default for a UDP socket is small — a few
+/// kilobytes on macOS — so a burst larger than that is dropped by the kernel
+/// before the protocol ever sees it. A dropped command packet is not just one
+/// missing message: the connection resends it, its congestion window folds to
+/// one packet, and the rest of the tree crawls in behind it.
+///
+/// One megabyte is far more than any join burst needs; the OS clamps the
+/// request to its own maximum, and a failure here is not fatal — the buffer
+/// stays whatever the default was.
+const RECEIVE_BUFFER: usize = 1024 * 1024;
+
+fn widen_receive_buffer(socket: &UdpSocket) {
+    let reference = socket2::SockRef::from(socket);
+    if let Err(error) = reference.set_recv_buffer_size(RECEIVE_BUFFER) {
+        // Not worth failing a connection over: the default buffer works for a
+        // quiet server, and this is about the busy ones.
+        log::debug!("could not widen the UDP receive buffer: {error}");
     }
 }
