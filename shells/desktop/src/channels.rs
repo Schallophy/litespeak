@@ -89,17 +89,22 @@ impl Desktop {
                     .relative()
                     .flex()
                     .flex_col()
-                    .when(row.is_current, |this| this.bg(rgb(SELECTED)))
                     .child(
                         // The name row carries its own id, the way every other
                         // hoverable control in the shell does: an element with
                         // a hover style but no id of its own is one the frame
                         // machinery has to special-case, and a row inside a
                         // scroll area is the worst place to rely on that.
+                        //
+                        // The selected background belongs here too, on the
+                        // name row alone. Put on the container it painted
+                        // every member of this client's own channel as well,
+                        // and the whole channel read as "selected".
                         div()
                             .id(("channel-row", row.id as usize))
                             .flex()
                             .items_center()
+                            .when(row.is_current, |this| this.bg(rgb(SELECTED)))
                             // The arrow is its own target, so it needs room of its
                             // own: with no gap its chevron sat almost against the
                             // name it folds.
