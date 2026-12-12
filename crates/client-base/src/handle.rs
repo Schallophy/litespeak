@@ -1376,7 +1376,13 @@ impl Inner {
             .clear();
     }
 
-    fn revision(&self) -> u64 {
+    /// The snapshot's revision, without cloning it.
+    ///
+    /// A shell that draws the snapshot every frame needs to know *whether*
+    /// anything changed far more often than it needs the snapshot itself.
+    /// Reading the revision takes the state lock for one integer; cloning
+    /// takes it for every string, channel and client in the world.
+    pub fn revision(&self) -> u64 {
         self.with_state(|snapshot| snapshot.rev)
     }
 
@@ -1399,4 +1405,3 @@ impl Inner {
         json
     }
 }
-

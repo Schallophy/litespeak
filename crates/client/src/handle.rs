@@ -275,6 +275,15 @@ impl Handle {
         self.inner.is_connected()
     }
 
+    /// The snapshot's revision, without cloning it.
+    ///
+    /// A shell that draws the snapshot on its own clock asks this first and
+    /// clones only when the answer moved. Comparing revisions costs one
+    /// integer and one lock; cloning costs every string in the world.
+    pub fn revision(&self) -> u64 {
+        self.inner.revision()
+    }
+
     /// Takes every queued event. Never blocks: the queue is locked for the drain
     /// only, not while the caller turns it into its own type.
     pub fn drain_events(&self) -> Vec<QueuedEvent> {

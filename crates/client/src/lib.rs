@@ -358,6 +358,14 @@ impl Session {
         self.handle.snapshot()
     }
 
+    /// The snapshot's revision, without cloning it.
+    ///
+    /// A shell that draws the snapshot on its own clock asks this first and
+    /// clones only when the answer moved.
+    pub fn revision(&self) -> u64 {
+        self.handle.revision()
+    }
+
     /// Runs one named command. Returns "" on success, or a user-facing error.
     ///
     /// Account commands are routed first and never touch the connection: a client
