@@ -6,6 +6,18 @@ and [`shells/android/CHANGELOG.md`](shells/android/CHANGELOG.md). Entries below
 predate that split and may mention client changes because the packages shared
 one version then.
 
+## server-v0.5.1 — 2026-12-13
+
+- Hand over after the binary has been replaced. A deploy moves the new binary
+  into place, which unlinks the file the running process was started from;
+  Linux then reports that path as `<binary> (deleted)`, and starting it fails
+  with `NotFound`. The handover exited without handing anything over and the
+  service restarted, dropping the clients. The deleted suffix is stripped and
+  the binary that is there now — the one a reload wants to start — is used.
+- Connect to the new process before stopping the dispatcher. A child that
+  cannot be started now leaves the old process serving instead of taking the
+  server down with it.
+
 ## server-v0.5.0 — 2026-12-13
 
 - `LITESPEAK_CAPTURE=<path>` writes every decrypted command in both directions

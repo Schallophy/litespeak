@@ -937,16 +937,18 @@ async fn hand_over(
         sessions: sessions.snapshot(),
     };
 
-    // From here on the old process stops serving: the new one is the server.
-    stop.store(true, std::sync::atomic::Ordering::Release);
-
     // The path the new process listens on. It is derived from the state file,
     // so both processes agree without anybody configuring it twice.
     let path = litespeak_server::handover::socket_path(std::path::Path::new(state_path));
 
     // Start the binary that replaces this one. It inherits the environment,
     // which is where the ports, the state file and the database path live.
-    let executable = std::env::current_exe()?;
+    //
+    // The path is resolved before it is run: a deploy replaces the file this
+    // process was started from, and Linux then reports it with a ` (deleted)`
+    // suffix that cannot be executed. The replacement is the new binary, which
+    // is the one a reload wants anyway.
+    let executable = litespeak_server::handover::replacement_executable(&std::env::current_exe()?)?;
     let child = std::process::Command::new(&executable)
         // The same arguments the operator used: `--config` selects the
         // official database and the positional argument the address.
@@ -955,8 +957,19 @@ async fn hand_over(
         .spawn()?;
     log::info!("started {} as pid {}", executable.display(), child.id());
 
-    // The socket travels as a file descriptor, and the state follows it.
+    // The child is listening for the handover; connecting to it does not need
+    // the socket yet. Doing this before the dispatcher stops means a child
+    // that fails to start leaves this process serving instead of taking the
+    // server down with it.
     let mut sender = litespeak_server::handover::Sender::connect(&path)?;
+
+    // From here on the old process stops serving: the new one is the server.
+    // The dispatcher must stop before the descriptor is passed on, because a
+    // descriptor sent with `SCM_RIGHTS` is shared — both processes reading
+    // would split the datagrams between them.
+    stop.store(true, std::sync::atomic::Ordering::Release);
+
+    // The socket travels as a file descriptor, and the state follows it.
     use std::os::fd::AsRawFd;
     sender.send(&handover, socket.as_raw_fd())?;
     log::info!("the handover is sent; the new process owns the socket");
