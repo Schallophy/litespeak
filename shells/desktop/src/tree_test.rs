@@ -208,3 +208,30 @@ fn the_move_into_a_channel_carries_its_password(_cx: &mut TestAppContext) {
         r#"{"channelId":7,"password":"a\"b"}"#
     );
 }
+
+/// The fold arrow and the channel name do not sit against each other.
+///
+/// The arrow is its own click target and draws a chevron inside an 18-point
+/// box; with no gap after it the chevron's edge was almost touching the first
+/// letter of the name it folds. The test measures the two bounds, so a future
+/// row rewrite cannot quietly close the space again.
+#[gpui::test]
+fn the_fold_arrow_leaves_room_before_the_name(cx: &mut TestAppContext) {
+    let (_desktop, mut cx) = tree_with_a_member(cx);
+    cx.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+
+    let arrow = cx
+        .debug_bounds("channel-fold")
+        .expect("the fold arrow was not drawn");
+    let name = cx
+        .debug_bounds("channel-name")
+        .expect("the channel name was not drawn");
+
+    let gap = f32::from(name.origin.x) - f32::from(arrow.origin.x + arrow.size.width);
+    assert!(
+        gap >= 4.,
+        "only {gap} points between the fold arrow and the name"
+    );
+}

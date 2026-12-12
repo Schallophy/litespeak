@@ -100,6 +100,10 @@ impl Desktop {
                             .id(("channel-row", row.id as usize))
                             .flex()
                             .items_center()
+                            // The arrow is its own target, so it needs room of its
+                            // own: with no gap its chevron sat almost against the
+                            // name it folds.
+                            .gap_2()
                             .h(px(28.))
                             .pl(px(12. + row.depth as f32 * 14.))
                             .pr(px(12.))
@@ -109,6 +113,7 @@ impl Desktop {
                                 div()
                                     .flex_1()
                                     .min_w(px(0.))
+                                    .debug_selector(|| "channel-name".to_string())
                                     .text_sm()
                                     .text_color(if row.is_current {
                                         rgb(TEXT)
@@ -176,6 +181,7 @@ impl Desktop {
             .items_center()
             .justify_center()
             .cursor_pointer()
+            .debug_selector(|| "channel-fold".to_string())
             .child(
                 Icon::new(if folded {
                     gpui_kit::assets::IconName::ChevronRight
