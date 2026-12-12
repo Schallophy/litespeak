@@ -168,9 +168,16 @@ impl Connection {
         }
     }
 
-    pub(crate) fn disconnect(&self) {
-        if let Some(session) = &self.session {
-            session.disconnect();
+    /// Says goodbye, then lets the session go.
+    ///
+    /// `Session::close` sends `clientdisconnect` and waits for the connection
+    /// thread to put it on the wire. Dropping the session instead only
+    /// *queues* the command and then shuts the runtime down, which cancels
+    /// the thread before it can write — the server keeps listing this client
+    /// until its own timeout, and the client looks like it vanished.
+    pub(crate) fn close(&mut self) {
+        if let Some(session) = self.session.take() {
+            session.close();
         }
     }
 
@@ -275,6 +282,17 @@ impl Connection {
             self.log.drain(..excess);
         }
         self.log_revision = self.log_revision.wrapping_add(1);
+    }
+}
+
+impl Drop for Connection {
+    /// Says goodbye on every way out of the shell.
+    ///
+    /// A connection is dropped by the Disconnect menu, by closing the window,
+    /// and by quitting — and each of those is a client leaving. Doing it here
+    /// rather than at each call site means a future path out cannot forget.
+    fn drop(&mut self) {
+        self.close();
     }
 }
 

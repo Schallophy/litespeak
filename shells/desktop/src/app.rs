@@ -191,6 +191,15 @@ impl Render for Desktop {
                     }
                 }),
             )
+            .on_action(cx.listener(|this, _: &crate::Quit, _window, cx| {
+                // Quitting is leaving too. The goodbye has to go out before
+                // the process ends, so it happens here and not in the
+                // application-wide handler, which knows nothing about this
+                // window's connection.
+                this.close_everything();
+                cx.stop_propagation();
+                cx.quit();
+            }))
             .child(
                 // The two columns, with the divider between them.
                 //

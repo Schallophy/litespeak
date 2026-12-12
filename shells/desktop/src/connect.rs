@@ -633,10 +633,22 @@ impl Desktop {
         Ok(())
     }
 
+    /// Says goodbye on everything this window owns.
+    ///
+    /// Quitting ends the process moments later, so a session still held at
+    /// that point would have its runtime torn down with the goodbye still
+    /// queued. Closing here is what makes quitting a clean leave.
+    pub(crate) fn close_everything(&mut self) {
+        self.poll_task.take();
+        self.connection.take();
+    }
+
     pub(crate) fn disconnect_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(connection) = self.connection.take() {
-            connection.disconnect();
-        }
+        // Dropping the connection says goodbye: `Connection`'s `Drop` closes
+        // the session, which sends `clientdisconnect` and waits for it to go
+        // out. Taking it here and letting it fall out of scope is the whole
+        // disconnect.
+        self.connection.take();
         self.poll_task.take();
         self.recompute_status(window);
         self.sync_connections(cx);
