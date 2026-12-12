@@ -128,17 +128,26 @@ impl Connection {
         }
     }
 
+    /// Takes what arrived since the last poll.
+    ///
+    /// The revision is read first and the snapshot cloned only when it moved.
+    /// A clone is every string in the world, and this runs ten times a second
+    /// on the UI thread; reading one integer and finding it unchanged is the
+    /// common case.
     pub(crate) fn poll(&mut self) -> bool {
         let Some(session) = &self.session else {
             return false;
         };
         let events = session.drain_events();
-        let snapshot = session.snapshot();
+        let revision = session.revision();
+        // The clone is taken before the events are recorded, so the borrow of
+        // the session ends here rather than overlapping the mutable half.
+        let snapshot = (revision != self.snapshot.rev).then(|| session.snapshot());
         let mut changed = !events.is_empty();
         for event in events {
             self.record_event(event);
         }
-        if snapshot.rev != self.snapshot.rev {
+        if let Some(snapshot) = snapshot {
             self.snapshot = snapshot;
             changed = true;
         }
