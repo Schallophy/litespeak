@@ -156,7 +156,11 @@ impl Desktop {
     }
 
     /// The hint that appears in the message box for the scope now on screen.
-    fn set_chat_placeholder(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+    pub(crate) fn set_chat_placeholder(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
         let language = self.language;
         let hint = match self.chat_scope {
             ChatScope::Channel => i18n::chat_hint_channel(language),

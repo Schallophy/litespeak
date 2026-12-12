@@ -8,6 +8,7 @@ mod chat_pane;
 mod chat_test;
 mod connect;
 mod debug;
+mod demo;
 mod divider;
 mod i18n;
 #[cfg(test)]

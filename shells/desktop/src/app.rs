@@ -14,6 +14,7 @@ use crate::Connections;
 use crate::LanguagePreference;
 use crate::app_menus;
 use crate::debug::{show_alignment_debug, show_drag_region};
+use crate::demo;
 use crate::divider;
 use crate::i18n::{self, Language};
 use crate::theme::*;
@@ -507,7 +508,7 @@ pub fn open_window(cx: &mut App) {
                     show_settings: false,
                     language_dropdown_open: false,
                     status_cache: i18n::not_connected(language).to_string(),
-                    connection: None,
+                    connection: demo::enabled().then(demo::connection),
                     poll_task: None,
                     connect_window: None,
                     log_scroll: ScrollHandle::new(),
@@ -538,6 +539,15 @@ pub fn open_window(cx: &mut App) {
                 desktop
             });
             let update = desktop.clone();
+            window.on_next_frame({
+                let update = update.clone();
+                move |window, cx| {
+                    // The composer's hint belongs to the scope on screen, and
+                    // the scope starts as the channel's — so the first hint is
+                    // set here rather than waiting for a scope to be clicked.
+                    update.update(cx, |this, cx| this.set_chat_placeholder(window, cx));
+                }
+            });
             window.on_next_frame(move |window, cx| {
                 if let Some(rect) = window::traffic_light_rect(window)
                     && rect.top > 4.

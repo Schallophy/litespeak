@@ -128,6 +128,27 @@ impl Connection {
         }
     }
 
+    /// A connection built from what the demo supplies.
+    ///
+    /// Same shape as [`Self::for_test`]: a snapshot with no session behind it.
+    /// The caller decides what the snapshot holds, so the demo can look like a
+    /// server that has been up for a while.
+    pub(crate) fn demo(snapshot: Snapshot, log: Vec<LogEntry>, chat: crate::chat::ChatLog) -> Self {
+        let revision = log.len() as u64;
+        Self {
+            id: 0,
+            address: "demo.example.com".to_string(),
+            session: None,
+            snapshot,
+            log,
+            chat,
+            log_revision: revision,
+            ended: false,
+            failed: false,
+            was_connected: true,
+        }
+    }
+
     /// Takes what arrived since the last poll.
     ///
     /// The revision is read first and the snapshot cloned only when it moved.
@@ -155,9 +176,13 @@ impl Connection {
     }
 
     pub(crate) fn is_connected(&self) -> bool {
-        self.session
-            .as_ref()
-            .is_some_and(|session| session.is_connected())
+        match &self.session {
+            Some(session) => session.is_connected(),
+            // A connection with no session behind it is the demo's synthetic
+            // snapshot; there the snapshot is the only thing that knows
+            // whether it is meant to look live.
+            None => self.snapshot.connected,
+        }
     }
 
     pub(crate) fn label(&self) -> String {
@@ -335,6 +360,6 @@ fn bool_field(event: &QueuedEvent, key: &str) -> bool {
 /// knowable in every environment — and UTC is the honest fallback: a wall
 /// clock that is an offset off still says *when*, while a stopwatch says
 /// nothing.
-fn local_now() -> time::OffsetDateTime {
+pub(crate) fn local_now() -> time::OffsetDateTime {
     time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc())
 }
