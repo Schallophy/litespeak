@@ -59,6 +59,8 @@ use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 #[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
@@ -147,6 +149,39 @@ impl Receiver {
     }
 }
 
+#[cfg(unix)]
+/// The path to run to replace this process.
+///
+/// On Linux `/proc/self/exe` names the file this process was started from, and
+/// it gains a ` (deleted)` suffix once that file has been replaced — which is
+/// what a deploy does: the new binary is moved into place and the old inode is
+/// unlinked. Running the suffixed path fails with `NotFound`, and the handover
+/// then exits without handing anything over. The suffix is stripped and the
+/// file that is there now — the new binary, which is the one a reload wants to
+/// start anyway — is used.
+pub fn replacement_executable(current: &Path) -> std::io::Result<PathBuf> {
+    if current.exists() {
+        return Ok(current.to_path_buf());
+    }
+    let Some(name) = current.file_name() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("{} has no file name", current.display()),
+        ));
+    };
+    let stripped = name.as_bytes().strip_suffix(b" (deleted)");
+    if let Some(stripped) = stripped {
+        let path = current.with_file_name(std::ffi::OsStr::from_bytes(stripped));
+        if path.exists() {
+            return Ok(path);
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        format!("{} does not exist", current.display()),
+    ))
+}
+
 /// The sending end.
 #[cfg(unix)]
 pub struct Sender {
@@ -155,7 +190,6 @@ pub struct Sender {
 
 #[cfg(unix)]
 impl Sender {
-    /// Connects to a receiver that is already listening.
     /// Connects to a receiver that is already listening.
     ///
     /// The receiver is the process that was just started, so the socket may
@@ -324,6 +358,40 @@ mod tests {
     use super::*;
     use std::os::fd::AsRawFd;
     use std::time::Duration;
+
+    /// A deploy replaces the binary this process runs from, and Linux then
+    /// names it `<path> (deleted)`, which cannot be executed. The handover has
+    /// to reach the new file instead of failing on the old name.
+    #[test]
+    fn a_replaced_binary_is_still_runnable() {
+        let dir =
+            std::env::temp_dir().join(format!("litespeak-handover-exe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create the directory");
+        let live = dir.join("litespeak-server");
+        std::fs::write(&live, b"new binary").expect("write the binary");
+
+        let deleted = dir.join("litespeak-server (deleted)");
+        assert_eq!(
+            replacement_executable(&deleted).expect("the replaced binary resolves"),
+            live,
+            "the ` (deleted)` suffix was not stripped"
+        );
+
+        // A path that exists is used as it is.
+        assert_eq!(
+            replacement_executable(&live).expect("the live binary resolves"),
+            live
+        );
+
+        // A path that is neither is an error, not a guess.
+        assert!(
+            replacement_executable(&dir.join("gone")).is_err(),
+            "a path that does not exist resolved anyway"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A path that a previous handover left behind must not stop the next one.
     ///
