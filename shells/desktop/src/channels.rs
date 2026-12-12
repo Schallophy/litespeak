@@ -86,13 +86,18 @@ impl Desktop {
 
             rows = rows.child(
                 div()
-                    .id(("channel-row", row.id as usize))
                     .relative()
                     .flex()
                     .flex_col()
                     .when(row.is_current, |this| this.bg(rgb(SELECTED)))
                     .child(
+                        // The name row carries its own id, the way every other
+                        // hoverable control in the shell does: an element with
+                        // a hover style but no id of its own is one the frame
+                        // machinery has to special-case, and a row inside a
+                        // scroll area is the worst place to rely on that.
                         div()
+                            .id(("channel-row", row.id as usize))
                             .flex()
                             .items_center()
                             .h(px(28.))
