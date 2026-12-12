@@ -135,6 +135,16 @@ impl Receiver {
         let socket = unsafe { std::net::UdpSocket::from_raw_fd(fd) };
         Ok((handover, socket))
     }
+
+    /// Removes the socket file the receiver was listening on.
+    ///
+    /// A leftover file would make the next handover's connect fail on a
+    /// listener nobody is behind, so the process that took over clears it as
+    /// soon as the next process may want the path. The listener is kept for
+    /// the lifetime of the receiver, so this is called once the state is in.
+    pub fn cleanup(&self, path: &Path) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// The sending end.
@@ -155,7 +165,17 @@ impl Sender {
         loop {
             match UnixStream::connect(path) {
                 Ok(stream) => return Ok(Sender { stream }),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // The receiver is the process that was just started, so the
+                // socket may not exist yet. It may also still be the stale
+                // socket from the previous handover, which nobody listens on
+                // any more: that answers `ConnectionRefused` until the new
+                // process replaces it. Both mean "try again".
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                    ) =>
+                {
                     if std::time::Instant::now() >= deadline {
                         return Err(error);
                     }
@@ -297,4 +317,72 @@ fn read_handover(stream: &mut UnixStream) -> std::io::Result<(Handover, RawFd)> 
     let handover: Handover = serde_json::from_str(&text)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
     Ok((handover, fd))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::AsRawFd;
+    use std::time::Duration;
+
+    /// A path that a previous handover left behind must not stop the next one.
+    ///
+    /// The receiver removes its socket when it is done, so the path is free for
+    /// the next process. A process that connects before the receiver has bound
+    /// — or while the stale file is still there — sees `NotFound` or a
+    /// `ConnectionRefused` from a listener nobody is behind. Both mean "wait",
+    /// not "give up".
+    #[test]
+    fn a_stale_socket_is_not_a_reason_to_give_up() {
+        // A unix socket path has a hard length limit, and the platform temp
+        // directory is long, so this uses the short one.
+        let path = std::path::PathBuf::from(format!(
+            "/tmp/ls-hs-{}-{}.sock",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+
+        // A receiver comes and goes, leaving the path behind.
+        {
+            let _ = Receiver::bind(&path).expect("bind the first receiver");
+        }
+        assert!(path.exists(), "the first receiver left its socket");
+
+        // The real one arrives a moment later.
+        let path_for_receiver = path.clone();
+        let receiver = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let receiver = Receiver::bind(&path_for_receiver).expect("bind the second receiver");
+            let received = receiver.receive();
+            receiver.cleanup(&path_for_receiver);
+            received.expect("receive the handover")
+        });
+
+        let udp = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind udp");
+        let handover = Handover {
+            world: litespeak_server_core::store::Stored::fresh(9987),
+            members: Vec::new(),
+            sessions: Vec::new(),
+        };
+
+        // The sender starts before the receiver is listening, and has to wait
+        // instead of failing.
+        let mut sender = Sender::connect(&path).expect("the sender must wait for the receiver");
+        sender
+            .send(&handover, udp.as_raw_fd())
+            .expect("send the handover");
+
+        let (received, socket) = receiver.join().expect("the receiver thread");
+        assert_eq!(
+            socket.local_addr().expect("addr"),
+            udp.local_addr().expect("addr"),
+            "the sender and the receiver disagree on the socket"
+        );
+        assert_eq!(received.world.name, handover.world.name);
+        assert!(!path.exists(), "the receiver did not clean up its socket");
+        let _ = std::fs::remove_file(&path);
+    }
 }

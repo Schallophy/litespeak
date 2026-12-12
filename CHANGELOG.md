@@ -6,6 +6,22 @@ and [`shells/android/CHANGELOG.md`](shells/android/CHANGELOG.md). Entries below
 predate that split and may mention client changes because the packages shared
 one version then.
 
+## server-v0.4.1 — 2026-12-13
+
+- Make a second handover work. The socket a handover listens on was left
+  behind after the first one, so the next `systemctl reload` connected to a
+  listener nobody was behind, failed with `ConnectionRefused`, and fell back
+  to a restart that dropped the clients. The path is removed once the state
+  has arrived, and a connect that finds a stale socket waits for the real
+  one instead of giving up.
+- Carry a session that has not published its state yet. A session published
+  on its one-second tick, so a handover that arrived sooner saw no sessions
+  and carried none. Sessions now register when they start, and the handover
+  waits for every registered session.
+- Start a handed-over session immediately instead of on its first packet. A
+  client that is connected but idle sends nothing, so its session did not
+  exist until it spoke — and the next handover had nothing to carry.
+
 ## server-v0.4.0 — 2026-12-13
 
 - Hand a running server's sessions to a new process, so an update no longer

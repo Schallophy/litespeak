@@ -225,8 +225,16 @@ impl Server {
         let peers = litespeak_server::socket::Resumed::new(
             handover.sessions.iter().map(|session| session.peer),
         );
+        // The new server can be handed over too, so its dispatcher must be
+        // stoppable. A dispatcher that keeps reading while the next one takes
+        // over splits the datagrams between the two.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dispatch_stop = stop.clone();
+        let dispatch_stopped = stopped.clone();
         tokio::spawn(async move {
-            let _ = litespeak_server::socket::dispatch_resumed(
+            let stopper = litespeak_server::socket::FlagStop(dispatch_stop);
+            let _ = litespeak_server::socket::dispatch_until(
                 dispatch_socket,
                 |peer, incoming, finished| {
                     let udp = spawn_socket.clone();
@@ -264,9 +272,11 @@ impl Server {
                         }
                     });
                 },
-                peers,
+                &stopper,
+                &peers,
             )
             .await;
+            dispatch_stopped.store(true, std::sync::atomic::Ordering::Release);
         });
 
         Server {
@@ -275,8 +285,8 @@ impl Server {
             world,
             sessions,
             handover_path: self.handover_path.clone(),
-            stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            stopped: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            stop,
+            stopped,
         }
     }
 }
@@ -335,7 +345,7 @@ async fn a_client_stays_connected_across_a_handover() {
         litespeak_client::command::parse("set_output_muted", r#"{"muted":true}"#)
             .expect("a valid command"),
     );
-    let muted_before = wait_for_mute(&server.world, true).await;
+    let muted_before = wait_for_mute(&server.world, "HandoverProbe", true).await;
     assert!(
         muted_before,
         "the server never processed a command before the handover"
@@ -348,7 +358,7 @@ async fn a_client_stays_connected_across_a_handover() {
         litespeak_client::command::parse("set_output_muted", r#"{"muted":false}"#)
             .expect("a valid command"),
     );
-    wait_for_mute(&server.world, false).await;
+    wait_for_mute(&server.world, "HandoverProbe", false).await;
     for _ in handle.drain_events() {}
 
     // The handover.
@@ -381,7 +391,7 @@ async fn a_client_stays_connected_across_a_handover() {
             .expect("a valid command"),
     );
 
-    let answered = wait_for_mute(&new_server.world, true).await;
+    let answered = wait_for_mute(&new_server.world, "HandoverProbe", true).await;
     assert!(
         answered,
         "the server never processed a command after the handover"
@@ -411,14 +421,14 @@ async fn a_client_stays_connected_across_a_handover() {
 }
 
 /// Waits until the server's world shows the client's output mute as wanted.
-async fn wait_for_mute(world: &Arc<World>, wanted: bool) -> bool {
-    let deadline = std::time::Instant::now() + Duration::from_secs(40);
+async fn wait_for_mute(world: &Arc<World>, nickname: &str, wanted: bool) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
     loop {
         let muted = world.with_state(|state| {
             state
                 .clients
                 .values()
-                .find(|client| client.nickname == "HandoverProbe")
+                .find(|client| client.nickname == nickname)
                 .map(|client| client.output_muted)
                 .unwrap_or(false)
         });
@@ -430,6 +440,55 @@ async fn wait_for_mute(world: &Arc<World>, wanted: bool) -> bool {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// Two handovers in a row work, and the client is carried through both.
+///
+/// A reload is not a one-off: the process that took over has to be able to
+/// hand over again. The socket path is the part that made this fail the first
+/// time — a leftover file made the next connect fail on a listener nobody was
+/// behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_handover_works_too() {
+    let server = Server::start("twice").await;
+    let handle = connect(server.addr, "TwiceProbe").await;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while server.sessions.snapshot().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the session never published its state"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let second = server.hand_over().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        handle.snapshot().connected,
+        "the client dropped on the first handover"
+    );
+
+    let third = second.hand_over().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        handle.snapshot().connected,
+        "the client dropped on the second handover"
+    );
+
+    // And it can still talk after both.
+    handle.send(
+        litespeak_client::command::parse("set_output_muted", r#"{"muted":true}"#)
+            .expect("a valid command"),
+    );
+
+    let answered = wait_for_mute(&third.world, "TwiceProbe", true).await;
+    assert!(
+        answered,
+        "the server never processed a command after two handovers"
+    );
+
+    let _ = &third.sessions;
 }
 
 /// The state that travels is the state that matters: the keys and the

@@ -235,6 +235,11 @@ impl Resumed {
     pub fn contains(&self, peer: &SocketAddr) -> bool {
         self.peers.contains(peer)
     }
+
+    /// The peers whose sessions were handed over.
+    pub fn peers(&self) -> impl Iterator<Item = SocketAddr> + '_ {
+        self.peers.iter().copied()
+    }
 }
 
 /// Runs the dispatcher until `stop` is set.
@@ -255,6 +260,23 @@ where
 {
     let mut routes: HashMap<SocketAddr, Route> = HashMap::new();
     let mut buf = vec![0u8; MAX_PACKET];
+
+    // A session that was handed over is running already: its client is
+    // connected and may be idle. Creating it on its first packet would leave
+    // it without a session until the client speaks, and the next handover
+    // would have nothing to carry.
+    for peer in resumed.peers() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (finished_tx, finished_rx) = tokio::sync::watch::channel(false);
+        routes.insert(
+            peer,
+            Route {
+                packets: tx,
+                finished: finished_rx,
+            },
+        );
+        spawn(peer, rx, finished_tx);
+    }
 
     loop {
         if stop.stopped() {

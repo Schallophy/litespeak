@@ -18,7 +18,7 @@
 //! not send, so its numbering does not move, and the state that arrives is
 //! the state at the moment of the handover.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -41,6 +41,12 @@ pub struct Sessions {
     stopped: Arc<AtomicU64>,
     /// The number of sessions that were running when the handover started.
     expected: Arc<AtomicU64>,
+    /// The peers whose sessions are running.
+    ///
+    /// A session registers when it starts, not when it first publishes its
+    /// state: a handover that arrives before the session's first tick would
+    /// otherwise think there is nothing to wait for and carry no sessions.
+    live: Arc<Mutex<HashSet<std::net::SocketAddr>>>,
 }
 
 impl Default for Sessions {
@@ -51,6 +57,7 @@ impl Default for Sessions {
             requested: Arc::new(AtomicBool::new(false)),
             stopped: Arc::new(AtomicU64::new(0)),
             expected: Arc::new(AtomicU64::new(0)),
+            live: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 }
@@ -67,6 +74,18 @@ impl Sessions {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         entries.insert(handover.peer, handover);
+    }
+
+    /// Registers a session that started.
+    pub fn join(&self, peer: std::net::SocketAddr) {
+        let mut live = self.live.lock().unwrap_or_else(|error| error.into_inner());
+        live.insert(peer);
+    }
+
+    /// Forgets a session that ended, whether it was handed over or not.
+    pub fn leave(&self, peer: std::net::SocketAddr) {
+        let mut live = self.live.lock().unwrap_or_else(|error| error.into_inner());
+        live.remove(&peer);
     }
 
     /// Forgets a session that ended.
@@ -131,11 +150,11 @@ impl Sessions {
     /// that is read afterwards is the state at the moment of the handover.
     pub async fn freeze(&self) {
         {
-            let entries = self
-                .entries
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            self.expected.store(entries.len() as u64, Ordering::Release);
+            // The sessions that are running, not the ones that published: a
+            // session publishes on its tick, and a handover can arrive before
+            // the first one.
+            let live = self.live.lock().unwrap_or_else(|error| error.into_inner());
+            self.expected.store(live.len() as u64, Ordering::Release);
         }
         self.requested.store(true, Ordering::Release);
         self.handover.notify_waiters();

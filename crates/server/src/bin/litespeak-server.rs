@@ -124,12 +124,20 @@ async fn main() -> std::io::Result<()> {
 
     #[cfg(unix)]
     let stored = if let Some(path) = &handover_path {
-        let receiver = litespeak_server::handover::Receiver::bind(std::path::Path::new(path))?;
+        let socket_path = std::path::PathBuf::from(path);
+        let receiver = litespeak_server::handover::Receiver::bind(&socket_path)?;
         // Receiving blocks until the old process sends, which happens while it
         // is being replaced. Nothing else is running yet.
-        let (handover, socket) = tokio::task::spawn_blocking(move || receiver.receive())
-            .await
-            .map_err(std::io::Error::other)??;
+        let handover_path = socket_path.clone();
+        let (handover, socket) = tokio::task::spawn_blocking(move || {
+            let received = receiver.receive();
+            // The path must not outlive this handover: the next one would
+            // connect to a listener nobody is behind.
+            receiver.cleanup(&handover_path);
+            received
+        })
+        .await
+        .map_err(std::io::Error::other)??;
         log::info!(
             "taking over {} sessions from another process",
             handover.sessions.len()

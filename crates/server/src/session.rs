@@ -1466,6 +1466,18 @@ async fn goodbye(
     Ok(())
 }
 
+/// Removes a session from the table when it ends, however it ends.
+struct Registration<'a> {
+    sessions: &'a crate::sessions::Sessions,
+    peer: SocketAddr,
+}
+
+impl Drop for Registration<'_> {
+    fn drop(&mut self) {
+        self.sessions.leave(self.peer);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_command_loop(
     connection: &mut Connection,
@@ -1481,6 +1493,13 @@ async fn run_command_loop(
     // without server traffic; a real server sends a Ping keepalive. Send one
     // every 20 s (the first tick is skipped so a burst of joins does not start
     // with an extra packet).
+    // Register before the first packet is handled, so a handover that arrives
+    // before the session's first tick knows this session exists.
+    sessions.join(connection.address);
+    let _registration = Registration {
+        sessions,
+        peer: connection.address,
+    };
     let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(20));
     keepalive.tick().await;
     // The resender updates its counters asynchronously; a one-second tick
