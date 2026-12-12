@@ -619,6 +619,8 @@ async fn main() -> std::io::Result<()> {
     // `serverprocessstop` raises this flag; the process saves and exits. A
     // dispatcher cannot end the process it runs inside, so it asks here.
     let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // The state of the connected sessions, so a handover can pick them up.
+    let sessions = Arc::new(litespeak_server::sessions::Sessions::new());
 
     // A rebindable voice listener. The hook binds a new socket on the requested
     // port and starts a second dispatch loop on it; the original loop keeps
@@ -633,6 +635,7 @@ async fn main() -> std::io::Result<()> {
         let transfers = transfers.clone();
         let shutdown = shutdown.clone();
         let registry = registry.clone();
+        let sessions = sessions.clone();
         Arc::new(move |port: u16| -> std::io::Result<u16> {
             let std = std::net::UdpSocket::bind(("0.0.0.0", port))?;
             std.set_nonblocking(true)?;
@@ -648,6 +651,7 @@ async fn main() -> std::io::Result<()> {
                 shutdown.clone(),
                 registry.clone(),
                 hook,
+                sessions.clone(),
             );
             Ok(bound)
         })
@@ -662,6 +666,7 @@ async fn main() -> std::io::Result<()> {
         shutdown.clone(),
         registry.clone(),
         Some(voice_hook),
+        sessions.clone(),
     );
 
     // Wait for a stop request, then save and exit. A service manager usually
@@ -714,6 +719,7 @@ fn spawn_dispatch(
     shutdown: Arc<std::sync::atomic::AtomicBool>,
     registry: Arc<Registry>,
     voice_bind: Option<Arc<VoiceBind>>,
+    sessions: Arc<litespeak_server::sessions::Sessions>,
 ) {
     let accept_udp = socket.clone();
     tokio::spawn(litespeak_server::socket::dispatch(
@@ -730,6 +736,7 @@ fn spawn_dispatch(
                 shutdown.clone(),
                 registry.clone(),
                 voice_bind.clone(),
+                sessions.clone(),
             );
         },
     ));
@@ -748,6 +755,7 @@ fn spawn_session(
     shutdown: Arc<std::sync::atomic::AtomicBool>,
     registry: Arc<Registry>,
     voice_bind: Option<Arc<VoiceBind>>,
+    sessions: Arc<litespeak_server::sessions::Sessions>,
 ) {
     // A client lands on the first server that accepts joins; the query picks
     // with `use sid=`. The handshake carries no server id.
@@ -771,6 +779,7 @@ fn spawn_session(
             Some(registry),
             server_id,
             voice_bind,
+            sessions,
         )
         .await;
         // Tells the dispatcher this peer is free, so its next packet starts a

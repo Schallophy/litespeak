@@ -1,0 +1,524 @@
+//! A client stays connected across a handover.
+//!
+//! The handover moves a running server to a new process without ending the
+//! sessions that are connected to it. This test does the same thing inside one
+//! process: it takes the socket and the sessions' state out of a running
+//! server, hands them to a second server, and checks that the client keeps
+//! talking.
+//!
+//! What it proves:
+//!
+//! * the client is still connected after the handover — it did not have to
+//!   reconnect, and it did not see the server go away;
+//! * the client can still *send*: a command that arrives after the handover
+//!   is answered, which means the new process can decrypt what the client
+//!   sends, so the keys came across;
+//! * the client can still *receive*: the answer arrives, so the new process
+//!   can encrypt what it sends, and with the right numbering, because a
+//!   packet with the wrong id is dropped by the client.
+//!
+//! The handover happens between two servers in one process, so the test is
+//! about the state that travels and not about the process boundary. The
+//! process boundary is a file descriptor and a unix socket, and those are
+//! exercised on their own.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::net::UdpSocket;
+
+use litespeak_server::commands::ServerConfig;
+use litespeak_server::handover::{Handover, Receiver, Sender, SessionHandover};
+use litespeak_server::sessions::Sessions;
+use litespeak_server::world::World;
+
+/// A server that a client can connect to, and that can hand its sessions over.
+struct Server {
+    socket: Arc<UdpSocket>,
+    addr: SocketAddr,
+    world: Arc<World>,
+    sessions: Arc<Sessions>,
+    handover_path: std::path::PathBuf,
+    /// Set to stop the dispatcher, which is what a handover does first.
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the dispatcher has stopped.
+    stopped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Server {
+    async fn start(name: &str) -> Server {
+        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
+        let addr = socket.local_addr().expect("local addr");
+        let world = World::new();
+        let sessions = Arc::new(Sessions::new());
+        let handover_path = std::env::temp_dir().join(format!(
+            "litespeak-handover-{name}-{}.sock",
+            std::process::id()
+        ));
+
+        let udp = socket.clone();
+        let spawn_socket = socket.clone();
+        let spawn_world = world.clone();
+        let spawn_sessions = sessions.clone();
+        let spawn_addr = addr;
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dispatch_stop = stop.clone();
+        let dispatch_stopped = stopped.clone();
+        tokio::spawn(async move {
+            let _ = litespeak_server::socket::dispatch_until(
+                udp,
+                |peer, incoming, finished| {
+                    let udp = spawn_socket.clone();
+                    let world = spawn_world.clone();
+                    let sessions = spawn_sessions.clone();
+                    tokio::spawn(async move {
+                        let result = litespeak_server::session::serve_with_files(
+                            udp,
+                            peer,
+                            spawn_addr,
+                            incoming,
+                            world,
+                            ServerConfig::default(),
+                            std::path::PathBuf::from("files"),
+                            litespeak_server::transfer::Transfers::new(
+                                30033,
+                                std::path::PathBuf::from("files"),
+                            ),
+                            None,
+                            None,
+                            1,
+                            None,
+                            sessions,
+                        )
+                        .await;
+                        let _ = finished.send(true);
+                        if let Err(e) = result {
+                            log::info!("session for {peer} ended: {e}");
+                        }
+                    });
+                },
+                &litespeak_server::socket::FlagStop(dispatch_stop.clone()),
+                &litespeak_server::socket::Resumed::default(),
+            )
+            .await;
+            dispatch_stopped.store(true, std::sync::atomic::Ordering::Release);
+        });
+
+        Server {
+            socket,
+            addr,
+            world,
+            sessions,
+            handover_path,
+            stop,
+            stopped,
+        }
+    }
+
+    /// Stops reading the socket and waits until the dispatcher has.
+    ///
+    /// This is the first step of a handover, and it has to be complete before
+    /// the socket is passed on: a descriptor passed over `SCM_RIGHTS` is
+    /// shared, so both processes would read from it and the datagrams would
+    /// land on either side at random.
+    async fn stop_reading(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !self.stopped.load(std::sync::atomic::Ordering::Acquire) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the dispatcher did not stop reading the socket"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Hands the socket and the sessions over to a new server.
+    ///
+    /// This is what the old process does when it is replaced: it stops
+    /// reading the socket, writes out its state, and passes the descriptor
+    /// over.
+    async fn hand_over(&self) -> Server {
+        // The state is taken before the dispatcher stops. Stopping it closes
+        // the sessions' queues, and a session that sees its queue close ends
+        // and removes itself from the live table — the live members have to
+        // be read while they are still there.
+        //
+        // The sessions are frozen first. Their packet numbering moves with
+        // every packet, so a state published a second ago is already behind;
+        // a frozen session publishes once and stops sending, so the state
+        // that arrives is the state at the moment of the handover.
+        self.sessions.freeze().await;
+        let sessions = self.sessions.snapshot();
+        let world = self
+            .world
+            .with_state(|state| state.to_stored(&litespeak_server::store::Stored::fresh(9987)));
+        let members = self.world.with_state(|state| {
+            state
+                .clients
+                .values()
+                .map(litespeak_server::live::LiveClient::from_client)
+                .collect::<Vec<_>>()
+        });
+
+        // The receiver is the new process, listening on the unix socket.
+        // The receiving end blocks, so it goes to a thread: blocking the
+        // runtime would stall the sessions that are still running. It has to
+        // be running before the sender writes, or the two wait for each
+        // other: the sender's write fills the socket's buffer and the
+        // receiver is not reading yet.
+        let receiver = Receiver::bind(&self.handover_path).expect("bind handover socket");
+        let received = std::thread::spawn(move || receiver.receive().expect("receive handover"));
+
+        // Only now stop reading the socket. A descriptor passed over
+        // `SCM_RIGHTS` is shared, so both processes reading would split the
+        // datagrams between them; the state above is already taken.
+        self.stop_reading().await;
+
+        let mut sender = Sender::connect(&self.handover_path).expect("connect handover socket");
+        // The socket travels as a file descriptor.
+        use std::os::fd::AsRawFd;
+        sender
+            .send(
+                &Handover {
+                    world,
+                    members,
+                    sessions: sessions.clone(),
+                },
+                self.socket.as_raw_fd(),
+            )
+            .expect("send handover");
+
+        let (handover, socket) = received.join().expect("the handover thread");
+        assert_eq!(
+            handover.sessions.len(),
+            sessions.len(),
+            "the sessions did not come across"
+        );
+
+        // The new server takes the socket over.
+        let socket = Arc::new(tokio::net::UdpSocket::from_std(socket).expect("from_std"));
+        let addr = socket.local_addr().expect("local addr");
+        assert_eq!(addr, self.addr, "the new server is not on the same port");
+
+        let world = World::from_stored(&handover.world);
+        world.with_state(|state| {
+            for member in &handover.members {
+                state.restore_member(member);
+            }
+        });
+        let sessions = Arc::new(Sessions::new());
+        let spawn_socket = socket.clone();
+        let spawn_world = world.clone();
+        let spawn_sessions = sessions.clone();
+        let spawn_addr = addr;
+        let dispatch_socket = spawn_socket.clone();
+        // The peers whose sessions were handed over: the dispatcher gives them
+        // their session back when their first packet arrives.
+        let peers = litespeak_server::socket::Resumed::new(
+            handover.sessions.iter().map(|session| session.peer),
+        );
+        tokio::spawn(async move {
+            let _ = litespeak_server::socket::dispatch_resumed(
+                dispatch_socket,
+                |peer, incoming, finished| {
+                    let udp = spawn_socket.clone();
+                    let world = spawn_world.clone();
+                    let sessions = spawn_sessions.clone();
+                    let resumed = handover
+                        .sessions
+                        .iter()
+                        .find(|session| session.peer == peer)
+                        .cloned();
+                    tokio::spawn(async move {
+                        let result = litespeak_server::session::serve_resumed(
+                            udp,
+                            peer,
+                            spawn_addr,
+                            incoming,
+                            world,
+                            ServerConfig::default(),
+                            std::path::PathBuf::from("files"),
+                            litespeak_server::transfer::Transfers::new(
+                                30033,
+                                std::path::PathBuf::from("files"),
+                            ),
+                            None,
+                            None,
+                            1,
+                            None,
+                            resumed,
+                            sessions,
+                        )
+                        .await;
+                        let _ = finished.send(true);
+                        if let Err(e) = result {
+                            log::info!("session for {peer} ended: {e}");
+                        }
+                    });
+                },
+                peers,
+            )
+            .await;
+        });
+
+        Server {
+            socket,
+            addr,
+            world,
+            sessions,
+            handover_path: self.handover_path.clone(),
+            stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            stopped: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        }
+    }
+}
+
+/// Connects a client and waits until it is connected.
+async fn connect(addr: SocketAddr, nickname: &str) -> litespeak_client::Handle {
+    let handle = litespeak_client::Handle::create(litespeak_client::ConnectParams {
+        address: addr.to_string(),
+        identity: String::new(),
+        nickname: nickname.to_string(),
+        ..Default::default()
+    })
+    .expect("the handle starts");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let snapshot = handle.snapshot();
+        if snapshot.connected {
+            return handle;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the client never connected: {snapshot:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The client stays connected, and keeps talking, across a handover.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_stays_connected_across_a_handover() {
+    let _ = env_logger::builder().is_test(true).try_init();
+    let server = Server::start("handover").await;
+    let handle = connect(server.addr, "HandoverProbe").await;
+
+    // The session publishes its state on its tick, so wait for it.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while server.sessions.snapshot().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the session never published its state"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(server.sessions.snapshot().len(), 1);
+
+    // The client can talk before the handover, so a failure after it is the
+    // handover's fault and not the test's.
+    //
+    // The signal is what the server's own world says. A command the server
+    // cannot decrypt never reaches it, so the mute flag stays as it was. If
+    // the server processed it, the flag changed. Checking the server rather
+    // than the client also avoids any ambiguity about whether the client
+    // applied the change locally.
+    handle.send(
+        litespeak_client::command::parse("set_output_muted", r#"{"muted":true}"#)
+            .expect("a valid command"),
+    );
+    let muted_before = wait_for_mute(&server.world, true).await;
+    assert!(
+        muted_before,
+        "the server never processed a command before the handover"
+    );
+
+    // Undo it, so the change after the handover is the one under test, and
+    // every event and packet the client received before the handover is
+    // drained, so a leftover cannot pass for an answer that comes after.
+    handle.send(
+        litespeak_client::command::parse("set_output_muted", r#"{"muted":false}"#)
+            .expect("a valid command"),
+    );
+    wait_for_mute(&server.world, false).await;
+    for _ in handle.drain_events() {}
+
+    // The handover.
+    let new_server = server.hand_over().await;
+
+    // The client must still be connected: it was never told anything, and it
+    // never reconnected.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let snapshot = handle.snapshot();
+    assert!(
+        snapshot.connected,
+        "the client dropped across the handover: {snapshot:?}"
+    );
+    // The connected event fires once per connection, so a second one means
+    // the client reconnected — which would make the rest of the test pass for
+    // the wrong reason.
+    let reconnects = handle
+        .drain_events()
+        .into_iter()
+        .filter(|event| event.kind == "connected")
+        .count();
+    assert_eq!(reconnects, 0, "the client reconnected across the handover");
+
+    // And it must still be able to talk: a command that arrives after the
+    // handover is answered. That needs the new process to decrypt what the
+    // client sends, so the keys came across, and to encrypt what it sends
+    // back with the numbering the client already expects.
+    handle.send(
+        litespeak_client::command::parse("set_output_muted", r#"{"muted":true}"#)
+            .expect("a valid command"),
+    );
+
+    let answered = wait_for_mute(&new_server.world, true).await;
+    assert!(
+        answered,
+        "the server never processed a command after the handover"
+    );
+
+    // The client must also *receive* the answer. The server's own state proves
+    // it could decrypt what the client sent; this proves it can encrypt what
+    // it sends back, and with the numbering the client already expects — a
+    // packet with a stale id is dropped by the client as out of order.
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let mut saw_answer = false;
+    while std::time::Instant::now() < deadline {
+        for event in handle.drain_events() {
+            if event.kind == "user_mute_changed" {
+                saw_answer = true;
+            }
+        }
+        if saw_answer {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        saw_answer,
+        "the client never received the answer after the handover"
+    );
+}
+
+/// Waits until the server's world shows the client's output mute as wanted.
+async fn wait_for_mute(world: &Arc<World>, wanted: bool) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(40);
+    loop {
+        let muted = world.with_state(|state| {
+            state
+                .clients
+                .values()
+                .find(|client| client.nickname == "HandoverProbe")
+                .map(|client| client.output_muted)
+                .unwrap_or(false)
+        });
+        if muted == wanted {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The state that travels is the state that matters: the keys and the
+/// numbering.
+///
+/// A handover that dropped the packet numbering would make the client drop
+/// every packet the new process sends, because it expects a different id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_handover_carries_the_packet_numbering() {
+    let server = Server::start("numbering").await;
+    let _handle = connect(server.addr, "NumberingProbe").await;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while server.sessions.snapshot().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the session never published its state"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let session = &server.sessions.snapshot()[0];
+    let numbering = &session.session.numbering;
+    // The server has sent something by now, so the outgoing id is past zero.
+    assert!(
+        numbering
+            .outgoing
+            .iter()
+            .any(|id| id.packet_id > 0 || id.generation_id > 0),
+        "the outgoing numbering did not come across: {numbering:?}"
+    );
+    // And the client has sent something, so the incoming id is past zero.
+    assert!(
+        numbering
+            .incoming
+            .iter()
+            .any(|id| id.packet_id > 0 || id.generation_id > 0),
+        "the incoming numbering did not come across: {numbering:?}"
+    );
+    // The shared iv is what the packet keys are derived from.
+    assert!(
+        !session.session.session.shared_iv.is_empty(),
+        "the shared iv did not come across"
+    );
+}
+
+/// The session's state survives a round trip through the handover's encoding.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_handover_survives_its_encoding() {
+    let server = Server::start("encoding").await;
+    let _handle = connect(server.addr, "EncodingProbe").await;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while server.sessions.snapshot().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the session never published its state"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let session = server.sessions.snapshot()[0].clone();
+    let handover = Handover {
+        world: server
+            .world
+            .with_state(|state| state.to_stored(&litespeak_server::store::Stored::fresh(9987))),
+        members: server.world.with_state(|state| {
+            state
+                .clients
+                .values()
+                .map(litespeak_server::live::LiveClient::from_client)
+                .collect()
+        }),
+        sessions: vec![session.clone()],
+    };
+    let text = serde_json::to_string(&handover).expect("serialize");
+    let back: Handover = serde_json::from_str(&text).expect("deserialize");
+
+    assert_eq!(back.sessions.len(), 1);
+    assert_eq!(back.sessions[0].peer, session.peer);
+    assert_eq!(back.sessions[0].client_id, session.client_id);
+    assert_eq!(
+        back.sessions[0].session.session.shared_iv,
+        session.session.session.shared_iv
+    );
+    assert_eq!(
+        back.sessions[0].session.numbering.outgoing,
+        session.session.numbering.outgoing
+    );
+    // The world came across too: the channels are in it.
+    assert!(!back.world.channels.is_empty());
+    let _ = SessionHandover {
+        peer: session.peer,
+        client_id: session.client_id,
+        session: session.session,
+    };
+}

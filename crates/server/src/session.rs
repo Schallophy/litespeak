@@ -101,6 +101,7 @@ pub async fn serve(
         None,
         1,
         None,
+        Arc::new(crate::sessions::Sessions::new()),
     )
     .await
 }
@@ -120,6 +121,37 @@ pub async fn serve_with_files(
     registry: Option<Arc<crate::registry::Registry>>,
     server_id: u64,
     voice_bind: Option<Arc<dyn Fn(u16) -> std::io::Result<u16> + Send + Sync>>,
+    sessions: Arc<crate::sessions::Sessions>,
+) -> Result<(), SessionError> {
+    serve_resumed(
+        udp, peer, local, incoming, world, config, files_dir, transfers, shutdown, registry,
+        server_id, voice_bind, None, sessions,
+    )
+    .await
+}
+
+/// Serves one peer, optionally with a session that was handed over.
+///
+/// A handover gives the new process a session that is already established: the
+/// keys are negotiated and the client believes it is connected. Such a session
+/// skips the handshake and goes straight to the command loop, because the
+/// client would not send a handshake again.
+#[allow(clippy::too_many_arguments)]
+pub async fn serve_resumed(
+    udp: Arc<UdpSocket>,
+    peer: SocketAddr,
+    local: SocketAddr,
+    incoming: UnboundedReceiver<Vec<u8>>,
+    world: Arc<World>,
+    config: ServerConfig,
+    files_dir: std::path::PathBuf,
+    transfers: Arc<crate::transfer::Transfers>,
+    shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
+    registry: Option<Arc<crate::registry::Registry>>,
+    server_id: u64,
+    voice_bind: Option<Arc<dyn Fn(u16) -> std::io::Result<u16> + Send + Sync>>,
+    resumed: Option<crate::handover::SessionHandover>,
+    sessions: Arc<crate::sessions::Sessions>,
 ) -> Result<(), SessionError> {
     // The socket counts the sends, so the report can tell a server that stopped
     // writing from a peer that stopped answering.
@@ -143,6 +175,8 @@ pub async fn serve_with_files(
         registry,
         server_id,
         voice_bind,
+        resumed,
+        sessions,
     )
     .await;
     // A session that ended is worth a line: "connection timed out" says the
@@ -176,6 +210,8 @@ async fn serve_inner(
     registry: Option<Arc<crate::registry::Registry>>,
     server_id: u64,
     voice_bind: Option<Arc<dyn Fn(u16) -> std::io::Result<u16> + Send + Sync>>,
+    resumed: Option<crate::handover::SessionHandover>,
+    sessions: Arc<crate::sessions::Sessions>,
 ) -> Result<(), SessionError> {
     let mut handshake = Handshake::with_identity(peer, config.identity.clone());
     let mut client_key: Option<EccKeyPubP256> = None;
@@ -185,6 +221,30 @@ async fn serve_inner(
     // moment it registers, which happens while the handshake's last packet is
     // still in flight.
     let (broadcast_tx, mut broadcasts) = mpsc::unbounded_channel();
+
+    // A session that was handed over is already established: the keys are
+    // negotiated and the client thinks it is connected. It skips the
+    // handshake, which the client would not answer anyway.
+    if let Some(resumed) = resumed {
+        return resume_session(
+            connection,
+            diagnostics,
+            sent,
+            &mut broadcasts,
+            broadcast_tx,
+            world,
+            config,
+            files_dir,
+            transfers,
+            shutdown,
+            registry,
+            server_id,
+            voice_bind,
+            resumed,
+            sessions,
+        )
+        .await;
+    }
 
     // Handshake. The loop ends when `clientinit` arrives, which is also the first
     // point at which the client has an identity and a nickname.
@@ -913,6 +973,94 @@ async fn serve_inner(
         &world,
         diagnostics,
         sent,
+        &sessions,
+    )
+    .await;
+
+    // Leaving is announced whether the loop ended cleanly or not: the other
+    // clients must not keep a member who is gone.
+    if let Some(left) = world.remove(client_id) {
+        world.broadcast(None, &left);
+    }
+    log::info!("client {client_id} (`{nickname}`) left");
+
+    result
+}
+
+/// Picks up a session that was handed over from another process.
+///
+/// The client is still connected and believes it is: it has the keys, it has
+/// the packet numbering, and it is sending commands. The server that took
+/// over picks the session up where the old one left it, so the client never
+/// notices that the process under it changed.
+///
+/// The client is *not* sent the enter view again. It already has the row,
+/// and a second one would make it believe the client it is looking at is a
+/// different one.
+#[allow(clippy::too_many_arguments)]
+async fn resume_session(
+    connection: &mut Connection,
+    diagnostics: &mut crate::diagnostics::Diagnostics,
+    sent: &Arc<std::sync::Mutex<crate::diagnostics::Sent>>,
+    broadcasts: &mut UnboundedReceiver<OutPacket>,
+    broadcast_tx: mpsc::UnboundedSender<OutPacket>,
+    world: Arc<World>,
+    config: ServerConfig,
+    files_dir: std::path::PathBuf,
+    transfers: Arc<crate::transfer::Transfers>,
+    shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
+    registry: Option<Arc<crate::registry::Registry>>,
+    server_id: u64,
+    voice_bind: Option<Arc<dyn Fn(u16) -> std::io::Result<u16> + Send + Sync>>,
+    resumed: crate::handover::SessionHandover,
+    sessions: Arc<crate::sessions::Sessions>,
+) -> Result<(), SessionError> {
+    let client_id = resumed.client_id;
+    // The keys and the packet numbering come back, so the client keeps
+    // talking to the same session.
+    resumed.session.import(connection);
+    // The connection is established; the resender's state says so.
+    connection.resender.set_state(ResenderState::Connected);
+
+    // The client row is already in the world: the handover carried it. What
+    // is missing is the live session, which is what the world uses to reach
+    // the client.
+    let nickname = world
+        .with_state(|state| {
+            state
+                .clients
+                .get(&client_id)
+                .map(|client| client.nickname.clone())
+        })
+        .unwrap_or_default();
+
+    let mut dispatcher =
+        Dispatcher::with_files(world.clone(), config.clone(), files_dir, transfers);
+    dispatcher.shutdown = shutdown;
+    dispatcher.registry = registry;
+    dispatcher.server_id = server_id;
+    dispatcher.voice_bind = voice_bind;
+
+    // Register the session so the broadcasts reach it. The client was
+    // announced to the others by the old process, so nothing is announced
+    // again.
+    world.register(client_id, broadcast_tx);
+    diagnostics.client_id = Some(client_id);
+
+    log::info!(
+        "client {client_id} (`{nickname}`) resumed from a handover at {peer}",
+        peer = resumed.peer
+    );
+
+    let result = run_command_loop(
+        connection,
+        broadcasts,
+        &dispatcher,
+        client_id,
+        &world,
+        diagnostics,
+        sent,
+        &sessions,
     )
     .await;
 
@@ -1327,6 +1475,7 @@ async fn run_command_loop(
     world: &Arc<World>,
     diagnostics: &mut crate::diagnostics::Diagnostics,
     sent: &Arc<std::sync::Mutex<crate::diagnostics::Sent>>,
+    sessions: &crate::sessions::Sessions,
 ) -> Result<(), SessionError> {
     // The stock client drops an otherwise healthy connection after ~30 s
     // without server traffic; a real server sends a Ping keepalive. Send one
@@ -1358,6 +1507,25 @@ async fn run_command_loop(
     tokio::pin!(idle);
     loop {
         let item = tokio::select! {
+            // A handover wants this session's state at the moment it starts.
+            // The state is published and the session parks: it must not send
+            // anything more, or the numbering it published would be stale by
+            // the time the new process reads it.
+            _ = sessions.handover_started() => {
+                if let Some(state) = tsproto::handover::SessionState::export(connection) {
+                    sessions
+                        .park(crate::handover::SessionHandover {
+                            peer: state.peer,
+                            client_id,
+                            session: state,
+                        })
+                        .await;
+                }
+                // No state (the session is not established yet): stay alive
+                // but stop serving until the process is replaced.
+                std::future::pending::<()>().await;
+                unreachable!()
+            }
             _ = keepalive.tick() => {
                 // Tracked, so the client's Pong can update the ping that
                 // `notifyconnectioninfo` reports. A plain `send_packet` sends
@@ -1374,6 +1542,17 @@ async fn run_command_loop(
                     diagnostics.received();
                 }
                 sync_connection_stats(world, client_id, connection);
+                // The state a handover needs — the negotiated keys and the
+                // packet numbering — lives here, so the session publishes it.
+                // It changes with every packet, and the handover wants it as
+                // fresh as it can be.
+                if let Some(state) = tsproto::handover::SessionState::export(connection) {
+                    sessions.publish(crate::handover::SessionHandover {
+                        peer: state.peer,
+                        client_id,
+                        session: state,
+                    });
+                }
                 // A session that ends reports itself; a session that hangs
                 // never does. The snapshot is how a stuck server is told
                 // apart from a stuck network.

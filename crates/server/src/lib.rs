@@ -35,13 +35,16 @@
 //! state rather than beside it, which is why the state is one shared struct.
 
 pub use litespeak_server_core::{
-    admission, files, handshake, licence, logs as log, metrics, mytsid, official, official_ids,
-    perm, permissions, settings, snapshot, stock_groups, store, transfer, wire, world,
+    admission, files, handshake, licence, live, logs as log, metrics, mytsid, official,
+    official_ids, perm, permissions, settings, snapshot, stock_groups, store, transfer, wire,
+    world,
 };
 
 pub use litespeak_server_commands as commands;
 pub mod diagnostics;
+pub mod handover;
 pub mod query;
+pub mod sessions;
 pub use litespeak_server_commands::registry;
 pub mod session;
 pub mod socket;

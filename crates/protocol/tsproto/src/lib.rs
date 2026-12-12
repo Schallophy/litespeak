@@ -24,6 +24,7 @@ use tsproto_types::crypto::EccKeyPrivP256;
 pub mod algorithms;
 pub mod client;
 pub mod connection;
+pub mod handover;
 pub mod license;
 pub mod log;
 pub mod packet_codec;

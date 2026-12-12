@@ -1904,6 +1904,24 @@ impl State {
         mapping
     }
 
+    /// Puts a member that was handed over back into the live table.
+    ///
+    /// The live table is what the permission check looks the client up in, and
+    /// what the member list is built from. A handover has to bring it across,
+    /// or the new process knows the accounts but not the sessions.
+    pub fn restore_member(&mut self, member: &crate::live::LiveClient) {
+        let mut client = Client::new(
+            member.id,
+            member.database_id,
+            member.uid.clone(),
+            member.nickname.clone(),
+            member.version.clone(),
+            member.platform.clone(),
+        );
+        member.apply(&mut client);
+        self.clients.insert(member.id, client);
+    }
+
     /// Adds a client and returns the id and database id it was given.
     pub fn add_client(
         &mut self,

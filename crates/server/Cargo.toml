@@ -40,6 +40,8 @@ serde.workspace = true
 serde_json.workspace = true
 # Migration only: read the official `ts3server.sqlitedb` once, then use JSON.
 rusqlite.workspace = true
+# The handover passes a socket between processes.
+libc.workspace = true
 zstd.workspace = true
 thiserror = "2"
 sha1.workspace = true
@@ -65,6 +67,8 @@ russh = { version = "0.65", default-features = false, features = ["ring", "rsa"]
 litespeak-client = { path = "../client" }
 # A fixture official database is built with the same driver the importer uses.
 rusqlite.workspace = true
+# The handover passes a socket between processes.
+libc.workspace = true
 # The message declarations, so a reply can be checked against the same parser
 # the client uses before it goes on the wire. Test-only: the server does not
 # depend on the client's bookkeeping to produce packets.
@@ -102,3 +106,7 @@ path = "tests/join_order.rs"
 [[test]]
 name = "join_early_command"
 path = "tests/join_early_command.rs"
+
+[[test]]
+name = "handover"
+path = "tests/handover.rs"

@@ -15,7 +15,7 @@
 //! not behave the same on every platform. A queue per peer is portable and keeps
 //! the kernel's routing as the only authority on which packet belongs where.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -159,6 +159,34 @@ struct Route {
     finished: tokio::sync::watch::Receiver<bool>,
 }
 
+/// Something the dispatcher can be asked to stop for.
+///
+/// The handover needs the dispatcher to stop reading the socket, so this is a
+/// trait rather than a flag: a handover's stop is a signal, and an ordinary
+/// server's is the absence of one.
+pub trait Stop: Send + Sync {
+    /// Whether the dispatcher should stop reading.
+    fn stopped(&self) -> bool;
+}
+
+/// A dispatcher that never stops.
+pub struct Never;
+
+impl Stop for Never {
+    fn stopped(&self) -> bool {
+        false
+    }
+}
+
+/// A dispatcher that stops when a flag is set.
+pub struct FlagStop(pub Arc<std::sync::atomic::AtomicBool>);
+
+impl Stop for FlagStop {
+    fn stopped(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
 impl Route {
     /// Whether the session that reads this queue has ended.
     fn ended(&self) -> bool {
@@ -177,7 +205,51 @@ impl Route {
 /// nickname already in use, a wrong password) ends the session while the client
 /// immediately retries from the same UDP port; the next packet has to start a
 /// fresh session, not vanish into the finished one's queue.
-pub async fn dispatch<F>(udp: Arc<UdpSocket>, mut spawn: F) -> io::Result<()>
+pub async fn dispatch<F>(udp: Arc<UdpSocket>, spawn: F) -> io::Result<()>
+where
+    F: FnMut(SocketAddr, mpsc::UnboundedReceiver<Vec<u8>>, tokio::sync::watch::Sender<bool>),
+{
+    dispatch_until(udp, spawn, &Never, &Resumed::default()).await
+}
+
+/// The peers whose sessions were handed over from another process.
+///
+/// A client that was connected when the handover happened does not send an
+/// init packet again: it believes it is still connected and keeps sending
+/// ordinary commands. The dispatcher would drop them, because only an init
+/// packet opens a session. So the dispatcher has to know these peers and give
+/// them a session again.
+#[derive(Clone, Debug, Default)]
+pub struct Resumed {
+    peers: HashSet<SocketAddr>,
+}
+
+impl Resumed {
+    pub fn new(peers: impl IntoIterator<Item = SocketAddr>) -> Resumed {
+        Resumed {
+            peers: peers.into_iter().collect(),
+        }
+    }
+
+    /// Whether this peer has a session that was handed over.
+    pub fn contains(&self, peer: &SocketAddr) -> bool {
+        self.peers.contains(peer)
+    }
+}
+
+/// Runs the dispatcher until `stop` is set.
+///
+/// The dispatcher has to stop reading the socket before another process can
+/// take it over: a descriptor passed over `SCM_RIGHTS` is shared, not moved,
+/// so whichever process reads first gets the datagram. Once the old process
+/// stops reading, the datagrams that arrive in the meantime wait in the
+/// kernel's receive buffer and the new process reads them when it takes over.
+pub async fn dispatch_until<F>(
+    udp: Arc<UdpSocket>,
+    mut spawn: F,
+    stop: &(dyn Stop + Send + Sync),
+    resumed: &Resumed,
+) -> io::Result<()>
 where
     F: FnMut(SocketAddr, mpsc::UnboundedReceiver<Vec<u8>>, tokio::sync::watch::Sender<bool>),
 {
@@ -185,6 +257,10 @@ where
     let mut buf = vec![0u8; MAX_PACKET];
 
     loop {
+        if stop.stopped() {
+            log::info!("the dispatcher stopped reading the socket");
+            return Ok(());
+        }
         let (len, peer) = match udp.recv_from(&mut buf).await {
             Ok(r) => r,
             Err(e) => {
@@ -225,7 +301,12 @@ where
         let Some(data) = packet else {
             continue;
         };
-        if !data.starts_with(b"TS3INIT1") {
+        let handed = resumed.contains(&peer);
+        // A peer whose session was handed over is the exception: it is still
+        // connected and sends ordinary commands, and the new process has the
+        // keys for them.
+        let handed_over = handed;
+        if !handed_over && !data.starts_with(b"TS3INIT1") {
             continue;
         }
 
@@ -243,6 +324,19 @@ where
         );
         spawn(peer, rx, finished_tx);
     }
+}
+
+/// Runs the dispatcher for a server that took over sessions from another
+/// process.
+///
+/// The peers whose sessions were handed over are known up front, so the
+/// dispatcher gives them their session back when their first packet arrives —
+/// which is an ordinary command, not an init packet.
+pub async fn dispatch_resumed<F>(udp: Arc<UdpSocket>, spawn: F, resumed: Resumed) -> io::Result<()>
+where
+    F: FnMut(SocketAddr, mpsc::UnboundedReceiver<Vec<u8>>, tokio::sync::watch::Sender<bool>),
+{
+    dispatch_until(udp, spawn, &Never, &resumed).await
 }
 
 #[cfg(test)]
