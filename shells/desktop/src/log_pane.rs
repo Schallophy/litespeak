@@ -17,7 +17,13 @@ impl Desktop {
                 connection
                     .log
                     .iter()
-                    .map(|entry| (entry.at, entry.kind.text(self.language), entry.kind.level()))
+                    .map(|entry| {
+                        (
+                            stamp(entry.at),
+                            entry.kind.text(self.language),
+                            entry.kind.level(),
+                        )
+                    })
                     .collect::<Vec<_>>(),
                 connection.log_revision,
             ),
@@ -37,13 +43,12 @@ impl Desktop {
         }
 
         let mut rows = div().flex().flex_col().py(px(6.));
-        for (at, text, level) in entries {
+        for (stamp, text, level) in entries {
             let color = match level {
                 LogLevel::Info => MUTED,
                 LogLevel::Success => SUCCESS,
                 LogLevel::Error => DANGER,
             };
-            let stamp = format!("{:.1}s", at.as_secs_f32());
             rows = rows.child(log_row(stamp, text, color));
         }
 
@@ -103,6 +108,14 @@ impl Desktop {
     }
 }
 
+/// The time of an entry, as the clock reads it.
+///
+/// Hours, minutes and seconds, 24-hour, in every language: a log line is a
+/// reading off the clock, and `12:04:05` is the same reading everywhere.
+pub(crate) fn stamp(at: time::OffsetDateTime) -> String {
+    format!("{:02}:{:02}:{:02}", at.hour(), at.minute(), at.second())
+}
+
 fn log_row(stamp: String, text: String, color: u32) -> Div {
     div()
         .flex()
@@ -119,7 +132,7 @@ fn log_row(stamp: String, text: String, color: u32) -> Div {
             // stamp like `0.0s` left twenty points of its box empty and the
             // gap before the message read as twice the one the row asks for.
             div()
-                .w(px(40.))
+                .w(px(56.))
                 .flex_none()
                 .flex()
                 .justify_end()

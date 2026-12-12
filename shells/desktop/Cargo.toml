@@ -26,6 +26,9 @@ gpui-kit = { version = "0.13", default-features = false, features = ["gpui-fast"
 gpui-kit-assets = { version = "0.13", default-features = false, features = ["gpui-fast"] }
 litespeak-client = { path = "../../crates/client" }
 serde = { version = "1", features = ["derive"] }
+# Wall-clock stamps in the log. Already in the tree through the client;
+# `local-offset` is what makes `now_local` available.
+time = { version = "0.3", features = ["local-offset"] }
 serde_json = "1"
 directories = "6"
 

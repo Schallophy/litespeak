@@ -1,7 +1,5 @@
 //! One live server connection, its polled snapshot and its event log.
 
-use std::time::{Duration, Instant};
-
 use litespeak_client::{QueuedEvent, Session, SessionConfig, Snapshot, Value};
 
 use crate::i18n::{self, Language};
@@ -60,7 +58,12 @@ impl LogKind {
 }
 
 pub(crate) struct LogEntry {
-    pub(crate) at: Duration,
+    /// When it happened, as local wall-clock time.
+    ///
+    /// A stopwatch is not what a reader wants from a log: "0.3s" says how long
+    /// the connection had been up, not when the line was written. A log is
+    /// read next to other logs and against the clock.
+    pub(crate) at: time::OffsetDateTime,
     pub(crate) kind: LogKind,
 }
 
@@ -83,7 +86,6 @@ pub(crate) struct Connection {
     pub(crate) ended: bool,
     pub(crate) failed: bool,
     pub(crate) was_connected: bool,
-    started: Instant,
 }
 
 impl Connection {
@@ -100,7 +102,6 @@ impl Connection {
             ended: false,
             failed: false,
             was_connected: false,
-            started: Instant::now(),
         };
         let address = connection.address.clone();
         connection.push(LogKind::Connecting(address));
@@ -124,7 +125,6 @@ impl Connection {
             ended: false,
             failed: false,
             was_connected: false,
-            started: Instant::now(),
         }
     }
 
@@ -274,7 +274,7 @@ impl Connection {
 
     fn push(&mut self, kind: LogKind) {
         self.log.push(LogEntry {
-            at: self.started.elapsed(),
+            at: local_now(),
             kind,
         });
         let excess = self.log.len().saturating_sub(MAX_LOG_ENTRIES);
@@ -327,4 +327,14 @@ fn bool_field(event: &QueuedEvent, key: &str) -> bool {
         .iter()
         .find(|(name, _)| name == key)
         .is_some_and(|(_, value)| matches!(value, Value::Bool(true)))
+}
+
+/// The local time an entry is stamped with.
+///
+/// `now_local` reads the system time zone. It can refuse — the offset is not
+/// knowable in every environment — and UTC is the honest fallback: a wall
+/// clock that is an offset off still says *when*, while a stopwatch says
+/// nothing.
+fn local_now() -> time::OffsetDateTime {
+    time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc())
 }

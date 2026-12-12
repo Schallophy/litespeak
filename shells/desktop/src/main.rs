@@ -15,6 +15,8 @@ mod layout_test;
 #[cfg(test)]
 mod listener_test;
 mod log_pane;
+#[cfg(test)]
+mod log_test;
 mod password_prompt;
 mod persist;
 mod right_column;
