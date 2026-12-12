@@ -48,10 +48,13 @@ impl Desktop {
         }
 
         div()
-            // The panel group owns the column's width; this fills it.
+            // The panel group owns the column's width; this fills it. The
+            // column already clears the window header above the tab row, so
+            // this pane starts where the tabs end — the header padding used
+            // to be here as well, when the log was the window's own child, and
+            // leaving it in pushed the log a whole header-height down.
             .size_full()
             .bg(rgb(BG))
-            .pt(px(HEADER_HEIGHT))
             .debug_selector(|| "right-column".to_string())
             .flex()
             .flex_col()
@@ -61,6 +64,7 @@ impl Desktop {
                     .items_center()
                     .gap_3()
                     .h(px(40.))
+                    .debug_selector(|| "log-header".to_string())
                     .px(px(16.))
                     .border_b_1()
                     .border_color(rgb(HAIRLINE))

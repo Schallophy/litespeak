@@ -235,3 +235,36 @@ fn the_fold_arrow_leaves_room_before_the_name(cx: &mut TestAppContext) {
         "only {gap} points between the fold arrow and the name"
     );
 }
+
+/// The log starts where the tabs end.
+///
+/// The window header is cleared once, by the right column, above the tab row.
+/// The log pane used to clear it a second time — it had been the window's own
+/// child before the tabs existed — which pushed the log a whole header-height
+/// down and left a blank band under the tabs.
+#[gpui::test]
+fn the_log_starts_below_the_tabs(cx: &mut TestAppContext) {
+    let (desktop, mut cx) = tree_with_a_member(cx);
+    cx.update(|_, cx| {
+        desktop.update(cx, |this, cx| {
+            this.right_tab = crate::app::RightTab::Log;
+            cx.notify();
+        });
+    });
+    cx.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+
+    let tabs = cx
+        .debug_bounds("right-tabs")
+        .expect("the tab row was not drawn");
+    let log = cx
+        .debug_bounds("log-header")
+        .expect("the log header was not drawn");
+
+    let gap = f32::from(log.origin.y) - f32::from(tabs.origin.y + tabs.size.height);
+    assert!(
+        gap <= 8.,
+        "{gap} points of blank space between the tabs and the log"
+    );
+}

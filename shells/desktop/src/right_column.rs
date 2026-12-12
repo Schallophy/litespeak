@@ -48,6 +48,7 @@ impl Desktop {
             .gap_3()
             .h(px(TAB_HEIGHT))
             .px(px(16.))
+            .debug_selector(|| "right-tabs".to_string())
             .border_b_1()
             .border_color(rgb(HAIRLINE))
             .child(self.render_tab(cx, RightTab::Chat, tab, i18n::tab_chat(language)))
