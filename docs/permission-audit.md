@@ -52,10 +52,11 @@ stays reproducible.
 ## Measured verb answers
 
 Guest = anonymous client, default group. Admin = Server Admin (official: the
-promoted client `风的尽头是故里`; litespeak: the first client, promoted by the
-bootstrap key). `2568 perm=N` is `error id=2568` with `failed_permid=N`; a
-plain `2568` without a permission means the error packet carried no
-`failed_permid`. Values in the "note" column are observations, not judgements.
+client already promoted in that database; litespeak: the first client,
+promoted by the bootstrap key). `2568 perm=N` is `error id=2568` with
+`failed_permid=N`; a plain `2568` without a permission means the error packet
+carried no `failed_permid`. Values in the "note" column are observations, not
+judgements.
 
 | verb | guest official | guest litespeak | admin official | admin litespeak | note |
 |---|---|---|---|---|---|
@@ -380,8 +381,7 @@ of which were deleted afterwards through the protocol and verified against
 `ts3server.sqlitedb` (`channels`, `groups_server`, `groups_channel`,
 `perm_server_group`, `perm_channel_groups`, `complains`, `bans`, `tokens` all
 back to their original contents). The Server Admin identity is the client already
-promoted in that database (`风的尽头是故里`, uid
-`OlWxwHgy9gBK6YjhfPON7X/iZ2A=`), read from the stock client's `settings.db`. Note
+promoted in that database, read from the stock client's `settings.db`. Note
 that this live server uses the stock 3.13.9 group ids (6 Server Admin, 7 Normal,
 8 Guest); the `local/ts3server/backups/` copy uses 211/212/213, which are the ids
 `litespeak-server` assigns, so it is not a stock reference and was not used as
@@ -419,7 +419,7 @@ P=./target/debug/examples/permission_audit_probe
 $P --gen-identity                     # generate a persistent identity
 $P --uid <counterVkey>                # print the identity's uid
 $P 127.0.0.1:9987  --nick audit-guest --gap-ms 1300 --commands script.txt
-$P 127.0.0.1:9987  --nick '风的尽头是故里' \
+$P 127.0.0.1:9987  --nick audit-admin \
    --identity "$(cat admin_identity.txt)" --gap-ms 1300 --commands script.txt
 $P 127.0.0.1:29492 --nick ls-admin \
    --identity "$(cat admin_identity.txt)" --gap-ms 400 --commands script.txt
