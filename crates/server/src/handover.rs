@@ -54,8 +54,11 @@
 //! travels as the control data of the first message, and the state follows
 //! as the message's bytes.
 
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
@@ -101,10 +104,12 @@ pub fn socket_path(state_path: &Path) -> PathBuf {
 }
 
 /// The receiving end: a unix socket that a handover arrives on.
+#[cfg(unix)]
 pub struct Receiver {
     listener: UnixListener,
 }
 
+#[cfg(unix)]
 impl Receiver {
     /// Starts listening.
     pub fn bind(path: &Path) -> std::io::Result<Receiver> {
@@ -133,10 +138,12 @@ impl Receiver {
 }
 
 /// The sending end.
+#[cfg(unix)]
 pub struct Sender {
     stream: UnixStream,
 }
 
+#[cfg(unix)]
 impl Sender {
     /// Connects to a receiver that is already listening.
     /// Connects to a receiver that is already listening.
@@ -181,6 +188,7 @@ impl Sender {
 }
 
 /// Writes a message with a file descriptor attached.
+#[cfg(unix)]
 fn send_with_fd(stream: &mut UnixStream, payload: &[u8], fd: RawFd) -> std::io::Result<()> {
     use std::mem;
 
@@ -226,6 +234,7 @@ fn send_with_fd(stream: &mut UnixStream, payload: &[u8], fd: RawFd) -> std::io::
 ///
 /// The first read gets the descriptor; the rest is read plainly, because a
 /// stream socket has no message boundaries.
+#[cfg(unix)]
 fn read_handover(stream: &mut UnixStream) -> std::io::Result<(Handover, RawFd)> {
     use std::mem;
 

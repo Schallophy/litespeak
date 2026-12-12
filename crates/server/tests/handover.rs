@@ -1,5 +1,10 @@
 //! A client stays connected across a handover.
 //!
+//! Unix only: the handover passes the socket as a file descriptor through
+//! `SCM_RIGHTS`, which Windows does not have.
+#![cfg(unix)]
+
+//!
 //! The handover moves a running server to a new process without ending the
 //! sessions that are connected to it. This test does the same thing inside one
 //! process: it takes the socket and the sessions' state out of a running

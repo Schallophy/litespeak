@@ -110,12 +110,19 @@ async fn main() -> std::io::Result<()> {
             std::env::remove_var("LITESPEAK_HANDOVER_SOCKET");
         }
     }
+    // A handover is Unix-only: it passes the socket as a file descriptor
+    // through `SCM_RIGHTS`, which Windows does not have.
+    #[cfg(unix)]
     let mut taken_over: Option<(litespeak_server::handover::Handover, std::net::UdpSocket)> = None;
     // The members and the sessions a handover brought, kept for after the
     // registry is built: the world is rebuilt from the stored state, and then
     // the members are put back into it.
+    #[cfg(unix)]
     let mut taken_members: Vec<litespeak_server::live::LiveClient> = Vec::new();
+    #[cfg(unix)]
     let mut taken_sessions: Vec<litespeak_server::handover::SessionHandover> = Vec::new();
+
+    #[cfg(unix)]
     let stored = if let Some(path) = &handover_path {
         let receiver = litespeak_server::handover::Receiver::bind(std::path::Path::new(path))?;
         // Receiving blocks until the old process sends, which happens while it
@@ -133,22 +140,10 @@ async fn main() -> std::io::Result<()> {
         taken_over = Some((handover, socket));
         stored
     } else {
-        match store.load()? {
-            Some(stored) => {
-                log::info!(
-                    "loaded `{}` ({} channels, {} known clients)",
-                    stored.name,
-                    stored.channels.len(),
-                    stored.clients.len()
-                );
-                stored
-            }
-            None => {
-                log::info!("no state at {state_path}; starting a new server");
-                Stored::fresh(0)
-            }
-        }
+        load_stored(&store, &state_path)?
     };
+    #[cfg(not(unix))]
+    let stored = load_stored(&store, &state_path)?;
 
     // The bootstrap key. A server whose administrator identity is gone — a
     // fresh install, or a restored backup — has no way to be administered: the
@@ -189,6 +184,7 @@ async fn main() -> std::io::Result<()> {
     // A handover brings the members that are connected: the stored state holds
     // their accounts, not their sessions, and without them the permission
     // check would refuse every command.
+    #[cfg(unix)]
     if !taken_members.is_empty() {
         world.with_state(|state| {
             for member in &taken_members {
@@ -223,6 +219,7 @@ async fn main() -> std::io::Result<()> {
         .or_else(|| official.as_ref().and_then(|config| config.voice_port))
         .unwrap_or(9987);
     let address = positional.unwrap_or_else(|| format!("0.0.0.0:{voice_port}"));
+    #[cfg(unix)]
     let socket = match taken_over {
         Some((_, received)) => {
             // The socket a handover passed on is already bound; the clients
@@ -236,6 +233,8 @@ async fn main() -> std::io::Result<()> {
         }
         None => Arc::new(UdpSocket::bind(&address).await?),
     };
+    #[cfg(not(unix))]
+    let socket = Arc::new(UdpSocket::bind(&address).await?);
     let local = socket.local_addr()?;
     log::info!("listening on {local}");
     // The bound port, on stdout, for a supervisor that asked the OS to choose
@@ -716,12 +715,21 @@ async fn main() -> std::io::Result<()> {
     };
     let _ = voice_hook_cell.set(voice_hook.clone());
 
+    #[cfg(unix)]
     let handed_over: Arc<
         std::collections::HashMap<
             std::net::SocketAddr,
             litespeak_server::handover::SessionHandover,
         >,
     > = Arc::new(taken_sessions.into_iter().map(|s| (s.peer, s)).collect());
+    #[cfg(not(unix))]
+    let handed_over: Arc<
+        std::collections::HashMap<
+            std::net::SocketAddr,
+            litespeak_server::handover::SessionHandover,
+        >,
+    > = Arc::new(std::collections::HashMap::new());
+    #[cfg(unix)]
     let handover_socket = socket.clone();
     let stop = spawn_dispatch(
         socket,
@@ -735,6 +743,10 @@ async fn main() -> std::io::Result<()> {
         handed_over,
     );
 
+    // On Windows there is no handover, so the stop flag is never read.
+    #[cfg(not(unix))]
+    let _ = &stop;
+
     // A service under `Type=notify` waits for this before it considers the
     // start complete.
     notify_systemd("READY=1");
@@ -743,6 +755,7 @@ async fn main() -> std::io::Result<()> {
     // sends SIGTERM, so that has to flush too; only the periodic save would
     // otherwise lose the last few seconds of changes.
     let reason = wait_for_shutdown(&shutdown).await;
+    #[cfg(unix)]
     if reason == "handover" {
         log::info!("handing the sessions to a new process");
         hand_over(
@@ -795,6 +808,28 @@ async fn wait_for_shutdown(shutdown: &Arc<std::sync::atomic::AtomicBool>) -> &'s
     }
 }
 
+/// Reads the stored state, or starts a fresh server when there is none.
+///
+/// A corrupt or missing file is handled by the caller; this only decides
+/// between "there is state" and "there is none yet".
+fn load_stored(store: &Store, state_path: &str) -> std::io::Result<Stored> {
+    match store.load()? {
+        Some(stored) => {
+            log::info!(
+                "loaded `{}` ({} channels, {} known clients)",
+                stored.name,
+                stored.channels.len(),
+                stored.clients.len()
+            );
+            Ok(stored)
+        }
+        None => {
+            log::info!("no state at {state_path}; starting a new server");
+            Ok(Stored::fresh(0))
+        }
+    }
+}
+
 /// Binds a listener, waiting for the port to be free.
 ///
 /// A process that took over another's sessions starts while the old one is
@@ -837,6 +872,7 @@ async fn bind_listener_retrying(
 ///   the datagrams between them;
 /// * the new process is started before the state is sent, because it is the
 ///   one that listens for it.
+#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 async fn hand_over(
     socket: &Arc<UdpSocket>,
@@ -930,6 +966,7 @@ async fn hand_over(
 /// systemd sets `NOTIFY_SOCKET` and watches it for `MAINPID=`. Without this a
 /// handover would leave the service stopped: the manager sees its main process
 /// exit and the child it never knew about running unmanaged.
+#[cfg(unix)]
 fn notify_main_pid(pid: u32) {
     notify_systemd(&format!("MAINPID={pid}"));
 }
@@ -939,6 +976,7 @@ fn notify_main_pid(pid: u32) {
 /// A service under `Type=notify` sends `READY=1` once it is serving, so its
 /// start completes; a handover sends `MAINPID=` so the manager watches the
 /// process that actually serves. Both are plain text datagrams.
+#[cfg(unix)]
 fn notify_systemd(message: &str) {
     let Some(socket) = std::env::var_os("NOTIFY_SOCKET") else {
         return;
@@ -953,6 +991,11 @@ fn notify_systemd(message: &str) {
         Err(error) => log::warn!("could not open the notify socket: {error}"),
     }
 }
+
+/// A service manager that sends readiness notifications is a Unix idea; on
+/// Windows there is nothing to tell.
+#[cfg(not(unix))]
+fn notify_systemd(_message: &str) {}
 
 /// The voice-port rebind hook's shared type.
 type VoiceBind = dyn Fn(u16) -> std::io::Result<u16> + Send + Sync;
