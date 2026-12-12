@@ -1289,7 +1289,7 @@ impl Dispatcher {
             return ERROR_INSUFFICIENT_PERMISSIONS;
         }
 
-        let mut cmd = new_command("notifyclientpoke");
+        let mut cmd = new_command_low("notifyclientpoke");
         cmd.arg("invokerid", sender.id);
         cmd.arg("invokername", &sender.nickname);
         cmd.arg("invokeruid", &sender.uid);

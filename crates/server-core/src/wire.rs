@@ -29,6 +29,18 @@ pub fn command(name: &str) -> OutCommand {
     OutCommand::new(Direction::S2C, Flags::empty(), PacketType::Command, name)
 }
 
+/// Starts a server-to-client command body that travels in a **low** packet.
+///
+/// The protocol declarations mark a message `low` when it must be sent in a
+/// `CommandLow` packet, and the client's parser enforces it: a message
+/// declared low that arrives as an ordinary command is dropped with
+/// `WrongPacketType`, so a poke sent the ordinary way never reaches anyone.
+/// Two notifications are declared low — `notifyclientpoke` and
+/// `notifychanneledited` — and they have to be written with this one.
+pub fn command_low(name: &str) -> OutCommand {
+    OutCommand::new(Direction::S2C, Flags::empty(), PacketType::CommandLow, name)
+}
+
 /// Starts a reply that carries **no command name** on the wire.
 ///
 /// A `response=true` message declared without a `notify` name is answered as a
@@ -42,4 +54,38 @@ pub fn nameless() -> OutCommand {
     // The body must start with a separator for the parser to see an empty name.
     cmd.0.data_mut().push(b' ');
     cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A low-priority notification has to travel in a `CommandLow` packet.
+    ///
+    /// The client's generated parser enforces the packet type a message is
+    /// declared with: `notifyclientpoke` and `notifychanneledited` are declared
+    /// low, so a copy sent as an ordinary command is dropped with
+    /// `WrongPacketType`. That is a silent failure — the server logs the packet
+    /// as sent, the client never reports it, and a poke simply does nothing.
+    /// The two writers are pinned here so the ordinary one is never used for
+    /// a low message again.
+    #[test]
+    fn the_low_writer_marks_the_packet_low() {
+        let low = command_low("notifyclientpoke");
+        assert_eq!(
+            low.0.header().packet_type(),
+            PacketType::CommandLow,
+            "a low message was written as an ordinary command"
+        );
+    }
+
+    #[test]
+    fn the_ordinary_writer_marks_the_packet_ordinary() {
+        let ordinary = command("notifyclientpoke");
+        assert_eq!(
+            ordinary.0.header().packet_type(),
+            PacketType::Command,
+            "the ordinary writer changed its packet type"
+        );
+    }
 }

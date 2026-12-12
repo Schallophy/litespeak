@@ -29,7 +29,7 @@ use tsproto_packets::packets::{OutCommand, OutPacket};
 use litespeak_server_core::*;
 
 use crate::permissions;
-use crate::wire::{WriteArg, command as new_command, nameless};
+use crate::wire::{WriteArg, command as new_command, command_low as new_command_low, nameless};
 use crate::world::{Channel, Client, EventCategory, Group, State, World};
 
 mod bans;
@@ -40,10 +40,10 @@ mod grants;
 mod groups;
 mod messages;
 mod myts;
+pub mod registry;
 mod server;
 mod tokens;
 mod views;
-pub mod registry;
 pub use litespeak_server_core::file_errors as error;
 pub use litespeak_server_core::{
     ServerConfig, instance_started_at, mark_instance_start, platform_name, random_token,
@@ -1915,4 +1915,3 @@ pub fn error_packet(code: u32, return_code: &str) -> OutPacket {
     }
     cmd.into_packet()
 }
-

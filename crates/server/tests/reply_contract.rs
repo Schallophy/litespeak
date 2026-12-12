@@ -394,6 +394,58 @@ fn a_channel_message_is_echoed_and_relayed() {
     assert!(body.contains("msg=hello"), "got {body}");
 }
 
+/// A poke reaches the target in a **low** packet.
+///
+/// `notifyclientpoke` is declared `low` in the protocol declarations, and the
+/// client's generated parser enforces the packet type: a copy sent as an
+/// ordinary command is dropped with `WrongPacketType`, which is a silent
+/// failure — the server logs the packet as sent and the client never reports
+/// it. The text alone is not enough to pin, because the text is right either
+/// way.
+#[test]
+fn a_poke_reaches_the_target_as_a_low_packet() {
+    let world = World::new();
+    world.with_state(|state| {
+        let (a, _) = state.add_client("a".into(), "alice".into(), String::new(), String::new());
+        let (b, _) = state.add_client("b".into(), "bob".into(), String::new(), String::new());
+        state.promote_to_admin(
+            state
+                .database
+                .values()
+                .next()
+                .map(|row| row.database_id)
+                .unwrap_or(0),
+        );
+        let _ = (a, b);
+    });
+    let d = Dispatcher::new(world.clone(), ServerConfig::default());
+
+    let (tx_b, mut rx_b) = tokio::sync::mpsc::unbounded_channel();
+    world.register(2, tx_b);
+
+    let packets = d.handle(1, b"clientpoke clid=2 msg=hi");
+    let answer = String::from_utf8_lossy(packets[0].content()).into_owned();
+    assert!(
+        answer == "error id=0 msg=ok",
+        "the poke was refused: {answer}"
+    );
+
+    let relayed = rx_b.try_recv().expect("bob receives the poke");
+    let body = String::from_utf8_lossy(relayed.content()).into_owned();
+    assert!(body.starts_with("notifyclientpoke "), "got {body}");
+    assert!(body.contains("msg=hi"), "got {body}");
+
+    let parsed = InPacket::try_new(Direction::S2C, relayed.data())
+        .expect("a valid S2C packet")
+        .header()
+        .packet_type();
+    assert_eq!(
+        parsed,
+        tsproto_packets::packets::PacketType::CommandLow,
+        "the poke was not sent in a low packet, so the client drops it"
+    );
+}
+
 /// A command the server does not implement is still answered.
 #[test]
 fn an_unknown_command_gets_an_error_packet() {

@@ -668,7 +668,7 @@ impl Dispatcher {
         };
 
         let (invoker_name, invoker_uid) = self.invoker(client_id);
-        let mut cmd = new_command("notifychanneledited");
+        let mut cmd = new_command_low("notifychanneledited");
         cmd.arg("cid", channel.id);
         // `Reason::Channeledit` (10): a real edit carries the client that made
         // it. `Reason::Channelupdate` (9) is reserved for the invokerless
@@ -1067,7 +1067,7 @@ impl Dispatcher {
         let Some(description) = description else {
             return ERROR_CHANNEL_INVALID_ID;
         };
-        let mut cmd = new_command("notifychanneledited");
+        let mut cmd = new_command_low("notifychanneledited");
         cmd.arg("cid", channel);
         // `Reason::Channelupdate` (9) in the client's enum. It asserts exactly
         // this value on the reply to `channelgetdescription`; without it the
