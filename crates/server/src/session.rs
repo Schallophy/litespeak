@@ -350,10 +350,34 @@ async fn serve_inner(
                                 // it and announce the departure before the new
                                 // client is added, so the member list sees one
                                 // connection under the base name.
-                                if let Some(stale) = admission.replaced
-                                    && let Some(left) = world.remove(stale)
-                                {
-                                    world.broadcast(None, &left);
+                                //
+                                // The old connection is told *why* before it is
+                                // dropped: a client that is silently cut off
+                                // reconnects, replaces the new session in turn,
+                                // and the two tabs fight forever. A kick is a
+                                // reason the stock client understands, and it
+                                // does not reconnect after one.
+                                if let Some(stale) = admission.replaced {
+                                    let old = world
+                                        .with_state(|state| state.clients.get(&stale).cloned());
+                                    if let Some(old) = old {
+                                        let mut kick = new_command("notifyclientleftview");
+                                        kick.arg("reasonid", 5u32);
+                                        kick.arg(
+                                            "reasonmsg",
+                                            "another connection replaced this one",
+                                        );
+                                        kick.arg("clid", old.id);
+                                        kick.arg("cfid", old.channel);
+                                        kick.arg("ctid", 0u64);
+                                        kick.arg("invokerid", 0u16);
+                                        kick.arg("invokername", "");
+                                        kick.arg("invokeruid", "");
+                                        world.send_to(stale, &kick.into_packet());
+                                    }
+                                    if let Some(left) = world.remove(stale) {
+                                        world.broadcast(None, &left);
+                                    }
                                 }
                                 if admission.became_admin {
                                     log::info!(
@@ -694,17 +718,24 @@ async fn serve_inner(
                         // the client's book row exists.
                         let mut rest_of_tree: Vec<(crate::world::Channel, u32)> = Vec::new();
                         if !has_token("list=0") {
-                            // The landing packet carries the default channel
-                            // alone; the rest of the tree follows the client's
-                            // own enter view. A stock server sends exactly
-                            // this, and the desktop client renders the tree in
-                            // the order the rows arrive across the packets.
+                            // The landing packet carries the channel the
+                            // client landed in, alone; the rest of the tree
+                            // follows the client's own enter view. A stock
+                            // server sends exactly this, and the desktop client
+                            // renders the tree in the order the rows arrive
+                            // across the packets.
+                            //
+                            // It must be the client's *own* channel, not the
+                            // default one: a client that reconnects lands in the
+                            // channel it was last in, and its own enter view
+                            // carries that channel (`ctid`). Sending the
+                            // default here instead leaves the client without a
+                            // position for itself, and the first time it moves
+                            // it reports `Unknown Client moving ... from
+                            // channelID: 4294967295` and disconnects with
+                            // `invalid clientID`.
                             let rows = ordered_channels(&world);
-                            let landing =
-                                match rows.iter().position(|(channel, _)| channel.is_default) {
-                                    Some(index) => vec![rows[index].clone()],
-                                    None => rows.first().cloned().into_iter().collect(),
-                                };
+                            let landing = landing_rows(&rows, client.channel);
                             rest_of_tree = rows
                                 .iter()
                                 .filter(|(channel, _)| {
@@ -1170,6 +1201,31 @@ fn channel_list_packet(rows: &[(crate::world::Channel, u32)], mode: u32) -> OutP
         crate::commands::write_channel_list_part(&mut cmd, channel, *clients, mode);
     }
     cmd.into_packet()
+}
+
+/// The rows of the first `channellist` a joining client receives.
+///
+/// It is the channel the client landed in, alone — not the default channel.
+/// A client that reconnects lands in the channel it was last in, and its own
+/// enter view names that channel; a landing packet that names another one
+/// leaves the client with no position for itself, and its first move fails with
+/// `invalid clientID`. The default is only the fallback for a channel that has
+/// gone away between the admission and this point.
+fn landing_rows(
+    rows: &[(crate::world::Channel, u32)],
+    client_channel: u64,
+) -> Vec<(crate::world::Channel, u32)> {
+    if let Some(index) = rows
+        .iter()
+        .position(|(channel, _)| channel.id == client_channel)
+    {
+        return vec![rows[index].clone()];
+    }
+    let default = rows
+        .iter()
+        .position(|(channel, _)| channel.is_default)
+        .unwrap_or(0);
+    rows.get(default).cloned().into_iter().collect()
 }
 
 /// `reasonid` for the initial book fill: every client the joining member learns
@@ -2340,7 +2396,7 @@ fn initserver(
 
 #[cfg(test)]
 mod tests {
-    use super::{ENTER_REASON_LIVE, ENTER_REASON_SUBSCRIPTION, enter_packet};
+    use super::{ENTER_REASON_LIVE, ENTER_REASON_SUBSCRIPTION, enter_packet, landing_rows};
 
     /// `initserver` echoes the verified account fields to the joining client.
     #[test]
@@ -2505,6 +2561,46 @@ mod tests {
         assert!(
             body.contains("reasonid=2"),
             "a subscription row must not look like a live join: {body}"
+        );
+    }
+
+    /// The first `channellist` a client receives must be the channel it landed
+    /// in, not the default one.
+    ///
+    /// A client that reconnects lands in the channel it was last in, and its
+    /// own enter view carries that channel. A landing packet naming another
+    /// channel leaves the client without a position for itself; its first move
+    /// then reports `Unknown Client moving ... from channelID: 4294967295`
+    /// and disconnects with `invalid clientID`.
+    #[test]
+    fn the_landing_row_is_the_channel_the_client_landed_in() {
+        let mut first = crate::world::Channel::default_channel();
+        first.id = 1;
+        let mut second = crate::world::Channel::default_channel();
+        second.id = 2;
+        second.name = "other".into();
+        second.is_default = false;
+        let rows = vec![(first.clone(), 0), (second.clone(), 0)];
+
+        let landing = landing_rows(&rows, 2);
+        assert_eq!(
+            landing.len(),
+            1,
+            "the landing packet must carry one row: {landing:?}"
+        );
+        assert_eq!(
+            landing[0].0.id, 2,
+            "the landing row is not the channel the client landed in"
+        );
+
+        // A channel that is gone by the time the packet is built falls back to
+        // the default, never to whatever row happens to be first.
+        let mut reordered = vec![(second, 0), (first, 0)];
+        reordered.reverse();
+        let landing = landing_rows(&reordered, 99);
+        assert_eq!(
+            landing[0].0.id, 1,
+            "a missing channel did not fall back to the default"
         );
     }
 

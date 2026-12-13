@@ -1268,7 +1268,12 @@ impl Dispatcher {
             b"channeledit" => known::i_channel_modify_power(),
             b"channeldelete" => known::b_channel_delete_permanent(),
             b"channelmove" => known::i_channel_modify_power(),
-            b"channelgetdescription" => known::i_channel_description_view_power(),
+            // Reading a description is a power, compared against the channel's
+            // `i_channel_needed_description_view_power` in the handler. A `>= 1`
+            // gate here would deny every Guest: a stock Guest holds
+            // `i_channel_description_view_power` 0, and a channel that needs 0
+            // is readable.
+            b"channelgetdescription" => return None,
             b"clientmove" => {
                 // The handler compares the target: moving yourself is never
                 // gated, while moving someone else needs the move power and the

@@ -2715,3 +2715,40 @@ fn a_plugin_command_is_relayed_to_its_targets() {
         "a client the command did not name must not receive it"
     );
 }
+
+/// A Guest may read a channel description when the channel needs no power.
+///
+/// Reading is a *power*: the client's `i_channel_description_view_power` is
+/// compared against the channel's `i_channel_needed_description_view_power`.
+/// A Guest holds 0 and a stock channel needs 0, so the read is allowed. The
+/// dispatcher used to gate the command with a `>= 1` check as well, which
+/// refused every Guest and made the desktop client print "No permissions to
+/// view the description of channel ..." on every channel switch.
+#[test]
+fn a_guest_may_read_a_channel_description() {
+    let world = World::new();
+    let id = world.with_state(|state| {
+        let (id, _) = state.add_client(
+            "guest-uid".into(),
+            "guest".into(),
+            String::new(),
+            String::new(),
+        );
+        id
+    });
+    let dispatcher = Dispatcher::new(world.clone(), ServerConfig::default());
+
+    let packets = dispatcher.handle(id, b"channelgetdescription cid=1");
+    let bodies: Vec<String> = packets
+        .iter()
+        .map(|p| String::from_utf8_lossy(p.content()).into_owned())
+        .collect();
+    assert!(
+        bodies.iter().any(|b| b.starts_with("notifychanneledited")),
+        "a Guest could not read the description: {bodies:?}"
+    );
+    assert!(
+        !bodies.iter().any(|b| b.contains("id=2568")),
+        "a Guest was refused the description: {bodies:?}"
+    );
+}
