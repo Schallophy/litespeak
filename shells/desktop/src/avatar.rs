@@ -2,8 +2,9 @@
 //!
 //! Real avatars are server files or myTeamSpeak pictures, and fetching them is
 //! a feature of its own. Until then one placeholder is drawn: a silhouette on
-//! a colour taken from the name, so the same person is the same colour for as
-//! long as the window is open and no two neighbours look alike.
+//! a disc faintly tinted from the name. The tint is a whisper — a few percent
+//! over the sidebar — because a placeholder should sit in the row, not compete
+//! with the controls beside it.
 //!
 //! A talking member's circle carries a ring; an away member's is dimmed.
 
@@ -24,8 +25,9 @@ const PALETTE: [u32; 7] = [
 /// One member's avatar, at the given size.
 pub(crate) fn avatar(name: &str, talking: bool, away: bool, size: f32) -> impl IntoElement {
     let colour = PALETTE[palette_index(name)];
-    // An away member is drawn back, the way the member list dims the name.
-    let fill = rgb(colour).opacity(if away { 0.45 } else { 0.9 });
+    // Barely there on purpose: enough that two members differ at a glance,
+    // far too little to pull the eye off what the row is for.
+    let fill = rgb(colour).opacity(if away { 0.10 } else { 0.18 });
 
     div()
         .flex_none()
@@ -40,7 +42,7 @@ pub(crate) fn avatar(name: &str, talking: bool, away: bool, size: f32) -> impl I
         .child(
             Icon::new(IconName::UserRound)
                 .with_size(px(size * 0.6))
-                .text_color(rgb(0xFFFFFF).opacity(0.85)),
+                .text_color(rgb(MUTED)),
         )
 }
 
