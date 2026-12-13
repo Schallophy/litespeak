@@ -8,13 +8,20 @@ pub const MUTED: u32 = 0x8F9B96;
 pub const HOVER: u32 = 0x2A2A2A;
 pub const SELECTED: u32 = 0x333333;
 pub const INPUT: u32 = 0x1B1B1B;
-/// A chat bubble the user has selected by right-clicking or by the menu's
-/// "select all".
+/// An incoming chat bubble: a surface raised over the page.
+///
+/// Bubbles are read as one block at a time, so they need to sit clearly above
+/// the page behind them; the input colour they used to share was almost the
+/// background.
+pub const BUBBLE_IN: u32 = 0x2C2C2C;
+/// This client's own bubble: a step stronger than an incoming one, because it
+/// is what the eye scans for when checking what it said.
+pub const BUBBLE_OUT: u32 = 0x3A3A3A;
+/// A chat bubble selected by right-clicking or by the menu's "select all".
 ///
 /// Tinted rather than merely lighter or darker: a selected bubble must read as
-/// selected whether it is one of the darker incoming bubbles or one of the
-/// lighter outgoing ones.
-pub const BUBBLE_SELECTED: u32 = 0x2B3A3C;
+/// selected whether it is an incoming or an outgoing one.
+pub const BUBBLE_SELECTED: u32 = 0x35464A;
 pub const SUCCESS: u32 = 0x9CC28A;
 pub const DANGER: u32 = 0xD98282;
 

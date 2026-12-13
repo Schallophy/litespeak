@@ -227,9 +227,9 @@ impl Desktop {
             .bg(if selected {
                 rgb(BUBBLE_SELECTED)
             } else if message.mine {
-                rgb(SELECTED)
+                rgb(BUBBLE_OUT)
             } else {
-                rgb(INPUT)
+                rgb(BUBBLE_IN)
             })
             .flex()
             .flex_col();
