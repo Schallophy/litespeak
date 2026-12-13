@@ -85,6 +85,7 @@ impl Desktop {
             .debug_selector(|| "right-column".to_string())
             .flex()
             .flex_col()
+            .relative()
             .child(
                 div()
                     .relative()
@@ -100,6 +101,28 @@ impl Desktop {
                     )
                     .child(Scrollbar::vertical(&self.log_scroll)),
             )
+            .children(debug.then(|| {
+                // The stamp column's left, middle and right, down the whole
+                // log. Whether every stamp shares the column is easier to see
+                // against lines than by comparing rows by eye.
+                let mut lines = div().absolute().top_0().left_0().size_full();
+                for (x, colour) in [
+                    (STAMP_LEFT, STAMP_LEFT_LINE),
+                    (STAMP_LEFT + STAMP_WIDTH / 2., STAMP_MIDDLE_LINE),
+                    (STAMP_LEFT + STAMP_WIDTH, STAMP_RIGHT_LINE),
+                ] {
+                    lines = lines.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(px(x))
+                            .w(px(1.))
+                            .h_full()
+                            .bg(rgba(colour)),
+                    );
+                }
+                lines
+            }))
     }
 }
 
@@ -118,6 +141,14 @@ const ROW_PAD_Y: f32 = 4.;
 
 /// The width the stamp is given, so messages line up in a column.
 const STAMP_WIDTH: f32 = 56.;
+
+/// Where that column starts inside a row.
+const STAMP_LEFT: f32 = 16.;
+
+/// The stamp column's three guide lines, for the alignment overlay.
+const STAMP_LEFT_LINE: u32 = 0x66CCFFCC;
+const STAMP_MIDDLE_LINE: u32 = 0xFF66CCCC;
+const STAMP_RIGHT_LINE: u32 = 0xFFCC66CC;
 
 /// The sizes the two halves of a log line are set in.
 pub(crate) const STAMP_FONT: f32 = 12.;
@@ -163,7 +194,7 @@ fn log_row(
         .flex()
         .items_start()
         .gap_2()
-        .pl(px(16.))
+        .pl(px(STAMP_LEFT))
         .pr(px(24.))
         .py(px(ROW_PAD_Y))
         // The centre lines are measured from the row's own top, so the row has
@@ -241,7 +272,7 @@ fn row_line(top: f32, colour: u32) -> Div {
     div()
         .absolute()
         .top(px(top))
-        .left(px(16.))
+        .left(px(STAMP_LEFT))
         .right(px(24.))
         .h(px(1.))
         .bg(rgba(colour))
@@ -256,7 +287,7 @@ fn stamp_line(top: f32, colour: u32) -> Div {
     div()
         .absolute()
         .top(px(top))
-        .left(px(16.))
+        .left(px(STAMP_LEFT))
         .w(px(STAMP_WIDTH))
         .h(px(1.))
         .bg(rgba(colour))
