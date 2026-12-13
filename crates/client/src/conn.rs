@@ -128,6 +128,8 @@ enum Step {
     Command(Command),
     CommandsClosed,
     Tick,
+    /// A capture frame is complete and can go out.
+    Capture,
 }
 
 pub async fn run(
@@ -308,10 +310,19 @@ pub async fn run(
             channel_move_deadline: None,
         };
 
-        // 20 ms is one Opus frame: the same clock drives capture and playback, so
-        // there is exactly one place where audio timing is decided.
+        // 20 ms is one Opus frame: playback is mixed on this clock, and a frame
+        // is one 20 ms slice in either direction.
         let mut ticker = tokio::time::interval(Duration::from_millis(20));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        // Capture is polled faster than the frame clock. A frame is complete the
+        // moment its last sample arrives, and waiting for the next 20 ms tick to
+        // notice it adds up to a whole frame of delay to every word spoken —
+        // measured, the delay was the tick's, not the device's. Playback stays on
+        // the 20 ms clock: a mix is one frame, and running that faster would send
+        // the same audio twice.
+        let mut capture = tokio::time::interval(Duration::from_millis(5));
+        capture.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         // Set once the goodbye is queued. `disconnect()` only enqueues the packet,
         // and dropping the connection right after would cancel the write — the
@@ -343,6 +354,7 @@ pub async fn run(
                         None => Step::CommandsClosed,
                     },
                     _ = ticker.tick() => Step::Tick,
+                    _ = capture.tick() => Step::Capture,
                 }
             };
 
@@ -368,6 +380,17 @@ pub async fn run(
                 Step::Command(command) => {
                     if !handle_command(&inner, &mut connection, &mut session, command) {
                         break 'session;
+                    }
+                }
+                Step::Capture => {
+                    // One frame per poll. The queue is normally empty here — a
+                    // frame arrives every 20 ms and this runs every 5 — and
+                    // taking one at a time catches up after a stall instead of
+                    // sending a burst of old audio at once.
+                    if let Some(frame) = inner.take_capture_frame() {
+                        if session.audio.transmit(&mut connection, &frame) {
+                            session.last_voice = Some(Instant::now());
+                        }
                     }
                 }
                 Step::Tick => {
