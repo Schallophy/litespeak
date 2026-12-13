@@ -192,14 +192,6 @@ pub fn chat_scope_server(language: Language) -> &'static str {
     }
 }
 
-/// The name of this client in its own messages.
-pub fn chat_you(language: Language) -> &'static str {
-    match language {
-        Language::ZhHans => "我",
-        Language::En => "Me",
-    }
-}
-
 /// A poke, drawn as a line of its own.
 pub fn chat_poke(language: Language, from: &str, text: &str) -> String {
     match language {

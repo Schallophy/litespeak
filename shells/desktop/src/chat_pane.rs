@@ -185,8 +185,9 @@ impl Desktop {
         }
 
         // Own messages sit on the right; everyone else's on the left. That
-        // asymmetry is what makes a busy channel readable at a glance.
-        let bubble = div()
+        // asymmetry already says who wrote it, so an own message carries no
+        // name — the side of the window is the label.
+        let mut bubble = div()
             .max_w(px(420.))
             .px(px(10.))
             .py(px(6.))
@@ -197,23 +198,21 @@ impl Desktop {
                 rgb(INPUT)
             })
             .flex()
-            .flex_col()
-            .child(
+            .flex_col();
+        if !message.mine {
+            bubble = bubble.child(
                 div()
                     .text_sm()
-                    .text_color(if message.mine { rgb(TEXT) } else { rgb(MUTED) })
-                    .child(if message.mine {
-                        i18n::chat_you(language).to_string()
-                    } else {
-                        message.from_name.clone()
-                    }),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(TEXT))
-                    .child(message.text.clone()),
+                    .text_color(rgb(MUTED))
+                    .child(message.from_name.clone()),
             );
+        }
+        let bubble = bubble.child(
+            div()
+                .text_sm()
+                .text_color(rgb(TEXT))
+                .child(message.text.clone()),
+        );
 
         if message.mine {
             div()
