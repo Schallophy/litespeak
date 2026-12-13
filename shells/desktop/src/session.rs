@@ -234,6 +234,17 @@ impl Connection {
         });
     }
 
+    /// Records a device that could not be opened.
+    ///
+    /// No message: the log line names the device and stops there. The detail a
+    /// driver returns is not something the user can act on.
+    pub(crate) fn push_device_error(&mut self, kind: &str) {
+        self.push(LogKind::Error {
+            kind: kind.to_string(),
+            message: String::new(),
+        });
+    }
+
     fn record_event(&mut self, event: QueuedEvent) {
         let kind = match event.kind.as_str() {
             "connected" => {

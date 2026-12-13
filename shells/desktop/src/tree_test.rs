@@ -86,6 +86,7 @@ fn tree_with_a_member(cx: &mut TestAppContext) -> (Entity<Desktop>, VisualTestCo
             seen_chat_count: 0,
             right_tab: crate::app::RightTab::Chat,
             demo_status: None,
+            audio: None,
         }
     });
     let mut cx = VisualTestContext::from_window(window.into(), cx);

@@ -627,10 +627,52 @@ impl Desktop {
         let connection = Connection::connect(1, config, address)?;
         self.connection = Some(connection);
         self.seen_log_revision = 0;
+        self.start_audio();
         self.sync_connections(cx);
         self.start_poll(cx);
         cx.notify();
         Ok(())
+    }
+
+    /// Opens the microphone and the speaker for the connection that just
+    /// opened.
+    ///
+    /// A device that will not open is logged and the rest of the shell carries
+    /// on: a client without a microphone is a listener, which is still a
+    /// perfectly good way to be on a server.
+    fn start_audio(&mut self) {
+        self.audio = None;
+        let Some(session) = self.connection.as_ref().and_then(|c| c.session.as_ref()) else {
+            return;
+        };
+        let (audio, failures) = crate::audio::Audio::start(session.voice());
+        if let Some(connection) = self.connection.as_mut() {
+            for failure in failures {
+                connection.push_device_error(failure.key());
+            }
+        }
+        self.audio = Some(audio);
+        self.apply_audio_state();
+    }
+
+    /// Follows the snapshot: the server's answer is what the devices obey.
+    ///
+    /// The controls already go through the server, so this is the one place
+    /// that decides whether the microphone is captured and the speaker plays.
+    /// A refused mute therefore leaves the device as it was, which matches the
+    /// button.
+    fn apply_audio_state(&self) {
+        let (Some(connection), Some(audio)) = (&self.connection, &self.audio) else {
+            return;
+        };
+        // A microphone that is open before this client has a channel has
+        // nothing to send to: every frame would be encoded and dropped. The
+        // device is open from the moment the connection starts, so the
+        // permission prompt comes when the user clicks connect, but capture
+        // begins when there is a channel to speak in.
+        let joined = connection.is_connected() && connection.snapshot.own_channel_id.is_some();
+        audio.set_microphone_open(joined && !connection.snapshot.input_muted);
+        audio.set_speaker_open(!connection.snapshot.output_muted);
     }
 
     /// Flips one of this client's own states on the server.
@@ -688,6 +730,9 @@ impl Desktop {
     /// queued. Closing here is what makes quitting a clean leave.
     pub(crate) fn close_everything(&mut self) {
         self.poll_task.take();
+        // The devices go first: a stream still pushing into a session that is
+        // being closed is a callback on a queue nobody will read.
+        self.audio = None;
         self.connection.take();
     }
 
@@ -762,6 +807,7 @@ impl Desktop {
                         this.sync_connections(cx);
                         cx.notify();
                     }
+                    this.apply_audio_state();
                     true
                 });
                 if !alive.unwrap_or(false) {

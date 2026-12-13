@@ -308,6 +308,8 @@ pub fn log_error(language: Language, kind: &str, message: &str) -> String {
         (Language::ZhHans, "poll" | "stream") => Some("连接中断"),
         (Language::ZhHans, "server_password" | "client_password" | "channel_password") => None,
         (Language::ZhHans, "client_version") => None,
+        (Language::ZhHans, "audio_microphone") => Some("麦克风不可用"),
+        (Language::ZhHans, "audio_speaker") => Some("扬声器不可用"),
         (Language::ZhHans, _) => Some("错误"),
         (Language::En, "connect") => Some("Connect failed"),
         (Language::En, "identity") => Some("Identity error"),
@@ -315,6 +317,8 @@ pub fn log_error(language: Language, kind: &str, message: &str) -> String {
         (Language::En, "poll" | "stream") => Some("Connection lost"),
         (Language::En, "server_password" | "client_password" | "channel_password") => None,
         (Language::En, "client_version") => None,
+        (Language::En, "audio_microphone") => Some("Microphone unavailable"),
+        (Language::En, "audio_speaker") => Some("Speaker unavailable"),
         (Language::En, _) => Some("Error"),
     };
 

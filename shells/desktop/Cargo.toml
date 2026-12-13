@@ -25,6 +25,13 @@ gpui-kit = { version = "0.13", default-features = false, features = ["gpui-fast"
 # but the `icon_assets!` macro has to be named from this crate directly.
 gpui-kit-assets = { version = "0.13", default-features = false, features = ["gpui-fast"] }
 litespeak-client = { path = "../../crates/client" }
+# Voice capture and playback. The client library does Opus and the mixing; it
+# leaves the devices to the shell, which is where echo cancellation, noise
+# suppression and routing live on every platform.
+cpal = "0.18"
+# Device failures and stream errors. The connection log carries what the user
+# needs to see; this is for the diagnostic trail.
+log = "0.4"
 serde = { version = "1", features = ["derive"] }
 # Wall-clock stamps in the log. Already in the tree through the client;
 # `local-offset` is what makes `now_local` available.

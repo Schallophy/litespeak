@@ -26,8 +26,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/zh-Hans.lproj" "$APP/Con
 cp Info.plist "$APP/Contents/Info.plist"
 cp "$ROOT/shells/icons/litespeak/LiteSpeak.icns" "$APP/Contents/Resources/LiteSpeak.icns"
 cp "$BIN" "$APP/Contents/MacOS/LiteSpeak"
-printf '"CFBundleName" = "LiteSpeak";\n' > "$APP/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
-printf '"CFBundleName" = "LiteSpeak";\n' > "$APP/Contents/Resources/en.lproj/InfoPlist.strings"
+printf '"CFBundleName" = "LiteSpeak";\n"NSMicrophoneUsageDescription" = "语音聊天需要使用麦克风。";\n' > "$APP/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
+printf '"CFBundleName" = "LiteSpeak";\n"NSMicrophoneUsageDescription" = "Voice chat needs the microphone.";\n' > "$APP/Contents/Resources/en.lproj/InfoPlist.strings"
 
 codesign --force --sign - "$APP" >/dev/null 2>&1 || true
 

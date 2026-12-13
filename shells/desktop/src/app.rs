@@ -87,6 +87,10 @@ pub struct Desktop {
     pub(crate) right_tab: RightTab,
     /// What the demo carousel is showing, when there is one.
     pub(crate) demo_status: Option<DemoStatus>,
+    /// The microphone and the speaker, while a session is open.
+    ///
+    /// Dropping this stops both devices, which is what a disconnect is.
+    pub(crate) audio: Option<crate::audio::Audio>,
 }
 
 /// One of this client's own states, shown at the foot of the tree.
@@ -547,6 +551,7 @@ pub fn open_window(cx: &mut App) {
                     seen_chat_count: 0,
                     right_tab: crate::app::RightTab::Chat,
                     demo_status: None,
+                    audio: None,
                 };
                 cx.observe_global_in::<LanguagePreference>(
                     window,
