@@ -86,6 +86,8 @@ pub(crate) struct Connection {
     pub(crate) ended: bool,
     pub(crate) failed: bool,
     pub(crate) was_connected: bool,
+    /// The member pictures this connection has, and the ones it is fetching.
+    pub(crate) avatars: crate::avatars::Avatars,
 }
 
 impl Connection {
@@ -102,6 +104,7 @@ impl Connection {
             ended: false,
             failed: false,
             was_connected: false,
+            avatars: crate::avatars::Avatars::new(),
         };
         let address = connection.address.clone();
         connection.push(LogKind::Connecting(address));
@@ -125,6 +128,7 @@ impl Connection {
             ended: false,
             failed: false,
             was_connected: false,
+            avatars: crate::avatars::Avatars::default(),
         }
     }
 
@@ -146,6 +150,7 @@ impl Connection {
             ended: false,
             failed: false,
             was_connected: true,
+            avatars: crate::avatars::Avatars::default(),
         }
     }
 
@@ -172,6 +177,15 @@ impl Connection {
             self.snapshot = snapshot;
             changed = true;
         }
+        // The pictures of everyone in the tree, a few requests per poll. The
+        // answers arrive as events (the file) and snapshots (the details that
+        // name it).
+        let avatars = &mut self.avatars;
+        let session = self.session.as_ref();
+        avatars.request(&self.snapshot, |name, args| match session {
+            Some(session) => session.exec(name, args),
+            None => String::new(),
+        });
         changed
     }
 
@@ -288,6 +302,20 @@ impl Connection {
                 message: text_field(&event, "message"),
                 permission: text_field(&event, "missing_permission"),
             },
+            // A transfer is not a log line. An avatar that finished becomes a
+            // picture; one that failed stays a placeholder, and the reason is
+            // kept so the shell does not ask for it on every poll. Other
+            // transfers belong to the file UI that will read them here.
+            "transfer_done" => {
+                self.avatars.finished(&text_field(&event, "local"));
+                return;
+            }
+            "transfer_error" => {
+                let name = text_field(&event, "name");
+                let message = text_field(&event, "message");
+                self.avatars.failed(&name, &message);
+                return;
+            }
             _ => {
                 // Not a log entry: it may be a message. A message is not a
                 // log line — it belongs in the chat, not in the record of

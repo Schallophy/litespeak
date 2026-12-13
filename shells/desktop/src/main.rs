@@ -5,6 +5,7 @@ mod app;
 mod assets_test;
 mod audio;
 mod avatar;
+mod avatars;
 mod channels;
 mod chat;
 mod chat_pane;

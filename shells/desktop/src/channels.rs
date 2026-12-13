@@ -205,6 +205,7 @@ impl Desktop {
                         .map(|user| Member {
                             id: user.id,
                             nickname: user.nickname.clone(),
+                            avatar_hash: user.avatar_hash.clone(),
                             // The library already keeps this client's own row
                             // in step with its voice; the demo carousel is the
                             // one source the snapshot does not carry.
@@ -358,6 +359,19 @@ impl Desktop {
         } else {
             connection.snapshot.nickname.clone()
         };
+        // The client's own picture. Owned, because the borrow of the
+        // connection has to end before the controls below are built.
+        let own_hash = connection
+            .snapshot
+            .users
+            .iter()
+            .find(|user| Some(user.id) == connection.snapshot.own_client_id)
+            .map(|user| user.avatar_hash.clone())
+            .unwrap_or_default();
+        let picture = connection
+            .avatars
+            .picture(&own_hash)
+            .map(std::path::Path::to_path_buf);
 
         div()
             .flex()
@@ -375,7 +389,7 @@ impl Desktop {
                 dot_talking,
                 dot_commander,
             ))
-            .child(crate::avatar::avatar(SELF_AVATAR))
+            .child(crate::avatar::avatar(picture.as_deref(), SELF_AVATAR))
             .child(
                 div()
                     .flex_1()
@@ -552,7 +566,12 @@ impl Desktop {
                 state_mark(state, member.commander, MEMBER_STATE_SLOT, 11., 7.)
                     .debug_selector(move || format!("member-state-{id}")),
             )
-            .child(crate::avatar::avatar(MEMBER_AVATAR))
+            .child(crate::avatar::avatar(
+                self.connection
+                    .as_ref()
+                    .and_then(|connection| connection.avatars.picture(&member.avatar_hash)),
+                MEMBER_AVATAR,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -580,6 +599,8 @@ struct ChannelRow {
 struct Member {
     id: i32,
     nickname: String,
+    /// The hash the server announced, empty when the member has no picture.
+    avatar_hash: String,
     talking: bool,
     away: bool,
     mic_muted: bool,
