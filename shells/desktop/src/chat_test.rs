@@ -9,7 +9,7 @@ use litespeak_client::QueuedEvent;
 
 use crate::chat::{
     ChatMessage, ChatScope, MAX_MESSAGES, event_time, is_in_scope, message_from_event,
-    poke_from_event, push_message, starts_a_run,
+    poke_from_event, push_message, starts_a_day, starts_a_run,
 };
 
 /// A `text_message` event the server would send for a channel message.
@@ -322,4 +322,36 @@ fn a_message_shows_the_clock_without_seconds() {
         .expect("a timestamp")
         .to_offset(time::UtcOffset::from_hms(8, 0, 0).expect("an offset"));
     assert_eq!(crate::app::Desktop::sent_at(at), "09:02");
+}
+
+/// A line stamped at the given Unix second, read in UTC so the date is fixed.
+fn at(second: i64) -> ChatMessage {
+    let mut message = line(2, "Bob", false, false);
+    message.at = time::OffsetDateTime::from_unix_timestamp(second)
+        .expect("a timestamp")
+        .to_offset(time::UtcOffset::UTC);
+    message
+}
+
+#[test]
+fn the_first_message_starts_its_day() {
+    assert!(starts_a_day(&[at(0)], 0));
+}
+
+#[test]
+fn messages_on_one_day_are_one_day() {
+    let messages = vec![at(0), at(60), at(86_399)];
+    assert!(starts_a_day(&messages, 0));
+    assert!(!starts_a_day(&messages, 1));
+    assert!(!starts_a_day(&messages, 2));
+}
+
+#[test]
+fn crossing_midnight_starts_a_new_day() {
+    // 1970-01-01 23:59:59 then 1970-01-02 00:00:00.
+    let messages = vec![at(86_399), at(86_400)];
+    assert!(
+        starts_a_day(&messages, 1),
+        "a message after midnight was left on the previous day"
+    );
 }

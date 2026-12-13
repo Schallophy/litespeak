@@ -122,6 +122,21 @@ pub(crate) fn starts_a_run(messages: &[ChatMessage], index: usize) -> bool {
     previous.poke || previous.from_id != message.from_id || previous.mine != message.mine
 }
 
+/// Whether a message is the first of its local day.
+///
+/// A conversation can outlast a day — the shell stays connected, and the log
+/// keeps what was said. Hours and minutes alone then say nothing about which
+/// day a line belongs to, so the day is marked where it changes.
+pub(crate) fn starts_a_day(messages: &[ChatMessage], index: usize) -> bool {
+    let Some(message) = messages.get(index) else {
+        return false;
+    };
+    if index == 0 {
+        return true;
+    }
+    messages[index - 1].at.date() != message.at.date()
+}
+
 /// Adds a message, keeping the log to its size.
 ///
 /// The oldest message goes: a chat that only ever grows is a leak, and the

@@ -109,60 +109,99 @@ fn log() -> Vec<LogEntry> {
 }
 
 /// A little history in every scope.
+///
+/// One line is from the day before, so the chat's day separator can be seen
+/// along with everything else.
 fn chat() -> Vec<ChatMessage> {
-    let messages = [
-        (
+    let now = local_now();
+    let minutes_ago = |minutes: i64| now - time::Duration::minutes(minutes);
+    vec![
+        line(
+            ChatScope::Channel,
+            2,
+            "Bob",
+            "last night was fun",
+            0,
+            false,
+            minutes_ago(1_500),
+        ),
+        line(
             ChatScope::Channel,
             2,
             "Bob",
             "anyone up for a game?",
             0,
             false,
+            minutes_ago(4),
         ),
         // Bob again, so the message grouping shows in the demo.
-        (
+        line(
             ChatScope::Channel,
             2,
             "Bob",
             "I have the server up",
             0,
             false,
+            minutes_ago(3),
         ),
-        (
+        line(
             ChatScope::Channel,
             3,
             "Carol",
             "give me ten minutes",
             0,
             false,
+            minutes_ago(2),
         ),
-        (ChatScope::Channel, 1, "Alice", "sure", 0, true),
-        (
+        line(
+            ChatScope::Channel,
+            1,
+            "Alice",
+            "sure",
+            0,
+            true,
+            minutes_ago(1),
+        ),
+        line(
             ChatScope::Server,
             5,
             "Erin",
             "server restarts at midnight",
             0,
             false,
+            minutes_ago(1),
         ),
-        (ChatScope::Private, 4, "Dave", "you around?", 4, false),
-    ];
-    // Stamped a couple of minutes apart, so the times differ on screen.
-    let now = local_now();
-    messages
-        .into_iter()
-        .enumerate()
-        .map(
-            |(index, (scope, from_id, from_name, text, peer_id, mine))| ChatMessage {
-                scope,
-                peer_id,
-                from_id,
-                from_name: from_name.to_string(),
-                text: text.to_string(),
-                mine,
-                poke: false,
-                at: now - time::Duration::minutes(4 - index as i64),
-            },
-        )
-        .collect()
+        line(
+            ChatScope::Private,
+            4,
+            "Dave",
+            "you around?",
+            4,
+            false,
+            minutes_ago(2),
+        ),
+    ]
+}
+
+/// One demo line.
+#[allow(clippy::too_many_arguments)]
+fn line(
+    scope: ChatScope,
+    from_id: i32,
+    from_name: &str,
+    text: &str,
+    peer_id: i32,
+    mine: bool,
+    at: time::OffsetDateTime,
+) -> ChatMessage {
+    ChatMessage {
+        scope,
+        peer_id,
+        from_id,
+        from_name: from_name.to_string(),
+        text: text.to_string(),
+        mine,
+        poke: false,
+        at,
+    }
 }
