@@ -94,6 +94,11 @@ fn snapshot() -> Snapshot {
 fn log() -> Vec<LogEntry> {
     let now = local_now();
     vec![
+        // The day before, so the log's date line can be seen too.
+        LogEntry {
+            at: now - time::Duration::hours(20),
+            kind: LogKind::Connecting("demo.example.com".to_string()),
+        },
         LogEntry {
             at: now - time::Duration::seconds(2),
             kind: LogKind::Connecting("demo.example.com".to_string()),
