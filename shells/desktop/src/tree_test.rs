@@ -339,3 +339,35 @@ fn the_self_state_follows_its_precedence() {
         "away was hidden behind the speaker"
     );
 }
+
+/// A channel commander's dot is orange, and only the dot's colour changes.
+#[test]
+fn a_channel_commander_gets_the_orange_dot() {
+    use crate::channels::{SelfState, state_dot_colour};
+    use crate::theme::{
+        STATUS_COMMANDER_IDLE, STATUS_COMMANDER_TALKING, STATUS_IDLE, STATUS_TALKING,
+    };
+
+    assert_eq!(state_dot_colour(SelfState::Idle, false), Some(STATUS_IDLE));
+    assert_eq!(
+        state_dot_colour(SelfState::Talking, false),
+        Some(STATUS_TALKING)
+    );
+    assert_eq!(
+        state_dot_colour(SelfState::Idle, true),
+        Some(STATUS_COMMANDER_IDLE)
+    );
+    assert_eq!(
+        state_dot_colour(SelfState::Talking, true),
+        Some(STATUS_COMMANDER_TALKING)
+    );
+
+    // The states that draw an icon never reach a dot, commander or not.
+    for state in [
+        SelfState::Away,
+        SelfState::SpeakerMuted,
+        SelfState::MicMuted,
+    ] {
+        assert_eq!(state_dot_colour(state, true), None);
+    }
+}

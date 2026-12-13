@@ -15,6 +15,10 @@ pub const DANGER: u32 = 0xD98282;
 pub const STATUS_IDLE: u32 = 0x3A5A75;
 /// The dot beside the avatar while this client is talking.
 pub const STATUS_TALKING: u32 = 0x5F9BC4;
+/// The dot beside the avatar when this client is a channel commander.
+pub const STATUS_COMMANDER_IDLE: u32 = 0x8A5A2B;
+/// The dot while a channel commander is talking.
+pub const STATUS_COMMANDER_TALKING: u32 = 0xD98A3F;
 
 /// The divider between the columns while the pointer is on it.
 pub const DIVIDER_HOVER: u32 = 0x4A4A4A;

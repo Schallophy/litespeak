@@ -84,6 +84,9 @@ fn snapshot() -> Snapshot {
             ..UserEntry::default()
         };
         user.uid = format!("uid-{id}");
+        // Alice is the channel commander, so the dot in the status bar shows
+        // the commander's orange.
+        user.is_channel_commander = id == 1;
         snapshot.users.push(user);
     }
 

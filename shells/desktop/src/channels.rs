@@ -39,6 +39,27 @@ pub(crate) enum SelfState {
     Idle,
 }
 
+/// The colour of the dot, when the state is one a dot stands for.
+///
+/// A channel commander keeps the same two states in orange: the colour says
+/// who may take the channel, not what the client is doing, so it survives
+/// every state the dot still paints.
+pub(crate) fn state_dot_colour(state: SelfState, commander: bool) -> Option<u32> {
+    match state {
+        SelfState::Away | SelfState::SpeakerMuted | SelfState::MicMuted => None,
+        SelfState::Talking => Some(if commander {
+            STATUS_COMMANDER_TALKING
+        } else {
+            STATUS_TALKING
+        }),
+        SelfState::Idle => Some(if commander {
+            STATUS_COMMANDER_IDLE
+        } else {
+            STATUS_IDLE
+        }),
+    }
+}
+
 /// Which state the dot shows.
 ///
 /// One thing at a time, in the order that matters most: away hides everything,
@@ -222,6 +243,13 @@ impl Desktop {
         // The nickname the server has this client under; the client list is
         // the fallback because the join can arrive before the row does.
         let talking = connection.snapshot.own_talking;
+        // A channel commander may take the channel; the dot says so in orange.
+        let commander = connection
+            .snapshot
+            .users
+            .iter()
+            .find(|user| Some(user.id) == connection.snapshot.own_client_id)
+            .is_some_and(|user| user.is_channel_commander);
         let nickname = if connection.snapshot.nickname.is_empty() {
             connection
                 .snapshot
@@ -243,7 +271,7 @@ impl Desktop {
             .border_t_1()
             .border_color(rgb(HAIRLINE))
             .debug_selector(|| "self-status".to_string())
-            .child(self.render_self_state(away, speaker_muted, mic_muted, talking))
+            .child(self.render_self_state(away, speaker_muted, mic_muted, talking, commander))
             .child(crate::avatar::avatar(&nickname, 24.))
             .child(
                 div()
@@ -297,6 +325,7 @@ impl Desktop {
         speaker_muted: bool,
         mic_muted: bool,
         talking: bool,
+        commander: bool,
     ) -> impl IntoElement {
         let state = self_state(away, speaker_muted, mic_muted, talking);
         let shown: gpui::AnyElement = match state {
@@ -313,11 +342,9 @@ impl Desktop {
                 .text_color(rgb(DANGER))
                 .into_any_element(),
             SelfState::Talking | SelfState::Idle => {
-                let colour = if state == SelfState::Talking {
-                    STATUS_TALKING
-                } else {
-                    STATUS_IDLE
-                };
+                // Both arms are dots; the colour is the only difference, and a
+                // channel commander's is orange.
+                let colour = state_dot_colour(state, commander).unwrap_or(STATUS_IDLE);
                 div()
                     .w(px(8.))
                     .h(px(8.))
