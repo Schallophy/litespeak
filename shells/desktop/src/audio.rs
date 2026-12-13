@@ -21,6 +21,14 @@ use litespeak_client::Voice;
 /// The rate the client library speaks, in both directions.
 const RATE: u32 = 48_000;
 
+/// The device buffer to ask for, in frames.
+///
+/// 256 frames is 5.3 ms at 48 kHz. The device's buffer is part of every round
+/// trip — what it holds has been captured but not handed over, or handed over
+/// and not yet played — and the platform default can be several times this.
+const CAPTURE_FRAMES: u32 = 256;
+const PLAYBACK_FRAMES: u32 = 256;
+
 /// Both devices, held for as long as the connection lives.
 ///
 /// The streams are not `Send`, so this type stays on the thread that opened
@@ -127,14 +135,23 @@ fn open_input(host: &cpal::Host, voice: Voice, open: Arc<AtomicBool>) -> Result<
         .ok()
         .map(|ranges| ranges.collect::<Vec<_>>());
     let config = preferred(default, supported);
-    let format = config.sample_format();
-    let stream_config = config.config();
 
-    let stream = match format {
-        SampleFormat::F32 => build_input::<f32>(&device, stream_config, voice, open)?,
-        SampleFormat::I16 => build_input::<i16>(&device, stream_config, voice, open)?,
-        SampleFormat::U16 => build_input::<u16>(&device, stream_config, voice, open)?,
-        other => return Err(format!("unsupported capture format {other}")),
+    // The device's own buffer is part of the round trip: whatever it holds is
+    // audio that has been captured but not handed over yet. Asking for a small
+    // one costs a few more wakeups; a device that will not take it keeps its
+    // default rather than refusing to open.
+    let stream = match build_input_device(
+        &device,
+        &config,
+        cpal::BufferSize::Fixed(CAPTURE_FRAMES),
+        voice.clone(),
+        open.clone(),
+    ) {
+        Ok(stream) => stream,
+        Err(e) => {
+            log::info!("Fixed capture buffer refused ({e}); using the device default");
+            build_input_device(&device, &config, cpal::BufferSize::Default, voice, open)?
+        }
     };
     stream.play().map_err(|e| e.to_string())?;
     Ok(stream)
@@ -151,17 +168,58 @@ fn open_output(host: &cpal::Host, voice: Voice, open: Arc<AtomicBool>) -> Result
         .ok()
         .map(|ranges| ranges.collect::<Vec<_>>());
     let config = preferred(default, supported);
-    let format = config.sample_format();
-    let stream_config = config.config();
 
-    let stream = match format {
-        SampleFormat::F32 => build_output::<f32>(&device, stream_config, voice, open)?,
-        SampleFormat::I16 => build_output::<i16>(&device, stream_config, voice, open)?,
-        SampleFormat::U16 => build_output::<u16>(&device, stream_config, voice, open)?,
-        other => return Err(format!("unsupported playback format {other}")),
+    let stream = match build_output_device(
+        &device,
+        &config,
+        cpal::BufferSize::Fixed(PLAYBACK_FRAMES),
+        voice.clone(),
+        open.clone(),
+    ) {
+        Ok(stream) => stream,
+        Err(e) => {
+            log::info!("Fixed playback buffer refused ({e}); using the device default");
+            build_output_device(&device, &config, cpal::BufferSize::Default, voice, open)?
+        }
     };
     stream.play().map_err(|e| e.to_string())?;
     Ok(stream)
+}
+
+/// Builds an input stream for the negotiated config and sample format.
+fn build_input_device(
+    device: &cpal::Device,
+    config: &cpal::SupportedStreamConfig,
+    buffer_size: cpal::BufferSize,
+    voice: Voice,
+    open: Arc<AtomicBool>,
+) -> Result<Stream, String> {
+    let mut stream_config = config.config();
+    stream_config.buffer_size = buffer_size;
+    match config.sample_format() {
+        SampleFormat::F32 => build_input::<f32>(device, stream_config, voice, open),
+        SampleFormat::I16 => build_input::<i16>(device, stream_config, voice, open),
+        SampleFormat::U16 => build_input::<u16>(device, stream_config, voice, open),
+        other => Err(format!("unsupported capture format {other}")),
+    }
+}
+
+/// Builds an output stream for the negotiated config and sample format.
+fn build_output_device(
+    device: &cpal::Device,
+    config: &cpal::SupportedStreamConfig,
+    buffer_size: cpal::BufferSize,
+    voice: Voice,
+    open: Arc<AtomicBool>,
+) -> Result<Stream, String> {
+    let mut stream_config = config.config();
+    stream_config.buffer_size = buffer_size;
+    match config.sample_format() {
+        SampleFormat::F32 => build_output::<f32>(device, stream_config, voice, open),
+        SampleFormat::I16 => build_output::<i16>(device, stream_config, voice, open),
+        SampleFormat::U16 => build_output::<u16>(device, stream_config, voice, open),
+        other => Err(format!("unsupported playback format {other}")),
+    }
 }
 
 /// The configuration to open a device with.
@@ -243,6 +301,7 @@ where
     let channels = usize::from(config.channels).max(1);
     let rate = config.sample_rate;
     let mut resampler = Resampler::new(RATE, rate);
+    let mut clock = SampleClock::new(rate);
     let mut pcm: Vec<i16> = Vec::new();
     let mut mono: Vec<f32> = Vec::new();
     let mut mixed: Vec<f32> = Vec::new();
@@ -252,10 +311,7 @@ where
             config,
             move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
                 let frames = data.len() / channels;
-                // 48 kHz samples needed for these frames, plus the two the
-                // interpolator may look past the end for.
-                let wanted =
-                    (frames as f64 * f64::from(RATE) / f64::from(rate)).ceil() as usize + 2;
+                let wanted = clock.next(frames);
                 pcm.resize(wanted, 0);
                 let read = voice.read(&mut pcm);
 
@@ -290,6 +346,38 @@ where
             None,
         )
         .map_err(|e| e.to_string())
+}
+
+/// How many 48 kHz samples a device call needs, kept exact over time.
+///
+/// A device that runs at 44.1 kHz needs 1.0884 samples for every frame it
+/// plays. Rounding that per callback drifts: the fraction is the same every
+/// time, so it always rounds the same way, and the playback clock ends up
+/// running away from the frame clock — draining the queue until every callback
+/// ends in silence, or growing it until the audio is late. Keeping the
+/// fraction as a carried debt makes the long-run rate exact and the error per
+/// callback less than one sample.
+struct SampleClock {
+    /// 48 kHz samples per device frame.
+    ratio: f64,
+    /// The part of a sample not yet asked for.
+    owed: f64,
+}
+
+impl SampleClock {
+    fn new(rate: u32) -> Self {
+        Self {
+            ratio: f64::from(RATE) / f64::from(rate),
+            owed: 0.,
+        }
+    }
+
+    fn next(&mut self, frames: usize) -> usize {
+        self.owed += frames as f64 * self.ratio;
+        let wanted = self.owed as usize;
+        self.owed -= wanted as f64;
+        wanted
+    }
 }
 
 /// One sample as the library takes it.
@@ -426,6 +514,31 @@ mod tests {
             one.len(),
             two.len()
         );
+    }
+
+    /// The playback clock must not drift against the frame clock: a device at
+    /// 44.1 kHz needs a fractional number of 48 kHz samples per callback, and
+    /// rounding that per callback would leave the queue slowly starving or
+    /// growing.
+    #[test]
+    fn the_sample_clock_is_exact_over_a_thousand_callbacks() {
+        let mut clock = SampleClock::new(44_100);
+        let total: usize = (0..1_000).map(|_| clock.next(256)).sum();
+        let expected = 1_000. * 256. * 48_000. / 44_100.;
+        assert!(
+            (total as f64 - expected).abs() <= 1.0,
+            "{total} samples asked for, {expected} needed"
+        );
+    }
+
+    /// At the library's own rate there is nothing to convert, and no debt to
+    /// carry: every callback asks for exactly its own frames.
+    #[test]
+    fn the_sample_clock_passes_frames_through_at_48k() {
+        let mut clock = SampleClock::new(48_000);
+        for _ in 0..100 {
+            assert_eq!(clock.next(256), 256);
+        }
     }
 
     #[test]
