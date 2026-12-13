@@ -9,9 +9,8 @@
 //! channel readable at a glance. A poke is not text: it arrives in the
 //! conversation of the client that sent it and is drawn as an amber line.
 
-use gpui::{Context, Div, MouseButton, div, prelude::*, px, rgb};
+use gpui::{Context, Div, MouseButton, MouseDownEvent, div, prelude::*, px, rgb};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 
 use crate::app::Desktop;
@@ -212,7 +211,6 @@ impl Desktop {
         // message's content. The chat is append-only, so the key is stable.
         let key = message_key(message);
         let selected = self.chat_selected == Some(key);
-        let entity = cx.entity();
 
         // Own messages sit on the right; everyone else's on the left. That
         // asymmetry already says who wrote it, so an own message carries no
@@ -245,41 +243,28 @@ impl Desktop {
                 .debug_selector(|| "chat-name".to_string())
                 .child(message.from_name.clone())
         });
-        // Right-clicking the bubble selects it and opens the menu.
+        // Right-clicking the bubble selects it and opens the system menu.
+        //
+        // The menu is drawn by the operating system rather than by GPUI: it
+        // takes the platform's own material — on macOS that is the current
+        // system design — and it may extend past the window, which a
+        // GPUI-drawn popup cannot.
         bubble = bubble.on_mouse_down(
             MouseButton::Right,
-            cx.listener(move |this, _, _, cx| {
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 this.chat_selected = Some(key);
                 cx.notify();
+                gpui_kit::component::native_menu::NativeMenu::new()
+                    .menu(
+                        i18n::chat_copy(this.language),
+                        Box::new(crate::CopyChatMessage { key }),
+                    )
+                    .show(event.position, window, cx);
             }),
         );
         let bubble = bubble.child(div().text_sm().text_color(rgb(TEXT)).child(
             gpui_kit::base::SelectableText::new(("chat-text", key as usize), message.text.clone()),
         ));
-        // The menu of one bubble: copy what is selected in the window, or the
-        // bubble itself, and select all of this bubble.
-        let copy_text = message.text.clone();
-        let bubble = bubble
-            .context_menu(move |menu, _, _| {
-                let copy_entity = entity.clone();
-                let bubble_text = copy_text.clone();
-                menu.item(PopupMenuItem::new(i18n::chat_copy(language)).on_click(
-                    move |_, window, cx| {
-                        let selected = gpui_kit::base::TextSelection::selected_text(window, cx);
-                        let text = if selected.trim().is_empty() {
-                            bubble_text.clone()
-                        } else {
-                            selected
-                        };
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                        copy_entity.update(cx, |this, cx| {
-                            this.chat_selected = None;
-                            cx.notify();
-                        });
-                    },
-                ))
-            })
-            .into_any_element();
 
         // The time sits on the outer side of the bubble: to the right of
         // somebody else's, to the left of this client's own, so an own bubble

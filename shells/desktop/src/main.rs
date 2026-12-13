@@ -78,6 +78,16 @@ pub(crate) struct DisconnectServer {
     pub id: u64,
 }
 
+/// The native menu action that copies one chat message.
+///
+/// The menu is drawn by the operating system, so its item cannot run a closure:
+/// it dispatches an action, and the message is found again by key.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = desktop, no_json)]
+pub(crate) struct CopyChatMessage {
+    pub key: u64,
+}
+
 pub(crate) struct LanguagePreference(pub(crate) Language);
 impl gpui::Global for LanguagePreference {}
 

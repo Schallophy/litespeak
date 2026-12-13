@@ -234,6 +234,36 @@ impl Render for Desktop {
                 }
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
             }))
+            .on_action(
+                cx.listener(|this, action: &crate::CopyChatMessage, window, cx| {
+                    // The system menu runs an action, not a closure, so the
+                    // message is found again by the key the menu carried.
+                    let bubble = this
+                        .connection
+                        .as_ref()
+                        .and_then(|connection| {
+                            connection
+                                .chat
+                                .iter()
+                                .find(|message| {
+                                    crate::chat_pane::message_key(message) == action.key
+                                })
+                                .map(|message| message.text.clone())
+                        })
+                        .unwrap_or_default();
+                    let selected = gpui_kit::base::TextSelection::selected_text(window, cx);
+                    let text = if selected.trim().is_empty() {
+                        bubble
+                    } else {
+                        selected
+                    };
+                    if !text.trim().is_empty() {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    }
+                    this.chat_selected = None;
+                    cx.notify();
+                }),
+            )
             .on_action(cx.listener(|this, _: &crate::OpenSettings, _, cx| {
                 this.show_settings = true;
                 cx.notify();
