@@ -3640,9 +3640,15 @@ fn login_error_message(status: u16, error: &str, profile: &Value) -> String {
              (a remembered hash goes stale after a password change)"
                 .to_string()
         }
-        "ERROR_LOGIN_TOTP_REQUIRED" | "ERROR_LOGIN_2FA_REQUIRED" => {
-            "this account requires a one-time code or a recovery key".to_string()
+        // The service's own web login switches to its code step on this
+        // code; the one-time codes it accepts are six digits, and a recovery
+        // key stands in for a lost authenticator. A wrong code is answered
+        // separately, so the two are not the same failure.
+        "ERROR_AUTH_REQUIRES_OTP" => {
+            "the account uses two-factor authentication: sign in again with the authenticator's              six-digit code or a recovery key"
+                .to_string()
         }
+        "ERROR_2FA_OTP_INVALID" => "the one-time code was not accepted".to_string(),
         "" => format!("login answered HTTP {status}"),
         other => format!("the server answered {other}"),
     };
@@ -4292,6 +4298,17 @@ mod tests {
             &serde_json::json!({ "twoFactorEnabled": true }),
         );
         assert!(message.contains("2FA"), "{message}");
+
+        // The service asks for the second factor with its own code, and a
+        // rejected code is a different answer from a refused password.
+        let message = login_error_message(200, "ERROR_AUTH_REQUIRES_OTP", &serde_json::json!({}));
+        assert!(message.contains("six-digit code"), "{message}");
+        assert!(message.contains("recovery key"), "{message}");
+        assert!(message.contains("ERROR_AUTH_REQUIRES_OTP"), "{message}");
+
+        let message = login_error_message(200, "ERROR_2FA_OTP_INVALID", &serde_json::json!({}));
+        assert!(message.contains("not accepted"), "{message}");
+        assert!(message.contains("ERROR_2FA_OTP_INVALID"), "{message}");
     }
 
     /// A plan remembers the cursors it was built against, so the write can be

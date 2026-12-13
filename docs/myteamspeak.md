@@ -376,6 +376,16 @@ Decision points a shell has to rely on, and the reason each is the way it is:
   a credential the server refuses (password changed, 2FA now required) comes back
   as that error. The renewal carries the account key over, because a hash login
   cannot derive a wrapper and every item would otherwise turn `locked`.
+* **A two-factor account answers `ERROR_AUTH_REQUIRES_OTP`.** A password-only
+  login is refused with that code, and the retry carries either the
+  authenticator's six-digit `otp` or a recovery key hashed as
+  `SHA-512("ts3RecoveryKey" + code)` under `recoveryKey`. The code is the one
+  the service's web login switches its code step on, and the official client's
+  login message (`LoginData`) carries the same two fields; a wrong code comes
+  back separately as `ERROR_2FA_OTP_INVALID`. This client's REST login sends
+  both fields, but `/client/login` accepting a code is the part no offline
+  fixture proves: the two surfaces differ (`clientapi.myteamspeak.com/authentication`
+  vs `www.myteamspeak.com/api`).
 * **Two user agents, deliberately.** The REST surface (`www.myteamspeak.com/api`)
   and the protobuf surface (`clientapi.myteamspeak.com`) sit behind different
   edges. The cloud call must claim `cpp-httplib/0.11.1`; sending that string to
