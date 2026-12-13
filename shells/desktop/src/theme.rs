@@ -10,7 +10,11 @@ pub const SELECTED: u32 = 0x333333;
 pub const INPUT: u32 = 0x1B1B1B;
 /// A chat bubble the user has selected by right-clicking or by the menu's
 /// "select all".
-pub const BUBBLE_SELECTED: u32 = 0x2E2E2E;
+///
+/// Tinted rather than merely lighter or darker: a selected bubble must read as
+/// selected whether it is one of the darker incoming bubbles or one of the
+/// lighter outgoing ones.
+pub const BUBBLE_SELECTED: u32 = 0x2B3A3C;
 pub const SUCCESS: u32 = 0x9CC28A;
 pub const DANGER: u32 = 0xD98282;
 

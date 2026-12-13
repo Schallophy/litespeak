@@ -230,11 +230,6 @@ impl Desktop {
             } else {
                 rgb(INPUT)
             })
-            // A border only when selected, so the bubble does not shift between
-            // the two states.
-            .when(selected, |this| {
-                this.border_1().border_color(rgb(DIVIDER_ACTIVE))
-            })
             .flex()
             .flex_col();
         // The name is on the first line of a run: repeating it above every
