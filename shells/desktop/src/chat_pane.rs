@@ -223,8 +223,10 @@ impl Desktop {
                 .child(message.text.clone()),
         );
 
-        // The time sits to the right of the bubble and is bottom-aligned with
-        // it, so the two read as one line rather than the time floating in
+        // The time sits on the outer side of the bubble: to the right of
+        // somebody else's, to the left of this client's own, so an own bubble
+        // stays flush against the right edge. It is bottom-aligned with the
+        // bubble, so the two read as one line instead of the time floating in
         // the middle of a tall bubble.
         let sent = div()
             .flex_none()
@@ -241,8 +243,8 @@ impl Desktop {
                 .gap_2()
                 .px(px(16.))
                 .py(px(3.))
-                .child(bubble)
                 .child(sent)
+                .child(bubble)
                 .into_any_element()
         } else {
             div()
