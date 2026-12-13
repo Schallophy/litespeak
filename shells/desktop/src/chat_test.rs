@@ -9,7 +9,7 @@ use litespeak_client::QueuedEvent;
 
 use crate::chat::{
     ChatMessage, ChatScope, MAX_MESSAGES, is_in_scope, message_from_event, poke_from_event,
-    push_message,
+    push_message, starts_a_run,
 };
 
 /// A `text_message` event the server would send for a channel message.
@@ -197,4 +197,66 @@ fn a_message_with_a_quote_in_it_survives_the_trip() {
     // And the server-side parser has to read it back as what was typed.
     let parsed: serde_json::Value = serde_json::from_str(&args).expect("valid JSON");
     assert_eq!(parsed["message"], r#"he said "hi""#);
+}
+
+/// One line, built directly rather than through an event.
+fn line(from_id: i32, from_name: &str, mine: bool, poke: bool) -> ChatMessage {
+    ChatMessage {
+        scope: ChatScope::Channel,
+        peer_id: 0,
+        from_id,
+        from_name: from_name.to_string(),
+        text: "x".to_string(),
+        mine,
+        poke,
+    }
+}
+
+#[test]
+fn a_single_message_starts_its_own_run() {
+    let messages = vec![line(2, "Bob", false, false)];
+    assert!(starts_a_run(&messages, 0));
+}
+
+#[test]
+fn a_person_speaking_twice_is_one_run() {
+    let messages = vec![line(2, "Bob", false, false), line(2, "Bob", false, false)];
+    assert!(starts_a_run(&messages, 0));
+    assert!(
+        !starts_a_run(&messages, 1),
+        "the second line repeated the name"
+    );
+}
+
+#[test]
+fn somebody_else_ends_the_run() {
+    let messages = vec![
+        line(2, "Bob", false, false),
+        line(2, "Bob", false, false),
+        line(3, "Carol", false, false),
+        line(2, "Bob", false, false),
+    ];
+    assert!(starts_a_run(&messages, 2), "Carol did not start a run");
+    assert!(
+        starts_a_run(&messages, 3),
+        "Bob's line after Carol did not start a new run"
+    );
+}
+
+#[test]
+fn a_poke_ends_the_run() {
+    // A poke is drawn as a line of its own, so the text after it needs its
+    // name again even when the same person sent both.
+    let messages = vec![line(4, "Dave", false, true), line(4, "Dave", false, false)];
+    assert!(
+        starts_a_run(&messages, 1),
+        "the name was dropped after a poke"
+    );
+}
+
+#[test]
+fn a_run_of_own_lines_is_one_run() {
+    let messages = vec![line(1, "Alice", true, false), line(1, "Alice", true, false)];
+    assert!(starts_a_run(&messages, 0));
+    assert!(!starts_a_run(&messages, 1));
 }

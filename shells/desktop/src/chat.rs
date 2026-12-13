@@ -101,6 +101,22 @@ pub(crate) fn poke_from_event(event: &QueuedEvent) -> Option<ChatMessage> {
     })
 }
 
+/// Whether a message starts a new run of its sender's lines.
+///
+/// A chat groups what one person says in a row: only the first line of a run
+/// carries the name, and the run ends when somebody else speaks or when a
+/// poke — which is drawn as a line of its own — interrupts it.
+pub(crate) fn starts_a_run(messages: &[ChatMessage], index: usize) -> bool {
+    let Some(message) = messages.get(index) else {
+        return true;
+    };
+    if index == 0 {
+        return true;
+    }
+    let previous = &messages[index - 1];
+    previous.poke || previous.from_id != message.from_id || previous.mine != message.mine
+}
+
 /// Adds a message, keeping the log to its size.
 ///
 /// The oldest message goes: a chat that only ever grows is a leak, and the

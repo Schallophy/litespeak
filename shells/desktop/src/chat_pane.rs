@@ -47,8 +47,9 @@ impl Desktop {
         }
 
         let mut rows = div().flex().flex_col().py(px(6.));
-        for message in &messages {
-            rows = rows.child(self.render_message(message, language));
+        for (index, message) in messages.iter().enumerate() {
+            let starts_run = crate::chat::starts_a_run(&messages, index);
+            rows = rows.child(self.render_message(message, starts_run, language));
         }
 
         div()
@@ -172,7 +173,12 @@ impl Desktop {
     }
 
     /// One message.
-    fn render_message(&self, message: &ChatMessage, language: Language) -> impl IntoElement {
+    fn render_message(
+        &self,
+        message: &ChatMessage,
+        starts_run: bool,
+        language: Language,
+    ) -> impl IntoElement {
         if message.poke {
             return div()
                 .id(("chat-poke", message.from_id as usize))
@@ -199,7 +205,10 @@ impl Desktop {
             })
             .flex()
             .flex_col();
-        if !message.mine {
+        // The name is on the first line of a run: repeating it above every
+        // line of the same person says the same thing over and over, and the
+        // run is what the eye follows.
+        if !message.mine && starts_run {
             bubble = bubble.child(
                 div()
                     .text_sm()
