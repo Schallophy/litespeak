@@ -621,6 +621,11 @@ impl Snapshot {
             self.channels.iter().map(|c| (c.id, c.clone())).collect();
 
         let own_id = book.own_client.0 as i32;
+        // The relayed talking set never contains this client; its row is built
+        // from the flag the voice tick keeps. Reading it here as well means a
+        // book resync mid-sentence does not silence our own row until the next
+        // thing we say.
+        let own_talking = self.own_talking;
         // Badges belong to the identity, not to the connection: a client that
         // shares this identity but did not announce a list (the official client
         // shows its own badges from its account, not from the server) still
@@ -778,7 +783,11 @@ impl Snapshot {
                     away: client.away_message.is_some(),
                     away_message,
                     description: client.description.clone(),
-                    talking: talking.contains(&(id.0 as i32)),
+                    talking: if id.0 as i32 == own_id {
+                        own_talking
+                    } else {
+                        talking.contains(&(id.0 as i32))
+                    },
                     server_groups: client
                         .server_groups
                         .iter()
@@ -1024,10 +1033,18 @@ impl Snapshot {
     /// Marks this client as speaking. Bumps the revision only on change, so the
     /// 50 Hz poll does not repaint the member list for every captured frame.
     pub fn set_own_talking(&mut self, talking: bool) {
-        if self.own_talking != talking {
-            self.own_talking = talking;
-            self.rev = self.rev.wrapping_add(1);
+        if self.own_talking == talking {
+            return;
         }
+        self.own_talking = talking;
+        // The member list has a row for this client too, and it is the one row
+        // the remote talking set can never fill in — see [`Self::set_talking`].
+        if let Some(own) = self.own_client_id {
+            if let Some(user) = self.users.iter_mut().find(|user| user.id == own) {
+                user.talking = talking;
+            }
+        }
+        self.rev = self.rev.wrapping_add(1);
     }
 
     /// Merges what `clientlist -info -times` reported into the matching users.
@@ -1205,10 +1222,21 @@ impl Snapshot {
     }
 
     /// Marks who is transmitting right now, bumping the revision only on change.
+    ///
+    /// The list is what the server relayed, and the server never echoes this
+    /// client's own voice back, so the own client's row is filled from
+    /// [`Self::own_talking`] instead. A shell that draws member rows reads
+    /// that row like any other, and would otherwise never see this client
+    /// speaking in its own channel.
     pub fn set_talking(&mut self, talking: &[i32]) -> bool {
+        let own = self.own_client_id;
+        let own_talking = self.own_talking;
         let mut changed = false;
         for user in &mut self.users {
-            let now = talking.contains(&user.id);
+            let now = match own {
+                Some(id) if user.id == id => own_talking,
+                _ => talking.contains(&user.id),
+            };
             if user.talking != now {
                 user.talking = now;
                 changed = true;
@@ -1776,6 +1804,48 @@ mod tests {
         // Clearing again changes nothing, so the caller can tell an empty
         // directory from a channel that was never listed.
         assert!(!snapshot.clear_files(7));
+    }
+
+    /// This client's own row says it is talking, and a relayed list that does
+    /// not mention it cannot clear that.
+    ///
+    /// The server never echoes our own voice, so this row is the one part of
+    /// the member list the relayed talking set does not describe. A shell
+    /// drawing member rows has no other place to find it.
+    #[test]
+    fn the_own_member_row_follows_this_clients_voice() {
+        let mut snapshot = Snapshot {
+            own_client_id: Some(1),
+            users: vec![
+                UserEntry {
+                    id: 1,
+                    nickname: "Alice".to_string(),
+                    ..UserEntry::default()
+                },
+                UserEntry {
+                    id: 2,
+                    nickname: "Bob".to_string(),
+                    ..UserEntry::default()
+                },
+            ],
+            ..Snapshot::default()
+        };
+
+        snapshot.set_own_talking(true);
+        assert!(snapshot.users[0].talking, "the own row stayed silent");
+
+        // The remote set arrives without us, which is the ordinary case.
+        snapshot.set_talking(&[2]);
+        assert!(
+            snapshot.users[0].talking,
+            "a remote list cleared our own row"
+        );
+        assert!(snapshot.users[1].talking);
+
+        // And turning our voice off clears the row again.
+        snapshot.set_own_talking(false);
+        assert!(!snapshot.users[0].talking);
+        assert!(snapshot.users[1].talking, "the remote row was cleared too");
     }
 
     /// `clientlist -badges` reports the signed list inside `client_badges`:
