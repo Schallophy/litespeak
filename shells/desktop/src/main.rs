@@ -91,7 +91,7 @@ gpui_kit_assets::icon_assets!(
         MicOff,
         Volume2,
         VolumeX,
-        Clock,
+        Coffee,
     ]
 );
 
