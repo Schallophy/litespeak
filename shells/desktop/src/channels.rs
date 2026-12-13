@@ -29,6 +29,40 @@ const MEMBER_INDENT: f32 = 26.;
 /// How tall the strip of own-state controls at the foot of the tree is.
 const STATUS_BAR_HEIGHT: f32 = 36.;
 
+/// What the dot beside the avatar says about this client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SelfState {
+    Away,
+    SpeakerMuted,
+    MicMuted,
+    Talking,
+    Idle,
+}
+
+/// Which state the dot shows.
+///
+/// One thing at a time, in the order that matters most: away hides everything,
+/// then not being able to hear, then not being heard, and only then whether the
+/// client is talking.
+pub(crate) fn self_state(
+    away: bool,
+    speaker_muted: bool,
+    mic_muted: bool,
+    talking: bool,
+) -> SelfState {
+    if away {
+        SelfState::Away
+    } else if speaker_muted {
+        SelfState::SpeakerMuted
+    } else if mic_muted {
+        SelfState::MicMuted
+    } else if talking {
+        SelfState::Talking
+    } else {
+        SelfState::Idle
+    }
+}
+
 impl Desktop {
     /// The channel tree.
     pub(crate) fn render_channels(&mut self, cx: &mut Context<Self>) -> Div {
@@ -209,7 +243,8 @@ impl Desktop {
             .border_t_1()
             .border_color(rgb(HAIRLINE))
             .debug_selector(|| "self-status".to_string())
-            .child(crate::avatar::avatar(&nickname, talking, away, 24.))
+            .child(self.render_self_state(away, speaker_muted, mic_muted, talking))
+            .child(crate::avatar::avatar(&nickname, 24.))
             .child(
                 div()
                     .flex_1()
@@ -248,6 +283,59 @@ impl Desktop {
                 gpui_kit::assets::IconName::Coffee,
                 if away { TEXT } else { MUTED },
             ))
+    }
+
+    /// The dot left of the avatar: what this client is doing, at a glance.
+    ///
+    /// One slot, one state, in the order that changes the most about the
+    /// connection: away, then the speaker, then the microphone, and only then
+    /// whether the client is talking. The slot keeps its size whatever is in
+    /// it, so the row does not shift as the state changes.
+    fn render_self_state(
+        &self,
+        away: bool,
+        speaker_muted: bool,
+        mic_muted: bool,
+        talking: bool,
+    ) -> impl IntoElement {
+        let state = self_state(away, speaker_muted, mic_muted, talking);
+        let shown: gpui::AnyElement = match state {
+            SelfState::Away => Icon::new(gpui_kit::assets::IconName::Coffee)
+                .with_size(px(12.))
+                .text_color(rgb(TEXT))
+                .into_any_element(),
+            SelfState::SpeakerMuted => Icon::new(gpui_kit::assets::IconName::VolumeX)
+                .with_size(px(12.))
+                .text_color(rgb(DANGER))
+                .into_any_element(),
+            SelfState::MicMuted => Icon::new(gpui_kit::assets::IconName::MicOff)
+                .with_size(px(12.))
+                .text_color(rgb(DANGER))
+                .into_any_element(),
+            SelfState::Talking | SelfState::Idle => {
+                let colour = if state == SelfState::Talking {
+                    STATUS_TALKING
+                } else {
+                    STATUS_IDLE
+                };
+                div()
+                    .w(px(8.))
+                    .h(px(8.))
+                    .rounded_full()
+                    .bg(rgb(colour))
+                    .into_any_element()
+            }
+        };
+
+        div()
+            .flex_none()
+            .w(px(14.))
+            .h(px(14.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .debug_selector(|| "self-state".to_string())
+            .child(shown)
     }
 
     /// One control in the strip.

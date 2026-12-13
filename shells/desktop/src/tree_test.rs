@@ -314,3 +314,28 @@ fn a_control_flips_without_a_server(cx: &mut TestAppContext) {
 
     assert_ne!(before, after, "the microphone control did nothing");
 }
+
+/// The dot left of the avatar shows one state, worst first.
+#[test]
+fn the_self_state_follows_its_precedence() {
+    use crate::channels::{SelfState, self_state};
+
+    // Nothing to report.
+    assert_eq!(self_state(false, false, false, false), SelfState::Idle);
+    // Talking only shows when nothing is wrong.
+    assert_eq!(self_state(false, false, false, true), SelfState::Talking);
+    // The microphone outranks talking.
+    assert_eq!(self_state(false, false, true, true), SelfState::MicMuted);
+    // Not hearing outranks not being heard.
+    assert_eq!(
+        self_state(false, true, true, true),
+        SelfState::SpeakerMuted,
+        "the speaker was hidden behind the microphone"
+    );
+    // Away hides everything.
+    assert_eq!(
+        self_state(true, true, true, true),
+        SelfState::Away,
+        "away was hidden behind the speaker"
+    );
+}

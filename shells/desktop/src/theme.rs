@@ -11,6 +11,11 @@ pub const INPUT: u32 = 0x1B1B1B;
 pub const SUCCESS: u32 = 0x9CC28A;
 pub const DANGER: u32 = 0xD98282;
 
+/// The dot beside the avatar when this client is idle.
+pub const STATUS_IDLE: u32 = 0x3A5A75;
+/// The dot beside the avatar while this client is talking.
+pub const STATUS_TALKING: u32 = 0x5F9BC4;
+
 /// The divider between the columns while the pointer is on it.
 pub const DIVIDER_HOVER: u32 = 0x4A4A4A;
 /// The accent the divider takes while it is being dragged.

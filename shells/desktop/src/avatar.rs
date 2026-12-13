@@ -6,7 +6,8 @@
 //! over the sidebar — because a placeholder should sit in the row, not compete
 //! with the controls beside it.
 //!
-//! A talking member's circle carries a ring; an away member's is dimmed.
+//! The placeholder says nothing about what the member is doing: the state
+//! lives in the dot beside it, so the picture stays a picture.
 
 use gpui::{IntoElement, div, prelude::*, px, rgb};
 use gpui_kit::assets::IconName;
@@ -23,11 +24,11 @@ const PALETTE: [u32; 7] = [
 ];
 
 /// One member's avatar, at the given size.
-pub(crate) fn avatar(name: &str, talking: bool, away: bool, size: f32) -> impl IntoElement {
+pub(crate) fn avatar(name: &str, size: f32) -> impl IntoElement {
     let colour = PALETTE[palette_index(name)];
     // Barely there on purpose: enough that two members differ at a glance,
     // far too little to pull the eye off what the row is for.
-    let fill = rgb(colour).opacity(if away { 0.10 } else { 0.18 });
+    let fill = rgb(colour).opacity(0.18);
 
     div()
         .flex_none()
@@ -38,7 +39,6 @@ pub(crate) fn avatar(name: &str, talking: bool, away: bool, size: f32) -> impl I
         .items_center()
         .justify_center()
         .bg(fill)
-        .when(talking, |this| this.border_2().border_color(rgb(SUCCESS)))
         .child(
             Icon::new(IconName::UserRound)
                 .with_size(px(size * 0.6))
