@@ -136,6 +136,13 @@ const MESSAGE_INK_BOX: u32 = 0xFF8C42CC;
 const STAMP_INK_LINE: u32 = 0x66CCFFCC;
 const MESSAGE_INK_LINE: u32 = 0xFF4444CC;
 
+/// Digits of equal advance, so a column of clock readings lines up on both
+/// sides. The system font has proportional figures by default, which leaves
+/// the left edge of a right-aligned column ragged.
+fn tabular() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".to_string(), 1)]))
+}
+
 /// The row's vertical padding, in the units the centre lines are measured in.
 const ROW_PAD_Y: f32 = 4.;
 
@@ -214,6 +221,10 @@ fn log_row(
                 .justify_end()
                 .text_xs()
                 .text_color(rgb(MUTED))
+                // Tabular figures: the eight characters of a clock make the
+                // same advance every time, so the column's left edge is as
+                // straight as its right one.
+                .font_features(tabular())
                 // The ink centre of a smaller stamp sits lower above the
                 // baseline than a larger message's, so it is moved down by the
                 // difference. Baselines alone line up the wrong part of the two
