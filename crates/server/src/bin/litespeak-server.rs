@@ -964,12 +964,30 @@ async fn hand_over(
     // suffix that cannot be executed. The replacement is the new binary, which
     // is the one a reload wants anyway.
     let executable = litespeak_server::handover::replacement_executable(&std::env::current_exe()?)?;
-    let child = std::process::Command::new(&executable)
-        // The same arguments the operator used: `--config` selects the
-        // official database and the positional argument the address.
+    let mut command = std::process::Command::new(&executable);
+    // The same arguments the operator used: `--config` selects the official
+    // database and the positional argument the address.
+    command
         .args(std::env::args().skip(1))
-        .env("LITESPEAK_HANDOVER_SOCKET", &path)
-        .spawn()?;
+        .env("LITESPEAK_HANDOVER_SOCKET", &path);
+    // `systemd` reads `EnvironmentFile=` only when the service starts; a
+    // handover child inherits this process's environment. Re-read the file so
+    // a value that changed since the last real start — the version after a hot
+    // update, for one — reaches the new process too.
+    if let Some(file) = std::env::var_os("LITESPEAK_ENV_FILE") {
+        match litespeak_server::handover::read_env_file(std::path::Path::new(&file)) {
+            Ok(values) => {
+                for (key, value) in values {
+                    command.env(key, value);
+                }
+            }
+            Err(error) => log::warn!(
+                "cannot read the environment file {}: {error}",
+                file.to_string_lossy()
+            ),
+        }
+    }
+    let child = command.spawn()?;
     log::info!("started {} as pid {}", executable.display(), child.id());
 
     // The child is listening for the handover; connecting to it does not need

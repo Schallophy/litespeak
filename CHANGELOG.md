@@ -6,6 +6,18 @@ and [`shells/android/CHANGELOG.md`](shells/android/CHANGELOG.md). Entries below
 predate that split and may mention client changes because the packages shared
 one version then.
 
+## server-v0.5.4 — 2026-12-13
+
+- Re-read the unit's environment file when handing over. A handover child is
+  spawned by the running process and inherits its environment, and systemd
+  reads `EnvironmentFile=` only when the service starts — so after
+  `systemctl reload` the new binary kept the environment of the last real
+  restart. `virtualserver_version` was the visible symptom: after 0.5.2 and
+  0.5.3 were deployed by reload, clients still saw the version from 0.5.1.
+  The unit names its file as `LITESPEAK_ENV_FILE` and the handover reads it
+  before starting the new binary; see the systemd example in
+  `docs/install-server.md`.
+
 ## server-v0.5.3 — 2026-12-13
 
 - Send the channel a client landed in as the first `channellist`, not the
