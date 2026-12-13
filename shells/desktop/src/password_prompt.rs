@@ -97,7 +97,11 @@ impl Desktop {
                                 .border_color(rgb(HAIRLINE))
                                 .flex()
                                 .items_center()
-                                .child(Input::new(&prompt.password).focus_bordered(false)),
+                                .child(
+                                    Input::new(&prompt.password)
+                                        .appearance(false)
+                                        .focus_bordered(false),
+                                ),
                         )
                         .child(self.render_prompt_buttons(cx, prompt)),
                 )

@@ -256,6 +256,9 @@ fn account_field(label: &'static str, state: &Entity<InputState>) -> impl IntoEl
                         state.update(cx, |state, cx| state.focus(window, cx));
                     }
                 })
-                .child(Input::new(state).focus_bordered(false)),
+                // The wrapper is the box. The component would draw a second
+                // one inside it, and its padding would show the wrapper's
+                // darker background as two strips down the edges.
+                .child(Input::new(state).appearance(false).focus_bordered(false)),
         )
 }

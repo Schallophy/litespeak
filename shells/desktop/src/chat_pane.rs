@@ -295,7 +295,11 @@ impl Desktop {
                     .border_color(rgb(HAIRLINE))
                     .flex()
                     .items_center()
-                    .child(Input::new(&self.chat_input).focus_bordered(false)),
+                    .child(
+                        Input::new(&self.chat_input)
+                            .appearance(false)
+                            .focus_bordered(false),
+                    ),
             )
             .child(
                 div()
