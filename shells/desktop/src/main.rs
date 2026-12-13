@@ -1,5 +1,6 @@
 //! LiteSpeak desktop shell — GPUI front end.
 
+mod account;
 mod app;
 #[cfg(test)]
 mod assets_test;

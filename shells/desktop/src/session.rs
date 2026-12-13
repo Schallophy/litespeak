@@ -88,11 +88,30 @@ pub(crate) struct Connection {
     pub(crate) was_connected: bool,
     /// The member pictures this connection has, and the ones it is fetching.
     pub(crate) avatars: crate::avatars::Avatars,
+    /// The myTeamSpeak account side, when one is signed in.
+    ///
+    /// Held here rather than passed per poll because the avatar fetcher only
+    /// ever needs to know whether there is one: the account's own state is
+    /// polled by the shell, not by the connection.
+    pub(crate) avatar_source: Option<litespeak_client::AvatarSource>,
 }
 
 impl Connection {
-    pub(crate) fn connect(id: u64, config: SessionConfig, address: String) -> Result<Self, String> {
-        let session = Session::connect(config)?;
+    /// Opens a session, announcing the myTeamSpeak account when there is one.
+    ///
+    /// The account is what tells other clients this one has a myTeamSpeak
+    /// identity at all; without it the join carries no account fields.
+    pub(crate) fn connect(
+        id: u64,
+        config: SessionConfig,
+        address: String,
+        account: Option<&Session>,
+    ) -> Result<Self, String> {
+        let session = match account {
+            Some(account) => Session::connect_with_account(config, account)?,
+            None => Session::connect(config)?,
+        };
+        let avatar_source = account.and_then(|account| account.avatar_source());
         let mut connection = Self {
             id,
             address,
@@ -105,6 +124,7 @@ impl Connection {
             failed: false,
             was_connected: false,
             avatars: crate::avatars::Avatars::new(),
+            avatar_source,
         };
         let address = connection.address.clone();
         connection.push(LogKind::Connecting(address));
@@ -129,6 +149,7 @@ impl Connection {
             failed: false,
             was_connected: false,
             avatars: crate::avatars::Avatars::default(),
+            avatar_source: None,
         }
     }
 
@@ -151,6 +172,7 @@ impl Connection {
             failed: false,
             was_connected: true,
             avatars: crate::avatars::Avatars::default(),
+            avatar_source: None,
         }
     }
 
@@ -182,10 +204,16 @@ impl Connection {
         // name it).
         let avatars = &mut self.avatars;
         let session = self.session.as_ref();
-        avatars.request(&self.snapshot, |name, args| match session {
-            Some(session) => session.exec(name, args),
-            None => String::new(),
-        });
+        let source = self.avatar_source.as_ref();
+        avatars.request(
+            &self.snapshot,
+            source,
+            self.snapshot.own_client_id,
+            |name, args| match session {
+                Some(session) => session.exec(name, args),
+                None => String::new(),
+            },
+        );
         changed
     }
 

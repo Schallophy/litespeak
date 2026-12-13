@@ -206,6 +206,8 @@ impl Desktop {
                             id: user.id,
                             nickname: user.nickname.clone(),
                             avatar_hash: user.avatar_hash.clone(),
+                            my_teamspeak_avatar: user.my_teamspeak_avatar.clone(),
+                            is_own: Some(user.id) == snapshot.own_client_id,
                             // The library already keeps this client's own row
                             // in step with its voice; the demo carousel is the
                             // one source the snapshot does not carry.
@@ -361,16 +363,19 @@ impl Desktop {
         };
         // The client's own picture. Owned, because the borrow of the
         // connection has to end before the controls below are built.
-        let own_hash = connection
+        let own = connection
             .snapshot
             .users
             .iter()
-            .find(|user| Some(user.id) == connection.snapshot.own_client_id)
-            .map(|user| user.avatar_hash.clone())
+            .find(|user| Some(user.id) == connection.snapshot.own_client_id);
+        let own_hash = own.map(|user| user.avatar_hash.clone()).unwrap_or_default();
+        let own_myts = own
+            .map(|user| user.my_teamspeak_avatar.clone())
             .unwrap_or_default();
         let picture = connection
             .avatars
-            .picture(&own_hash)
+            .picture(&own_hash, &own_myts)
+            .or_else(|| connection.avatars.own_picture())
             .map(std::path::Path::to_path_buf);
 
         div()
@@ -567,9 +572,18 @@ impl Desktop {
                     .debug_selector(move || format!("member-state-{id}")),
             )
             .child(crate::avatar::avatar(
-                self.connection
-                    .as_ref()
-                    .and_then(|connection| connection.avatars.picture(&member.avatar_hash)),
+                self.connection.as_ref().and_then(|connection| {
+                    connection
+                        .avatars
+                        .picture(&member.avatar_hash, &member.my_teamspeak_avatar)
+                        .or_else(|| {
+                            if member.is_own {
+                                connection.avatars.own_picture()
+                            } else {
+                                None
+                            }
+                        })
+                }),
                 MEMBER_AVATAR,
             ))
             .child(
@@ -601,6 +615,10 @@ struct Member {
     nickname: String,
     /// The hash the server announced, empty when the member has no picture.
     avatar_hash: String,
+    /// The account picture's file name, empty when the member has none.
+    my_teamspeak_avatar: String,
+    /// Whether this row is this client.
+    is_own: bool,
     talking: bool,
     away: bool,
     mic_muted: bool,

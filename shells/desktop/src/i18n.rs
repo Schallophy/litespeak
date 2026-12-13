@@ -54,6 +54,67 @@ pub fn settings_title(language: Language) -> &'static str {
     }
 }
 
+pub fn account_title(_: Language) -> &'static str {
+    "myTeamSpeak"
+}
+
+pub fn account_email(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "邮箱",
+        Language::En => "Email",
+    }
+}
+
+pub fn account_password(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "密码",
+        Language::En => "Password",
+    }
+}
+
+pub fn account_otp(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "验证码",
+        Language::En => "Code",
+    }
+}
+
+pub fn account_sign_in(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "登录",
+        Language::En => "Sign in",
+    }
+}
+
+pub fn account_sign_out(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "退出登录",
+        Language::En => "Sign out",
+    }
+}
+
+/// "Signed in: <name>". The argument is a nickname or an email.
+pub fn account_signed_in(language: Language, name: &str) -> String {
+    match language {
+        Language::ZhHans => format!("已登录：{name}"),
+        Language::En => format!("Signed in: {name}"),
+    }
+}
+
+pub fn account_signed_out(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "未登录",
+        Language::En => "Not signed in",
+    }
+}
+
+pub fn account_needs_credentials(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "请输入邮箱和密码",
+        Language::En => "Enter an email and password",
+    }
+}
+
 pub fn language_label(language: Language) -> &'static str {
     match language {
         Language::ZhHans => "语言",

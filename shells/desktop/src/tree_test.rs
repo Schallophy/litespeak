@@ -87,6 +87,11 @@ fn tree_with_a_member(cx: &mut TestAppContext) -> (Entity<Desktop>, VisualTestCo
             right_tab: crate::app::RightTab::Chat,
             demo_status: None,
             audio: None,
+            account: None,
+            account_seen_signed_in: false,
+            account_email: cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx)),
+            account_password: cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx)),
+            account_otp: cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx)),
         }
     });
     let mut cx = VisualTestContext::from_window(window.into(), cx);

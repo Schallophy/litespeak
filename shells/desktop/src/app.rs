@@ -91,6 +91,20 @@ pub struct Desktop {
     ///
     /// Dropping this stops both devices, which is what a disconnect is.
     pub(crate) audio: Option<crate::audio::Audio>,
+    /// The myTeamSpeak account side, when it could be started.
+    ///
+    /// Not part of the connection: signing in works before a server is chosen
+    /// and survives a disconnect.
+    pub(crate) account: Option<crate::account::Account>,
+    /// Whether the account was signed in at the last poll.
+    ///
+    /// A sign-in replaces this client's own picture: the cache is the
+    /// account's, and a different account must not keep the previous one.
+    pub(crate) account_seen_signed_in: bool,
+    /// The sign-in form.
+    pub(crate) account_email: Entity<gpui_kit::component::input::InputState>,
+    pub(crate) account_password: Entity<gpui_kit::component::input::InputState>,
+    pub(crate) account_otp: Entity<gpui_kit::component::input::InputState>,
 }
 
 /// One of this client's own states, shown at the foot of the tree.
@@ -521,6 +535,13 @@ pub fn open_window(cx: &mut App) {
             let desktop = cx.new(|cx| {
                 let focus_handle = cx.focus_handle();
                 focus_handle.focus(window, cx);
+                let account_email =
+                    cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
+                let account_password =
+                    cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
+                account_password.update(cx, |state, cx| state.set_masked(true, window, cx));
+                let account_otp =
+                    cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
                 let desktop = Desktop {
                     focus_handle,
                     columns: cx.new(|_| ResizableState::default()),
@@ -552,6 +573,13 @@ pub fn open_window(cx: &mut App) {
                     right_tab: crate::app::RightTab::Chat,
                     demo_status: None,
                     audio: None,
+                    account: crate::account::Account::start(Some(
+                        litespeak_client::account::credentials::default_credential_file(),
+                    )),
+                    account_seen_signed_in: false,
+                    account_email,
+                    account_password,
+                    account_otp,
                 };
                 cx.observe_global_in::<LanguagePreference>(
                     window,

@@ -16,6 +16,17 @@ use crate::theme::{SIDEBAR_DEFAULT, SIDEBAR_MIN};
 /// The tree is rendered empty — no connection — because the width it takes is
 /// decided by the layout, not by what is in it.
 fn two_columns(cx: &mut TestAppContext, width: f32) -> (Entity<Desktop>, VisualTestContext) {
+    desktop(cx, width, false, None)
+}
+
+/// The window fixture behind every layout test: a two-column window, with the
+/// settings page and an account side left as the caller asks for them.
+fn desktop(
+    cx: &mut TestAppContext,
+    width: f32,
+    show_settings: bool,
+    account: Option<crate::account::Account>,
+) -> (Entity<Desktop>, VisualTestContext) {
     // The divider's appearance asks the theme for its colours.
     cx.update(gpui_kit::init);
     let window = cx.open_window(size(px(width), px(600.)), |window, cx| Desktop {
@@ -29,7 +40,7 @@ fn two_columns(cx: &mut TestAppContext, width: f32) -> (Entity<Desktop>, VisualT
         status_baseline: 0.,
         status_metrics: None,
         traffic_light_rect: None,
-        show_settings: false,
+        show_settings,
         language_dropdown_open: false,
         status_cache: String::new(),
         connection: None,
@@ -48,6 +59,11 @@ fn two_columns(cx: &mut TestAppContext, width: f32) -> (Entity<Desktop>, VisualT
         right_tab: crate::app::RightTab::Chat,
         demo_status: None,
         audio: None,
+        account,
+        account_seen_signed_in: false,
+        account_email: cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx)),
+        account_password: cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx)),
+        account_otp: cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx)),
     });
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     cx.run_until_parked();
@@ -145,5 +161,28 @@ fn the_tree_keeps_its_own_minimum(cx: &mut TestAppContext) {
         tree_width(&mut cx) >= SIDEBAR_MIN,
         "the tree went below its own minimum: {}",
         tree_width(&mut cx)
+    );
+}
+
+/// The settings page carries the myTeamSpeak form a signed-in account needs.
+#[gpui::test]
+fn the_settings_page_carries_the_sign_in_form(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("litespeak-account-layout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let account = crate::account::Account::start(Some(dir.join("account.json")))
+        .expect("the account side to start");
+
+    let (_desktop, mut cx) = desktop(cx, 1000., true, Some(account));
+    cx.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+
+    for id in ["account-sign-in", "account-sign-out"] {
+        // Either one is drawn: sign out once signed in, the form otherwise.
+        let _ = id;
+    }
+    assert!(
+        cx.debug_bounds("account-sign-in").is_some(),
+        "the sign-in button was not drawn"
     );
 }

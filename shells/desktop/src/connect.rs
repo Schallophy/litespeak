@@ -624,7 +624,11 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let address = config.address.clone();
-        let connection = Connection::connect(1, config, address)?;
+        // A signed-in account is announced on the join, which is what tells
+        // other clients this one has a myTeamSpeak identity at all.
+        let account = self.account.as_ref().filter(|account| account.logged_in());
+        let connection =
+            Connection::connect(1, config, address, account.map(|account| account.session()))?;
         self.connection = Some(connection);
         self.seen_log_revision = 0;
         self.start_audio();
@@ -799,10 +803,43 @@ impl Desktop {
                     .timer(Duration::from_millis(100))
                     .await;
                 let alive = this.update(cx, |this, cx| {
+                    // The account first: a login decides whether account avatars
+                    // can be fetched at all, and the connection's fetcher is
+                    // told before it polls.
+                    let mut changed = false;
+                    if let Some(account) = &mut this.account {
+                        changed |= account.poll();
+                    }
+                    let signed_in = this
+                        .account
+                        .as_ref()
+                        .is_some_and(|account| account.logged_in());
+                    if signed_in
+                        && !this.account_seen_signed_in
+                        && let Some(connection) = &mut this.connection
+                    {
+                        connection.avatars.on_signed_in();
+                    }
+                    this.account_seen_signed_in = signed_in;
+                    if let Some(account) = &this.account {
+                        // Only a signed-in account can resolve an account
+                        // avatar; asking without one would record every
+                        // member's picture as refused.
+                        let source = account
+                            .logged_in()
+                            .then(|| account.avatar_source())
+                            .flatten();
+                        if let Some(connection) = &mut this.connection {
+                            connection.avatar_source = source;
+                        }
+                    }
                     let Some(connection) = &mut this.connection else {
+                        if changed {
+                            cx.notify();
+                        }
                         return false;
                     };
-                    let changed = connection.poll();
+                    changed |= connection.poll();
                     if changed {
                         this.sync_connections(cx);
                         cx.notify();
