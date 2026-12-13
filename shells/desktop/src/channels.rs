@@ -14,8 +14,12 @@
 //! width the user gave it and draws the divider beside it.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
-use gpui::{Context, Div, MouseButton, MouseDownEvent, div, prelude::*, px, rgb};
+use gpui::{
+    Animation, AnimationExt, Context, Div, MouseButton, MouseDownEvent, div, prelude::*, px,
+    radians, rgb,
+};
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::scroll::ScrollableElement;
@@ -226,10 +230,46 @@ impl Desktop {
         let mut rows = div().flex().flex_col().py(px(4.));
         for row in tree {
             let channel_id = row.id;
-            let mut members = div().flex().flex_col();
+            let mut members = div()
+                .flex()
+                .flex_col()
+                .debug_selector(|| "channel-members".to_string());
             for member in &row.members {
                 members = members.child(self.render_member(cx, member));
             }
+            // The fold's height is computable because every member row is a
+            // fixed height; GPUI cannot animate to "auto". The animation key
+            // includes the toggle count, so a click replays it and a first
+            // render does not.
+            let toggles = self.fold_animations.get(&channel_id).copied().unwrap_or(0);
+            let full_height = row.members.len() as f32 * MEMBER_ROW_HEIGHT;
+            let members = if toggles == 0 {
+                Some(members.into_any_element())
+            } else {
+                let folded = row.folded;
+                Some(
+                    members
+                        .with_animation(
+                            format!("members-{channel_id}-{toggles}"),
+                            Animation::new(Duration::from_millis(240))
+                                .with_easing(gpui::ease_out_quint()),
+                            move |el, delta| {
+                                let t = if folded { 1.0 - delta } else { delta };
+                                if t >= 1.0 {
+                                    el
+                                } else {
+                                    // Opacity reaches 1 at three quarters of
+                                    // the height's time: on the way in the
+                                    // content is solid before it is cut off.
+                                    el.h(px(full_height * t))
+                                        .overflow_hidden()
+                                        .opacity((t * 1.3333).min(1.0))
+                                }
+                            },
+                        )
+                        .into_any_element(),
+                )
+            };
 
             rows = rows.child(
                 div()
@@ -294,7 +334,7 @@ impl Desktop {
                                 )
                             }),
                     )
-                    .when(!row.folded, |this| this.child(members)),
+                    .when(!row.folded || toggles > 0, |this| this.children(members)),
             );
         }
 
@@ -496,6 +536,31 @@ impl Desktop {
         channel_id: i64,
         folded: bool,
     ) -> impl IntoElement {
+        // The arrow is always the right-pointing chevron, turned a quarter
+        // clockwise when the list is open; the turn is animated with the
+        // list's own timing and key.
+        let toggles = self.fold_animations.get(&channel_id).copied().unwrap_or(0);
+        let icon = Icon::new(gpui_kit::assets::IconName::ChevronRight)
+            .with_size(px(12.))
+            .text_color(rgb(MUTED));
+        let icon = if toggles == 0 {
+            let angle = if folded {
+                0.
+            } else {
+                std::f32::consts::FRAC_PI_2
+            };
+            icon.rotate(radians(angle)).into_any_element()
+        } else {
+            icon.with_animation(
+                format!("fold-arrow-{channel_id}-{toggles}"),
+                Animation::new(Duration::from_millis(240)).with_easing(gpui::ease_out_quint()),
+                move |icon, delta| {
+                    let t = if folded { 1.0 - delta } else { delta };
+                    icon.rotate(radians(t * std::f32::consts::FRAC_PI_2))
+                },
+            )
+            .into_any_element()
+        };
         div()
             .id(("channel-fold", channel_id as usize))
             .flex_none()
@@ -506,15 +571,7 @@ impl Desktop {
             .justify_center()
             .cursor_pointer()
             .debug_selector(|| "channel-fold".to_string())
-            .child(
-                Icon::new(if folded {
-                    gpui_kit::assets::IconName::ChevronRight
-                } else {
-                    gpui_kit::assets::IconName::ChevronDown
-                })
-                .with_size(px(12.))
-                .text_color(rgb(MUTED)),
-            )
+            .child(icon)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, _, cx| {

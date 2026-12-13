@@ -503,6 +503,10 @@ impl Desktop {
         if !self.folded_channels.remove(&channel_id) {
             self.folded_channels.insert(channel_id);
         }
+        // The animation is keyed by this count: every click starts a fresh
+        // one from the state the last one settled on.
+        let toggles = self.fold_animations.entry(channel_id).or_insert(0);
+        *toggles = toggles.wrapping_add(1);
     }
 
     /// A click on a channel name.

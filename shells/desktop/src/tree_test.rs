@@ -77,6 +77,7 @@ fn tree_with_a_member(cx: &mut TestAppContext) -> (Entity<Desktop>, VisualTestCo
             log_scroll: gpui::ScrollHandle::new(),
             seen_log_revision: 0,
             folded_channels: std::collections::HashSet::new(),
+            fold_animations: std::collections::HashMap::new(),
             password_prompt: None,
             chat_scope: crate::chat::ChatScope::Channel,
             chat_peer: 0,
@@ -107,6 +108,9 @@ fn tree_with_a_member(cx: &mut TestAppContext) -> (Entity<Desktop>, VisualTestCo
 #[gpui::test]
 fn a_folded_channel_hides_its_members(cx: &mut TestAppContext) {
     let (desktop, mut cx) = tree_with_a_member(cx);
+    // Reduced motion: the fold's animation jumps to its end, so the test sees
+    // the settled layout instead of a frame of the transition.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.update(|window, cx| {
         _ = window.draw(cx);
     });
@@ -127,15 +131,22 @@ fn a_folded_channel_hides_its_members(cx: &mut TestAppContext) {
         _ = window.draw(cx);
     });
 
-    assert!(
-        cx.debug_bounds("Alice").is_none(),
-        "the member was still drawn after the channel was folded"
+    let members = cx
+        .debug_bounds("channel-members")
+        .expect("the member container was not drawn");
+    assert_eq!(
+        f32::from(members.size.height),
+        0.,
+        "the members still take height after the channel was folded"
     );
 }
 
 #[gpui::test]
 fn unfolding_a_channel_shows_its_members_again(cx: &mut TestAppContext) {
     let (desktop, mut cx) = tree_with_a_member(cx);
+    // Reduced motion: the unfold jumps to its end, so the test measures the
+    // settled layout rather than the first frame of the transition.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
 
     cx.update(|_, cx| {
         desktop.update(cx, |this, cx| {
@@ -148,6 +159,13 @@ fn unfolding_a_channel_shows_its_members_again(cx: &mut TestAppContext) {
         _ = window.draw(cx);
     });
 
+    let members = cx
+        .debug_bounds("channel-members")
+        .expect("the member container was not drawn");
+    assert!(
+        f32::from(members.size.height) > 0.,
+        "the members take no height after the channel was unfolded"
+    );
     assert!(
         cx.debug_bounds("Alice").is_some(),
         "the member was not drawn after the channel was unfolded"
@@ -321,6 +339,32 @@ fn a_name_sits_outside_the_bubble(cx: &mut TestAppContext) {
         name_bottom <= bubble_top + 0.5,
         "the name ran into the bubble: name ends at {name_bottom}, bubble starts at {bubble_top}"
     );
+}
+
+/// Every toggle counts, so each click restarts the animation and the final
+/// state always matches the parity of the clicks.
+#[gpui::test]
+fn folding_counts_every_toggle(cx: &mut TestAppContext) {
+    let (desktop, mut cx) = tree_with_a_member(cx);
+
+    for expected in 1..=5u64 {
+        cx.update(|_, cx| {
+            desktop.update(cx, |this, _| this.toggle_channel_folded(CHANNEL_ID));
+        });
+        let (folded, toggles) = cx.update(|_, cx| {
+            let desktop = desktop.read(cx);
+            (
+                desktop.folded_channels.contains(&CHANNEL_ID),
+                desktop.fold_animations.get(&CHANNEL_ID).copied(),
+            )
+        });
+        assert_eq!(toggles, Some(expected), "click {expected} did not count");
+        assert_eq!(
+            folded,
+            expected % 2 == 1,
+            "click {expected} left the list in the wrong state"
+        );
+    }
 }
 
 /// The foot of the tree carries this client's own state.

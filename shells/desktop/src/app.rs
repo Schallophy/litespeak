@@ -59,6 +59,12 @@ pub struct Desktop {
     /// ones, because a channel that has not arrived yet is not folded — it is
     /// simply not there.
     pub(crate) folded_channels: HashSet<i64>,
+    /// How many times each channel's fold has been toggled.
+    ///
+    /// The counter is the animation's key: a click makes a new element id, so
+    /// the list animates from its settled state each time instead of a first
+    /// render animating on its own.
+    pub(crate) fold_animations: std::collections::HashMap<i64, u64>,
     /// The channel whose password is being asked for.
     ///
     /// A channel with a password cannot be entered without it, so the click
@@ -613,6 +619,7 @@ pub fn open_window(cx: &mut App) {
                     log_scroll: ScrollHandle::new(),
                     seen_log_revision: 0,
                     folded_channels: HashSet::new(),
+                    fold_animations: std::collections::HashMap::new(),
                     password_prompt: None,
                     chat_scope: crate::chat::ChatScope::Channel,
                     chat_peer: 0,

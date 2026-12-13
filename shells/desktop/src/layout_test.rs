@@ -49,6 +49,7 @@ fn desktop(
         log_scroll: gpui::ScrollHandle::new(),
         seen_log_revision: 0,
         folded_channels: std::collections::HashSet::new(),
+        fold_animations: std::collections::HashMap::new(),
         password_prompt: None,
         chat_scope: crate::chat::ChatScope::Channel,
         chat_peer: 0,
