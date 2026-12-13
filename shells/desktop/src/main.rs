@@ -1,6 +1,8 @@
 //! LiteSpeak desktop shell — GPUI front end.
 
 mod app;
+#[cfg(test)]
+mod assets_test;
 mod channels;
 mod chat;
 mod chat_pane;
@@ -83,9 +85,8 @@ gpui_kit_assets::icon_assets!(
     LucideIcons,
     [
         ChevronDown,
+        ChevronRight,
         ChevronUp,
-        PanelLeft,
-        PanelRight,
         Mic,
         MicOff,
         Volume2,
