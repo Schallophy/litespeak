@@ -17,13 +17,7 @@ impl Desktop {
                 connection
                     .log
                     .iter()
-                    .map(|entry| {
-                        (
-                            stamp(entry.at),
-                            entry.kind.text(self.language),
-                            entry.kind.level(),
-                        )
-                    })
+                    .map(|entry| (entry.at, entry.kind.text(self.language), entry.kind.level()))
                     .collect::<Vec<_>>(),
                 connection.log_revision,
             ),
@@ -43,13 +37,18 @@ impl Desktop {
         }
 
         let mut rows = div().flex().flex_col().py(px(6.));
-        for (stamp, text, level) in entries {
+        for (index, (at, text, level)) in entries.iter().enumerate() {
+            // A connection can stay up past midnight; the clock alone does not
+            // say which day a line belongs to then.
+            if index == 0 || entries[index - 1].0.date() != at.date() {
+                rows = rows.child(crate::day_line::day_line("log-day", *at));
+            }
             let color = match level {
                 LogLevel::Info => MUTED,
                 LogLevel::Success => SUCCESS,
                 LogLevel::Error => DANGER,
             };
-            rows = rows.child(log_row(stamp, text, color));
+            rows = rows.child(log_row(stamp(*at), text.clone(), color));
         }
 
         div()

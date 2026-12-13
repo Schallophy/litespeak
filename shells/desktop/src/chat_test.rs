@@ -355,3 +355,14 @@ fn crossing_midnight_starts_a_new_day() {
         "a message after midnight was left on the previous day"
     );
 }
+
+#[test]
+fn a_new_day_starts_a_new_run() {
+    // The same person, either side of midnight. The date line already breaks
+    // the flow, so the first line of the new day needs its name back.
+    let messages = vec![at(86_399), at(86_400)];
+    assert!(
+        starts_a_run(&messages, 1),
+        "the name was dropped across the date line"
+    );
+}

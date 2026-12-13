@@ -118,6 +118,12 @@ pub(crate) fn starts_a_run(messages: &[ChatMessage], index: usize) -> bool {
     if index == 0 {
         return true;
     }
+    // A new day starts a new run: the date line between them already breaks
+    // the visual flow, and a run that continued across it would leave the
+    // first line of the day without its name.
+    if starts_a_day(messages, index) {
+        return true;
+    }
     let previous = &messages[index - 1];
     previous.poke || previous.from_id != message.from_id || previous.mine != message.mine
 }

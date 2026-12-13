@@ -7,6 +7,7 @@ mod chat_pane;
 #[cfg(test)]
 mod chat_test;
 mod connect;
+mod day_line;
 mod debug;
 mod demo;
 mod divider;

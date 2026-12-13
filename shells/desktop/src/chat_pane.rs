@@ -51,7 +51,7 @@ impl Desktop {
             // The day is marked where it changes: a conversation that outlasts
             // midnight would otherwise show every line as the same clock time.
             if crate::chat::starts_a_day(&messages, index) {
-                rows = rows.child(Self::day_separator(message.at));
+                rows = rows.child(crate::day_line::day_line("chat-day", message.at));
             }
             let starts_run = crate::chat::starts_a_run(&messages, index);
             rows = rows.child(self.render_message(message, starts_run, language));
@@ -263,23 +263,6 @@ impl Desktop {
                 .child(sent)
                 .into_any_element()
         }
-    }
-
-    /// A message's time, when the conversation has moved to a new day.
-    fn day_separator(at: time::OffsetDateTime) -> impl IntoElement {
-        div()
-            .id(("chat-day", at.date().to_julian_day() as usize))
-            .flex()
-            .justify_center()
-            .py(px(6.))
-            .text_xs()
-            .text_color(rgb(MUTED))
-            .child(format!(
-                "{:04}-{:02}-{:02}",
-                at.year(),
-                u8::from(at.month()),
-                at.day()
-            ))
     }
 
     /// The time a message was sent, as a clock reading: hours and minutes.
