@@ -147,10 +147,13 @@ fn chat() -> Vec<ChatMessage> {
         ),
         (ChatScope::Private, 4, "Dave", "you around?", 4, false),
     ];
+    // Stamped a couple of minutes apart, so the times differ on screen.
+    let now = local_now();
     messages
         .into_iter()
+        .enumerate()
         .map(
-            |(scope, from_id, from_name, text, peer_id, mine)| ChatMessage {
+            |(index, (scope, from_id, from_name, text, peer_id, mine))| ChatMessage {
                 scope,
                 peer_id,
                 from_id,
@@ -158,6 +161,7 @@ fn chat() -> Vec<ChatMessage> {
                 text: text.to_string(),
                 mine,
                 poke: false,
+                at: now - time::Duration::minutes(4 - index as i64),
             },
         )
         .collect()

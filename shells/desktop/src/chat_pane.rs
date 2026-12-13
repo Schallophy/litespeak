@@ -223,24 +223,46 @@ impl Desktop {
                 .child(message.text.clone()),
         );
 
+        // The time sits to the right of the bubble and is bottom-aligned with
+        // it, so the two read as one line rather than the time floating in
+        // the middle of a tall bubble.
+        let sent = div()
+            .flex_none()
+            .text_xs()
+            .text_color(rgb(MUTED))
+            .child(Self::sent_at(message.at));
+
         if message.mine {
             div()
                 .id(("chat-message", message.from_id as usize))
                 .flex()
+                .items_end()
                 .justify_end()
+                .gap_2()
                 .px(px(16.))
                 .py(px(3.))
                 .child(bubble)
+                .child(sent)
                 .into_any_element()
         } else {
             div()
                 .id(("chat-message", message.from_id as usize))
                 .flex()
+                .items_end()
+                .gap_2()
                 .px(px(16.))
                 .py(px(3.))
                 .child(bubble)
+                .child(sent)
                 .into_any_element()
         }
+    }
+
+    /// The time a message was sent, as a clock reading: hours and minutes.
+    ///
+    /// Seconds are in the connection log; a conversation does not need them.
+    pub(crate) fn sent_at(at: time::OffsetDateTime) -> String {
+        format!("{:02}:{:02}", at.hour(), at.minute())
     }
 
     /// The box the message is typed in.

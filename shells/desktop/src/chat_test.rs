@@ -8,8 +8,8 @@
 use litespeak_client::QueuedEvent;
 
 use crate::chat::{
-    ChatMessage, ChatScope, MAX_MESSAGES, is_in_scope, message_from_event, poke_from_event,
-    push_message, starts_a_run,
+    ChatMessage, ChatScope, MAX_MESSAGES, event_time, is_in_scope, message_from_event,
+    poke_from_event, push_message, starts_a_run,
 };
 
 /// A `text_message` event the server would send for a channel message.
@@ -151,6 +151,7 @@ fn the_log_stops_growing() {
                 text: format!("{index}"),
                 mine: true,
                 poke: false,
+                at: time::OffsetDateTime::UNIX_EPOCH,
             },
         );
     }
@@ -209,6 +210,7 @@ fn line(from_id: i32, from_name: &str, mine: bool, poke: bool) -> ChatMessage {
         text: "x".to_string(),
         mine,
         poke,
+        at: time::OffsetDateTime::UNIX_EPOCH,
     }
 }
 
@@ -259,4 +261,65 @@ fn a_run_of_own_lines_is_one_run() {
     let messages = vec![line(1, "Alice", true, false), line(1, "Alice", true, false)];
     assert!(starts_a_run(&messages, 0));
     assert!(!starts_a_run(&messages, 1));
+}
+
+/// The event's timestamp is the time the message was sent.
+#[test]
+fn a_message_carries_the_time_it_was_sent() {
+    let millis = 1_700_000_000_123i64;
+    let event = QueuedEvent::new("text_message")
+        .str("target", "channel")
+        .int("from_id", 2)
+        .str("from_name", "Bob")
+        .str("message", "hi")
+        .int("to_id", 0)
+        .bool("from_self", false)
+        .long("timestamp", 1_700_000_000)
+        .long("timestamp_ms", millis);
+    let at = event_time(&event);
+    assert_eq!(
+        at.to_utc().unix_timestamp(),
+        1_700_000_000,
+        "the message was not stamped with the time it was sent"
+    );
+}
+
+/// A server that only reports whole seconds still gets a time.
+#[test]
+fn a_message_without_milliseconds_uses_the_seconds() {
+    let event = QueuedEvent::new("text_message")
+        .str("target", "channel")
+        .int("from_id", 2)
+        .str("from_name", "Bob")
+        .str("message", "hi")
+        .long("timestamp", 1_700_000_000)
+        .long("timestamp_ms", 0);
+    assert_eq!(event_time(&event).to_utc().unix_timestamp(), 1_700_000_000);
+}
+
+/// No timestamp at all falls back to the time the event arrived.
+#[test]
+fn a_message_without_a_timestamp_is_stamped_now() {
+    let event = QueuedEvent::new("text_message")
+        .str("target", "channel")
+        .int("from_id", 2)
+        .str("from_name", "Bob")
+        .str("message", "hi")
+        .long("timestamp", 0)
+        .long("timestamp_ms", 0);
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let stamp = event_time(&event).to_utc().unix_timestamp();
+    assert!(
+        (stamp - now).abs() < 5,
+        "the fallback stamped {stamp}, not about now ({now})"
+    );
+}
+
+/// The bubble's time is hours and minutes, zero-padded.
+#[test]
+fn a_message_shows_the_clock_without_seconds() {
+    let at = time::OffsetDateTime::from_unix_timestamp(3723)
+        .expect("a timestamp")
+        .to_offset(time::UtcOffset::from_hms(8, 0, 0).expect("an offset"));
+    assert_eq!(crate::app::Desktop::sent_at(at), "09:02");
 }

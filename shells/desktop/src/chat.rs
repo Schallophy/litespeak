@@ -36,6 +36,8 @@ pub(crate) struct ChatMessage {
     pub(crate) mine: bool,
     /// Whether it was a poke rather than typed text.
     pub(crate) poke: bool,
+    /// When it was sent, as local wall-clock time.
+    pub(crate) at: time::OffsetDateTime,
 }
 
 /// How many messages the chat keeps.
@@ -79,6 +81,7 @@ pub(crate) fn message_from_event(event: &QueuedEvent) -> Option<ChatMessage> {
         text: text_field(event, "message").unwrap_or_default(),
         mine,
         poke: false,
+        at: event_time(event),
     })
 }
 
@@ -98,6 +101,8 @@ pub(crate) fn poke_from_event(event: &QueuedEvent) -> Option<ChatMessage> {
         text: text_field(event, "message").unwrap_or_default(),
         mine: false,
         poke: true,
+        // A poke carries no timestamp of its own.
+        at: crate::session::local_now(),
     })
 }
 
@@ -142,6 +147,43 @@ pub(crate) fn is_in_scope(message: &ChatMessage, scope: ChatScope, peer_id: i32)
                 && (peer_id == 0 || message.peer_id == peer_id || message.from_id == peer_id)
         }
     }
+}
+
+/// When the event says the message was sent.
+///
+/// `timestamp_ms` is the precise one; a server that only reports whole
+/// seconds falls back to `timestamp`, and one that reports neither gets the
+/// time it arrived. The value is UTC on the wire, so it is moved onto the
+/// local clock the way the rest of the shell reads time.
+pub(crate) fn event_time(event: &QueuedEvent) -> time::OffsetDateTime {
+    let local = crate::session::local_now();
+    let millis = long_field(event, "timestamp_ms");
+    if millis > 0
+        && let Ok(utc) =
+            time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000)
+    {
+        return utc.to_offset(local.offset());
+    }
+    let seconds = long_field(event, "timestamp");
+    if seconds > 0
+        && let Ok(utc) = time::OffsetDateTime::from_unix_timestamp(seconds)
+    {
+        return utc.to_offset(local.offset());
+    }
+    local
+}
+
+fn long_field(event: &QueuedEvent, key: &str) -> i64 {
+    event
+        .data
+        .iter()
+        .find(|(name, _)| name == key)
+        .and_then(|(_, value)| match value {
+            Value::Int(number) => Some(i64::from(*number)),
+            Value::Long(number) => Some(*number),
+            _ => None,
+        })
+        .unwrap_or(0)
 }
 
 fn text_field(event: &QueuedEvent, key: &str) -> Option<String> {
