@@ -325,6 +325,18 @@ impl Session {
         }
     }
 
+    /// A handle for fetching myTeamSpeak avatars without holding the session.
+    ///
+    /// `None` when this session has no account side. Each fetch blocks on one
+    /// signed-URL exchange and one image download, so a shell hands this to a
+    /// worker thread rather than calling it while drawing.
+    pub fn avatar_source(&self) -> Option<AvatarSource> {
+        self.handle
+            .inner()
+            .account_engine()
+            .map(|engine| AvatarSource { engine })
+    }
+
     /// Whether the socket and the server handshake are up right now.
     pub fn is_connected(&self) -> bool {
         self.handle.is_connected()
@@ -453,6 +465,29 @@ impl Session {
         Voice {
             inner: self.handle.inner().clone(),
         }
+    }
+}
+
+/// Fetches myTeamSpeak account avatars, detached from the session.
+///
+/// Cheap to clone and safe to send to a worker: an account avatar costs a
+/// signed-URL exchange and a download, neither of which belongs on the thread
+/// that draws the window.
+#[derive(Clone)]
+pub struct AvatarSource {
+    engine: Arc<crate::account::AccountEngine>,
+}
+
+impl AvatarSource {
+    /// The signed-in account's own avatar.
+    pub fn own(&self) -> account::AccountResult<Option<account::Avatar>> {
+        self.engine.avatar()
+    }
+
+    /// Another client's avatar, from the file name it relays in
+    /// `client_myteamspeak_avatar`.
+    pub fn by_file(&self, file_name: &str) -> account::AccountResult<Option<account::Avatar>> {
+        self.engine.avatar_by_file(file_name)
     }
 }
 

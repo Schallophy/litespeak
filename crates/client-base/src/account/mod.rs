@@ -2473,6 +2473,46 @@ impl AccountEngine {
         })
     }
 
+    /// Fetches another client's account avatar from the file name it relays in
+    /// `client_myteamspeak_avatar`.
+    ///
+    /// The signed-in session is what turns that bare name into a storage URL;
+    /// the image itself is then fetched without the bearer token. An empty
+    /// name means the client announced no avatar.
+    ///
+    /// Like [`Self::avatar`], this blocks: one signed-URL exchange plus one
+    /// image download. Call it from a worker, not from a draw pass.
+    pub fn avatar_by_file(&self, file_name: &str) -> AccountResult<Option<Avatar>> {
+        let file_name = file_name.trim();
+        if file_name.is_empty() {
+            return Ok(None);
+        }
+        let account = self.require_account()?;
+        let Some(runtime) = self.runtime.as_ref() else {
+            return Err(AccountError::new(
+                kind::ACCOUNT,
+                "the account side is shutting down",
+            ));
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            return Err(AccountError::new(
+                kind::ACCOUNT,
+                "avatar_by_file cannot be called from inside an async runtime;                  call it from a worker thread",
+            ));
+        }
+        let reference = if file_name.starts_with("https://") || file_name.starts_with("http://") {
+            avatar::AvatarReference::Url(file_name.to_string())
+        } else {
+            avatar::AvatarReference::FileName(file_name.to_string())
+        };
+        let http = self.http.clone();
+        runtime.block_on(async move {
+            avatar::fetch(&http, &account.session, &reference)
+                .await
+                .map(Some)
+        })
+    }
+
     fn require_account(&self) -> AccountResult<Account> {
         self.account()
             .filter(|account| !account.session.is_empty())
