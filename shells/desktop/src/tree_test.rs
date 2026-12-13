@@ -277,6 +277,52 @@ fn the_log_starts_below_the_tabs(cx: &mut TestAppContext) {
     );
 }
 
+/// A name belongs to the conversation, not to the thing that person said: it
+/// is drawn above the bubble, outside its background.
+#[gpui::test]
+fn a_name_sits_outside_the_bubble(cx: &mut TestAppContext) {
+    use crate::chat::{ChatMessage, ChatScope};
+
+    let (desktop, mut cx) = tree_with_a_member(cx);
+    let message = ChatMessage {
+        scope: ChatScope::Channel,
+        peer_id: 0,
+        from_id: 2,
+        from_name: "Bob".to_string(),
+        text: "hello".to_string(),
+        mine: false,
+        poke: false,
+        at: time::OffsetDateTime::now_utc(),
+    };
+    cx.update(|_, cx| {
+        desktop.update(cx, |this, cx| {
+            this.connection
+                .as_mut()
+                .expect("a connection")
+                .chat
+                .push(message);
+            this.right_tab = crate::app::RightTab::Chat;
+            cx.notify();
+        });
+    });
+    cx.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+
+    let name = cx
+        .debug_bounds("chat-name")
+        .expect("the name was not drawn");
+    let bubble = cx
+        .debug_bounds("chat-bubble")
+        .expect("the bubble was not drawn");
+    let name_bottom = f32::from(name.origin.y) + f32::from(name.size.height);
+    let bubble_top = f32::from(bubble.origin.y);
+    assert!(
+        name_bottom <= bubble_top + 0.5,
+        "the name ran into the bubble: name ends at {name_bottom}, bubble starts at {bubble_top}"
+    );
+}
+
 /// The foot of the tree carries this client's own state.
 #[gpui::test]
 fn the_tree_shows_this_clients_controls(cx: &mut TestAppContext) {

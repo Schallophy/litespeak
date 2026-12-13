@@ -219,6 +219,7 @@ impl Desktop {
         // name — the side of the window is the label.
         let mut bubble = div()
             .id(("chat-bubble", key as usize))
+            .debug_selector(|| "chat-bubble".to_string())
             .max_w(px(420.))
             .px(px(10.))
             .py(px(6.))
@@ -232,17 +233,18 @@ impl Desktop {
             })
             .flex()
             .flex_col();
-        // The name is on the first line of a run: repeating it above every
-        // line of the same person says the same thing over and over, and the
-        // run is what the eye follows.
-        if !message.mine && starts_run {
-            bubble = bubble.child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(MUTED))
-                    .child(message.from_name.clone()),
-            );
-        }
+        // The name is on the first line of a run, above the bubble: repeating
+        // it above every line of the same person says the same thing over and
+        // over, and the run is what the eye follows. It sits outside the
+        // bubble because it is not something that person said.
+        let name = (!message.mine && starts_run).then(|| {
+            div()
+                .pl(px(10.))
+                .text_sm()
+                .text_color(rgb(MUTED))
+                .debug_selector(|| "chat-name".to_string())
+                .child(message.from_name.clone())
+        });
         // Right-clicking the bubble selects it and opens the menu.
         bubble = bubble.on_mouse_down(
             MouseButton::Right,
@@ -306,7 +308,7 @@ impl Desktop {
 
         if message.mine {
             div()
-                .id(("chat-message", message.from_id as usize))
+                .id(("chat-message", key as usize))
                 .flex()
                 .items_end()
                 .justify_end()
@@ -318,13 +320,20 @@ impl Desktop {
                 .into_any_element()
         } else {
             div()
-                .id(("chat-message", message.from_id as usize))
+                .id(("chat-message", key as usize))
                 .flex()
                 .items_end()
                 .gap_2()
                 .px(px(16.))
                 .py(px(3.))
-                .child(bubble)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .children(name)
+                        .child(bubble),
+                )
                 .child(sent)
                 .into_any_element()
         }
