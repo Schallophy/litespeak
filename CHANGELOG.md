@@ -6,6 +6,20 @@ and [`shells/android/CHANGELOG.md`](shells/android/CHANGELOG.md). Entries below
 predate that split and may mention client changes because the packages shared
 one version then.
 
+## server-v0.5.2 — 2026-12-13
+
+- Fix `invalid clientID` on a reconnect, reproduced with the stock client. A
+  fast reconnect replaced the member but not its session: the old connection
+  stayed in the session table until the 60-second idle timeout, and a handover
+  carried it (`froze 4 sessions` with one member online). The new process then
+  resumed connections with no client behind them and announced their
+  departures to clients that never saw them, which the stock client refuses as
+  `invalid clientID` and disconnects. A session now ends when its member is
+  gone, a handover carries only sessions with a live member, and a handed-over
+  peer is claimed once instead of being reopened on every packet.
+- The capture records the peer address on every line, so a packet can be
+  attributed to the connection it went to.
+
 ## server-v0.5.1 — 2026-12-13
 
 - Hand over after the binary has been replaced. A deploy moves the new binary

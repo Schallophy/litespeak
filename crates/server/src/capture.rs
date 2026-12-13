@@ -45,7 +45,7 @@ pub fn init() {
 ///
 /// `direction` is `C2S` or `S2C`. Newlines inside the command are escaped so
 /// the file stays one line per command.
-pub fn record(direction: &str, content: &[u8]) {
+pub fn record(direction: &str, peer: std::net::SocketAddr, content: &[u8]) {
     let Some(Some(file)) = CAPTURE.get() else {
         return;
     };
@@ -58,9 +58,10 @@ pub fn record(direction: &str, content: &[u8]) {
     let mut file = file.lock().unwrap_or_else(|error| error.into_inner());
     let _ = writeln!(
         file,
-        "{} {} {}",
+        "{} {} {} {}",
         time::OffsetDateTime::now_utc().unix_timestamp(),
         direction,
+        peer,
         text,
     );
     let _ = file.flush();
