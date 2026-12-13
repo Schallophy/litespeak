@@ -82,17 +82,14 @@ impl Account {
 
     /// Signs in. The answer arrives with the report; a refused form is caught
     /// here so an empty one never reaches the service.
-    pub(crate) fn login(&mut self, email: &str, password: &str, otp: &str, language: Language) {
+    pub(crate) fn login(&mut self, email: &str, password: &str, language: Language) {
         let email = email.trim();
         if email.is_empty() || password.is_empty() {
             self.local_error = i18n::account_needs_credentials(language).to_string();
             return;
         }
         self.local_error.clear();
-        let mut args = serde_json::json!({ "email": email, "password": password });
-        if !otp.trim().is_empty() {
-            args["otp"] = serde_json::Value::String(otp.trim().to_string());
-        }
+        let args = serde_json::json!({ "email": email, "password": password });
         let error = self.session.exec("account_login", &args.to_string());
         self.local_error = error;
         self.poll();
@@ -135,7 +132,7 @@ mod tests {
     #[test]
     fn an_empty_form_never_reaches_the_service() {
         let mut account = Account::start(Some(temp_credentials("empty"))).expect("an account side");
-        account.login("  ", "  ", "", Language::ZhHans);
+        account.login("  ", "  ", Language::ZhHans);
         assert_eq!(account.local_error(), "请输入邮箱和密码");
         assert!(!account.logged_in());
     }

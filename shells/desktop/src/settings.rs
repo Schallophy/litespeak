@@ -303,25 +303,12 @@ impl Desktop {
                     self.render_password_field(cx),
                     self.account_focus == Some(AccountField::Password),
                 ),
-                form_row(
-                    i18n::account_otp(language),
-                    Input::new(&self.account_otp)
-                        .appearance(false)
-                        .focus_bordered(false)
-                        .into_any_element(),
-                    self.account_focus == Some(AccountField::Otp),
-                ),
             ]
         };
 
-        // The line under the group says what the account last answered, or,
-        // when there is nothing to say, when the code is needed. It keeps its
-        // height so an answer never moves the button.
-        let (caption, colour) = if error.is_empty() {
-            (i18n::account_footnote(language).to_string(), MUTED)
-        } else {
-            (error, DANGER)
-        };
+        // The line under the group holds the account's last answer. It keeps
+        // its height while empty so an answer never moves the button.
+        let colour = if error.is_empty() { MUTED } else { DANGER };
 
         div()
             .w_full()
@@ -340,7 +327,7 @@ impl Desktop {
                     .truncate()
                     .text_size(px(12.))
                     .text_color(rgb(colour))
-                    .child(caption),
+                    .child(error),
             )
             .when(!signed_in, |this| {
                 this.child(
@@ -367,9 +354,8 @@ impl Desktop {
                                     let email = this.account_email.read(cx).value().to_string();
                                     let password =
                                         this.account_password.read(cx).value().to_string();
-                                    let otp = this.account_otp.read(cx).value().to_string();
                                     if let Some(account) = &mut this.account {
-                                        account.login(&email, &password, &otp, language);
+                                        account.login(&email, &password, language);
                                     }
                                     cx.notify();
                                 }),

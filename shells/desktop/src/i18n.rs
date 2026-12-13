@@ -94,22 +94,6 @@ pub fn account_required(language: Language) -> &'static str {
     }
 }
 
-/// The two-factor field's placeholder.
-pub fn account_otp_placeholder(language: Language) -> &'static str {
-    match language {
-        Language::ZhHans => "6 位数字",
-        Language::En => "6 digits",
-    }
-}
-
-/// The line under the account group.
-pub fn account_footnote(language: Language) -> &'static str {
-    match language {
-        Language::ZhHans => "只有开启两步验证时才需要填写验证码。",
-        Language::En => "Only needed when two-factor is on.",
-    }
-}
-
 pub fn account_email(language: Language) -> &'static str {
     match language {
         Language::ZhHans => "邮箱",
@@ -121,13 +105,6 @@ pub fn account_password(language: Language) -> &'static str {
     match language {
         Language::ZhHans => "密码",
         Language::En => "Password",
-    }
-}
-
-pub fn account_otp(language: Language) -> &'static str {
-    match language {
-        Language::ZhHans => "验证码",
-        Language::En => "Code",
     }
 }
 

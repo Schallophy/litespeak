@@ -110,7 +110,6 @@ pub struct Desktop {
     /// The sign-in form.
     pub(crate) account_email: Entity<gpui_kit::component::input::InputState>,
     pub(crate) account_password: Entity<gpui_kit::component::input::InputState>,
-    pub(crate) account_otp: Entity<gpui_kit::component::input::InputState>,
     /// Which account field has focus, for its row's accent bar.
     pub(crate) account_focus: Option<AccountField>,
     /// Whether the password is masked, so its eye can say what it will switch
@@ -151,7 +150,6 @@ pub(crate) enum RightTab {
 pub(crate) enum AccountField {
     Email,
     Password,
-    Otp,
 }
 
 /// The part of the status dot the demo carousel drives.
@@ -509,16 +507,11 @@ pub fn open_window(cx: &mut App) {
                 let account_password =
                     cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
                 account_password.update(cx, |state, cx| state.set_masked(true, window, cx));
-                let account_otp =
-                    cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
                 account_email.update(cx, |state, cx| {
                     state.set_placeholder("name@example.com", window, cx)
                 });
                 account_password.update(cx, |state, cx| {
                     state.set_placeholder(i18n::account_required(language), window, cx)
-                });
-                account_otp.update(cx, |state, cx| {
-                    state.set_placeholder(i18n::account_otp_placeholder(language), window, cx)
                 });
                 // The rows' accent bar and the numeric-only code want the
                 // inputs' own events: focus is private to the component, but
@@ -526,15 +519,14 @@ pub fn open_window(cx: &mut App) {
                 for (input, field) in [
                     (account_email.clone(), AccountField::Email),
                     (account_password.clone(), AccountField::Password),
-                    (account_otp.clone(), AccountField::Otp),
                 ] {
                     cx.subscribe_in(
                         &input,
                         window,
                         move |this: &mut Desktop,
-                              entity: &Entity<gpui_kit::component::input::InputState>,
+                              _entity: &Entity<gpui_kit::component::input::InputState>,
                               event: &gpui_kit::component::input::InputEvent,
-                              window: &mut Window,
+                              _window: &mut Window,
                               cx: &mut Context<Desktop>| {
                             match event {
                                 gpui_kit::component::input::InputEvent::Focus => {
@@ -545,21 +537,6 @@ pub fn open_window(cx: &mut App) {
                                     // blurs; only clear our own state.
                                     if this.account_focus == Some(field) {
                                         this.account_focus = None;
-                                    }
-                                }
-                                gpui_kit::component::input::InputEvent::Change
-                                    if field == AccountField::Otp =>
-                                {
-                                    let value = entity.read(cx).value().to_string();
-                                    let digits: String = value
-                                        .chars()
-                                        .filter(|c| c.is_ascii_digit())
-                                        .take(6)
-                                        .collect();
-                                    if digits != value {
-                                        entity.update(cx, |state, cx| {
-                                            state.set_value(digits, window, cx)
-                                        });
                                     }
                                 }
                                 _ => {}
@@ -607,7 +584,6 @@ pub fn open_window(cx: &mut App) {
                     account_seen_signed_in: false,
                     account_email,
                     account_password,
-                    account_otp,
                     account_focus: None,
                     account_password_masked: true,
                     chat_selected: None,
