@@ -22,9 +22,27 @@ impl Metrics {
 }
 
 pub fn measure(window: &Window, text: &str, font_size: f32) -> Option<Metrics> {
+    measure_with_features(window, text, font_size, gpui::FontFeatures::default())
+}
+
+/// [`measure`], with OpenType features applied to the shaped line.
+///
+/// The width of tabular figures differs from the same text set proportionally,
+/// so a caller that draws against the layout of such a line has to shape it the
+/// same way the view does.
+pub fn measure_with_features(
+    window: &Window,
+    text: &str,
+    font_size: f32,
+    features: gpui::FontFeatures,
+) -> Option<Metrics> {
+    let family = gpui::font(".SystemUIFont");
     let run = TextRun {
         len: text.len(),
-        font: gpui::font(".SystemUIFont"),
+        font: gpui::Font {
+            features: features.clone(),
+            ..family.clone()
+        },
         color: gpui::black(),
         background_color: None,
         underline: None,

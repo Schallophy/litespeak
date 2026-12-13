@@ -102,14 +102,19 @@ impl Desktop {
                     .child(Scrollbar::vertical(&self.log_scroll)),
             )
             .children(debug.then(|| {
-                // The stamp column's left, middle and right, down the whole
-                // log. Whether every stamp shares the column is easier to see
-                // against lines than by comparing rows by eye.
+                // The stamp's left, middle and right, down the whole log.
+                // Whether every stamp shares the column is easier to see
+                // against lines than by comparing rows by eye; they sit on the
+                // text, not on the column, because the text is narrower than
+                // the column it is aligned in.
+                let right = STAMP_LEFT + STAMP_WIDTH;
+                let width = stamp_advance(window).unwrap_or(STAMP_WIDTH);
+                let left = right - width;
                 let mut lines = div().absolute().top_0().left_0().size_full();
                 for (x, colour) in [
-                    (STAMP_LEFT, STAMP_LEFT_LINE),
-                    (STAMP_LEFT + STAMP_WIDTH / 2., STAMP_MIDDLE_LINE),
-                    (STAMP_LEFT + STAMP_WIDTH, STAMP_RIGHT_LINE),
+                    (left, STAMP_LEFT_LINE),
+                    (left + width / 2., STAMP_MIDDLE_LINE),
+                    (right, STAMP_RIGHT_LINE),
                 ] {
                     lines = lines.child(
                         div()
@@ -135,6 +140,15 @@ const MESSAGE_INK_BOX: u32 = 0xFF8C42CC;
 /// the header already uses for its centre line.
 const STAMP_INK_LINE: u32 = 0x66CCFFCC;
 const MESSAGE_INK_LINE: u32 = 0xFF4444CC;
+
+/// The width of a stamp, set the way the view sets it.
+///
+/// All stamps are eight characters in tabular figures, so one sample is enough
+/// and every row lines up on it.
+fn stamp_advance(window: &Window) -> Option<f32> {
+    crate::typography::measure_with_features(window, "00:00:00", STAMP_FONT, tabular())
+        .map(|metrics| metrics.width)
+}
 
 /// Digits of equal advance, so a column of clock readings lines up on both
 /// sides. The system font has proportional figures by default, which leaves
