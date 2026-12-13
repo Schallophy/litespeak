@@ -150,6 +150,45 @@ impl Receiver {
 }
 
 #[cfg(unix)]
+/// Reads a systemd-style environment file: `KEY=VALUE`, one per line.
+///
+/// `systemd` reads `EnvironmentFile=` when the service starts, and a handover
+/// child is spawned by the running process instead, so it inherits the old
+/// process's environment. A value that changed in the file since the last
+/// real start — the version after a hot update, for one — would never reach
+/// the new process. The handover therefore reads the file itself, when the
+/// unit names one, and applies it to the child.
+///
+/// The syntax is the subset `EnvironmentFile=` actually uses: blank lines and
+/// `#` comments are skipped, the value is everything after the first `=`, and
+/// a single pair of surrounding quotes is removed.
+pub fn read_env_file(path: &Path) -> std::io::Result<Vec<(String, String)>> {
+    let text = std::fs::read_to_string(path)?;
+    let mut values = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let mut value = value.trim();
+        if value.len() >= 2
+            && ((value.starts_with('"') && value.ends_with('"'))
+                || (value.starts_with('\'') && value.ends_with('\'')))
+        {
+            value = &value[1..value.len() - 1];
+        }
+        values.push((key.to_string(), value.to_string()));
+    }
+    Ok(values)
+}
+
 /// The path to run to replace this process.
 ///
 /// On Linux `/proc/self/exe` names the file this process was started from, and
@@ -452,5 +491,50 @@ mod tests {
         assert_eq!(received.world.name, handover.world.name);
         assert!(!path.exists(), "the receiver did not clean up its socket");
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod env_file_tests {
+    use super::read_env_file;
+
+    /// A handover child inherits the parent's environment, so the unit's
+    /// environment file is read again and its values reach the child.
+    #[test]
+    fn the_environment_file_is_read_the_way_systemd_reads_it() {
+        let path = std::path::PathBuf::from(format!(
+            "/tmp/ls-env-{}-{}.env",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(
+            &path,
+            "# a comment\n\nLITESPEAK_SERVER_VERSION=0.5.4 [Build: 1]\nLITESPEAK_QUERY_PASSWORD=\"s3cret\"\nEMPTY=\nWITH_EQUALS=a=b\n",
+        )
+        .expect("write");
+        let values = read_env_file(&path).expect("read");
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            values.contains(&(
+                "LITESPEAK_SERVER_VERSION".to_string(),
+                "0.5.4 [Build: 1]".to_string()
+            )),
+            "{values:?}"
+        );
+        assert!(
+            values.contains(&("LITESPEAK_QUERY_PASSWORD".to_string(), "s3cret".to_string())),
+            "quotes are not a part of the value: {values:?}"
+        );
+        assert!(
+            values.contains(&("EMPTY".to_string(), String::new())),
+            "{values:?}"
+        );
+        assert!(
+            values.contains(&("WITH_EQUALS".to_string(), "a=b".to_string())),
+            "only the first `=` splits: {values:?}"
+        );
     }
 }

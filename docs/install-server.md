@@ -170,6 +170,12 @@ User=litespeak
 WorkingDirectory=/srv/litespeak
 Environment=LITESPEAK_SERVER_STATE=/srv/litespeak/state.json
 Environment=LITESPEAK_QUERY_PASSWORD=change-me
+# A handover child inherits the old process's environment, and systemd reads
+# `EnvironmentFile=` only when the service starts. Naming the file here lets
+# the handover read it again, so a value that changed since the last start —
+# `LITESPEAK_SERVER_VERSION` after an update, for one — reaches the new
+# process too.
+Environment=LITESPEAK_ENV_FILE=/srv/litespeak/litespeak.env
 ExecStart=/usr/local/bin/litespeak-server 0.0.0.0:9987
 # `Type=notify` is what lets a handover keep the service alive: the server
 # reports readiness once it serves, and a handover tells systemd which process
@@ -212,6 +218,13 @@ What happens:
 4. The new process picks the socket up, rebuilds the sessions, and serves. The
    datagrams that queued up are delivered to it, so nothing is lost.
 5. The old process exits, and systemd is told the new process is the main one.
+
+The new process inherits the old one's environment, so the unit names its
+`EnvironmentFile` as `LITESPEAK_ENV_FILE`: the handover reads it again before
+starting the new binary, and values that changed in the file since the last
+real start — the version, for one — reach the new process. Without it a hot
+update runs the new binary with the old environment, and `virtualserver_version`
+keeps the value from the last `systemctl restart`.
 
 The clients never see the server go away: the socket is the same, the keys are
 the same, and the packet numbering continues where the old process left it.
