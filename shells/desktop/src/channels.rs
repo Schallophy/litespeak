@@ -235,21 +235,32 @@ impl Desktop {
         let Some(connection) = &self.connection else {
             return div();
         };
+        // The controls read the snapshot; the dot reads what the demo carousel
+        // is showing when there is one, so the two never move together.
         let (mic_muted, speaker_muted, away) = (
             connection.snapshot.input_muted,
             connection.snapshot.output_muted,
             connection.snapshot.away,
         );
+        // The ball is what the carousel may move; the three states that draw
+        // an icon come from the snapshot either way, so pressing a control
+        // still shows on the dot.
+        let (dot_talking, dot_commander) = match &self.demo_status {
+            Some(status) => (status.talking, status.commander),
+            None => (
+                connection.snapshot.own_talking,
+                // A channel commander may take the channel; the dot says so in
+                // orange.
+                connection
+                    .snapshot
+                    .users
+                    .iter()
+                    .find(|user| Some(user.id) == connection.snapshot.own_client_id)
+                    .is_some_and(|user| user.is_channel_commander),
+            ),
+        };
         // The nickname the server has this client under; the client list is
         // the fallback because the join can arrive before the row does.
-        let talking = connection.snapshot.own_talking;
-        // A channel commander may take the channel; the dot says so in orange.
-        let commander = connection
-            .snapshot
-            .users
-            .iter()
-            .find(|user| Some(user.id) == connection.snapshot.own_client_id)
-            .is_some_and(|user| user.is_channel_commander);
         let nickname = if connection.snapshot.nickname.is_empty() {
             connection
                 .snapshot
@@ -271,7 +282,13 @@ impl Desktop {
             .border_t_1()
             .border_color(rgb(HAIRLINE))
             .debug_selector(|| "self-status".to_string())
-            .child(self.render_self_state(away, speaker_muted, mic_muted, talking, commander))
+            .child(self.render_self_state(
+                away,
+                speaker_muted,
+                mic_muted,
+                dot_talking,
+                dot_commander,
+            ))
             .child(crate::avatar::avatar(&nickname, 24.))
             .child(
                 div()

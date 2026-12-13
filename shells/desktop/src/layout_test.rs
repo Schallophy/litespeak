@@ -46,6 +46,7 @@ fn two_columns(cx: &mut TestAppContext, width: f32) -> (Entity<Desktop>, VisualT
         chat_scroll: gpui::ScrollHandle::new(),
         seen_chat_count: 0,
         right_tab: crate::app::RightTab::Chat,
+        demo_status: None,
     });
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     cx.run_until_parked();

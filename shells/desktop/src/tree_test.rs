@@ -85,6 +85,7 @@ fn tree_with_a_member(cx: &mut TestAppContext) -> (Entity<Desktop>, VisualTestCo
             chat_scroll: gpui::ScrollHandle::new(),
             seen_chat_count: 0,
             right_tab: crate::app::RightTab::Chat,
+            demo_status: None,
         }
     });
     let mut cx = VisualTestContext::from_window(window.into(), cx);
@@ -369,5 +370,84 @@ fn a_channel_commander_gets_the_orange_dot() {
         SelfState::MicMuted,
     ] {
         assert_eq!(state_dot_colour(state, true), None);
+    }
+}
+
+/// The carousel walks the four looks of the ball, and only those.
+///
+/// The microphone, the speaker and away have icons of their own and are one
+/// click away, so the carousel does not spend a phase on them — and must not,
+/// because a phase that set them would also move the controls.
+#[test]
+fn the_demo_carousel_walks_the_four_looks_of_the_ball() {
+    use crate::channels::{SelfState, self_state, state_dot_colour};
+    use crate::theme::{
+        STATUS_COMMANDER_IDLE, STATUS_COMMANDER_TALKING, STATUS_IDLE, STATUS_TALKING,
+    };
+
+    let looks: Vec<(SelfState, Option<u32>)> = crate::demo::PHASES
+        .iter()
+        .map(|&(talking, commander)| {
+            let state = self_state(false, false, false, talking);
+            (state, state_dot_colour(state, commander))
+        })
+        .collect();
+
+    for look in [
+        (SelfState::Idle, Some(STATUS_IDLE)),
+        (SelfState::Talking, Some(STATUS_TALKING)),
+        (SelfState::Idle, Some(STATUS_COMMANDER_IDLE)),
+        (SelfState::Talking, Some(STATUS_COMMANDER_TALKING)),
+    ] {
+        assert!(looks.contains(&look), "{look:?} is not in the carousel");
+    }
+
+    // The three icon states are reached by pressing a control, so they are not
+    // part of the rotation.
+    for state in [
+        SelfState::MicMuted,
+        SelfState::SpeakerMuted,
+        SelfState::Away,
+    ] {
+        assert!(
+            !looks.iter().any(|(seen, _)| *seen == state),
+            "{state:?} is in the carousel"
+        );
+    }
+}
+
+// The carousel moves the dot, not what the controls read.
+///
+/// Checked after every phase, not at the end: the last phase happens to leave
+/// the controls where they started, so a single comparison at the end would
+/// pass while every phase in between moved them.
+#[gpui::test]
+fn the_carousel_leaves_the_controls_alone(cx: &mut TestAppContext) {
+    let (desktop, mut cx) = tree_with_a_member(cx);
+
+    let controls = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let connection = desktop.read(cx).connection.as_ref().expect("a connection");
+            (
+                connection.snapshot.input_muted,
+                connection.snapshot.output_muted,
+                connection.snapshot.away,
+            )
+        })
+    };
+
+    let before = controls(&mut cx);
+    for phase in 0..crate::demo::PHASES.len() {
+        cx.update(|_, cx| {
+            desktop.update(cx, |this, cx| {
+                crate::demo::apply_phase(this, phase);
+                cx.notify();
+            });
+        });
+        assert_eq!(
+            before,
+            controls(&mut cx),
+            "phase {phase} moved the controls along with the dot"
+        );
     }
 }

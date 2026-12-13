@@ -25,6 +25,50 @@ pub(crate) fn enabled() -> bool {
         || std::env::var_os("LITESPEAK_DEMO").is_some()
 }
 
+/// How long each state is held before the next one.
+const CAROUSEL_STEP: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The looks of the talking ball, in the order they read best.
+///
+/// `(talking, channel commander)` — the ball is the only thing the carousel
+/// moves. The microphone, the speaker and away stay where the controls leave
+/// them: the carousel changes what the client *looks* like, never what it is
+/// set to, and those three looks are one click away.
+pub(crate) const PHASES: [(bool, bool); 4] = [
+    (false, false), // idle
+    (true, false),  // talking
+    (false, true),  // idle, channel commander
+    (true, true),   // talking, channel commander
+];
+
+/// Walks the demo through every look of the status dot.
+///
+/// A timer on the app, not a field on the window: the phase lives in the task,
+/// so nothing in the shell has to know the demo is running.
+pub(crate) fn start_carousel(desktop: gpui::Entity<crate::app::Desktop>, cx: &mut gpui::App) {
+    cx.spawn(async move |cx| {
+        let mut phase = 0usize;
+        loop {
+            cx.background_executor().timer(CAROUSEL_STEP).await;
+            desktop.update(cx, |desktop, cx| {
+                apply_phase(desktop, phase);
+                cx.notify();
+            });
+            phase = phase.wrapping_add(1);
+        }
+    })
+    .detach();
+}
+
+/// Puts one carousel phase into the status dot.
+///
+/// Only the ball: the snapshot is what the three controls and the member list
+/// read, and moving those would look like the user had pressed them.
+pub(crate) fn apply_phase(desktop: &mut crate::app::Desktop, phase: usize) {
+    let (talking, commander) = PHASES[phase % PHASES.len()];
+    desktop.demo_status = Some(crate::app::DemoStatus { talking, commander });
+}
+
 /// The connection the shell opens with.
 pub(crate) fn connection() -> Connection {
     Connection::demo(snapshot(), log(), chat())
@@ -84,9 +128,6 @@ fn snapshot() -> Snapshot {
             ..UserEntry::default()
         };
         user.uid = format!("uid-{id}");
-        // Alice is the channel commander, so the dot in the status bar shows
-        // the commander's orange.
-        user.is_channel_commander = id == 1;
         snapshot.users.push(user);
     }
 

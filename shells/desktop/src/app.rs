@@ -85,6 +85,8 @@ pub struct Desktop {
     pub(crate) seen_chat_count: usize,
     /// Which pane the right column is showing.
     pub(crate) right_tab: RightTab,
+    /// What the demo carousel is showing, when there is one.
+    pub(crate) demo_status: Option<DemoStatus>,
 }
 
 /// One of this client's own states, shown at the foot of the tree.
@@ -107,6 +109,16 @@ pub(crate) enum SelfControl {
 pub(crate) enum RightTab {
     Chat,
     Log,
+}
+
+/// The part of the status dot the demo carousel drives.
+///
+/// Only the ball: whether the client is talking and whether it is a channel
+/// commander. The microphone, the speaker and away stay with the snapshot, so
+/// the controls keep working and their icons are shown by pressing them.
+pub(crate) struct DemoStatus {
+    pub(crate) talking: bool,
+    pub(crate) commander: bool,
 }
 
 /// A channel whose password the shell is asking for.
@@ -534,6 +546,7 @@ pub fn open_window(cx: &mut App) {
                     chat_scroll: ScrollHandle::new(),
                     seen_chat_count: 0,
                     right_tab: crate::app::RightTab::Chat,
+                    demo_status: None,
                 };
                 cx.observe_global_in::<LanguagePreference>(
                     window,
@@ -549,6 +562,9 @@ pub fn open_window(cx: &mut App) {
                 .detach();
                 desktop
             });
+            if demo::enabled() {
+                demo::start_carousel(desktop.clone(), cx);
+            }
             let update = desktop.clone();
             window.on_next_frame({
                 let update = update.clone();
