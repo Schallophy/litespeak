@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, anchored, canvas, deferred, div, point, prelude::*, px, rgb, rgba, size,
+    WindowOptions, canvas, div, point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ResizableState, h_resizable, resizable_panel};
@@ -111,6 +111,11 @@ pub struct Desktop {
     pub(crate) account_email: Entity<gpui_kit::component::input::InputState>,
     pub(crate) account_password: Entity<gpui_kit::component::input::InputState>,
     pub(crate) account_otp: Entity<gpui_kit::component::input::InputState>,
+    /// Which account field has focus, for its row's accent bar.
+    pub(crate) account_focus: Option<AccountField>,
+    /// Whether the password is masked, so its eye can say what it will switch
+    /// to.
+    pub(crate) account_password_masked: bool,
     /// The chat bubble the user selected — by right-clicking it, or by the
     /// menu's select all.
     ///
@@ -139,6 +144,14 @@ pub(crate) enum SelfControl {
 pub(crate) enum RightTab {
     Chat,
     Log,
+}
+
+/// Which account field has focus, for its row's accent bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AccountField {
+    Email,
+    Password,
+    Otp,
 }
 
 /// The part of the status dot the demo carousel drives.
@@ -217,9 +230,6 @@ impl Render for Desktop {
         } else {
             self.render_right_column(window, cx).into_any_element()
         };
-        let dropdown_open = self.show_settings && self.language_dropdown_open;
-        let dropdown_top = SETTINGS_PAD + SETTINGS_TITLE_H + SETTINGS_GAP + CONTROL_HEIGHT + 2.;
-        let menu_x = (viewport_width - SETTINGS_PAD - COMBO_WIDTH).max(0.);
         let entity = cx.entity();
 
         div()
@@ -316,15 +326,6 @@ impl Render for Desktop {
                     )
                     .child(resizable_panel().child(right_pane)),
             )
-            .children(dropdown_open.then(|| {
-                div().absolute().top_0().left_0().size_full().on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.language_dropdown_open = false;
-                        cx.notify();
-                    }),
-                )
-            }))
             .child(
                 canvas(
                     |_, _, _| (),
@@ -462,93 +463,6 @@ impl Render for Desktop {
                     .h(px(1.))
                     .bg(rgba(0xFF4444CC))
             }))
-            .children(dropdown_open.then(|| {
-                let selected = self.language;
-                let menu = div()
-                    .w(px(COMBO_WIDTH))
-                    .bg(rgb(INPUT))
-                    .border_1()
-                    .border_color(rgb(HAIRLINE))
-                    .rounded_md()
-                    .overflow_hidden()
-                    .shadow_lg()
-                    .child(
-                        div()
-                            .id("language-option-zh")
-                            .w_full()
-                            .px(px(8.))
-                            .py(px(6.))
-                            .cursor_pointer()
-                            .text_sm()
-                            .text_color(if selected == Language::ZhHans {
-                                rgb(TEXT)
-                            } else {
-                                rgb(MUTED)
-                            })
-                            .when(selected == Language::ZhHans, |this| this.bg(rgb(SELECTED)))
-                            .hover(|this| this.bg(rgb(HOVER)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.language_dropdown_open = false;
-                                cx.update_global::<LanguagePreference, _>(|preference, _| {
-                                    preference.0 = Language::ZhHans;
-                                });
-                                cx.notify();
-                            }))
-                            .child("简体中文"),
-                    )
-                    .child(
-                        div()
-                            .id("language-option-en")
-                            .w_full()
-                            .px(px(8.))
-                            .py(px(6.))
-                            .cursor_pointer()
-                            .text_sm()
-                            .text_color(if selected == Language::En {
-                                rgb(TEXT)
-                            } else {
-                                rgb(MUTED)
-                            })
-                            .when(selected == Language::En, |this| this.bg(rgb(SELECTED)))
-                            .hover(|this| this.bg(rgb(HOVER)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.language_dropdown_open = false;
-                                cx.update_global::<LanguagePreference, _>(|preference, _| {
-                                    preference.0 = Language::En;
-                                });
-                                cx.notify();
-                            }))
-                            .child("English"),
-                    );
-                deferred(
-                    anchored()
-                        .snap_to_window_with_margin(px(8.))
-                        .position(point(px(menu_x), px(dropdown_top)))
-                        .child(div().occlude().child(menu)),
-                )
-                .with_priority(1)
-            }))
-            .children(self.show_settings.then(|| {
-                div()
-                    .id("settings-close")
-                    .absolute()
-                    .top(px(SETTINGS_PAD))
-                    .right(px(SETTINGS_PAD))
-                    .h(px(SETTINGS_TITLE_H))
-                    .w(px(24.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_lg()
-                    .text_color(rgb(MUTED))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_settings = false;
-                        cx.notify();
-                    }))
-                    .child("×")
-            }))
             .children(self.render_password_prompt(cx))
     }
 }
@@ -597,8 +511,64 @@ pub fn open_window(cx: &mut App) {
                 account_password.update(cx, |state, cx| state.set_masked(true, window, cx));
                 let account_otp =
                     cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
-                let hint = i18n::account_otp_hint(language);
-                account_otp.update(cx, |state, cx| state.set_placeholder(hint, window, cx));
+                account_email.update(cx, |state, cx| {
+                    state.set_placeholder("name@example.com", window, cx)
+                });
+                account_password.update(cx, |state, cx| {
+                    state.set_placeholder(i18n::account_required(language), window, cx)
+                });
+                account_otp.update(cx, |state, cx| {
+                    state.set_placeholder(i18n::account_otp_placeholder(language), window, cx)
+                });
+                // The rows' accent bar and the numeric-only code want the
+                // inputs' own events: focus is private to the component, but
+                // its Focus/Blur/Change events are not.
+                for (input, field) in [
+                    (account_email.clone(), AccountField::Email),
+                    (account_password.clone(), AccountField::Password),
+                    (account_otp.clone(), AccountField::Otp),
+                ] {
+                    cx.subscribe_in(
+                        &input,
+                        window,
+                        move |this: &mut Desktop,
+                              entity: &Entity<gpui_kit::component::input::InputState>,
+                              event: &gpui_kit::component::input::InputEvent,
+                              window: &mut Window,
+                              cx: &mut Context<Desktop>| {
+                            match event {
+                                gpui_kit::component::input::InputEvent::Focus => {
+                                    this.account_focus = Some(field)
+                                }
+                                gpui_kit::component::input::InputEvent::Blur => {
+                                    // Tab moves focus before the old field
+                                    // blurs; only clear our own state.
+                                    if this.account_focus == Some(field) {
+                                        this.account_focus = None;
+                                    }
+                                }
+                                gpui_kit::component::input::InputEvent::Change
+                                    if field == AccountField::Otp =>
+                                {
+                                    let value = entity.read(cx).value().to_string();
+                                    let digits: String = value
+                                        .chars()
+                                        .filter(|c| c.is_ascii_digit())
+                                        .take(6)
+                                        .collect();
+                                    if digits != value {
+                                        entity.update(cx, |state, cx| {
+                                            state.set_value(digits, window, cx)
+                                        });
+                                    }
+                                }
+                                _ => {}
+                            }
+                            cx.notify();
+                        },
+                    )
+                    .detach();
+                }
                 let desktop = Desktop {
                     focus_handle,
                     columns: cx.new(|_| ResizableState::default()),
@@ -638,6 +608,8 @@ pub fn open_window(cx: &mut App) {
                     account_email,
                     account_password,
                     account_otp,
+                    account_focus: None,
+                    account_password_masked: true,
                     chat_selected: None,
                 };
                 cx.observe_global_in::<LanguagePreference>(

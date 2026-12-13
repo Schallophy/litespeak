@@ -54,8 +54,60 @@ pub fn settings_title(language: Language) -> &'static str {
     }
 }
 
-pub fn account_title(_: Language) -> &'static str {
-    "myTeamSpeak"
+/// The header's close button.
+pub fn settings_done(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "完成",
+        Language::En => "Done",
+    }
+}
+
+/// The group that holds the language row.
+pub fn settings_general(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "通用",
+        Language::En => "General",
+    }
+}
+
+/// The myTeamSpeak group's title.
+pub fn account_group_title(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "myTeamSpeak 账号",
+        Language::En => "myTeamSpeak Account",
+    }
+}
+
+/// The badge beside the account group's title once signed in.
+pub fn account_signed_in_badge(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "已登录",
+        Language::En => "Signed in",
+    }
+}
+
+/// The password field's placeholder: there is no default password.
+pub fn account_required(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "必填",
+        Language::En => "Required",
+    }
+}
+
+/// The two-factor field's placeholder.
+pub fn account_otp_placeholder(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "6 位数字",
+        Language::En => "6 digits",
+    }
+}
+
+/// The line under the account group.
+pub fn account_footnote(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "只有开启两步验证时才需要填写验证码。",
+        Language::En => "Only needed when two-factor is on.",
+    }
 }
 
 pub fn account_email(language: Language) -> &'static str {
@@ -79,14 +131,6 @@ pub fn account_otp(language: Language) -> &'static str {
     }
 }
 
-/// Under the code field: most accounts have no two-factor to enter.
-pub fn account_otp_hint(language: Language) -> &'static str {
-    match language {
-        Language::ZhHans => "已开启两步验证时填写",
-        Language::En => "Only if two-factor is on",
-    }
-}
-
 pub fn account_sign_in(language: Language) -> &'static str {
     match language {
         Language::ZhHans => "登录",
@@ -98,14 +142,6 @@ pub fn account_sign_out(language: Language) -> &'static str {
     match language {
         Language::ZhHans => "退出登录",
         Language::En => "Sign out",
-    }
-}
-
-/// "Signed in: <name>". The argument is a nickname or an email.
-pub fn account_signed_in(language: Language, name: &str) -> String {
-    match language {
-        Language::ZhHans => format!("已登录：{name}"),
-        Language::En => format!("Signed in: {name}"),
     }
 }
 

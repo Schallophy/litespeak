@@ -69,10 +69,6 @@ pub const SIDEBAR_DEFAULT: f32 = 280.0;
 pub const DIVIDER_HIT: f32 = 8.0;
 pub const HEADER_HEIGHT: f32 = 52.0;
 pub const SETTINGS_PAD: f32 = 24.0;
-pub const SETTINGS_TITLE_H: f32 = 32.0;
-pub const SETTINGS_GAP: f32 = 28.0;
-pub const SETTINGS_LABEL_H: f32 = 23.0;
-pub const COMBO_WIDTH: f32 = 200.0;
 pub const CONTROL_HEIGHT: f32 = 32.0;
 
 /// The narrowest a window may be, in points.

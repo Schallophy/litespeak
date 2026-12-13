@@ -23,6 +23,9 @@ const DRAWN: &[IconName] = &[
     IconName::UserRound,
     IconName::Volume2,
     IconName::VolumeX,
+    IconName::ChevronsUpDown,
+    IconName::Eye,
+    IconName::EyeOff,
 ];
 
 #[test]

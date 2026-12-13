@@ -1,103 +1,212 @@
 //! Settings page shown in the right column.
+//!
+//! A centred column of grouped rows, in the style of a system settings pane:
+//! the group's title sits outside the container, the container holds its rows
+//! and puts a hairline between them, and a field is a label beside an input
+//! that has no box of its own.
 
-use gpui::{Context, Div, Entity, MouseButton, div, prelude::*, px, rgb};
+use gpui::{
+    Anchor, AnyElement, Context, Div, FontWeight, MouseButton, WeakEntity, div, prelude::*, px, rgb,
+};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::Popover;
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::Input;
 
-use crate::app::Desktop;
+use crate::app::{AccountField, Desktop};
 use crate::i18n::{self, Language};
 use crate::theme::*;
+
+/// The header's height.
+const HEADER_H: f32 = 52.;
+/// The width the content column is held to.
+const CONTENT_MAX: f32 = 520.;
+/// One row of a group.
+const ROW_H: f32 = 40.;
+/// The width a row's label is given, so the inputs start on one line.
+const LABEL_W: f32 = 80.;
+/// A group container's corner.
+const GROUP_RADIUS: f32 = 10.;
 
 impl Desktop {
     pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> Div {
         let language = self.language;
-        let current = match language {
-            Language::ZhHans => "简体中文",
-            Language::En => "English",
-        };
-        let chevron = Icon::new(if self.language_dropdown_open {
-            IconName::ChevronUp
-        } else {
-            IconName::ChevronDown
-        })
-        .with_size(px(12.))
-        .text_color(rgb(MUTED));
-
         div()
             // The panel group owns the column's width; this fills it.
             .size_full()
             .bg(rgb(BG))
             .flex()
             .flex_col()
-            .pt(px(SETTINGS_PAD))
-            .px(px(SETTINGS_PAD))
-            .pb(px(SETTINGS_PAD))
             .debug_selector(|| "right-column".to_string())
+            .child(self.render_header(language, cx))
             .child(
-                div().h(px(SETTINGS_TITLE_H)).flex().items_center().child(
-                    div()
-                        .text_lg()
-                        .text_color(rgb(TEXT))
-                        .child(i18n::settings_title(language)),
-                ),
+                div()
+                    .id("settings-scroll")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_center()
+                            .px(px(20.))
+                            .pt(px(24.))
+                            .pb(px(32.))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(CONTENT_MAX))
+                                    .min_w(px(0.))
+                                    .flex()
+                                    .flex_col()
+                                    .child(self.render_general_group(language, cx))
+                                    .child(
+                                        div()
+                                            .mt(px(28.))
+                                            .child(self.render_account_group(language, cx)),
+                                    ),
+                            ),
+                    ),
+            )
+    }
+
+    /// The fixed header: the page's name and the way out.
+    fn render_header(&self, language: Language, cx: &mut Context<Self>) -> Div {
+        div()
+            .h(px(HEADER_H))
+            .px(px(20.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .border_b_1()
+            .border_color(rgb(HAIRLINE))
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight(600.))
+                    .text_color(rgb(TEXT))
+                    .child(i18n::settings_title(language)),
             )
             .child(
                 div()
-                    .mt(px(SETTINGS_GAP))
+                    .id("settings-done")
+                    .debug_selector(|| "settings-done".to_string())
+                    .h(px(28.))
+                    .px(px(8.))
+                    .rounded(px(6.))
                     .flex()
-                    .flex_wrap()
-                    .gap(px(SETTINGS_GAP))
                     .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .h(px(SETTINGS_LABEL_H))
-                            .flex()
-                            .items_center()
-                            .text_sm()
-                            .text_color(rgb(MUTED))
-                            .child(i18n::language_label(language)),
+                    .cursor_pointer()
+                    .text_size(px(13.))
+                    .text_color(rgb(TEXT))
+                    .hover(|this| this.bg(rgb(HOVER)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.show_settings = false;
+                            this.language_dropdown_open = false;
+                            cx.notify();
+                        }),
                     )
-                    .child(
+                    .child(i18n::settings_done(language)),
+            )
+    }
+
+    fn render_general_group(&self, language: Language, cx: &mut Context<Self>) -> Div {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(group_header(i18n::settings_general(language), None))
+            .child(group_card(vec![form_row(
+                i18n::language_label(language),
+                self.render_language_trigger(language, cx),
+                false,
+            )]))
+    }
+
+    /// The row's value: the current language and its menu.
+    ///
+    /// The menu is the popover element, so it is positioned against the
+    /// trigger it belongs to rather than against a hand-computed window
+    /// coordinate: it hangs below the trigger's right edge, follows it while
+    /// the page scrolls or the column narrows, and closes on a press outside.
+    fn render_language_trigger(&self, language: Language, cx: &mut Context<Self>) -> AnyElement {
+        let current = match language {
+            Language::ZhHans => "简体中文",
+            Language::En => "English",
+        };
+        let trigger = div()
+            .id("language-combo")
+            .debug_selector(|| "language-combo".to_string())
+            .h(px(28.))
+            .px(px(4.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(|this| this.bg(rgb(HOVER)))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(rgb(TEXT))
+                    .child(current),
+            )
+            .child(
+                Icon::new(IconName::ChevronsUpDown)
+                    .with_size(px(14.))
+                    .text_color(rgb(MUTED)),
+            )
+            .into_any_element();
+
+        let desktop = cx.entity().downgrade();
+        let open_change = {
+            let desktop = desktop.clone();
+            move |open: &bool, _window: &mut gpui::Window, cx: &mut gpui::App| {
+                if let Some(desktop) = desktop.upgrade() {
+                    desktop.update(cx, |this, cx| {
+                        this.language_dropdown_open = *open;
+                        cx.notify();
+                    });
+                }
+            }
+        };
+
+        div()
+            .w_full()
+            .flex()
+            .justify_end()
+            .child(
+                Popover::new("language-menu")
+                    .anchor(Anchor::TopRight)
+                    .offset(px(4.))
+                    .open(self.language_dropdown_open)
+                    .on_open_change(open_change)
+                    .trigger_with(move |_, _, _| trigger)
+                    .content(move |_, _, _| {
                         div()
-                            .id("language-combo")
-                            .h(px(CONTROL_HEIGHT))
-                            // The control takes what the column has and gives
-                            // the rest back; below its own minimum the label
-                            // above it wraps onto its own line instead, so the
-                            // pair never overlaps.
-                            .flex_1()
-                            .min_w(px(140.))
-                            .max_w(px(COMBO_WIDTH))
-                            .px(px(10.))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .rounded_md()
+                            .min_w(px(160.))
                             .bg(rgb(INPUT))
                             .border_1()
                             .border_color(rgb(HAIRLINE))
-                            .cursor_pointer()
-                            .text_sm()
-                            .text_color(rgb(TEXT))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.language_dropdown_open = !this.language_dropdown_open;
-                                    cx.notify();
-                                }),
-                            )
-                            .child(div().flex_1().min_w(px(0.)).truncate().child(current))
-                            .child(chevron),
-                    ),
+                            .rounded(px(6.))
+                            .shadow_lg()
+                            .child(language_option(
+                                "简体中文",
+                                Language::ZhHans,
+                                language,
+                                &desktop,
+                            ))
+                            .child(language_option("English", Language::En, language, &desktop))
+                    }),
             )
-            .child(self.render_account(language, cx))
+            .into_any_element()
     }
 
-    /// The myTeamSpeak section: sign in, sign out, and what the sign-in says.
-    fn render_account(&self, language: Language, cx: &mut Context<Self>) -> Div {
+    fn render_account_group(&self, language: Language, cx: &mut Context<Self>) -> Div {
         let Some(account) = &self.account else {
             return div();
         };
@@ -108,101 +217,149 @@ impl Desktop {
         } else {
             report.username.clone()
         };
-
-        // One line, always there, so a longer answer cannot push the form
-        // around: either what the account is, or the last thing it said.
-        let status = if signed_in {
-            i18n::account_signed_in(language, &name)
-        } else if !account.local_error().is_empty() {
+        let error = if !account.local_error().is_empty() {
             account.local_error().to_string()
-        } else if !report.last_error.is_empty() {
-            report.last_error.clone()
         } else {
-            i18n::account_signed_out(language).to_string()
+            report.last_error.clone()
         };
-        let error =
-            !signed_in && !account.local_error().is_empty() && !report.last_error.is_empty();
 
-        div()
-            .mt(px(SETTINGS_GAP))
-            .border_t_1()
-            .border_color(rgb(HAIRLINE))
-            .pt(px(SETTINGS_GAP))
+        let status = div()
             .flex()
-            .flex_col()
-            .gap(px(8.))
+            .items_center()
+            .gap(px(5.))
             .child(
                 div()
-                    .text_sm()
-                    .text_color(rgb(TEXT))
-                    .child(i18n::account_title(language)),
+                    .w(px(6.))
+                    .h(px(6.))
+                    .rounded_full()
+                    .bg(rgb(if signed_in { SUCCESS } else { MUTED })),
             )
             .child(
                 div()
-                    .h(px(SETTINGS_LABEL_H))
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .child(if signed_in {
+                        i18n::account_signed_in_badge(language)
+                    } else {
+                        i18n::account_signed_out(language)
+                    }),
+            )
+            .into_any_element();
+
+        let rows: Vec<Div> = if signed_in {
+            vec![
+                div()
+                    .h(px(ROW_H))
+                    .px(px(12.))
                     .flex()
                     .items_center()
-                    .text_xs()
-                    .text_color(if error { rgb(DANGER) } else { rgb(MUTED) })
-                    .child(status),
-            )
-            .when(signed_in, |this| {
-                this.child(
-                    div()
-                        .id("account-sign-out")
-                        .debug_selector(|| "account-sign-out".to_string())
-                        .h(px(CONTROL_HEIGHT))
-                        .px(px(14.))
-                        .rounded_md()
-                        .bg(rgb(INPUT))
-                        .border_1()
-                        .border_color(rgb(HAIRLINE))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .text_sm()
-                        .text_color(rgb(TEXT))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(account) = &mut this.account {
-                                    account.logout();
-                                }
-                                cx.notify();
-                            }),
-                        )
-                        .child(i18n::account_sign_out(language)),
-                )
-            })
-            .when(!signed_in, |this| {
-                this.child(account_field(
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(13.))
+                            .text_color(rgb(MUTED))
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .id("account-sign-out")
+                            .debug_selector(|| "account-sign-out".to_string())
+                            .h(px(28.))
+                            .px(px(8.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .text_color(rgb(TEXT))
+                            .hover(|this| this.bg(rgb(HOVER)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(account) = &mut this.account {
+                                        account.logout();
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                            .child(i18n::account_sign_out(language)),
+                    ),
+            ]
+        } else {
+            vec![
+                form_row(
                     i18n::account_email(language),
-                    &self.account_email,
-                ))
-                .child(account_field(
+                    Input::new(&self.account_email)
+                        .appearance(false)
+                        .focus_bordered(false)
+                        .into_any_element(),
+                    self.account_focus == Some(AccountField::Email),
+                ),
+                form_row(
                     i18n::account_password(language),
-                    &self.account_password,
-                ))
-                .child(account_field(
+                    self.render_password_field(cx),
+                    self.account_focus == Some(AccountField::Password),
+                ),
+                form_row(
                     i18n::account_otp(language),
-                    &self.account_otp,
-                ))
-                .child(
-                    div().flex().items_center().justify_end().child(
+                    Input::new(&self.account_otp)
+                        .appearance(false)
+                        .focus_bordered(false)
+                        .into_any_element(),
+                    self.account_focus == Some(AccountField::Otp),
+                ),
+            ]
+        };
+
+        // The line under the group says what the account last answered, or,
+        // when there is nothing to say, when the code is needed. It keeps its
+        // height so an answer never moves the button.
+        let (caption, colour) = if error.is_empty() {
+            (i18n::account_footnote(language).to_string(), MUTED)
+        } else {
+            (error, DANGER)
+        };
+
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(group_header(
+                i18n::account_group_title(language),
+                Some(status),
+            ))
+            .child(group_card(rows))
+            .child(
+                div()
+                    .h(px(18.))
+                    .mt(px(6.))
+                    .px(px(12.))
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(rgb(colour))
+                    .child(caption),
+            )
+            .when(!signed_in, |this| {
+                this.child(
+                    div().mt(px(16.)).w_full().flex().justify_end().child(
                         div()
                             .id("account-sign-in")
                             .debug_selector(|| "account-sign-in".to_string())
-                            .h(px(CONTROL_HEIGHT))
-                            .px(px(14.))
-                            .rounded_md()
+                            .h(px(30.))
+                            .px(px(22.))
+                            .rounded(px(7.))
                             .bg(rgb(SELECTED))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .text_sm()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight(600.))
                             .text_color(rgb(TEXT))
+                            .hover(|this| this.opacity(0.9))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
@@ -222,19 +379,118 @@ impl Desktop {
                 )
             })
     }
+
+    /// The password input and its reveal button.
+    fn render_password_field(&self, cx: &mut Context<Self>) -> AnyElement {
+        let masked = self.account_password_masked;
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(
+                div().flex_1().min_w(px(0.)).child(
+                    Input::new(&self.account_password)
+                        .appearance(false)
+                        .focus_bordered(false),
+                ),
+            )
+            .child(
+                div()
+                    .id("account-eye")
+                    .w(px(28.))
+                    .h(px(28.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|this| this.bg(rgb(HOVER)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            let next = !this.account_password_masked;
+                            this.account_password_masked = next;
+                            this.account_password
+                                .update(cx, |state, cx| state.set_masked(next, window, cx));
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        Icon::new(if masked {
+                            IconName::Eye
+                        } else {
+                            IconName::EyeOff
+                        })
+                        .with_size(px(16.))
+                        .text_color(rgb(if masked {
+                            MUTED
+                        } else {
+                            DIVIDER_ACTIVE
+                        })),
+                    ),
+            )
+            .into_any_element()
+    }
 }
 
-/// One labelled form field: the label beside the input, clicking the row
-/// putting the caret in it.
-fn account_field(label: &'static str, state: &Entity<InputState>) -> impl IntoElement {
+/// A group's title, outside its container, with what sits on its right.
+fn group_header(title: &'static str, right: Option<AnyElement>) -> Div {
     div()
+        .mb(px(6.))
+        .px(px(12.))
+        .flex()
+        .items_baseline()
+        .justify_between()
+        .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(title))
+        .children(right)
+}
+
+/// A group's container: one rounded surface, with a hairline between rows.
+fn group_card(rows: Vec<Div>) -> Div {
+    let mut card = div()
+        .w_full()
+        .rounded(px(GROUP_RADIUS))
+        .overflow_hidden()
+        .bg(rgb(INPUT))
+        .flex()
+        .flex_col();
+    for (index, row) in rows.into_iter().enumerate() {
+        if index > 0 {
+            card = card.child(div().w_full().h(px(1.)).bg(rgb(HAIRLINE)));
+        }
+        card = card.child(row);
+    }
+    card
+}
+
+/// One row: a label, then the control that fills the rest.
+fn form_row(label: &'static str, content: AnyElement, focused: bool) -> Div {
+    div()
+        .relative()
+        .h(px(ROW_H))
+        .px(px(12.))
         .flex()
         .items_center()
-        .gap_3()
+        .gap(px(12.))
+        // The focus line belongs to the row, not the input: the input only
+        // occupies part of the row, and the line runs the row's height.
+        .when(focused, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(2.))
+                    .bg(rgb(DIVIDER_ACTIVE)),
+            )
+        })
         .child(
             div()
-                .w(px(96.))
-                .text_sm()
+                .w(px(LABEL_W))
+                .flex_none()
+                .text_size(px(13.))
                 .text_color(rgb(MUTED))
                 .child(label),
         )
@@ -242,24 +498,42 @@ fn account_field(label: &'static str, state: &Entity<InputState>) -> impl IntoEl
             div()
                 .flex_1()
                 .min_w(px(0.))
-                .h(px(CONTROL_HEIGHT))
-                // No horizontal padding of our own: the input keeps its text
-                // inset, and adding ours on top doubled it.
-                .rounded_md()
-                .bg(rgb(INPUT))
-                .border_1()
-                .border_color(rgb(HAIRLINE))
+                .h_full()
                 .flex()
                 .items_center()
-                .on_mouse_down(MouseButton::Left, {
-                    let state = state.clone();
-                    move |_, window, cx| {
-                        state.update(cx, |state, cx| state.focus(window, cx));
-                    }
-                })
-                // The wrapper is the box. The component would draw a second
-                // one inside it, and its padding would show the wrapper's
-                // darker background as two strips down the edges.
-                .child(Input::new(state).appearance(false).focus_bordered(false)),
+                .child(content),
         )
+}
+
+/// One language in the menu.
+fn language_option(
+    label: &'static str,
+    value: Language,
+    current: Language,
+    desktop: &WeakEntity<Desktop>,
+) -> impl IntoElement {
+    let selected = value == current;
+    let desktop = desktop.clone();
+    div()
+        .id(format!("language-option-{label}"))
+        .w_full()
+        .px(px(10.))
+        .py(px(6.))
+        .cursor_pointer()
+        .text_size(px(13.))
+        .text_color(if selected { rgb(TEXT) } else { rgb(MUTED) })
+        .when(selected, |this| this.bg(rgb(SELECTED)))
+        .hover(|this| this.bg(rgb(HOVER)))
+        .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
+            if let Some(desktop) = desktop.upgrade() {
+                desktop.update(cx, |this, cx| {
+                    this.language_dropdown_open = false;
+                    cx.update_global::<crate::LanguagePreference, _>(|preference, _| {
+                        preference.0 = value;
+                    });
+                    cx.notify();
+                });
+            }
+        })
+        .child(label)
 }
