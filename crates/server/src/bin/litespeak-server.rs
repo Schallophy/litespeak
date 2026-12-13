@@ -931,10 +931,25 @@ async fn hand_over(
         })
         .collect();
 
+    // Only the sessions that still have a member. A fast reconnect replaces
+    // the member, and the old session takes a moment to notice; carrying it
+    // would give the new process a connection with no member behind it.
+    let live_members: std::collections::HashSet<u16> =
+        members.iter().map(|member| member.id).collect();
+    let sessions: Vec<_> = sessions
+        .snapshot()
+        .into_iter()
+        .filter(|session| live_members.contains(&session.client_id))
+        .collect();
+    log::info!(
+        "carrying {} session(s) of {} live member(s)",
+        sessions.len(),
+        live_members.len()
+    );
     let handover = litespeak_server::handover::Handover {
         world,
         members,
-        sessions: sessions.snapshot(),
+        sessions,
     };
 
     // The path the new process listens on. It is derived from the state file,

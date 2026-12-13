@@ -221,24 +221,44 @@ where
 /// them a session again.
 #[derive(Clone, Debug, Default)]
 pub struct Resumed {
-    peers: HashSet<SocketAddr>,
+    peers: Arc<Mutex<HashSet<SocketAddr>>>,
 }
 
 impl Resumed {
     pub fn new(peers: impl IntoIterator<Item = SocketAddr>) -> Resumed {
         Resumed {
-            peers: peers.into_iter().collect(),
+            peers: Arc::new(Mutex::new(peers.into_iter().collect())),
         }
     }
 
     /// Whether this peer has a session that was handed over.
     pub fn contains(&self, peer: &SocketAddr) -> bool {
-        self.peers.contains(peer)
+        self.peers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains(peer)
     }
 
-    /// The peers whose sessions were handed over.
-    pub fn peers(&self) -> impl Iterator<Item = SocketAddr> + '_ {
-        self.peers.iter().copied()
+    /// Claims a handed-over session, so it is created once and only once.
+    ///
+    /// A handed-over peer sends ordinary commands, and a session that ended
+    /// must not be created again for the next one: it is not a reconnect, the
+    /// client believes it is still connected, and a session per packet would
+    /// spawn forever. The peer is removed from the set when it is claimed.
+    pub fn take(&self, peer: &SocketAddr) -> bool {
+        self.peers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(peer)
+    }
+
+    /// Takes every peer, for the sessions the dispatcher starts up front.
+    pub fn take_all(&self) -> Vec<SocketAddr> {
+        self.peers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .drain()
+            .collect()
     }
 }
 
@@ -265,7 +285,7 @@ where
     // connected and may be idle. Creating it on its first packet would leave
     // it without a session until the client speaks, and the next handover
     // would have nothing to carry.
-    for peer in resumed.peers() {
+    for peer in resumed.take_all() {
         let (tx, rx) = mpsc::unbounded_channel();
         let (finished_tx, finished_rx) = tokio::sync::watch::channel(false);
         routes.insert(
@@ -323,7 +343,9 @@ where
         let Some(data) = packet else {
             continue;
         };
-        let handed = resumed.contains(&peer);
+        // Claimed: a handed-over session that has since ended must not be
+        // created again from the client's next command.
+        let handed = resumed.take(&peer);
         // A peer whose session was handed over is the exception: it is still
         // connected and sends ordinary commands, and the new process has the
         // keys for them.

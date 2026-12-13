@@ -207,3 +207,53 @@ is plaintext. It is off unless the variable is set.
 The file holds command text, which includes what the commands carry: nicknames,
 UIDs, channel names. Treat it like a server log — turn it on for the debugging
 window, then turn it off and delete it.
+
+## Reproducing it with the stock client
+
+The invariants above are inferred; the error itself is reproduced with the real
+client, which is the only thing that reports it. The client is a Qt app, so the
+connection is driven through its URL handler:
+
+```sh
+# 1. A server of our own, with the capture on.
+LITESPEAK_CAPTURE=/tmp/commands.log litespeak-server 127.0.0.1:29988
+
+# 2. Connect the stock client. `open` hands the URL to the app.
+open "ts3server://127.0.0.1?port=29988&nickname=StockProbe"
+
+# 3. Connect again — the client reconnects, which is the case that broke.
+open "ts3server://127.0.0.1?port=29988&nickname=StockProbe"
+
+# 4. It prints the error in its own log, not on the console.
+grep 'invalid clientID' ~/Library/Application\ Support/TeamSpeak\ 3/logs/*.log
+```
+
+Observed before the fix (`server-v0.5.1`):
+
+```
+SCHandler |1 | Error while parsing packet: invalid clientID
+ClientUI  |1 | Disconnected from server, no autoreconnect: invalid clientID
+```
+
+and in the capture, a departure for a member the new connection never saw:
+
+```
+S2C notifyclientleftview clid=6   ← the replaced session, sent to the new one
+S2C initserver ... aclid=7
+```
+
+Two things made that happen, both fixed in `server-v0.5.2`:
+
+* a fast reconnect replaced the *member* but left its *session* running, so the
+  old connection stayed in the session table for up to the 60-second idle
+  timeout and a handover carried it (`froze 4 sessions` with one member
+  online). A session now ends when its member is gone, and the state it
+  published is dropped with it.
+* a handover carried sessions whose member no longer existed, so a new process
+  resumed connections with no client behind them and announced their
+  departures. A handover now carries only sessions that have a live member, and
+  a resumed peer is claimed once instead of being re-opened on every packet.
+
+After the fix the same steps produce no `invalid clientID`, and the capture has
+no client-view notification for a `clid` the receiving connection was never
+told about.

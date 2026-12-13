@@ -260,18 +260,18 @@ async fn serve_inner(
                     let C2SInitData::Init0 { random0, .. } = init.data().data() else {
                         return Err(SessionError::Unexpected("Init0"));
                     };
-                    log_outgoing(&handshake.answer_init0(random0));
+                    log_outgoing(peer, &handshake.answer_init0(random0));
                     connection.send_packet(handshake.answer_init0(random0))?;
                 }
                 2 => {
-                    log_outgoing(&handshake.answer_init2());
+                    log_outgoing(peer, &handshake.answer_init2());
                     connection.send_packet(handshake.answer_init2())?;
                 }
                 4 => {
                     match handshake.answer_init4(init.data()) {
                         Ok(result) => {
                             client_key = Some(result.client_key);
-                            log_outgoing(&result.reply);
+                            log_outgoing(peer, &result.reply);
                             connection.send_packet(result.reply)?;
                         }
                         // The client retransmitted `Init4` after the session
@@ -281,7 +281,7 @@ async fn serve_inner(
                         Err(crate::handshake::HandshakeError::PuzzleMissing) => {
                             log::debug!("Init4 without a puzzle: sending a fresh Init3");
                             let init3 = handshake.answer_init2();
-                            log_outgoing(&init3);
+                            log_outgoing(peer, &init3);
                             connection.send_packet(init3)?;
                         }
                         Err(error) => return Err(error.into()),
@@ -392,7 +392,7 @@ async fn serve_inner(
                                     error.arg("msg", refusal_message(refused.0));
                                 }
                                 let err = error.into_packet();
-                                log_outgoing(&err);
+                                log_outgoing(peer, &err);
                                 connection.send_packet(err)?;
                                 // `send_packet` only queues the packet; the UDP
                                 // write happens when the connection is polled.
@@ -494,17 +494,17 @@ async fn serve_inner(
                             ok.arg("id", 0);
                             ok.arg("msg", "ok");
                             let packet = ok.into_packet();
-                            log_outgoing(&packet);
+                            log_outgoing(connection.address, &packet);
                             connection.send_packet(packet)?;
                         }
-                        log_outgoing(&init);
+                        log_outgoing(peer, &init);
                         connection.send_packet(init)?;
                         if experiment.error.as_deref() == Some("afterinit") {
                             let mut ok = new_command("error");
                             ok.arg("id", 0);
                             ok.arg("msg", "ok");
                             let packet = ok.into_packet();
-                            log_outgoing(&packet);
+                            log_outgoing(connection.address, &packet);
                             connection.send_packet(packet)?;
                         }
                         // `initserver` gives the client its id. Start checking
@@ -614,7 +614,7 @@ async fn serve_inner(
                                             // (0x0200), which the desktop client
                                             // shows as "invalid clientID".
                                             for packet in dispatcher.handle(client_id, &content) {
-                                                log_outgoing(&packet);
+                                                log_outgoing(connection.address, &packet);
                                                 connection.send_packet(packet)?;
                                             }
                                             // The client only sends this
@@ -634,7 +634,7 @@ async fn serve_inner(
                                             // Still as the joining client: the
                                             // handlers may read its identity.
                                             for packet in dispatcher.handle(client_id, &content) {
-                                                log_outgoing(&packet);
+                                                log_outgoing(connection.address, &packet);
                                                 connection.send_packet(packet)?;
                                             }
                                         } else {
@@ -745,7 +745,7 @@ async fn serve_inner(
                             } else {
                                 list
                             };
-                            log_outgoing(&list);
+                            log_outgoing(peer, &list);
                             log::debug!(
                                 "S2C channellist body {}",
                                 String::from_utf8_lossy(list.content())
@@ -780,7 +780,7 @@ async fn serve_inner(
                         // newcomer's own row unconditional. The client ignores a
                         // duplicate it already has.
                         if !skip_enter {
-                            log_outgoing(&enter.clone());
+                            log_outgoing(peer, &enter.clone());
                             connection.send_packet(enter.clone())?;
                             // The others get the enter view without the client's
                             // metadata blob; the TS6 account token stays on the
@@ -799,7 +799,7 @@ async fn serve_inner(
                         // landing channel is not repeated here.
                         for batch in rest_of_tree.chunks(CHANNEL_LIST_BATCH) {
                             let list = channel_list_packet(batch, mode);
-                            log_outgoing(&list);
+                            log_outgoing(peer, &list);
                             log::debug!(
                                 "S2C channellist body {}",
                                 String::from_utf8_lossy(list.content())
@@ -833,7 +833,7 @@ async fn serve_inner(
                             .hash(&other.uid);
                             let other_enter =
                                 enter_packet(&other, &other_hash, false, ENTER_REASON_SUBSCRIPTION);
-                            log_outgoing(&other_enter);
+                            log_outgoing(peer, &other_enter);
                             connection.send_packet(other_enter)?;
                         }
 
@@ -867,7 +867,7 @@ async fn serve_inner(
                                 packet.data_mut().extend_from_slice(text.as_bytes());
                                 finished = packet;
                             }
-                            log_outgoing(&finished);
+                            log_outgoing(peer, &finished);
                             connection.send_packet(finished)?;
                         }
                         // The group tables and the client's own permission
@@ -877,7 +877,7 @@ async fn serve_inner(
                         // the channel dialogs stay disabled.
                         if !has_token("book=0") {
                             for packet in dispatcher.join_book(client_id) {
-                                log_outgoing(&packet);
+                                log_outgoing(connection.address, &packet);
                                 connection.send_packet(packet)?;
                             }
                         }
@@ -904,7 +904,7 @@ async fn serve_inner(
                             // Replay as the joining client, never as client 0:
                             // a guest's early command must still be checked.
                             for packet in dispatcher.handle(client_id, &content) {
-                                log_outgoing(&packet);
+                                log_outgoing(connection.address, &packet);
                                 connection.send_packet(packet)?;
                             }
                         }
@@ -912,7 +912,7 @@ async fn serve_inner(
                             let packet = crate::commands::channel_created_packet(
                                 landing, client_id, &invoker, mode,
                             );
-                            log_outgoing(&packet);
+                            log_outgoing(connection.address, &packet);
                             connection.send_packet(packet)?;
                         }
 
@@ -937,7 +937,7 @@ async fn serve_inner(
                             cmd.arg("message", &message.message);
                             cmd.arg("timestamp", message.timestamp);
                             let packet = cmd.into_packet();
-                            log_outgoing(&packet);
+                            log_outgoing(connection.address, &packet);
                             connection.send_packet(packet)?;
                             // Delivered once. The client can still list and read
                             // it; a shell that shows a toast should not repeat
@@ -1435,7 +1435,7 @@ async fn goodbye(
     // transport ends. Everyone else gets the same packet.
     let left_ack = match world.leave_view(client_id) {
         Some(packet) => {
-            log_outgoing(&packet);
+            log_outgoing(connection.address, &packet);
             Some(connection.send_packet(packet)?)
         }
         None => None,
@@ -1474,7 +1474,11 @@ struct Registration<'a> {
 
 impl Drop for Registration<'_> {
     fn drop(&mut self) {
+        // Both: the peer is no longer running, and the state it published is
+        // no longer a session a handover may carry. A stale entry would travel
+        // as a session with no member behind it.
         self.sessions.leave(self.peer);
+        self.sessions.forget(self.peer);
     }
 }
 
@@ -1560,6 +1564,16 @@ async fn run_command_loop(
                         .reset(tokio::time::Instant::now() + IDLE_TIMEOUT);
                     diagnostics.received();
                 }
+                // A session whose member is gone has nothing left to serve.
+                // That happens on a fast reconnect: the new connection
+                // replaces the old member, and the old session would otherwise
+                // keep its socket, its nickname in the session table and its
+                // place in the next handover until the idle timeout. Ending it
+                // here is what keeps one client to one session.
+                if !world.with_state(|state| state.clients.contains_key(&client_id)) {
+                    log::info!("client {client_id}: replaced or removed, ending the session");
+                    return Ok(());
+                }
                 sync_connection_stats(world, client_id, connection);
                 // The state a handover needs — the negotiated keys and the
                 // packet numbering — lives here, so the session publishes it.
@@ -1611,7 +1625,7 @@ async fn run_command_loop(
             packet = broadcasts.recv() => {
                 match packet {
                     Some(packet) => {
-                        log_outgoing(&packet);
+                        log_outgoing(connection.address, &packet);
                     connection.send_packet(packet)?;
                     }
                     // The world dropped this peer, which is what a kick and a
@@ -1659,7 +1673,11 @@ async fn run_command_loop(
 
         match item? {
             StreamItem::Command(command) => {
-                crate::capture::record("C2S", command.data().packet().content());
+                crate::capture::record(
+                    "C2S",
+                    connection.address,
+                    command.data().packet().content(),
+                );
                 let content = command.data().packet().content().to_vec();
                 let (name, _) = CommandParser::new(&content);
                 log::debug!("C2S {}", String::from_utf8_lossy(name));
@@ -1693,18 +1711,28 @@ async fn run_command_loop(
                 let is_myts_update = name == b"updatemytsdata";
 
                 // Any command counts as activity for the idle check.
+                // A session whose member is gone has nothing left to serve.
+                // That happens on a fast reconnect: the new connection
+                // replaces the old member, and the old session would otherwise
+                // keep its socket, its nickname in the session table and its
+                // place in the next handover until the idle timeout. Ending it
+                // here is what keeps one client to one session.
+                if !world.with_state(|state| state.clients.contains_key(&client_id)) {
+                    log::info!("client {client_id}: replaced or removed, ending the session");
+                    return Ok(());
+                }
                 sync_connection_stats(world, client_id, connection);
                 world.touch(client_id);
                 let packets = dispatcher.handle(client_id, &content);
                 for packet in packets {
-                    log_outgoing(&packet);
+                    log_outgoing(connection.address, &packet);
                     connection.send_packet(packet)?;
                 }
                 if is_myts_update {
                     let mut updates = Vec::new();
                     dispatcher.announce_badges(client_id, &mut updates);
                     for packet in updates {
-                        log_outgoing(&packet);
+                        log_outgoing(connection.address, &packet);
                         connection.send_packet(packet)?;
                     }
                 }
@@ -2150,8 +2178,8 @@ fn refusal_message(code: u32) -> &'static str {
 ///
 /// The field set is pinned by `crates/client/tests/handshake_contract.rs`, which
 /// parses bodies captured from 3.11 and 3.13 servers.
-fn log_outgoing(packet: &tsproto_packets::packets::OutPacket) {
-    crate::capture::record("S2C", packet.content());
+fn log_outgoing(peer: std::net::SocketAddr, packet: &tsproto_packets::packets::OutPacket) {
+    crate::capture::record("S2C", peer, packet.content());
     let content = String::from_utf8_lossy(packet.content());
     let name = content.split(' ').next().unwrap_or("");
     // The error body carries the code the client turns into a message or a

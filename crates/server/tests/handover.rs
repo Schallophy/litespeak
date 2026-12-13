@@ -491,6 +491,116 @@ async fn a_second_handover_works_too() {
     let _ = &third.sessions;
 }
 
+/// A fast reconnect replaces the old session instead of adding a second one.
+///
+/// A stock client that reconnects opens a new socket and identifies with the
+/// same account, so the server drops the old member and adds a new one. The
+/// old *session* has to go too: if it lingers, it keeps a nickname-less entry
+/// in the session table, and a handover carries a connection with no member
+/// behind it — a session the new process serves for a peer that is already
+/// gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replaced_session_is_not_carried() {
+    let _ = env_logger::builder().is_test(true).try_init();
+    let server = Server::start("replace").await;
+    // The same installation: a reconnect identifies with the same hardware id,
+    // which is what makes the server replace the old member instead of adding
+    // a clone next to it.
+    let first = litespeak_client::Handle::create(litespeak_client::ConnectParams {
+        address: server.addr.to_string(),
+        identity: String::new(),
+        nickname: "ReplaceProbe".to_string(),
+        hardware_id: Some("same-machine".to_string()),
+        ..Default::default()
+    })
+    .expect("the first handle starts");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !first.snapshot().connected {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first client never connected"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let identity = first.inner().identity().expect("the identity is set");
+
+    // The first session publishes its state on its tick.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while server.sessions.snapshot().len() != 1 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first session never published its state"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // The same account from the same installation: a fast reconnect, which
+    // the server treats as a replacement rather than a second connection.
+    let second = litespeak_client::Handle::create(litespeak_client::ConnectParams {
+        address: server.addr.to_string(),
+        identity,
+        nickname: "ReplaceProbe".to_string(),
+        hardware_id: Some("same-machine".to_string()),
+        ..Default::default()
+    })
+    .expect("the second handle starts");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !second.snapshot().connected {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the replacement client never connected"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // One member, so the replacement happened; one session, so the old one
+    // ended. The old session notices on its one-second tick.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let members = server.world.with_state(|state| state.clients.len());
+        let sessions = server.sessions.snapshot();
+        if members == 1 && sessions.len() == 1 {
+            let own = second.snapshot().own_client_id.expect("own clid");
+            assert_eq!(
+                i32::from(sessions[0].client_id),
+                own,
+                "the surviving session is not the replacement's"
+            );
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the replaced session was not forgotten: {members} member(s), {} session(s)",
+            sessions.len()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // And a handover carries exactly the one live session. The new server's
+    // table is filled when the resumed session publishes its first state, on
+    // its one-second tick.
+    let new_server = server.hand_over().await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while new_server.sessions.snapshot().len() != 1 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the handover carried {} session(s) for one live member",
+            new_server.sessions.snapshot().len()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(second.snapshot().connected);
+
+    second.send(
+        litespeak_client::command::parse("set_output_muted", r#"{"muted":true}"#)
+            .expect("a valid command"),
+    );
+    assert!(
+        wait_for_mute(&new_server.world, "ReplaceProbe", true).await,
+        "the replacement client stopped working across the handover"
+    );
+}
+
 /// The state that travels is the state that matters: the keys and the
 /// numbering.
 ///
