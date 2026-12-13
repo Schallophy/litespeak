@@ -6,6 +6,26 @@ and [`shells/android/CHANGELOG.md`](shells/android/CHANGELOG.md). Entries below
 predate that split and may mention client changes because the packages shared
 one version then.
 
+## server-v0.5.3 — 2026-12-13
+
+- Send the channel a client landed in as the first `channellist`, not the
+  default channel. A client that reconnects lands in the channel it was last
+  in, and its own enter view names that channel; the two disagreed, so the
+  client had no position for itself. The first time it moved it reported
+  `Unknown Client moving ... from channelID: 4294967295` and disconnected with
+  `invalid clientID`, and the channel tree misplaced the users. Reproduced with
+  the stock 3.6.2 client on a reconnect into a non-default channel.
+- Let a Guest read a channel description. Reading is a power compared against
+  the channel's `i_channel_needed_description_view_power`; the dispatcher also
+  required the permission to be `>= 1`, which refused every Guest and made the
+  desktop client print "No permissions to view the description of channel ..."
+  on every switch.
+- Tell a replaced connection why it is going away. A fast reconnect replaces
+  the old session; a client that is silently cut off reconnects and replaces
+  the new one in turn, so several tabs fight forever. The old connection now
+  receives a kick (`reasonid=5`, "another connection replaced this one") and
+  stops reconnecting.
+
 ## server-v0.5.2 — 2026-12-13
 
 - Fix `invalid clientID` on a reconnect, reproduced with the stock client. A
