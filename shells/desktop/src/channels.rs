@@ -375,7 +375,7 @@ impl Desktop {
                 dot_talking,
                 dot_commander,
             ))
-            .child(crate::avatar::avatar(&nickname, SELF_AVATAR))
+            .child(crate::avatar::avatar(SELF_AVATAR))
             .child(
                 div()
                     .flex_1()
@@ -552,7 +552,7 @@ impl Desktop {
                 state_mark(state, member.commander, MEMBER_STATE_SLOT, 11., 7.)
                     .debug_selector(move || format!("member-state-{id}")),
             )
-            .child(crate::avatar::avatar(&member.nickname, MEMBER_AVATAR))
+            .child(crate::avatar::avatar(MEMBER_AVATAR))
             .child(
                 div()
                     .flex_1()
