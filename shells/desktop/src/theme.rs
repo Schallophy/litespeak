@@ -17,6 +17,29 @@ pub const BUBBLE_IN: u32 = 0x2C2C2C;
 /// This client's own bubble: a step stronger than an incoming one, because it
 /// is what the eye scans for when checking what it said.
 pub const BUBBLE_OUT: u32 = 0x3A3A3A;
+/// Corner radius of control surfaces: fields, buttons, menu rows.
+///
+/// Apple keeps small controls rounded rectangles rather than capsules, and the
+/// current system is rounder than the six points of the Big Sur era. Eight is
+/// the same step on this shell's scale.
+pub const CONTROL_RADIUS: f32 = 8.;
+
+/// Corner radius of a chat bubble.
+///
+/// A bubble is a standalone surface — it never touches a window or panel edge,
+/// which is the case the HIG wants radii derived from the container for — so a
+/// fixed radius is right, and the current message UIs round bubbles more than
+/// fields.
+pub const BUBBLE_RADIUS: f32 = 12.;
+
+/// Corner radius of a floating sheet, such as the password prompt.
+///
+/// Community measurements put a titlebar-only window at about sixteen points
+/// on the current system; a sheet inside one reads as the same family a size
+/// down. Apple publishes no numbers, so this is a measured approximation, not
+/// a constant to trust.
+pub const SHEET_RADIUS: f32 = 16.;
+
 /// A chat bubble selected by right-clicking or by the menu's "select all".
 ///
 /// Tinted rather than merely lighter or darker: a selected bubble must read as

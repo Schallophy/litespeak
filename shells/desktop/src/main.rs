@@ -173,6 +173,11 @@ fn main() {
     application.run(|cx: &mut App| {
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
+        {
+            let theme = Theme::global_mut(cx);
+            theme.radius = gpui::px(theme::CONTROL_RADIUS);
+            theme.radius_lg = gpui::px(theme::SHEET_RADIUS);
+        }
         cx.set_global(LanguagePreference(Language::from_env()));
         cx.set_global(Connections::default());
         cx.bind_keys([

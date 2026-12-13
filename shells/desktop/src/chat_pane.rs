@@ -221,7 +221,7 @@ impl Desktop {
             .max_w(px(420.))
             .px(px(10.))
             .py(px(6.))
-            .rounded_md()
+            .rounded(px(BUBBLE_RADIUS))
             .bg(if selected {
                 rgb(BUBBLE_SELECTED)
             } else if message.mine {
