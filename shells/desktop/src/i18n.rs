@@ -222,14 +222,6 @@ pub fn chat_copy(language: Language) -> &'static str {
     }
 }
 
-/// The context menu's item that selects one bubble's whole text.
-pub fn chat_select_all(language: Language) -> &'static str {
-    match language {
-        Language::ZhHans => "全选",
-        Language::En => "Select all",
-    }
-}
-
 /// The tab that shows the chat.
 pub fn tab_chat(language: Language) -> &'static str {
     match language {

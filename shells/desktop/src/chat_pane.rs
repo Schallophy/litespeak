@@ -262,7 +262,6 @@ impl Desktop {
         let bubble = bubble
             .context_menu(move |menu, _, _| {
                 let copy_entity = entity.clone();
-                let select_entity = entity.clone();
                 let bubble_text = copy_text.clone();
                 menu.item(PopupMenuItem::new(i18n::chat_copy(language)).on_click(
                     move |_, window, cx| {
@@ -279,19 +278,6 @@ impl Desktop {
                         });
                     },
                 ))
-                .item(
-                    PopupMenuItem::new(i18n::chat_select_all(language)).on_click(
-                        move |_, window, cx| {
-                            // A partial selection would win over the whole
-                            // bubble on the next copy.
-                            gpui_kit::base::TextSelection::clear(window, cx);
-                            select_entity.update(cx, |this, cx| {
-                                this.chat_selected = Some(key);
-                                cx.notify();
-                            });
-                        },
-                    ),
-                )
             })
             .into_any_element();
 
