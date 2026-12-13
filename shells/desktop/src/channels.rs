@@ -221,7 +221,7 @@ impl Desktop {
                 cx,
                 SelfControl::Away,
                 "away",
-                gpui_kit::assets::IconName::Moon,
+                gpui_kit::assets::IconName::Clock,
                 if away { TEXT } else { MUTED },
             ))
     }

@@ -19,7 +19,7 @@ const DRAWN: &[IconName] = &[
     IconName::ChevronUp,
     IconName::Mic,
     IconName::MicOff,
-    IconName::Moon,
+    IconName::Clock,
     IconName::Volume2,
     IconName::VolumeX,
 ];
