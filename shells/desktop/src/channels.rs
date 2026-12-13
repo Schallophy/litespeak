@@ -27,7 +27,19 @@ use crate::theme::*;
 const MEMBER_INDENT: f32 = 26.;
 
 /// How tall the strip of own-state controls at the foot of the tree is.
-const STATUS_BAR_HEIGHT: f32 = 36.;
+///
+/// Tall enough for the avatar and the controls to sit in it without touching
+/// each other; the strip is a row of targets, not a footnote.
+const STATUS_BAR_HEIGHT: f32 = 48.;
+
+/// The box the state dot lives in, so the row does not shift as it changes.
+const STATE_SLOT: f32 = 16.;
+
+/// The avatar in the strip.
+const SELF_AVATAR: f32 = 28.;
+
+/// One control's box.
+const SELF_CONTROL: f32 = 32.;
 
 /// What the dot beside the avatar says about this client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,7 +290,7 @@ impl Desktop {
             .items_center()
             .gap_2()
             .h(px(STATUS_BAR_HEIGHT))
-            .px(px(10.))
+            .px(px(12.))
             .border_t_1()
             .border_color(rgb(HAIRLINE))
             .debug_selector(|| "self-status".to_string())
@@ -289,7 +301,7 @@ impl Desktop {
                 dot_talking,
                 dot_commander,
             ))
-            .child(crate::avatar::avatar(&nickname, 24.))
+            .child(crate::avatar::avatar(&nickname, SELF_AVATAR))
             .child(
                 div()
                     .flex_1()
@@ -347,15 +359,15 @@ impl Desktop {
         let state = self_state(away, speaker_muted, mic_muted, talking);
         let shown: gpui::AnyElement = match state {
             SelfState::Away => Icon::new(gpui_kit::assets::IconName::Coffee)
-                .with_size(px(12.))
+                .with_size(px(14.))
                 .text_color(rgb(TEXT))
                 .into_any_element(),
             SelfState::SpeakerMuted => Icon::new(gpui_kit::assets::IconName::VolumeX)
-                .with_size(px(12.))
+                .with_size(px(14.))
                 .text_color(rgb(DANGER))
                 .into_any_element(),
             SelfState::MicMuted => Icon::new(gpui_kit::assets::IconName::MicOff)
-                .with_size(px(12.))
+                .with_size(px(14.))
                 .text_color(rgb(DANGER))
                 .into_any_element(),
             SelfState::Talking | SelfState::Idle => {
@@ -363,8 +375,8 @@ impl Desktop {
                 // channel commander's is orange.
                 let colour = state_dot_colour(state, commander).unwrap_or(STATUS_IDLE);
                 div()
-                    .w(px(8.))
-                    .h(px(8.))
+                    .w(px(9.))
+                    .h(px(9.))
                     .rounded_full()
                     .bg(rgb(colour))
                     .into_any_element()
@@ -373,8 +385,8 @@ impl Desktop {
 
         div()
             .flex_none()
-            .w(px(14.))
-            .h(px(14.))
+            .w(px(STATE_SLOT))
+            .h(px(STATE_SLOT))
             .flex()
             .items_center()
             .justify_center()
@@ -394,13 +406,14 @@ impl Desktop {
         div()
             .id(format!("self-control-{id}"))
             .flex_none()
-            .w(px(28.))
-            .h(px(28.))
+            .w(px(SELF_CONTROL))
+            .h(px(SELF_CONTROL))
             .flex()
             .items_center()
             .justify_center()
             .rounded_md()
             .cursor_pointer()
+            .debug_selector(move || format!("self-control-{id}"))
             .hover(|this| this.bg(rgb(HOVER)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -409,7 +422,7 @@ impl Desktop {
                     cx.notify();
                 }),
             )
-            .child(Icon::new(icon).with_size(px(14.)).text_color(rgb(colour)))
+            .child(Icon::new(icon).with_size(px(16.)).text_color(rgb(colour)))
             .into_any_element()
     }
 

@@ -284,6 +284,37 @@ fn the_tree_shows_this_clients_controls(cx: &mut TestAppContext) {
     );
 }
 
+/// The strip is a row of targets, not a footnote: its controls sit in it with
+/// room above and below rather than filling it edge to edge.
+#[gpui::test]
+fn the_state_bar_leaves_room_around_its_controls(cx: &mut TestAppContext) {
+    let (_desktop, mut cx) = tree_with_a_member(cx);
+    cx.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+
+    let bar = cx
+        .debug_bounds("self-status")
+        .expect("the strip of own-state controls was not drawn");
+
+    for id in [
+        "self-control-mic",
+        "self-control-speaker",
+        "self-control-away",
+    ] {
+        let control = cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("{id} was not drawn"));
+        let above = f32::from(control.origin.y - bar.origin.y);
+        let below =
+            f32::from(bar.origin.y + bar.size.height - control.origin.y - control.size.height);
+        assert!(
+            above >= 6. && below >= 6.,
+            "{id} sits {above} above and {below} below the strip"
+        );
+    }
+}
+
 /// A connection with no server behind it flips its own state.
 ///
 /// That is the demo: there is nobody to tell, so the switch is local — and it
