@@ -633,6 +633,54 @@ impl Desktop {
         Ok(())
     }
 
+    /// Flips one of this client's own states on the server.
+    ///
+    /// The button follows the snapshot rather than guessing: the server
+    /// answers with a `clientupdate` and the snapshot carries it back, so a
+    /// refusal leaves the button where it was — which is the honest answer.
+    pub(crate) fn toggle_control(&mut self, control: crate::app::SelfControl) {
+        let Some(connection) = &mut self.connection else {
+            return;
+        };
+        if connection.session.is_none() {
+            // The demo's connection has no server behind it, so the switch is
+            // local: nothing else will ever move it.
+            let snapshot = &mut connection.snapshot;
+            match control {
+                crate::app::SelfControl::Mic => {
+                    snapshot.input_muted = !snapshot.input_muted;
+                }
+                crate::app::SelfControl::Speaker => {
+                    snapshot.output_muted = !snapshot.output_muted;
+                }
+                crate::app::SelfControl::Away => snapshot.away = !snapshot.away,
+            }
+            snapshot.rev = snapshot.rev.wrapping_add(1);
+            return;
+        }
+        let snapshot = &connection.snapshot;
+        let (name, args) = match control {
+            crate::app::SelfControl::Mic => (
+                "set_input_muted",
+                format!(r#"{{"muted":{}}}"#, !snapshot.input_muted),
+            ),
+            crate::app::SelfControl::Speaker => (
+                "set_output_muted",
+                format!(r#"{{"muted":{}}}"#, !snapshot.output_muted),
+            ),
+            crate::app::SelfControl::Away => {
+                ("set_away", format!(r#"{{"away":{}}}"#, !snapshot.away))
+            }
+        };
+        let error = connection.exec(name, &args);
+        if !error.is_empty() {
+            self.connection
+                .as_mut()
+                .expect("the connection is there")
+                .push_error(&error);
+        }
+    }
+
     /// Says goodbye on everything this window owns.
     ///
     /// Quitting ends the process moments later, so a session still held at

@@ -20,11 +20,14 @@ use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::scroll::ScrollableElement;
 
-use crate::app::Desktop;
+use crate::app::{Desktop, SelfControl};
 use crate::theme::*;
 
 /// How far the members of a channel are indented under it.
 const MEMBER_INDENT: f32 = 26.;
+
+/// How tall the strip of own-state controls at the foot of the tree is.
+const STATUS_BAR_HEIGHT: f32 = 36.;
 
 impl Desktop {
     /// The channel tree.
@@ -165,6 +168,93 @@ impl Desktop {
                     .overflow_y_scrollbar()
                     .child(rows),
             )
+            .child(self.render_self_status(cx))
+    }
+
+    /// The strip at the foot of the tree: this client's own state.
+    ///
+    /// There is no audio backend yet, so muting here is a statement to the
+    /// server — the buttons show what the server believes, not a local
+    /// capture device.
+    fn render_self_status(&mut self, cx: &mut Context<Self>) -> Div {
+        let Some(connection) = &self.connection else {
+            return div();
+        };
+        let (mic_muted, speaker_muted, away) = (
+            connection.snapshot.input_muted,
+            connection.snapshot.output_muted,
+            connection.snapshot.away,
+        );
+
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(STATUS_BAR_HEIGHT))
+            .px(px(10.))
+            .border_t_1()
+            .border_color(rgb(HAIRLINE))
+            .debug_selector(|| "self-status".to_string())
+            .child(self.render_control(
+                cx,
+                SelfControl::Mic,
+                "mic",
+                if mic_muted {
+                    gpui_kit::assets::IconName::MicOff
+                } else {
+                    gpui_kit::assets::IconName::Mic
+                },
+                if mic_muted { DANGER } else { MUTED },
+            ))
+            .child(self.render_control(
+                cx,
+                SelfControl::Speaker,
+                "speaker",
+                if speaker_muted {
+                    gpui_kit::assets::IconName::VolumeX
+                } else {
+                    gpui_kit::assets::IconName::Volume2
+                },
+                if speaker_muted { DANGER } else { MUTED },
+            ))
+            .child(self.render_control(
+                cx,
+                SelfControl::Away,
+                "away",
+                gpui_kit::assets::IconName::Moon,
+                if away { TEXT } else { MUTED },
+            ))
+    }
+
+    /// One control in the strip.
+    fn render_control(
+        &mut self,
+        cx: &mut Context<Self>,
+        control: SelfControl,
+        id: &'static str,
+        icon: gpui_kit::assets::IconName,
+        colour: u32,
+    ) -> impl IntoElement {
+        div()
+            .id(format!("self-control-{id}"))
+            .flex_none()
+            .w(px(28.))
+            .h(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|this| this.bg(rgb(HOVER)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.toggle_control(control);
+                    cx.notify();
+                }),
+            )
+            .child(Icon::new(icon).with_size(px(14.)).text_color(rgb(colour)))
+            .into_any_element()
     }
 
     /// The arrow that folds a channel's member list away.

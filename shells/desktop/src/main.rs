@@ -81,7 +81,17 @@ impl gpui::Global for LanguagePreference {}
 // binary for icons the shell never draws.
 gpui_kit_assets::icon_assets!(
     LucideIcons,
-    [ChevronDown, ChevronUp, PanelLeft, PanelRight,]
+    [
+        ChevronDown,
+        ChevronUp,
+        PanelLeft,
+        PanelRight,
+        Mic,
+        MicOff,
+        Volume2,
+        VolumeX,
+        Moon,
+    ]
 );
 
 struct Assets;

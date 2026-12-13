@@ -268,3 +268,49 @@ fn the_log_starts_below_the_tabs(cx: &mut TestAppContext) {
         "{gap} points of blank space between the tabs and the log"
     );
 }
+
+/// The foot of the tree carries this client's own state.
+#[gpui::test]
+fn the_tree_shows_this_clients_controls(cx: &mut TestAppContext) {
+    let (_desktop, mut cx) = tree_with_a_member(cx);
+    cx.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+
+    assert!(
+        cx.debug_bounds("self-status").is_some(),
+        "the strip of own-state controls was not drawn"
+    );
+}
+
+/// A connection with no server behind it flips its own state.
+///
+/// That is the demo: there is nobody to tell, so the switch is local — and it
+/// is the only path in the shell that does not go through the server.
+#[gpui::test]
+fn a_control_flips_without_a_server(cx: &mut TestAppContext) {
+    let (desktop, mut cx) = tree_with_a_member(cx);
+
+    let muted = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            desktop
+                .read(cx)
+                .connection
+                .as_ref()
+                .expect("a connection")
+                .snapshot
+                .input_muted
+        })
+    };
+
+    let before = muted(&mut cx);
+    cx.update(|_, cx| {
+        desktop.update(cx, |this, cx| {
+            this.toggle_control(crate::app::SelfControl::Mic);
+            cx.notify();
+        });
+    });
+    let after = muted(&mut cx);
+
+    assert_ne!(before, after, "the microphone control did nothing");
+}

@@ -87,6 +87,17 @@ pub struct Desktop {
     pub(crate) right_tab: RightTab,
 }
 
+/// One of this client's own states, shown at the foot of the tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SelfControl {
+    /// The microphone.
+    Mic,
+    /// The speaker.
+    Speaker,
+    /// Away from the keyboard.
+    Away,
+}
+
 /// Which pane the right column is showing.
 ///
 /// The chat is what the user is there for; the log is what they read when
