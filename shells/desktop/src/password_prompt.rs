@@ -90,7 +90,8 @@ impl Desktop {
                         .child(
                             div()
                                 .h(px(CONTROL_HEIGHT))
-                                .px(px(10.))
+                                // No horizontal padding of our own: the input
+                                // keeps its text inset.
                                 .rounded_md()
                                 .bg(rgb(INPUT))
                                 .border_1()

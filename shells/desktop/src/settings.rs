@@ -243,7 +243,8 @@ fn account_field(label: &'static str, state: &Entity<InputState>) -> impl IntoEl
                 .flex_1()
                 .min_w(px(0.))
                 .h(px(CONTROL_HEIGHT))
-                .px(px(10.))
+                // No horizontal padding of our own: the input keeps its text
+                // inset, and adding ours on top doubled it.
                 .rounded_md()
                 .bg(rgb(INPUT))
                 .border_1()
