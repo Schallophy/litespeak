@@ -167,6 +167,13 @@ impl Desktop {
         };
 
         let snapshot = &connection.snapshot;
+        // The demo's carousel moves the ball without touching the snapshot, and
+        // this client's member row is the same ball: the tree and the status bar
+        // have to agree about the client they both describe.
+        let own_talking = match &self.demo_status {
+            Some(status) => status.talking,
+            None => snapshot.own_talking,
+        };
         let mut channels = HashMap::new();
         for channel in &snapshot.channels {
             channels.insert(channel.id, channel);
@@ -198,7 +205,11 @@ impl Desktop {
                         .map(|user| Member {
                             id: user.id,
                             nickname: user.nickname.clone(),
-                            talking: user.talking,
+                            // The library already keeps this client's own row
+                            // in step with its voice; the demo carousel is the
+                            // one source the snapshot does not carry.
+                            talking: user.talking
+                                || (Some(user.id) == snapshot.own_client_id && own_talking),
                             away: user.away,
                             mic_muted: user.input_muted,
                             speaker_muted: user.output_muted,
