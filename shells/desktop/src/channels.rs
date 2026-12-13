@@ -26,6 +26,22 @@ use crate::theme::*;
 /// How far the members of a channel are indented under it.
 const MEMBER_INDENT: f32 = 26.;
 
+/// How tall a member row is.
+///
+/// Taller than the line of text it used to be: the state mark and the avatar
+/// need the room, and a row that holds a picture should not crop it.
+const MEMBER_ROW_HEIGHT: f32 = 28.;
+
+/// The state box in a member row.
+const MEMBER_STATE_SLOT: f32 = 12.;
+
+/// The avatar in a member row, smaller than the one in the status bar because
+/// the row is.
+const MEMBER_AVATAR: f32 = 20.;
+
+/// How far the three parts of a member row sit from each other.
+const MEMBER_GAP: f32 = 6.;
+
 /// How tall the strip of own-state controls at the foot of the tree is.
 ///
 /// Tall enough for the avatar and the controls to sit in it without touching
@@ -70,6 +86,50 @@ pub(crate) fn state_dot_colour(state: SelfState, commander: bool) -> Option<u32>
             STATUS_IDLE
         }),
     }
+}
+
+/// The mark that says what a client is doing: a dot, or the icon of the state
+/// that outranks the dot.
+///
+/// One box, one state. The box keeps its size whatever is in it, so a row does
+/// not shift as the state changes. The status bar and the member list draw the
+/// same mark from here; only the sizes differ, because the two rows do not have
+/// the same height.
+fn state_mark(state: SelfState, commander: bool, slot: f32, glyph: f32, dot: f32) -> Div {
+    let shown: gpui::AnyElement = match state {
+        SelfState::Away => Icon::new(gpui_kit::assets::IconName::Coffee)
+            .with_size(px(glyph))
+            .text_color(rgb(TEXT))
+            .into_any_element(),
+        SelfState::SpeakerMuted => Icon::new(gpui_kit::assets::IconName::VolumeX)
+            .with_size(px(glyph))
+            .text_color(rgb(DANGER))
+            .into_any_element(),
+        SelfState::MicMuted => Icon::new(gpui_kit::assets::IconName::MicOff)
+            .with_size(px(glyph))
+            .text_color(rgb(DANGER))
+            .into_any_element(),
+        SelfState::Talking | SelfState::Idle => {
+            // Both arms are dots; the colour is the only difference, and a
+            // channel commander's is orange.
+            let colour = state_dot_colour(state, commander).unwrap_or(STATUS_IDLE);
+            div()
+                .w(px(dot))
+                .h(px(dot))
+                .rounded_full()
+                .bg(rgb(colour))
+                .into_any_element()
+        }
+    };
+
+    div()
+        .flex_none()
+        .w(px(slot))
+        .h(px(slot))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(shown)
 }
 
 /// Which state the dot shows.
@@ -140,6 +200,9 @@ impl Desktop {
                             nickname: user.nickname.clone(),
                             talking: user.talking,
                             away: user.away,
+                            mic_muted: user.input_muted,
+                            speaker_muted: user.output_muted,
+                            commander: user.is_channel_commander,
                         })
                         .collect(),
                 })
@@ -357,41 +420,8 @@ impl Desktop {
         commander: bool,
     ) -> impl IntoElement {
         let state = self_state(away, speaker_muted, mic_muted, talking);
-        let shown: gpui::AnyElement = match state {
-            SelfState::Away => Icon::new(gpui_kit::assets::IconName::Coffee)
-                .with_size(px(14.))
-                .text_color(rgb(TEXT))
-                .into_any_element(),
-            SelfState::SpeakerMuted => Icon::new(gpui_kit::assets::IconName::VolumeX)
-                .with_size(px(14.))
-                .text_color(rgb(DANGER))
-                .into_any_element(),
-            SelfState::MicMuted => Icon::new(gpui_kit::assets::IconName::MicOff)
-                .with_size(px(14.))
-                .text_color(rgb(DANGER))
-                .into_any_element(),
-            SelfState::Talking | SelfState::Idle => {
-                // Both arms are dots; the colour is the only difference, and a
-                // channel commander's is orange.
-                let colour = state_dot_colour(state, commander).unwrap_or(STATUS_IDLE);
-                div()
-                    .w(px(9.))
-                    .h(px(9.))
-                    .rounded_full()
-                    .bg(rgb(colour))
-                    .into_any_element()
-            }
-        };
-
-        div()
-            .flex_none()
-            .w(px(STATE_SLOT))
-            .h(px(STATE_SLOT))
-            .flex()
-            .items_center()
-            .justify_center()
+        state_mark(state, commander, STATE_SLOT, 14., 9.)
             .debug_selector(|| "self-state".to_string())
-            .child(shown)
     }
 
     /// One control in the strip.
@@ -473,15 +503,25 @@ impl Desktop {
     fn render_member(&self, cx: &mut Context<Self>, member: &Member) -> impl IntoElement {
         let id = member.id;
         let nickname = member.nickname.clone();
-        let mut row = div()
+        // The same mark as the status bar's, at the size this row can carry: a
+        // member who is away, has one ear off, has the microphone off, is
+        // talking, or is doing none of those.
+        let state = self_state(
+            member.away,
+            member.speaker_muted,
+            member.mic_muted,
+            member.talking,
+        );
+
+        div()
             // A member is a target too — a double click opens the private
             // conversation — so it answers the pointer the way the channel
             // rows above it do.
             .id(("member-row", member.id as usize))
             .flex()
             .items_center()
-            .gap_2()
-            .h(px(24.))
+            .gap(px(MEMBER_GAP))
+            .h(px(MEMBER_ROW_HEIGHT))
             .pl(px(MEMBER_INDENT))
             .pr(px(12.))
             .hover(|this| this.bg(rgb(HOVER)))
@@ -498,27 +538,19 @@ impl Desktop {
                 }),
             )
             .child(
+                state_mark(state, member.commander, MEMBER_STATE_SLOT, 11., 7.)
+                    .debug_selector(move || format!("member-state-{id}")),
+            )
+            .child(crate::avatar::avatar(&member.nickname, MEMBER_AVATAR))
+            .child(
                 div()
                     .flex_1()
                     .min_w(px(0.))
                     .text_sm()
-                    .text_color(if member.away { rgb(MUTED) } else { rgb(TEXT) })
+                    .text_color(rgb(TEXT))
                     .truncate()
                     .child(member.nickname.clone()),
-            );
-
-        if member.talking {
-            row = row.child(div().text_xs().text_color(rgb(SUCCESS)).child("●"));
-        }
-        if member.away {
-            row = row.child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(MUTED))
-                    .child(crate::i18n::away_label(self.language)),
-            );
-        }
-        row
+            )
     }
 }
 
@@ -539,4 +571,7 @@ struct Member {
     nickname: String,
     talking: bool,
     away: bool,
+    mic_muted: bool,
+    speaker_muted: bool,
+    commander: bool,
 }

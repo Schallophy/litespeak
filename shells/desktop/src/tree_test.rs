@@ -284,6 +284,34 @@ fn the_tree_shows_this_clients_controls(cx: &mut TestAppContext) {
     );
 }
 
+/// A member row says what that member is doing, the way the status bar says
+/// what this client is doing.
+#[gpui::test]
+fn a_member_row_carries_the_state_mark(cx: &mut TestAppContext) {
+    let (_desktop, mut cx) = tree_with_a_member(cx);
+    cx.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+
+    let row = cx
+        .debug_bounds("Alice")
+        .expect("the member row was not drawn");
+    let mark = cx
+        .debug_bounds("member-state-1")
+        .expect("the member row had no state mark");
+
+    let above = f32::from(mark.origin.y - row.origin.y);
+    let below = f32::from(row.origin.y + row.size.height - mark.origin.y - mark.size.height);
+    assert!(
+        above >= 4. && below >= 4.,
+        "the state mark is {above} from the top and {below} from the bottom of the row"
+    );
+    assert!(
+        mark.origin.x >= row.origin.x,
+        "the state mark is drawn outside the row"
+    );
+}
+
 /// The strip is a row of targets, not a footnote: its controls sit in it with
 /// room above and below rather than filling it edge to edge.
 #[gpui::test]

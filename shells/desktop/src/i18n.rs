@@ -152,14 +152,6 @@ pub fn connection_log_title(language: Language) -> &'static str {
     }
 }
 
-/// The mark next to a member who is away.
-pub fn away_label(language: Language) -> &'static str {
-    match language {
-        Language::ZhHans => "离开",
-        Language::En => "Away",
-    }
-}
-
 /// The tab that shows the chat.
 pub fn tab_chat(language: Language) -> &'static str {
     match language {
