@@ -1,20 +1,22 @@
-//! A member's avatar: initials on a colour derived from the name.
+//! A member's avatar, or the picture that stands in for one.
 //!
 //! Real avatars are server files or myTeamSpeak pictures, and fetching them is
-//! a feature of its own. What the shell can always do is give the same person
-//! the same colour and the same initials for as long as the window is open —
-//! no server data, no download, and the same picture the Android shell draws.
+//! a feature of its own. Until then one placeholder is drawn: a silhouette on
+//! a colour taken from the name, so the same person is the same colour for as
+//! long as the window is open and no two neighbours look alike.
 //!
 //! A talking member's circle carries a ring; an away member's is dimmed.
 
 use gpui::{IntoElement, div, prelude::*, px, rgb};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon, Sizable};
 
 use crate::theme::*;
 
-/// The colours initials can land on.
+/// The colours the placeholder can land on.
 ///
-/// Saturated enough for white text and close in weight to each other, so no
-/// member reads as more important than another.
+/// Saturated enough for a white silhouette and close in weight to each other,
+/// so no member reads as more important than another.
 const PALETTE: [u32; 7] = [
     0x3E7CB1, 0x5B8C5A, 0x9C6B3F, 0x7A5FA8, 0xB05A6D, 0x3F8C8C, 0x8A7B3F,
 ];
@@ -36,10 +38,9 @@ pub(crate) fn avatar(name: &str, talking: bool, away: bool, size: f32) -> impl I
         .bg(fill)
         .when(talking, |this| this.border_2().border_color(rgb(SUCCESS)))
         .child(
-            div()
-                .text_size(px(size * 0.4))
-                .text_color(rgb(0xFFFFFF))
-                .child(initials(name)),
+            Icon::new(IconName::UserRound)
+                .with_size(px(size * 0.6))
+                .text_color(rgb(0xFFFFFF).opacity(0.85)),
         )
 }
 
@@ -55,23 +56,6 @@ fn palette_index(name: &str) -> usize {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     (hash % PALETTE.len() as u64) as usize
-}
-
-/// The letters drawn on the circle.
-///
-/// A CJK name is one character per word, so one reads better than two at this
-/// size; a Latin name takes its first two.
-fn initials(name: &str) -> String {
-    let trimmed = name.trim();
-    let Some(first) = trimmed.chars().next() else {
-        return "?".to_string();
-    };
-    let take = if first as u32 > 0x2E80 { 1 } else { 2 };
-    trimmed
-        .chars()
-        .take(take)
-        .collect::<String>()
-        .to_uppercase()
 }
 
 #[cfg(test)]
@@ -90,21 +74,14 @@ mod tests {
         }
     }
 
+    /// Different people have to be able to land on different colours, or the
+    /// placeholder stops telling them apart at all.
     #[test]
-    fn a_latin_name_takes_two_letters() {
-        assert_eq!(initials("Alice"), "AL");
-        assert_eq!(initials("bob"), "BO");
-    }
-
-    #[test]
-    fn a_cjk_name_takes_one_character() {
-        assert_eq!(initials("名字"), "名");
-        assert_eq!(initials("姓"), "姓");
-    }
-
-    #[test]
-    fn an_empty_name_gets_a_placeholder() {
-        assert_eq!(initials(""), "?");
-        assert_eq!(initials("   "), "?");
+    fn different_names_do_not_all_land_on_one_colour() {
+        let colours: std::collections::BTreeSet<usize> = ["Alice", "Bob", "Carol", "Dave", "Erin"]
+            .iter()
+            .map(|name| palette_index(name))
+            .collect();
+        assert!(colours.len() > 1, "every name landed on the same colour");
     }
 }

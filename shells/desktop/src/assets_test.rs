@@ -20,6 +20,7 @@ const DRAWN: &[IconName] = &[
     IconName::Mic,
     IconName::MicOff,
     IconName::Coffee,
+    IconName::UserRound,
     IconName::Volume2,
     IconName::VolumeX,
 ];

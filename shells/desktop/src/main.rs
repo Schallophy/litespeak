@@ -93,6 +93,7 @@ gpui_kit_assets::icon_assets!(
         Volume2,
         VolumeX,
         Coffee,
+        UserRound,
     ]
 );
 
