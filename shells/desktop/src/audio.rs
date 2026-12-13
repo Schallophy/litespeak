@@ -11,6 +11,7 @@
 //! Neither waits for the server to confirm, and neither leaves stale audio
 //! behind for the moment it is switched back on.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -243,6 +244,151 @@ fn preferred(
         .unwrap_or(default)
 }
 
+/// Turns device capture buffers into the library's 48 kHz mono PCM16.
+struct Capture {
+    channels: usize,
+    resampler: Resampler,
+    mono: Vec<f32>,
+    resampled: Vec<f32>,
+    pcm: Vec<i16>,
+}
+
+impl Capture {
+    fn new(channels: usize, rate: u32) -> Self {
+        Self {
+            channels: channels.max(1),
+            resampler: Resampler::new(rate, RATE),
+            mono: Vec::new(),
+            resampled: Vec::new(),
+            pcm: Vec::new(),
+        }
+    }
+
+    /// One device buffer, downmixed and brought to 48 kHz.
+    fn frame<T>(&mut self, data: &[T]) -> &[i16]
+    where
+        T: Sample,
+        f32: FromSample<T>,
+    {
+        // The library takes mono; a stereo microphone is averaged rather than
+        // left with one channel, so a headset that only speaks on the left
+        // still gets heard.
+        self.mono.clear();
+        self.mono.extend(data.chunks(self.channels).map(|frame| {
+            let sum: f32 = frame.iter().map(|s| <f32 as Sample>::from_sample(*s)).sum();
+            sum / frame.len().max(1) as f32
+        }));
+
+        self.resampled.clear();
+        self.resampler.push(&self.mono, &mut self.resampled);
+
+        self.pcm.clear();
+        self.pcm.extend(self.resampled.iter().copied().map(to_pcm));
+        &self.pcm
+    }
+}
+
+/// Turns the library's 48 kHz mix into device buffers.
+///
+/// Everything here is in device frames; the caller owns the sample type and
+/// the channel duplication.
+struct Playback {
+    rate: u32,
+    clock: SampleClock,
+    resampler: Resampler,
+    pcm: Vec<i16>,
+    mono: Vec<f32>,
+    mixed: Vec<f32>,
+    /// Device-rate samples produced but not yet handed over.
+    ///
+    /// The resampler can produce one sample more or less than a callback asks
+    /// for; keeping the remainder means nothing is dropped and the playback
+    /// clock does not drift.
+    carry: VecDeque<f32>,
+    out: Vec<f32>,
+    /// Playback gain, moved toward the mute state rather than jumping.
+    gain: f32,
+}
+
+impl Playback {
+    fn new(rate: u32) -> Self {
+        Self {
+            rate,
+            clock: SampleClock::new(rate),
+            resampler: Resampler::new(RATE, rate),
+            pcm: Vec::new(),
+            mono: Vec::new(),
+            mixed: Vec::new(),
+            carry: VecDeque::new(),
+            out: Vec::new(),
+            gain: 1.0,
+        }
+    }
+
+    /// Fills `frames` mono samples at the device's rate.
+    ///
+    /// `read` is the voice queue: it returns how many samples it wrote.
+    fn fill(
+        &mut self,
+        frames: usize,
+        read: impl FnOnce(&mut [i16]) -> usize,
+        open: bool,
+    ) -> &[f32] {
+        let wanted = self.clock.next(frames);
+        self.pcm.resize(wanted, 0);
+        let read = read(&mut self.pcm);
+
+        self.mono.clear();
+        self.mono.extend(
+            self.pcm[..read]
+                .iter()
+                .map(|sample| f32::from(*sample) / f32::from(i16::MAX)),
+        );
+        // A starved queue plays silence, not the previous frame: a repeated
+        // frame is a click, and silence is what was actually being said.
+        self.mono.resize(wanted, 0.0);
+
+        self.mixed.clear();
+        self.resampler.push(&self.mono, &mut self.mixed);
+
+        self.carry.extend(self.mixed.iter().copied());
+        self.out.clear();
+        let take = frames.min(self.carry.len());
+        self.out.extend(self.carry.drain(..take));
+        self.out.resize(frames, 0.0);
+
+        self.apply_gain(open);
+        &self.out
+    }
+
+    /// Moves the gain toward "on" or "off" over a few milliseconds.
+    ///
+    /// Cutting the speaker on or off mid-word is a step from full amplitude to
+    /// nothing, which is heard as a click. The ramp is short enough to feel
+    /// instant and long enough not to be one.
+    fn apply_gain(&mut self, open: bool) {
+        let target = if open { 1.0 } else { 0.0 };
+        if self.gain == target {
+            if self.gain == 0.0 {
+                self.out.fill(0.0);
+            }
+            return;
+        }
+        let step = 1.0 / (FADE_SECONDS * self.rate as f32).max(1.0);
+        for sample in &mut self.out {
+            if self.gain < target {
+                self.gain = (self.gain + step).min(target);
+            } else {
+                self.gain = (self.gain - step).max(target);
+            }
+            *sample *= self.gain;
+        }
+    }
+}
+
+/// How long the mute ramp takes, in seconds.
+const FADE_SECONDS: f32 = 0.005;
+
 fn build_input<T>(
     device: &cpal::Device,
     config: StreamConfig,
@@ -253,12 +399,7 @@ where
     T: SizedSample + Send + 'static,
     f32: FromSample<T>,
 {
-    let channels = usize::from(config.channels).max(1);
-    let mut resampler = Resampler::new(config.sample_rate, RATE);
-    let mut mono: Vec<f32> = Vec::new();
-    let mut resampled: Vec<f32> = Vec::new();
-    let mut pcm: Vec<i16> = Vec::new();
-
+    let mut capture = Capture::new(usize::from(config.channels), config.sample_rate);
     device
         .build_input_stream(
             config,
@@ -266,21 +407,8 @@ where
                 if !open.load(Ordering::Relaxed) {
                     return;
                 }
-                // The library takes mono; a stereo microphone is averaged
-                // rather than left with one channel, so a headset that only
-                // speaks on the left still gets heard.
-                mono.clear();
-                mono.extend(data.chunks(channels).map(|frame| {
-                    let sum: f32 = frame.iter().map(|s| <f32 as Sample>::from_sample(*s)).sum();
-                    sum / frame.len().max(1) as f32
-                }));
-
-                resampled.clear();
-                resampler.push(&mono, &mut resampled);
-
-                pcm.clear();
-                pcm.extend(resampled.iter().copied().map(to_pcm));
-                voice.write(&pcm);
+                let pcm = capture.frame(data);
+                voice.write(pcm);
             },
             |error| log::warn!("Microphone: {error}"),
             None,
@@ -299,43 +427,16 @@ where
     T: FromSample<f32>,
 {
     let channels = usize::from(config.channels).max(1);
-    let rate = config.sample_rate;
-    let mut resampler = Resampler::new(RATE, rate);
-    let mut clock = SampleClock::new(rate);
-    let mut pcm: Vec<i16> = Vec::new();
-    let mut mono: Vec<f32> = Vec::new();
-    let mut mixed: Vec<f32> = Vec::new();
-
+    let mut playback = Playback::new(config.sample_rate);
     device
         .build_output_stream(
             config,
             move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
                 let frames = data.len() / channels;
-                let wanted = clock.next(frames);
-                pcm.resize(wanted, 0);
-                let read = voice.read(&mut pcm);
-
-                mono.clear();
-                mono.extend(
-                    pcm[..read]
-                        .iter()
-                        .map(|sample| f32::from(*sample) / f32::from(i16::MAX)),
-                );
-                // A starved queue plays silence, not the previous frame: a
-                // repeated frame is a click, and silence is what was actually
-                // being said.
-                mono.resize(wanted, 0.0);
-
-                mixed.clear();
-                resampler.push(&mono, &mut mixed);
-
-                let silent = !open.load(Ordering::Relaxed);
+                let open = open.load(Ordering::Relaxed);
+                let out = playback.fill(frames, |pcm| voice.read(pcm), open);
                 for (index, frame) in data.chunks_mut(channels).enumerate() {
-                    let sample = if silent {
-                        0.0
-                    } else {
-                        mixed.get(index).copied().unwrap_or(0.0)
-                    };
+                    let sample = out.get(index).copied().unwrap_or(0.0);
                     let value = <T as Sample>::from_sample(sample);
                     for slot in frame.iter_mut() {
                         *slot = value;
@@ -549,5 +650,236 @@ mod tests {
         // Anything past full scale is clipped rather than wrapped.
         assert_eq!(to_pcm(4.0), i16::MAX);
         assert_eq!(to_pcm(-4.0), -i16::MAX);
+    }
+
+    /// A tone at 48 kHz feeding the playback queue the way the client does:
+    /// one 20 ms frame at a time.
+    struct Tone {
+        queue: VecDeque<i16>,
+        next: usize,
+        hz: f32,
+        amp: f32,
+        /// 20 ms frames generated so far.
+        frames: usize,
+    }
+
+    impl Tone {
+        fn new(hz: f32, amp: f32) -> Self {
+            Self {
+                queue: VecDeque::new(),
+                next: 0,
+                hz,
+                amp,
+                frames: 0,
+            }
+        }
+
+        fn push_frame(&mut self) {
+            for _ in 0..960 {
+                let value = if self.hz == 0.0 {
+                    self.amp
+                } else {
+                    (2.0 * std::f32::consts::PI * self.hz * self.next as f32 / RATE as f32).sin()
+                        * self.amp
+                };
+                self.queue.push_back((value * f32::from(i16::MAX)) as i16);
+                self.next += 1;
+            }
+            self.frames += 1;
+        }
+
+        fn read(&mut self, out: &mut [i16]) -> usize {
+            let count = out.len().min(self.queue.len());
+            for slot in out.iter_mut().take(count) {
+                *slot = self.queue.pop_front().unwrap_or(0);
+            }
+            count
+        }
+    }
+
+    /// The largest step between neighbouring samples.
+    fn worst_jump(samples: &[f32]) -> f32 {
+        samples
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).abs())
+            .fold(0.0, f32::max)
+    }
+
+    /// Zeros in the middle of a tone mean a callback found the queue empty and
+    /// padded silence — the audible artifact this whole file is careful about.
+    fn has_gap(samples: &[f32]) -> bool {
+        let mut run = 0;
+        for sample in samples {
+            if *sample == 0.0 {
+                run += 1;
+                if run >= 3 {
+                    return true;
+                }
+            } else {
+                run = 0;
+            }
+        }
+        false
+    }
+
+    /// The largest step a clean sine can contain at the given rate.
+    fn slope(hz: f32, rate: f32, amp: f32) -> f32 {
+        2.0 * std::f32::consts::PI * hz / rate * amp
+    }
+
+    /// Plays one second of a tone into device callbacks of a given size, with
+    /// the frame clock feeding 20 ms frames into the queue.
+    fn play_second(rate: u32, frames: usize, hz: f32, amp: f32) -> (Vec<f32>, Tone) {
+        let mut playback = Playback::new(rate);
+        let mut tone = Tone::new(hz, amp);
+        // A few frames are queued before playback starts, as they are once
+        // audio begins arriving; before that the device plays silence anyway.
+        for _ in 0..3 {
+            tone.push_frame();
+        }
+        let mut played = Vec::new();
+        let mut elapsed = 0.0f64;
+        let callbacks = (f64::from(rate) / frames as f64).ceil() as usize;
+        for _ in 0..callbacks {
+            // The frame clock has fired once per 20 ms of device time.
+            let due = 3 + (elapsed / 0.020).floor() as usize;
+            while tone.frames < due {
+                tone.push_frame();
+            }
+            played.extend_from_slice(playback.fill(frames, |pcm| tone.read(pcm), true));
+            elapsed += frames as f64 / f64::from(rate);
+        }
+        (played, tone)
+    }
+
+    /// No click and no dropout at any device rate or buffer size the shell may
+    /// open: every step stays within what the tone itself can do, and the
+    /// queue never runs dry.
+    #[test]
+    fn playback_is_clean_at_every_rate_and_buffer_size() {
+        for rate in [48_000u32, 44_100, 96_000] {
+            for frames in [128usize, 256, 512, 1024] {
+                let (played, _) = play_second(rate, frames, 1_000.0, 0.5);
+                // The source is 48 kHz whatever the device runs at: upsampling
+                // holds each sample for two frames at 96 kHz, so the largest
+                // step is the 48 kHz one, not the device's.
+                let allowed = slope(1_000.0, RATE as f32, 0.5) * 2.0;
+                let worst = worst_jump(&played);
+                assert!(
+                    worst <= allowed,
+                    "rate {rate}, {frames} frames: a step of {worst}, the tone allows {allowed}"
+                );
+                assert!(
+                    !has_gap(&played[1_000..]),
+                    "rate {rate}, {frames} frames: the queue ran dry"
+                );
+            }
+        }
+    }
+
+    /// One second of device time must consume one second of the library's
+    /// audio. Less and the queue grows into late audio; more and it starves.
+    #[test]
+    fn playback_consumes_one_second_per_second_of_device_time() {
+        for rate in [48_000u32, 44_100, 96_000] {
+            let frames = 256usize;
+            let (_, tone) = play_second(rate, frames, 1_000.0, 0.5);
+            let callbacks = (f64::from(rate) / frames as f64).ceil() as usize;
+            let elapsed = callbacks as f64 * frames as f64 / f64::from(rate);
+
+            let generated = tone.frames * 960;
+            let consumed = generated - tone.queue.len();
+            let expected = elapsed * f64::from(RATE);
+            assert!(
+                (consumed as f64 - expected).abs() < 200.0,
+                "rate {rate}: consumed {consumed} 48 kHz samples in {elapsed:.3} s, expected {expected:.0}"
+            );
+        }
+    }
+
+    /// Capture is continuous across device buffers at its own rate and when it
+    /// has to resample: a spliced buffer would show up as a step the tone
+    /// cannot produce.
+    #[test]
+    fn capture_is_clean_at_every_rate_and_buffer_size() {
+        let (hz, amp) = (440.0, 0.5);
+        for rate in [48_000u32, 44_100] {
+            for frames in [128usize, 256, 512] {
+                let mut capture = Capture::new(1, rate);
+                let total = rate as usize;
+                let mut pcm = Vec::new();
+                let mut produced = 0;
+                while produced < total {
+                    let count = frames.min(total - produced);
+                    let data: Vec<f32> = (0..count)
+                        .map(|i| {
+                            let t = (produced + i) as f32 / rate as f32;
+                            (2.0 * std::f32::consts::PI * hz * t).sin() * amp
+                        })
+                        .collect();
+                    pcm.extend_from_slice(capture.frame(&data));
+                    produced += count;
+                }
+
+                let expected = total as f64 * f64::from(RATE) / f64::from(rate);
+                assert!(
+                    (pcm.len() as f64 - expected).abs() < 100.0,
+                    "rate {rate}, {frames} frames: {} samples, expected {expected:.0}",
+                    pcm.len()
+                );
+
+                let samples: Vec<f32> = pcm
+                    .iter()
+                    .map(|s| f32::from(*s) / f32::from(i16::MAX))
+                    .collect();
+                let allowed = slope(hz, RATE as f32, amp) * 3.0;
+                let worst = worst_jump(&samples);
+                assert!(
+                    worst <= allowed,
+                    "rate {rate}, {frames} frames: a step of {worst}, allowed {allowed}"
+                );
+            }
+        }
+    }
+
+    /// Muting the speaker mid-sound must be a ramp, not a step. A step from
+    /// full amplitude to nothing is the click this test exists for.
+    #[test]
+    fn muting_fades_instead_of_stepping() {
+        let mut playback = Playback::new(48_000);
+        let mut tone = Tone::new(0.0, 0.5); // steady level: any step is the mute
+        for _ in 0..10 {
+            tone.push_frame();
+        }
+
+        let mut played = Vec::new();
+        for _ in 0..4 {
+            played.extend_from_slice(playback.fill(256, |pcm| tone.read(pcm), true));
+        }
+        let before = *played.last().expect("the tone played");
+
+        let mut faded = Vec::new();
+        for _ in 0..4 {
+            faded.extend_from_slice(playback.fill(256, |pcm| tone.read(pcm), false));
+        }
+
+        let step = 0.5 / (FADE_SECONDS * 48_000.0);
+        // The step that matters is the first sample after the mute: a jump
+        // there is the click, and it is not visible inside either buffer.
+        let crossed = (faded[0] - before).abs();
+        assert!(
+            crossed <= step * 2.0,
+            "the mute jumped by {crossed}, the ramp moves {step} per sample"
+        );
+        let worst = worst_jump(&faded);
+        assert!(
+            worst <= step * 2.0,
+            "the ramp itself stepped by {worst}, it should move {step} per sample"
+        );
+        assert!(
+            faded.last().expect("something played").abs() < 1e-3,
+            "still audible after the ramp"
+        );
+        assert!(before > 0.4, "the tone was not playing before the mute");
     }
 }
