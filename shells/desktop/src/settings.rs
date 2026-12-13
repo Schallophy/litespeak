@@ -490,7 +490,9 @@ fn form_row(label: &'static str, content: AnyElement, focused: bool) -> Div {
             div()
                 .w(px(LABEL_W))
                 .flex_none()
-                .text_size(px(13.))
+                // The input's own text is 14, and a one-pixel mismatch reads as
+                // a mistake; the label follows it rather than the body size.
+                .text_size(px(14.))
                 .text_color(rgb(MUTED))
                 .child(label),
         )
