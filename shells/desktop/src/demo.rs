@@ -119,6 +119,15 @@ fn chat() -> Vec<ChatMessage> {
             0,
             false,
         ),
+        // Bob again, so the message grouping shows in the demo.
+        (
+            ChatScope::Channel,
+            2,
+            "Bob",
+            "I have the server up",
+            0,
+            false,
+        ),
         (
             ChatScope::Channel,
             3,
