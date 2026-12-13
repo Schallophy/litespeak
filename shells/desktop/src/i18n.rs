@@ -79,6 +79,14 @@ pub fn account_otp(language: Language) -> &'static str {
     }
 }
 
+/// Under the code field: most accounts have no two-factor to enter.
+pub fn account_otp_hint(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "已开启两步验证时填写",
+        Language::En => "Only if two-factor is on",
+    }
+}
+
 pub fn account_sign_in(language: Language) -> &'static str {
     match language {
         Language::ZhHans => "登录",

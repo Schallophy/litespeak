@@ -542,6 +542,8 @@ pub fn open_window(cx: &mut App) {
                 account_password.update(cx, |state, cx| state.set_masked(true, window, cx));
                 let account_otp =
                     cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
+                let hint = i18n::account_otp_hint(language);
+                account_otp.update(cx, |state, cx| state.set_placeholder(hint, window, cx));
                 let desktop = Desktop {
                     focus_handle,
                     columns: cx.new(|_| ResizableState::default()),
