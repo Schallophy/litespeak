@@ -3,6 +3,7 @@
 mod app;
 #[cfg(test)]
 mod assets_test;
+mod avatar;
 mod channels;
 mod chat;
 mod chat_pane;

@@ -11,7 +11,7 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, Axis, IntoElement, Styled, Window, div, prelude::*, px, rgba};
+use gpui::{AnyElement, App, Axis, IntoElement, Styled, Window, div, prelude::*, px, rgb};
 use gpui_kit::base::{ResizeHandleContext, ResizeHandleRenderer, ResizeHandleState};
 
 use crate::theme::{DIVIDER_ACTIVE, DIVIDER_HOVER, HAIRLINE};
@@ -44,7 +44,7 @@ fn render_divider(handle: &ResizeHandleContext) -> AnyElement {
         // The line fills the handle's content area exactly, so it has nothing
         // to give: a shrinkable child collapses with it.
         .flex_none()
-        .bg(rgba(color))
+        .bg(rgb(color))
         .map(|line| match handle.axis() {
             // A vertical divider between two side-by-side panels.
             Axis::Horizontal => line.w(px(1.)).h_full(),

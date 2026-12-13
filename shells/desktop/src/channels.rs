@@ -185,6 +185,20 @@ impl Desktop {
             connection.snapshot.output_muted,
             connection.snapshot.away,
         );
+        // The nickname the server has this client under; the client list is
+        // the fallback because the join can arrive before the row does.
+        let talking = connection.snapshot.own_talking;
+        let nickname = if connection.snapshot.nickname.is_empty() {
+            connection
+                .snapshot
+                .users
+                .iter()
+                .find(|user| Some(user.id) == connection.snapshot.own_client_id)
+                .map(|user| user.nickname.clone())
+                .unwrap_or_default()
+        } else {
+            connection.snapshot.nickname.clone()
+        };
 
         div()
             .flex()
@@ -195,6 +209,16 @@ impl Desktop {
             .border_t_1()
             .border_color(rgb(HAIRLINE))
             .debug_selector(|| "self-status".to_string())
+            .child(crate::avatar::avatar(&nickname, talking, away, 24.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_sm()
+                    .text_color(rgb(TEXT))
+                    .child(nickname),
+            )
             .child(self.render_control(
                 cx,
                 SelfControl::Mic,
