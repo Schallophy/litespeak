@@ -443,4 +443,96 @@ impl Session {
     pub fn audio_reset(&self) {
         self.handle.inner().clear_audio();
     }
+
+    /// A handle to the voice queues that can be moved into an audio callback.
+    ///
+    /// A device callback runs on a realtime thread and must not wait on the
+    /// session, which the UI thread holds while it sends a command. This handle
+    /// touches only the two PCM queues and keeps nothing else alive.
+    pub fn voice(&self) -> Voice {
+        Voice {
+            inner: self.handle.inner().clone(),
+        }
+    }
+}
+
+/// The voice queues, detached from the session.
+///
+/// Cloneable and cheap — one `Arc`. A shell's capture and playback callbacks
+/// each hold one, so neither a slow device nor a closing window can block the
+/// other side.
+#[derive(Clone)]
+pub struct Voice {
+    inner: Arc<handle::Inner>,
+}
+
+impl Voice {
+    /// Queues captured PCM16 (48 kHz mono) for transmission.
+    pub fn write(&self, samples: &[i16]) -> usize {
+        self.inner.push_capture(samples);
+        samples.len()
+    }
+
+    /// Fills `out` with decoded PCM16 and returns how many samples are valid.
+    pub fn read(&self, out: &mut [i16]) -> usize {
+        self.inner.read_playback(out)
+    }
+
+    /// Drops audio the microphone queued before it was muted, so unmuting does
+    /// not replay what was said while it was off.
+    pub fn clear_capture(&self) {
+        self.inner.clear_capture();
+    }
+}
+
+#[cfg(test)]
+mod voice_tests {
+    use super::*;
+
+    fn voice() -> (Voice, Arc<handle::Inner>) {
+        let (commands, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let inner = Arc::new(handle::Inner::new(commands));
+        (
+            Voice {
+                inner: inner.clone(),
+            },
+            inner,
+        )
+    }
+
+    #[test]
+    fn the_handle_reaches_the_capture_queue() {
+        let (voice, inner) = voice();
+        assert_eq!(voice.write(&[1, 2, 3]), 3);
+        assert_eq!(
+            inner.take_capture_frame(),
+            None,
+            "three samples is not a frame"
+        );
+        voice.clear_capture();
+
+        voice.write(&vec![7i16; 960]);
+        assert_eq!(
+            inner.take_capture_frame().map(|frame| frame[0]),
+            Some(7),
+            "the handle wrote somewhere else"
+        );
+    }
+
+    #[test]
+    fn the_handle_reaches_the_playback_queue() {
+        let (voice, inner) = voice();
+        inner.push_playback(&[4, 5, 6]);
+        let mut out = [0i16; 3];
+        assert_eq!(voice.read(&mut out), 3);
+        assert_eq!(out, [4, 5, 6]);
+    }
+
+    #[test]
+    fn clearing_the_capture_drops_what_was_queued() {
+        let (voice, inner) = voice();
+        voice.write(&vec![7i16; 960]);
+        voice.clear_capture();
+        assert_eq!(inner.take_capture_frame(), None);
+    }
 }
