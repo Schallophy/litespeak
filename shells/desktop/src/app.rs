@@ -185,7 +185,7 @@ impl Render for Desktop {
         let right_pane = if self.show_settings {
             self.render_settings(cx).into_any_element()
         } else {
-            self.render_right_column(cx).into_any_element()
+            self.render_right_column(window, cx).into_any_element()
         };
         let dropdown_open = self.show_settings && self.language_dropdown_open;
         let dropdown_top = SETTINGS_PAD + SETTINGS_TITLE_H + SETTINGS_GAP + CONTROL_HEIGHT + 2.;

@@ -7,7 +7,7 @@
 //! The settings page replaces the column entirely — it is a page, not a
 //! pane, and it has its own way out.
 
-use gpui::{Context, Div, MouseButton, div, prelude::*, px, rgb};
+use gpui::{Context, Div, MouseButton, Window, div, prelude::*, px, rgb};
 
 use crate::app::{Desktop, RightTab};
 use crate::i18n::{self, Language};
@@ -18,7 +18,7 @@ const TAB_HEIGHT: f32 = 40.;
 
 impl Desktop {
     /// The right column.
-    pub(crate) fn render_right_column(&mut self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_right_column(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let language = self.language;
         let tab = self.right_tab;
 
@@ -33,7 +33,7 @@ impl Desktop {
             .child(
                 match tab {
                     RightTab::Chat => self.render_chat(cx),
-                    RightTab::Log => self.render_connection_log(cx),
+                    RightTab::Log => self.render_connection_log(window, cx),
                 }
                 .flex_1()
                 .min_h(px(0.)),
