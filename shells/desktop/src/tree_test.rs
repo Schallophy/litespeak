@@ -266,8 +266,8 @@ fn the_log_starts_below_the_tabs(cx: &mut TestAppContext) {
         .debug_bounds("right-tabs")
         .expect("the tab row was not drawn");
     let log = cx
-        .debug_bounds("log-header")
-        .expect("the log header was not drawn");
+        .debug_bounds("log-rows")
+        .expect("the log rows were not drawn");
 
     let gap = f32::from(log.origin.y) - f32::from(tabs.origin.y + tabs.size.height);
     assert!(

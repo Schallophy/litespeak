@@ -214,13 +214,6 @@ pub fn address_required(language: Language) -> &'static str {
     }
 }
 
-pub fn connection_log_title(language: Language) -> &'static str {
-    match language {
-        Language::ZhHans => "连接日志",
-        Language::En => "Connection log",
-    }
-}
-
 /// The tab that shows the chat.
 pub fn tab_chat(language: Language) -> &'static str {
     match language {

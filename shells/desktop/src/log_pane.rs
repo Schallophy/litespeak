@@ -4,7 +4,6 @@ use gpui::{Context, Div, Window, div, prelude::*, px, rgb, rgba};
 use gpui_kit::component::scroll::Scrollbar;
 
 use crate::app::Desktop;
-use crate::i18n;
 use crate::session::LogLevel;
 use crate::theme::*;
 
@@ -14,10 +13,8 @@ impl Desktop {
         window: &Window,
         _cx: &mut Context<Self>,
     ) -> Div {
-        let (language, address, entries, revision) = match &self.connection {
+        let (entries, revision) = match &self.connection {
             Some(connection) => (
-                self.language,
-                connection.address.clone(),
                 connection
                     .log
                     .iter()
@@ -44,7 +41,11 @@ impl Desktop {
         // sizes and the font, not on the line.
         let stamp_shift = stamp_shift(window);
         let debug = self.show_alignment_debug;
-        let mut rows = div().flex().flex_col().py(px(6.));
+        let mut rows = div()
+            .flex()
+            .flex_col()
+            .py(px(6.))
+            .debug_selector(|| "log-rows".to_string());
         for (index, (at, text, level)) in entries.iter().enumerate() {
             // A connection can stay up past midnight; the clock alone does not
             // say which day a line belongs to then.
@@ -84,33 +85,6 @@ impl Desktop {
             .debug_selector(|| "right-column".to_string())
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .h(px(40.))
-                    .debug_selector(|| "log-header".to_string())
-                    .px(px(16.))
-                    .border_b_1()
-                    .border_color(rgb(HAIRLINE))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_sm()
-                            .text_color(rgb(MUTED))
-                            .child(i18n::connection_log_title(language)),
-                    )
-                    .child(
-                        div().flex_1().min_w(px(0.)).flex().justify_end().child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child(address),
-                        ),
-                    ),
-            )
             .child(
                 div()
                     .relative()
