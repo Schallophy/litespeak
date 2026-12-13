@@ -7,6 +7,36 @@
 
 use litespeak_client::QueuedEvent;
 
+/// Two messages are two lines no matter how alike they read, and the same
+/// message keeps its identity across frames: the selection highlight and the
+/// context menu both key on it.
+#[test]
+fn a_messages_key_is_its_own() {
+    let at = time::OffsetDateTime::from_unix_timestamp(1_700_000_000).expect("a timestamp");
+    let one = ChatMessage {
+        scope: ChatScope::Channel,
+        peer_id: 0,
+        from_id: 1,
+        from_name: "Alice".to_string(),
+        text: "same words".to_string(),
+        mine: false,
+        poke: false,
+        at,
+    };
+    let mut other = one.clone();
+    other.at = at + time::Duration::seconds(1);
+
+    assert_eq!(
+        crate::chat_pane::message_key(&one),
+        crate::chat_pane::message_key(&one.clone())
+    );
+    assert_ne!(
+        crate::chat_pane::message_key(&one),
+        crate::chat_pane::message_key(&other),
+        "two messages shared a key"
+    );
+}
+
 use crate::chat::{
     ChatMessage, ChatScope, MAX_MESSAGES, event_time, is_in_scope, message_from_event,
     poke_from_event, push_message, starts_a_day, starts_a_run,

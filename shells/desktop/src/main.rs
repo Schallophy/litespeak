@@ -53,7 +53,8 @@ actions!(
         OpenSettings,
         SetLanguageZh,
         SetLanguageEn,
-        Connect
+        Connect,
+        CopySelection
     ]
 );
 
@@ -168,6 +169,9 @@ fn main() {
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-w", CloseWindow, None),
             KeyBinding::new("cmd-,", OpenSettings, None),
+            // Text selection lives in the window, and the window is the only
+            // place that can turn one into clipboard text.
+            KeyBinding::new("cmd-c", CopySelection, Some("Desktop")),
         ]);
         let language = cx.global::<LanguagePreference>().0;
         let connections = cx.global::<Connections>().0.clone();

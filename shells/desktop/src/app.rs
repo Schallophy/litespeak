@@ -105,6 +105,12 @@ pub struct Desktop {
     pub(crate) account_email: Entity<gpui_kit::component::input::InputState>,
     pub(crate) account_password: Entity<gpui_kit::component::input::InputState>,
     pub(crate) account_otp: Entity<gpui_kit::component::input::InputState>,
+    /// The chat bubble the user selected — by right-clicking it, or by the
+    /// menu's select all.
+    ///
+    /// One bubble at a time: the menu is per bubble, and the selection of a
+    /// text run inside it is the window's, not the shell's.
+    pub(crate) chat_selected: Option<u64>,
 }
 
 /// One of this client's own states, shown at the foot of the tree.
@@ -214,7 +220,20 @@ impl Render for Desktop {
             .flex()
             .size_full()
             .bg(rgb(BG))
+            .key_context("Desktop")
             .track_focus(&self.focus_handle)
+            // Above the content, like the base root: it paints the selection
+            // and turns a selected range into clipboard text.
+            .child(gpui_kit::base::TextSelectionLayer)
+            .on_action(cx.listener(|_this, _: &crate::CopySelection, window, cx| {
+                let copied = gpui_kit::base::TextSelection::selected_text(window, cx);
+                let text = copied.trim();
+                if text.is_empty() {
+                    cx.propagate();
+                    return;
+                }
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
+            }))
             .on_action(cx.listener(|this, _: &crate::OpenSettings, _, cx| {
                 this.show_settings = true;
                 cx.notify();
@@ -582,6 +601,7 @@ pub fn open_window(cx: &mut App) {
                     account_email,
                     account_password,
                     account_otp,
+                    chat_selected: None,
                 };
                 cx.observe_global_in::<LanguagePreference>(
                     window,

@@ -11,6 +11,7 @@
 
 use gpui::{Context, Div, MouseButton, div, prelude::*, px, rgb};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 
 use crate::app::Desktop;
@@ -54,7 +55,7 @@ impl Desktop {
                 rows = rows.child(crate::day_line::day_line("chat-day", message.at));
             }
             let starts_run = crate::chat::starts_a_run(&messages, index);
-            rows = rows.child(self.render_message(message, starts_run, language));
+            rows = rows.child(self.render_message(cx, message, starts_run, language));
         }
 
         div()
@@ -75,6 +76,16 @@ impl Desktop {
                             .size_full()
                             .track_scroll(&self.chat_scroll)
                             .overflow_y_scroll()
+                            // A press elsewhere in the panel drops the bubble
+                            // selected, the way a click elsewhere would.
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    if this.chat_selected.take().is_some() {
+                                        cx.notify();
+                                    }
+                                }),
+                            )
                             .child(rows),
                     )
                     .child(Scrollbar::vertical(&self.chat_scroll)),
@@ -180,6 +191,7 @@ impl Desktop {
     /// One message.
     fn render_message(
         &self,
+        cx: &mut Context<Self>,
         message: &ChatMessage,
         starts_run: bool,
         language: Language,
@@ -195,18 +207,33 @@ impl Desktop {
                 .into_any_element();
         }
 
+        // The bubble owns the context menu and the selection highlight, and
+        // both need to find this line again, so each gets a key from the
+        // message's content. The chat is append-only, so the key is stable.
+        let key = message_key(message);
+        let selected = self.chat_selected == Some(key);
+        let entity = cx.entity();
+
         // Own messages sit on the right; everyone else's on the left. That
         // asymmetry already says who wrote it, so an own message carries no
         // name — the side of the window is the label.
         let mut bubble = div()
+            .id(("chat-bubble", key as usize))
             .max_w(px(420.))
             .px(px(10.))
             .py(px(6.))
             .rounded_md()
-            .bg(if message.mine {
+            .bg(if selected {
+                rgb(BUBBLE_SELECTED)
+            } else if message.mine {
                 rgb(SELECTED)
             } else {
                 rgb(INPUT)
+            })
+            // A border only when selected, so the bubble does not shift between
+            // the two states.
+            .when(selected, |this| {
+                this.border_1().border_color(rgb(DIVIDER_ACTIVE))
             })
             .flex()
             .flex_col();
@@ -221,12 +248,55 @@ impl Desktop {
                     .child(message.from_name.clone()),
             );
         }
-        let bubble = bubble.child(
-            div()
-                .text_sm()
-                .text_color(rgb(TEXT))
-                .child(message.text.clone()),
+        // Right-clicking the bubble selects it and opens the menu.
+        bubble = bubble.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _, _, cx| {
+                this.chat_selected = Some(key);
+                cx.notify();
+            }),
         );
+        let bubble = bubble.child(div().text_sm().text_color(rgb(TEXT)).child(
+            gpui_kit::base::SelectableText::new(("chat-text", key as usize), message.text.clone()),
+        ));
+        // The menu of one bubble: copy what is selected in the window, or the
+        // bubble itself, and select all of this bubble.
+        let copy_text = message.text.clone();
+        let bubble = bubble
+            .context_menu(move |menu, _, _| {
+                let copy_entity = entity.clone();
+                let select_entity = entity.clone();
+                let bubble_text = copy_text.clone();
+                menu.item(PopupMenuItem::new(i18n::chat_copy(language)).on_click(
+                    move |_, window, cx| {
+                        let selected = gpui_kit::base::TextSelection::selected_text(window, cx);
+                        let text = if selected.trim().is_empty() {
+                            bubble_text.clone()
+                        } else {
+                            selected
+                        };
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                        copy_entity.update(cx, |this, cx| {
+                            this.chat_selected = None;
+                            cx.notify();
+                        });
+                    },
+                ))
+                .item(
+                    PopupMenuItem::new(i18n::chat_select_all(language)).on_click(
+                        move |_, window, cx| {
+                            // A partial selection would win over the whole
+                            // bubble on the next copy.
+                            gpui_kit::base::TextSelection::clear(window, cx);
+                            select_entity.update(cx, |this, cx| {
+                                this.chat_selected = Some(key);
+                                cx.notify();
+                            });
+                        },
+                    ),
+                )
+            })
+            .into_any_element();
 
         // The time sits on the outer side of the bubble: to the right of
         // somebody else's, to the left of this client's own, so an own bubble
@@ -324,4 +394,26 @@ impl Desktop {
                     .child(i18n::chat_send(language)),
             )
     }
+}
+
+/// A message's identity, for its selection highlight and its context menu.
+///
+/// The chat is append-only, so the key is the content: a line keeps its
+/// identity across frames, two lines stay two lines, and a re-render after a
+/// new message does not move the key under it.
+pub(crate) fn message_key(message: &ChatMessage) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let source = format!(
+        "{}|{}|{}|{}|{}",
+        message.scope as u8,
+        message.peer_id,
+        message.from_id,
+        message.at.unix_timestamp_nanos(),
+        message.text
+    );
+    for byte in source.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
