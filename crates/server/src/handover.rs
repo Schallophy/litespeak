@@ -189,6 +189,7 @@ pub fn read_env_file(path: &Path) -> std::io::Result<Vec<(String, String)>> {
     Ok(values)
 }
 
+#[cfg(unix)]
 /// The path to run to replace this process.
 ///
 /// On Linux `/proc/self/exe` names the file this process was started from, and
