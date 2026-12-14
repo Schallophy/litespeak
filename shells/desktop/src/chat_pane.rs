@@ -45,6 +45,14 @@ impl Desktop {
             None => Vec::new(),
         };
 
+        let disconnected = self
+            .connection
+            .as_ref()
+            .is_none_or(|connection| connection.failed || connection.ended);
+        let connecting = self.connection.as_ref().is_some_and(|connection| {
+            !connection.is_connected() && !connection.failed && !connection.ended
+        });
+
         if messages.len() != self.seen_chat_count {
             self.seen_chat_count = messages.len();
             // A new message means the view should follow it, the way every
@@ -63,6 +71,60 @@ impl Desktop {
             rows = rows.child(self.render_message(cx, message, starts_run, language));
         }
 
+        let message_area = div()
+            .relative()
+            .flex_1()
+            .min_h(px(0.))
+            .child(
+                div()
+                    .id("chat-messages")
+                    .size_full()
+                    .track_scroll(&self.chat_scroll)
+                    .overflow_y_scroll()
+                    // A press elsewhere in the panel does not need
+                    // to undo anything: the menu is the only cue a
+                    // right-click leaves, and it paints itself.
+                    .child(rows),
+            )
+            .child(Scrollbar::vertical(&self.chat_scroll));
+        let message_area = if disconnected || (connecting && messages.is_empty()) {
+            let label = self.status_text();
+            div()
+                .flex_1()
+                .min_h(px(0.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .child(div().text_sm().text_color(rgb(MUTED)).child(label))
+                .when(disconnected, |this| {
+                    this.child(
+                        div()
+                            .id("chat-connect")
+                            .debug_selector(|| "chat-connect".to_string())
+                            .h(px(CONTROL_HEIGHT))
+                            .px(px(14.))
+                            .rounded_md()
+                            .bg(rgb(SELECTED))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_sm()
+                            .text_color(rgb(TEXT))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    this.open_connect(window, cx);
+                                }),
+                            )
+                            .child(i18n::connect_button(language)),
+                    )
+                })
+        } else {
+            message_area
+        };
+
         div()
             .size_full()
             .bg(rgb(BG))
@@ -70,24 +132,7 @@ impl Desktop {
             .flex_col()
             .debug_selector(|| "chat-panel".to_string())
             .child(self.render_scope_row(cx, scope, peer_id, &peer_name, language))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(
-                        div()
-                            .id("chat-messages")
-                            .size_full()
-                            .track_scroll(&self.chat_scroll)
-                            .overflow_y_scroll()
-                            // A press elsewhere in the panel does not need
-                            // to undo anything: the menu is the only cue a
-                            // right-click leaves, and it paints itself.
-                            .child(rows),
-                    )
-                    .child(Scrollbar::vertical(&self.chat_scroll)),
-            )
+            .child(message_area)
             .child(self.render_composer(cx, language))
     }
 
@@ -368,7 +413,11 @@ impl Desktop {
 
     /// The box the message is typed in.
     fn render_composer(&mut self, cx: &mut Context<Self>, language: Language) -> Div {
-        let can_send = !(self.chat_scope == ChatScope::Private && self.chat_peer == 0);
+        let can_send = self.can_send_chat();
+        let offline = self
+            .connection
+            .as_ref()
+            .is_none_or(|c| !c.is_connected() || c.ended);
 
         div()
             .border_t_1()
@@ -393,7 +442,8 @@ impl Desktop {
                     .child(
                         Input::new(&self.chat_input)
                             .appearance(false)
-                            .focus_bordered(false),
+                            .focus_bordered(false)
+                            .disabled(offline),
                     ),
             )
             .child(
@@ -405,16 +455,17 @@ impl Desktop {
                     .bg(rgb(SELECTED))
                     .flex()
                     .items_center()
-                    .cursor_pointer()
                     .text_sm()
                     .text_color(rgb(TEXT))
                     .when(!can_send, |this| this.opacity(0.5))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            this.send_chat_message(window, cx);
-                        }),
-                    )
+                    .when(can_send, |this| {
+                        this.cursor_pointer().on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.send_chat_message(window, cx);
+                            }),
+                        )
+                    })
                     .child(i18n::chat_send(language)),
             )
     }

@@ -21,7 +21,10 @@ use crate::window_move::{self, WindowMoveState};
 use crate::window_root::WindowRoot;
 
 pub(crate) struct ConnectWindow {
+    parent: gpui::AnyWindowHandle,
     desktop: WeakEntity<Desktop>,
+    autofilled: bool,
+    storage_failed: bool,
     language: Language,
     title_baseline: f32,
     title_metrics: Option<crate::typography::Metrics>,
@@ -44,11 +47,18 @@ impl ConnectWindow {
     pub(crate) fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
+        parent: gpui::AnyWindowHandle,
         desktop: WeakEntity<Desktop>,
         language: Language,
     ) -> Self {
         let debug_alignment = crate::debug::show_alignment_debug();
-        let saved = crate::persist::load();
+        let (saved, error) = match crate::persist::load() {
+            Ok(saved) => (saved, None),
+            Err(_) => (
+                Default::default(),
+                Some(i18n::storage_error(language).to_owned()),
+            ),
+        };
         let address = cx.new(|cx| InputState::new(window, cx));
         let nickname = cx.new(|cx| InputState::new(window, cx));
         let password = cx.new(|cx| InputState::new(window, cx));
@@ -82,12 +92,15 @@ impl ConnectWindow {
             close_rect: None,
             debug_alignment,
             content_height: 0.,
+            parent,
             desktop,
+            autofilled: !saved.password.is_empty(),
+            storage_failed: error.is_some(),
             language,
             address,
             nickname,
             password,
-            error: None,
+            error,
             window_move: WindowMoveState::default(),
         };
         this.refresh_text_metrics(window);
@@ -133,19 +146,32 @@ impl ConnectWindow {
 
     fn on_input_event(
         &mut self,
-        _: &Entity<InputState>,
+        source: &Entity<InputState>,
         event: &InputEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.autofilled && matches!(event, InputEvent::Change) {
+            if source == &self.address {
+                self.autofilled = false;
+                self.password
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+            } else if source == &self.password {
+                self.autofilled = false;
+            }
+        }
         if matches!(event, InputEvent::PressEnter { .. }) {
             self.submit(window, cx);
         }
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let address = self.address.read(cx).value().to_string();
-        if address.trim().is_empty() {
+        self.connect(false, window, cx);
+    }
+
+    fn connect(&mut self, temporary: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let address = self.address.read(cx).value().trim().to_string();
+        if address.is_empty() {
             self.error = Some(i18n::address_required(self.language).to_string());
             cx.notify();
             return;
@@ -158,29 +184,43 @@ impl ConnectWindow {
             nickname
         };
         let password = self.password.read(cx).value().to_string();
-        let stored_password = password.clone();
+        let identity = if temporary {
+            String::new()
+        } else {
+            let saved = crate::persist::SavedConnection {
+                address: address.clone(),
+                nickname: nickname.clone(),
+                password: password.clone(),
+            };
+            let Ok(identity) = crate::persist::prepare(&saved, self.storage_failed) else {
+                self.storage_failed = true;
+                self.error = Some(i18n::storage_error(self.language).to_owned());
+                cx.notify();
+                return;
+            };
+            self.storage_failed = false;
+            identity
+        };
         let config = SessionConfig {
-            address: address.clone(),
-            nickname: nickname.clone(),
+            identity,
+            address,
+            nickname,
             server_password: (!password.is_empty()).then_some(password),
             ..SessionConfig::default()
         };
-        crate::persist::save(&crate::persist::SavedConnection {
-            address: address.clone(),
-            nickname,
-            password: stored_password,
-        });
 
-        match self
-            .desktop
-            .update(cx, |desktop, cx| desktop.start_connection(config, cx))
-        {
-            Ok(Ok(())) => window.remove_window(),
-            Ok(Err(error)) => {
+        let result = self.parent.update(cx, |_, parent, cx| {
+            self.desktop.update(cx, |desktop, cx| {
+                desktop.start_connection(config, parent, cx)
+            })
+        });
+        match result {
+            Ok(Ok(Ok(()))) => window.remove_window(),
+            Ok(Ok(Err(error))) => {
                 self.error = Some(error);
                 cx.notify();
             }
-            Err(error) => {
+            Ok(Err(error)) | Err(error) => {
                 self.error = Some(error.to_string());
                 cx.notify();
             }
@@ -337,6 +377,20 @@ impl Render for ConnectWindow {
                     .child(field(i18n::address_label(language), &self.address))
                     .child(field(i18n::nickname_label(language), &self.nickname))
                     .child(field(i18n::password_label(language), &self.password))
+                    .when(self.storage_failed, |el| {
+                        el.child(
+                            div()
+                                .id("temporary-connect")
+                                .text_sm()
+                                .text_color(rgb(TEXT))
+                                .cursor_pointer()
+                                .underline()
+                                .child(i18n::temporary_connect(language))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.connect(true, window, cx)
+                                })),
+                        )
+                    })
                     .child(
                         div()
                             .h(px(CONTROL_HEIGHT))
@@ -452,35 +506,48 @@ impl Desktop {
         }
     }
 
-    /// Sends what was typed in the chat.
-    ///
-    /// The scope decides where it goes: the channel, the server, or the
-    /// client the private conversation is with. An empty message is not sent
-    /// at all — the server would answer it with nothing.
+    pub(crate) fn can_send_chat(&self) -> bool {
+        self.connection.as_ref().is_some_and(|c| {
+            c.is_connected()
+                && c.session.is_some()
+                && !c.ended
+                && c.outgoing.is_none()
+                && c.recipient(self.chat_scope, self.chat_peer).is_some()
+        })
+    }
+
+    pub(crate) fn on_chat_input(
+        &mut self,
+        input: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(event, InputEvent::PressEnter { shift: false, .. })
+            && !input.read(cx).is_composing()
+        {
+            self.send_chat_message(window, cx);
+        }
+    }
+
     pub(crate) fn send_chat_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_send_chat() || self.chat_input.read(cx).is_composing() {
+            return;
+        }
         let text = self.chat_input.read(cx).value().trim().to_string();
         if text.is_empty() {
             return;
         }
-        let Some(connection) = &self.connection else {
+        let Some(connection) = self.connection.as_mut() else {
             return;
         };
-        let Some(args) = send_text_args(self.chat_scope, self.chat_peer, &text) else {
-            // A private message with nobody to send it to is not a message.
+        let Some(recipient) = connection.recipient(self.chat_scope, self.chat_peer) else {
             return;
         };
-        let error = connection.exec("send_text", &args);
-        // The box is emptied either way: a message the server refused is
-        // still a message the user wrote, and they may want to send it
-        // again.
+        connection.send_chat(recipient, text);
         self.chat_input
-            .update(cx, |state, cx| state.set_value(String::new(), window, cx));
-        if !error.is_empty() {
-            self.connection
-                .as_mut()
-                .expect("the connection is there")
-                .push_error(&error);
-        }
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
     }
 
     /// Opens the private conversation with a client.
@@ -589,7 +656,8 @@ impl Desktop {
         }
     }
 
-    pub(crate) fn open_connect(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let parent = window.window_handle();
         let desktop = cx.entity().downgrade();
         let language = self.language;
         let options = WindowOptions {
@@ -608,7 +676,8 @@ impl Desktop {
         let desktop_for_handle = desktop.clone();
         let window_task = cx.open_window(options, move |window, cx| {
             crate::window::hide_minimize_and_zoom(window);
-            let content = cx.new(|cx| ConnectWindow::new(window, cx, desktop.clone(), language));
+            let content =
+                cx.new(|cx| ConnectWindow::new(window, cx, parent, desktop.clone(), language));
             cx.new(|_cx| WindowRoot::new(content))
         });
         cx.spawn(async move |_this, cx| {
@@ -625,6 +694,7 @@ impl Desktop {
     pub(crate) fn start_connection(
         &mut self,
         config: SessionConfig,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let address = config.address.clone();
@@ -633,11 +703,11 @@ impl Desktop {
         let account = self.account.as_ref().filter(|account| account.logged_in());
         let connection =
             Connection::connect(1, config, address, account.map(|account| account.session()))?;
+        self.reset_session(window, cx);
         self.connection = Some(connection);
-        self.seen_log_revision = 0;
         self.start_audio();
         self.sync_connections(cx);
-        self.start_poll(cx);
+
         cx.notify();
         Ok(())
     }
@@ -744,13 +814,29 @@ impl Desktop {
         self.connection.take();
     }
 
+    pub(crate) fn reset_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.audio = None;
+        self.connection = None;
+        self.password_prompt = None;
+        self.folded_channels.clear();
+        self.fold_animations.clear();
+        self.chat_selected = None;
+        self.chat_peer = 0;
+        self.chat_peer_name.clear();
+        self.chat_scope = crate::chat::ChatScope::Channel;
+        self.right_tab = crate::app::RightTab::Chat;
+        self.seen_chat_count = 0;
+        self.seen_log_revision = 0;
+        self.chat_scroll = gpui::ScrollHandle::new();
+        self.log_scroll = gpui::ScrollHandle::new();
+        self.demo_status = None;
+        self.chat_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.set_chat_placeholder(window, cx);
+    }
+
     pub(crate) fn disconnect_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Dropping the connection says goodbye: `Connection`'s `Drop` closes
-        // the session, which sends `clientdisconnect` and waits for it to go
-        // out. Taking it here and letting it fall out of scope is the whole
-        // disconnect.
-        self.connection.take();
-        self.poll_task.take();
+        self.reset_session(window, cx);
         self.recompute_status(window);
         self.sync_connections(cx);
         cx.notify();
@@ -800,13 +886,13 @@ impl Desktop {
         cx.set_menus(app_menus(language, &entries));
     }
 
-    fn start_poll(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_poll(&mut self, cx: &mut Context<Self>) {
         self.poll_task = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(100))
                     .await;
-                let alive = this.update(cx, |this, cx| {
+                let poll = this.update(cx, |this, cx| {
                     // The account first: a login decides whether account avatars
                     // can be fetched at all, and the connection's fetcher is
                     // told before it polls.
@@ -841,17 +927,19 @@ impl Desktop {
                         if changed {
                             cx.notify();
                         }
-                        return false;
+                        return;
                     };
                     changed |= connection.poll();
+                    if connection.ended {
+                        this.audio = None;
+                    }
                     if changed {
                         this.sync_connections(cx);
                         cx.notify();
                     }
                     this.apply_audio_state();
-                    true
                 });
-                if !alive.unwrap_or(false) {
+                if poll.is_err() {
                     break;
                 }
             }

@@ -228,3 +228,64 @@ fn the_settings_page_carries_the_sign_in_form(cx: &mut TestAppContext) {
         "the sign-in button was not drawn"
     );
 }
+
+/// Resetting a session clears conversation state and the chat draft.
+#[gpui::test]
+fn resetting_a_session_clears_chat_state(cx: &mut TestAppContext) {
+    let (desktop, mut cx) = desktop(cx, 1000., false, None);
+    cx.update(|window, cx| {
+        desktop.update(cx, |desktop, cx| {
+            desktop.chat_input.update(cx, |input, cx| {
+                input.set_value("synthetic draft", window, cx);
+            });
+            desktop.open_private_chat(7, "Bob".to_string());
+            desktop.seen_chat_count = 3;
+            desktop.seen_log_revision = 4;
+            crate::demo::apply_phase(desktop, 1);
+            desktop.reset_session(window, cx);
+        });
+    });
+
+    cx.update(|_, cx| {
+        let desktop = desktop.read(cx);
+        assert_eq!(desktop.chat_peer, 0);
+        assert!(desktop.chat_peer_name.is_empty());
+        assert_eq!(desktop.chat_scope, crate::chat::ChatScope::Channel);
+        assert_eq!(desktop.seen_chat_count, 0);
+        assert_eq!(desktop.seen_log_revision, 0);
+        assert!(desktop.demo_status.is_none());
+        assert!(desktop.connection.is_none());
+        assert!(desktop.chat_input.read(cx).value().is_empty());
+    });
+}
+
+/// A draft can be edited before connecting and must survive a send attempt.
+#[gpui::test]
+fn disconnected_chat_send_preserves_the_draft(cx: &mut TestAppContext) {
+    let (desktop, mut cx) = desktop(cx, 1000., false, None);
+    cx.update(|window, cx| {
+        desktop.update(cx, |desktop, cx| {
+            desktop.chat_input.update(cx, |input, cx| {
+                input.set_value("synthetic draft", window, cx);
+            });
+            assert!(!desktop.can_send_chat());
+            desktop.send_chat_message(window, cx);
+        });
+    });
+
+    cx.update(|_, cx| {
+        assert_eq!(
+            desktop.read(cx).chat_input.read(cx).value(),
+            "synthetic draft"
+        );
+    });
+}
+
+#[gpui::test]
+fn disconnected_chat_offers_a_connection(cx: &mut TestAppContext) {
+    let (_desktop, mut cx) = two_columns(cx, 1000.);
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    assert!(cx.debug_bounds("chat-connect").is_some());
+}

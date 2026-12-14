@@ -69,7 +69,34 @@ pub(crate) struct LogEntry {
 
 const MAX_LOG_ENTRIES: usize = 200;
 
+/// One in-flight write makes a send_text acknowledgement unambiguous.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum Recipient {
+    Channel(i64),
+    Server,
+    Client(i32, String),
+}
+
+impl Recipient {
+    pub(crate) fn args(&self, text: &str) -> Option<String> {
+        use crate::chat::ChatScope;
+        let (scope, id) = match self {
+            Self::Channel(_) => (ChatScope::Channel, 0),
+            Self::Server => (ChatScope::Server, 0),
+            Self::Client(id, _) => (ChatScope::Private, *id),
+        };
+        crate::connect::send_text_args(scope, id, text)
+    }
+}
+
+pub(crate) struct Outgoing {
+    pub(crate) recipient: Recipient,
+    pub(crate) text: String,
+    pub(crate) failed: bool,
+}
+
 pub(crate) struct Connection {
+    pub(crate) outgoing: Option<Outgoing>,
     pub(crate) id: u64,
     pub(crate) address: String,
     /// The live session, when there is one.
@@ -120,6 +147,7 @@ impl Connection {
             log: Vec::new(),
             chat: Vec::new(),
             log_revision: 0,
+            outgoing: None,
             ended: false,
             failed: false,
             was_connected: false,
@@ -145,6 +173,7 @@ impl Connection {
             log: Vec::new(),
             chat: Vec::new(),
             log_revision: 0,
+            outgoing: None,
             ended: false,
             failed: false,
             was_connected: false,
@@ -168,6 +197,7 @@ impl Connection {
             log,
             chat,
             log_revision: revision,
+            outgoing: None,
             ended: false,
             failed: false,
             was_connected: true,
@@ -287,7 +317,49 @@ impl Connection {
         });
     }
 
+    pub(crate) fn recipient(&self, scope: crate::chat::ChatScope, peer: i32) -> Option<Recipient> {
+        use crate::chat::ChatScope;
+        match scope {
+            ChatScope::Channel => self.snapshot.own_channel_id.map(Recipient::Channel),
+            ChatScope::Server => Some(Recipient::Server),
+            ChatScope::Private => self
+                .snapshot
+                .users
+                .iter()
+                .find(|u| u.id == peer && peer != 0)
+                .map(|u| Recipient::Client(peer, u.uid.clone())),
+        }
+    }
+
+    pub(crate) fn send_chat(&mut self, recipient: Recipient, text: String) {
+        let Some(args) = recipient.args(&text) else {
+            return;
+        };
+        let error = self.exec("send_text", &args);
+        self.outgoing = Some(Outgoing {
+            recipient,
+            text,
+            failed: !error.is_empty(),
+        });
+        if !error.is_empty() {
+            self.push_error(&error)
+        }
+    }
+
+    fn fail_outgoing(&mut self) {
+        if let Some(outgoing) = self.outgoing.as_mut() {
+            outgoing.failed = true;
+        }
+    }
+
     fn record_event(&mut self, event: QueuedEvent) {
+        if text_field(&event, "command") == "send_text" {
+            match event.kind.as_str() {
+                "command_ok" => self.outgoing = None,
+                "command_error" => self.fail_outgoing(),
+                _ => {}
+            }
+        }
         let kind = match event.kind.as_str() {
             "connected" => {
                 self.ended = false;
@@ -299,6 +371,7 @@ impl Connection {
                 }
             }
             "disconnected" => {
+                self.fail_outgoing();
                 self.ended = true;
                 LogKind::Disconnected
             }
@@ -309,6 +382,7 @@ impl Connection {
             }
             "error" => {
                 if bool_field(&event, "terminal") {
+                    self.fail_outgoing();
                     self.ended = true;
                     self.failed = true;
                 }
@@ -429,4 +503,42 @@ fn bool_field(event: &QueuedEvent, key: &str) -> bool {
 /// nothing.
 pub(crate) fn local_now() -> time::OffsetDateTime {
     time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc())
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    use crate::chat::ChatScope;
+    fn pending() -> Connection {
+        let mut c = crate::demo::connection();
+        c.outgoing = Some(Outgoing {
+            recipient: Recipient::Channel(1),
+            text: "hello".into(),
+            failed: false,
+        });
+        c
+    }
+    #[test]
+    fn only_text_receipts_settle_the_pending_message() {
+        let mut c = pending();
+        c.record_event(QueuedEvent::new("command_ok").str("command", "clientmove"));
+        assert!(c.outgoing.is_some());
+        c.record_event(QueuedEvent::new("command_error").str("command", "send_text"));
+        let m = c.outgoing.as_ref().unwrap();
+        assert!(m.failed);
+        assert_eq!(m.text, "hello");
+        c.record_event(QueuedEvent::new("command_ok").str("command", "send_text"));
+        assert!(c.outgoing.is_none());
+    }
+    #[test]
+    fn retry_target_changes_when_a_channel_or_identity_changes() {
+        let mut c = pending();
+        let peer = c.recipient(ChatScope::Private, 2).unwrap();
+        c.snapshot.users.iter_mut().find(|u| u.id == 2).unwrap().uid = "uid-6".into();
+        assert!(c.recipient(ChatScope::Private, 2) != Some(peer));
+        c.snapshot.own_channel_id = Some(2);
+        assert!(c.recipient(ChatScope::Channel, 0) != Some(Recipient::Channel(1)));
+        c.record_event(QueuedEvent::new("disconnected"));
+        assert!(c.outgoing.as_ref().unwrap().failed);
+    }
 }

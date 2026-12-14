@@ -1,66 +1,148 @@
-//! The last connection form values, kept beside the app's own data.
-//!
-//! The password is stored in the same 0600 file so the form can be refilled.
-//! An unauthenticated identity is not stored: the myTeamSpeak sign-in will
-//! supply that.
-
+//! Only the last address and nickname belong in the connection file.
+//! Passwords are scoped to the server. The local TS identity survives logout.
+use keyring::{Entry, Error};
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use tempfile::NamedTempFile;
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct SavedConnection {
     pub(crate) address: String,
     pub(crate) nickname: String,
+    #[serde(skip_serializing)]
     pub(crate) password: String,
 }
 
-pub(crate) fn load() -> SavedConnection {
-    let Some(path) = config_path() else {
-        return SavedConnection::default();
-    };
-    fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+fn entry(name: &str) -> keyring::Result<Entry> {
+    Entry::new("io.github.Schallophy.LiteSpeak", name)
 }
 
-pub(crate) fn save(connection: &SavedConnection) {
-    let Some(path) = config_path() else {
-        return;
-    };
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    if fs::create_dir_all(parent).is_err() {
-        return;
+fn identity(key: &Entry) -> keyring::Result<String> {
+    match key.get_password() {
+        Err(Error::NoEntry) => {
+            let value = litespeak_client::identity_to_ts_str(&litespeak_client::Identity::create());
+            key.set_password(&value)?;
+            Ok(value)
+        }
+        Ok(value) if value.is_empty() => Err(Error::Invalid("identity".into(), "empty".into())),
+        other => other,
     }
-    let Some(bytes) = serde_json::to_vec_pretty(connection).ok() else {
-        return;
-    };
-    let temp = path.with_extension("json.tmp");
-    if fs::write(&temp, bytes).is_err() {
-        return;
-    }
-    if fs::rename(&temp, &path).is_err() {
-        let _ = fs::remove_file(&temp);
-        return;
-    }
-    restrict_permissions(&path);
 }
 
-fn config_path() -> Option<PathBuf> {
+fn password(address: &str) -> keyring::Result<Entry> {
+    entry(&format!("server:{}", address.trim()))
+}
+
+pub(crate) fn load() -> anyhow::Result<SavedConnection> {
+    let path = config_path()?;
+    if !path.try_exists()? {
+        return Ok(SavedConnection::default());
+    }
+    load_from(&path, password)
+}
+
+fn load_from(
+    path: &Path,
+    lookup: impl FnOnce(&str) -> keyring::Result<Entry>,
+) -> anyhow::Result<SavedConnection> {
+    let bytes = fs::read(path)?;
+    let mut saved: SavedConnection = serde_json::from_slice(&bytes)?;
+    if !saved.address.is_empty() {
+        let key = lookup(&saved.address)?;
+        if !saved.password.is_empty() {
+            // Keep the old file intact until the secret has been accepted.
+            key.set_password(&saved.password)?;
+        } else {
+            saved.password = match key.get_password() {
+                Ok(value) => value,
+                Err(Error::NoEntry) => String::new(),
+                Err(e) => return Err(e.into()),
+            };
+        }
+    }
+    if serde_json::from_slice::<serde_json::Value>(&bytes)?
+        .get("password")
+        .is_some()
+    {
+        write(path, &saved)?;
+    }
+    Ok(saved)
+}
+
+pub(crate) fn prepare(saved: &SavedConnection, retry: bool) -> anyhow::Result<String> {
+    // Never overwrite a legacy file after an unsuccessful migration.
+    if retry {
+        load()?;
+    }
+    let id = identity(&entry("identity")?)?;
+    save(saved)?;
+    Ok(id)
+}
+
+fn save(saved: &SavedConnection) -> anyhow::Result<()> {
+    let path = config_path()?;
+    let temp = stage(&path, saved)?;
+    let key = password(&saved.address)?;
+    if saved.password.is_empty() {
+        match key.delete_credential() {
+            Ok(()) | Err(Error::NoEntry) => (),
+            Err(e) => return Err(e.into()),
+        }
+    } else {
+        key.set_password(&saved.password)?;
+    }
+    temp.persist(path)?;
+    Ok(())
+}
+
+fn write(path: &Path, saved: &SavedConnection) -> anyhow::Result<()> {
+    stage(path, saved)?.persist(path)?;
+    Ok(())
+}
+
+fn stage(path: &Path, saved: &SavedConnection) -> anyhow::Result<NamedTempFile> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("missing config directory"))?;
+    fs::create_dir_all(dir)?;
+    let temp = NamedTempFile::new_in(dir)?;
+    serde_json::to_writer_pretty(temp.as_file(), saved)?;
+    Ok(temp)
+}
+
+fn config_path() -> anyhow::Result<PathBuf> {
     directories::ProjectDirs::from("io.github", "Schallophy", "LiteSpeak")
         .map(|dirs| dirs.config_dir().join("connection.json"))
+        .ok_or_else(|| anyhow::anyhow!("missing config directory"))
 }
 
-#[cfg(unix)]
-fn restrict_permissions(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn migrate_only_after_keyring_accepts_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connection.json");
+        let old = br#"{"address":"example.com","nickname":"Alice","password":"fixture"}"#;
+        fs::write(&path, old).unwrap();
+        assert!(load_from(&path, |_| Err(Error::NoEntry)).is_err());
+        assert_eq!(fs::read(&path).unwrap(), old);
+        let key = Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+        let saved = load_from(&path, |_| Ok(key)).unwrap();
+        assert_eq!(saved.password, "fixture");
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(json.get("password").is_none());
+        assert_eq!(json["nickname"], "Alice");
+        fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn generated_identity_round_trips() {
+        let key = Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+        let id = identity(&key).unwrap();
+        assert!(id == identity(&key).unwrap());
+        let restored = litespeak_client::Identity::new_from_ts_str(&id).unwrap();
+        assert!(id == litespeak_client::identity_to_ts_str(&restored));
+    }
 }
-
-#[cfg(not(unix))]
-fn restrict_permissions(_path: &Path) {}

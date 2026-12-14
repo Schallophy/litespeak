@@ -484,3 +484,31 @@ pub fn log_command_error(
         }
     }
 }
+
+pub fn storage_error(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "存储失败，请解锁凭据库并检查配置权限。",
+        Language::En => "Check credential store and config access.",
+    }
+}
+
+pub fn recover_message(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "发送未确认",
+        Language::En => "Delivery unconfirmed",
+    }
+}
+
+pub fn retry(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "重试",
+        Language::En => "Retry",
+    }
+}
+
+pub fn temporary_connect(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "使用临时身份连接，本次不保存",
+        Language::En => "Connect with a temporary identity without saving",
+    }
+}

@@ -38,13 +38,21 @@ serde = { version = "1", features = ["derive"] }
 time = { version = "0.3", features = ["local-offset"] }
 serde_json = "1"
 directories = "6"
+tempfile = "3"
 
 [dev-dependencies]
 # `test-support` gives the crate the layout test harness: it opens a real
 # window of a chosen size and reports where each element landed.
 gpui = { package = "gpui-fast", version = "=0.1.22", features = ["test-support"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust", "vendored"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3.6.3", features = ["windows-native"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", features = ["apple-native"] }
 cocoa = "0.26"
 objc = "0.2"
 raw-window-handle = "0.6"

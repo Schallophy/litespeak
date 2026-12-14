@@ -461,6 +461,7 @@ pub async fn run(
                                     ),
                                 )
                                 .str("missing_permission", "")
+                                .str("command", name)
                                 .int("command_id", i32::from(id)),
                         );
                     }
@@ -778,6 +779,7 @@ fn handle_stream_item(
                                     .map(|p| format!("{p:?}"))
                                     .unwrap_or_default(),
                             )
+                            .str("command", command.as_deref().unwrap_or_default())
                             .int("command_id", handle.0 as i32),
                     );
                 }
@@ -789,7 +791,9 @@ fn handle_stream_item(
                 // command that caused it even when several are in flight.
                 Ok(()) => {
                     inner.push_event(
-                        QueuedEvent::new("command_ok").int("command_id", handle.0 as i32),
+                        QueuedEvent::new("command_ok")
+                            .str("command", command.as_deref().unwrap_or_default())
+                            .int("command_id", handle.0 as i32),
                     );
                 }
             }
@@ -2360,15 +2364,21 @@ fn handle_command(
                 TextTarget::Channel => MessageTarget::Channel,
                 TextTarget::Client(id) => MessageTarget::Client(ClientId(id as u16)),
             };
-            let command = match connection.get_state() {
-                Ok(book) => book.send_message(target, &message),
-                Err(e) => {
-                    push_command_error(inner, &e.to_string());
-                    return true;
-                }
-            };
-            if let Err(e) = command.send(connection) {
-                push_command_error(inner, &e.to_string());
+            // A successful enqueue alone cannot tell a composer whether the
+            // server accepted the message. Track the same reply as other writes.
+            let result = connection
+                .get_state()
+                .map(|book| book.send_message(target, &message))
+                .and_then(|packet| packet.send_with_result(connection));
+            match result {
+                Ok(handle) => inner.record_command_name(handle.0, "send_text"),
+                Err(e) => inner.push_event(
+                    QueuedEvent::new("command_error")
+                        .str("command", "send_text")
+                        .int("code", 0)
+                        .str("message", e.to_string())
+                        .str("missing_permission", ""),
+                ),
             }
         }
 

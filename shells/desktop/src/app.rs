@@ -631,7 +631,7 @@ pub fn open_window(cx: &mut App) {
                     )
                     .detach();
                 }
-                let desktop = Desktop {
+                let mut desktop = Desktop {
                     focus_handle,
                     columns: cx.new(|_| ResizableState::default()),
                     window_move: WindowMoveState::default(),
@@ -675,6 +675,9 @@ pub fn open_window(cx: &mut App) {
                     account_password_masked: true,
                     chat_selected: None,
                 };
+                cx.subscribe_in(&desktop.chat_input, window, Desktop::on_chat_input)
+                    .detach();
+                desktop.start_poll(cx);
                 cx.observe_global_in::<LanguagePreference>(
                     window,
                     |this: &mut Desktop, window, cx| {
