@@ -81,7 +81,10 @@ impl Desktop {
     fn render_header(&self, language: Language, cx: &mut Context<Self>) -> Div {
         div()
             .h(px(HEADER_H))
-            .px(px(20.))
+            // The cross sits at the same offset from the window's right edge
+            // as the title bar's gear, so the two occupy the same place.
+            .pl(px(20.))
+            .pr(px(12.))
             .flex()
             .items_center()
             .justify_between()
