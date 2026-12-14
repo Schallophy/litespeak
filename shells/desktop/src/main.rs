@@ -112,6 +112,7 @@ gpui_kit_assets::icon_assets!(
         Eye,
         EyeOff,
         Settings,
+        X,
     ]
 );
 

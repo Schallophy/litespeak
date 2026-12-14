@@ -54,14 +54,6 @@ pub fn settings_title(language: Language) -> &'static str {
     }
 }
 
-/// The header's close button.
-pub fn settings_done(language: Language) -> &'static str {
-    match language {
-        Language::ZhHans => "完成",
-        Language::En => "Done",
-    }
-}
-
 /// The group that holds the language row.
 pub fn settings_general(language: Language) -> &'static str {
     match language {

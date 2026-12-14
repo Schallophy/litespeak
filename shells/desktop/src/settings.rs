@@ -96,14 +96,13 @@ impl Desktop {
                 div()
                     .id("settings-done")
                     .debug_selector(|| "settings-done".to_string())
+                    .w(px(28.))
                     .h(px(28.))
-                    .px(px(8.))
                     .rounded(px(6.))
                     .flex()
                     .items_center()
+                    .justify_center()
                     .cursor_pointer()
-                    .text_size(px(13.))
-                    .text_color(rgb(TEXT))
                     .hover(|this| this.bg(rgb(HOVER)))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -113,7 +112,11 @@ impl Desktop {
                             cx.notify();
                         }),
                     )
-                    .child(i18n::settings_done(language)),
+                    .child(
+                        Icon::new(IconName::X)
+                            .with_size(px(16.))
+                            .text_color(rgb(MUTED)),
+                    ),
             )
     }
 
