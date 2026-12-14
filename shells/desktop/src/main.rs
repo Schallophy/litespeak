@@ -34,6 +34,7 @@ mod theme;
 #[cfg(test)]
 mod tree_test;
 mod typography;
+mod voice;
 mod window;
 mod window_move;
 mod window_root;

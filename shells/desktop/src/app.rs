@@ -3,9 +3,9 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, canvas, div, point, prelude::*, px, rgb, rgba, size,
+    AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollHandle, TitlebarOptions,
+    Window, WindowBounds, WindowOptions, canvas, div, point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
@@ -100,6 +100,11 @@ pub struct Desktop {
     ///
     /// Dropping this stops both devices, which is what a disconnect is.
     pub(crate) audio: Option<crate::audio::Audio>,
+    /// Persisted local voice routing and talk mode.
+    pub(crate) voice_preferences: crate::voice::Preferences,
+    pub(crate) push_to_talk_active: bool,
+    pub(crate) microphone_test: Option<crate::audio::MicrophoneTest>,
+    pub(crate) voice_error: Option<String>,
     /// The myTeamSpeak account side, when it could be started.
     ///
     /// Not part of the connection: signing in works before a server is chosen
@@ -234,6 +239,24 @@ impl Render for Desktop {
             .bg(rgb(BG))
             .key_context("Desktop")
             .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.voice_preferences.push_to_talk
+                    && event.keystroke.key == "f8"
+                    && !event.is_held
+                {
+                    this.push_to_talk_active = true;
+                    this.apply_audio_state();
+                    cx.notify();
+                }
+            }))
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+                if event.keystroke.key == "f8" {
+                    this.push_to_talk_active = false;
+                    this.microphone_test = None;
+                    this.apply_audio_state();
+                    cx.notify();
+                }
+            }))
             // Above the content, like the base root: it paints the selection
             // and turns a selected range into clipboard text.
             .child(gpui_kit::base::TextSelectionLayer)
@@ -663,6 +686,10 @@ pub fn open_window(cx: &mut App) {
                     right_tab: crate::app::RightTab::Chat,
                     demo_status: None,
                     audio: None,
+                    voice_preferences: crate::voice::Preferences::load(),
+                    push_to_talk_active: false,
+                    microphone_test: None,
+                    voice_error: None,
                     account: crate::account::Account::start(Some(
                         litespeak_client::account::credentials::default_credential_file(),
                     )),
@@ -712,6 +739,30 @@ pub fn open_window(cx: &mut App) {
                 )
                 .detach();
                 desktop
+            });
+            let focus_handle = desktop.read(cx).focus_handle.clone();
+            let desktop_on_blur = desktop.downgrade();
+            window
+                .on_focus_out(&focus_handle, cx, move |_, _, cx| {
+                    if let Some(desktop) = desktop_on_blur.upgrade() {
+                        desktop.update(cx, |this, cx| {
+                            this.push_to_talk_active = false;
+                            this.apply_audio_state();
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            desktop.update(cx, |_, cx| {
+                cx.observe_window_activation(window, |this, window, cx| {
+                    if window.is_active(cx) == Some(false) {
+                        this.push_to_talk_active = false;
+                        this.microphone_test = None;
+                        this.apply_audio_state();
+                        cx.notify();
+                    }
+                })
+                .detach();
             });
             if demo::enabled() {
                 demo::start_carousel(desktop.clone(), cx);

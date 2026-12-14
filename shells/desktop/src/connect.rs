@@ -718,12 +718,16 @@ impl Desktop {
     /// A device that will not open is logged and the rest of the shell carries
     /// on: a client without a microphone is a listener, which is still a
     /// perfectly good way to be on a server.
-    fn start_audio(&mut self) {
+    pub(crate) fn start_audio(&mut self) {
         self.audio = None;
         let Some(session) = self.connection.as_ref().and_then(|c| c.session.as_ref()) else {
             return;
         };
-        let (audio, failures) = crate::audio::Audio::start(session.voice());
+        let (audio, failures) = crate::audio::Audio::start(
+            session.voice(),
+            self.voice_preferences.input_device.as_deref(),
+            self.voice_preferences.output_device.as_deref(),
+        );
         if let Some(connection) = self.connection.as_mut() {
             for failure in failures {
                 connection.push_device_error(failure.key());
@@ -739,7 +743,7 @@ impl Desktop {
     /// that decides whether the microphone is captured and the speaker plays.
     /// A refused mute therefore leaves the device as it was, which matches the
     /// button.
-    fn apply_audio_state(&self) {
+    pub(crate) fn apply_audio_state(&self) {
         let (Some(connection), Some(audio)) = (&self.connection, &self.audio) else {
             return;
         };
@@ -749,7 +753,11 @@ impl Desktop {
         // permission prompt comes when the user clicks connect, but capture
         // begins when there is a channel to speak in.
         let joined = connection.is_connected() && connection.snapshot.own_channel_id.is_some();
-        audio.set_microphone_open(joined && !connection.snapshot.input_muted);
+        audio.set_microphone_open(
+            joined
+                && !connection.snapshot.input_muted
+                && (!self.voice_preferences.push_to_talk || self.push_to_talk_active),
+        );
         audio.set_speaker_open(!connection.snapshot.output_muted);
     }
 
@@ -815,6 +823,7 @@ impl Desktop {
     }
 
     pub(crate) fn reset_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.push_to_talk_active = false;
         self.audio = None;
         self.connection = None;
         self.password_prompt = None;
@@ -897,6 +906,10 @@ impl Desktop {
                     // can be fetched at all, and the connection's fetcher is
                     // told before it polls.
                     let mut changed = false;
+                    if this.microphone_test.is_some() {
+                        // Refresh the live microphone meter at the UI poll rate.
+                        cx.notify();
+                    }
                     if let Some(account) = &mut this.account {
                         changed |= account.poll();
                     }
@@ -930,7 +943,28 @@ impl Desktop {
                         return;
                     };
                     changed |= connection.poll();
+                    let audio_failures = this
+                        .audio
+                        .as_ref()
+                        .map(crate::audio::Audio::take_failures)
+                        .unwrap_or_default();
+                    for failure in &audio_failures {
+                        connection.push_device_error(failure.key());
+                        this.push_to_talk_active = false;
+                        match failure {
+                            crate::audio::AudioFailure::Microphone => {
+                                this.voice_preferences.input_device = None
+                            }
+                            crate::audio::AudioFailure::Speaker => {
+                                this.voice_preferences.output_device = None
+                            }
+                        }
+                        this.voice_preferences.save();
+                        changed = true;
+                    }
+                    let restart_audio = !audio_failures.is_empty() && !connection.ended;
                     if connection.ended {
+                        this.push_to_talk_active = false;
                         this.audio = None;
                     }
                     if changed {
@@ -938,6 +972,9 @@ impl Desktop {
                         cx.notify();
                     }
                     this.apply_audio_state();
+                    if restart_audio {
+                        this.start_audio();
+                    }
                 });
                 if poll.is_err() {
                     break;

@@ -9,7 +9,9 @@
 use gpui::MouseDownEvent;
 #[cfg(not(target_os = "macos"))]
 use gpui::{Anchor, WeakEntity};
-use gpui::{AnyElement, Context, Div, FontWeight, MouseButton, div, prelude::*, px, rgb};
+use gpui::{
+    AnyElement, Context, Div, FontWeight, MouseButton, MouseUpEvent, div, prelude::*, px, rgb,
+};
 use gpui_kit::assets::IconName;
 #[cfg(not(target_os = "macos"))]
 use gpui_kit::base::Popover;
@@ -67,6 +69,7 @@ impl Desktop {
                                     .flex()
                                     .flex_col()
                                     .child(self.render_general_group(language, cx))
+                                    .child(div().mt(px(28.)).child(self.render_voice_group(cx)))
                                     .child(
                                         div()
                                             .mt(px(28.))
@@ -104,6 +107,173 @@ impl Desktop {
                 i18n::language_label(language),
                 self.render_language_trigger(language, cx),
             )]))
+    }
+
+    fn render_voice_group(&self, cx: &mut Context<Self>) -> Div {
+        let inputs = crate::voice::device_choices(true);
+        let outputs = crate::voice::device_choices(false);
+        let input_id = self.voice_preferences.input_device.clone();
+        let output_id = self.voice_preferences.output_device.clone();
+        let input = input_id
+            .as_ref()
+            .and_then(|id| {
+                inputs
+                    .iter()
+                    .find(|(key, _)| key == id)
+                    .map(|(_, name)| name.clone())
+            })
+            .unwrap_or_else(|| {
+                if input_id.is_some() {
+                    "Unavailable, using system default".into()
+                } else {
+                    "System default".into()
+                }
+            });
+        let output = output_id
+            .as_ref()
+            .and_then(|id| {
+                outputs
+                    .iter()
+                    .find(|(key, _)| key == id)
+                    .map(|(_, name)| name.clone())
+            })
+            .unwrap_or_else(|| {
+                if output_id.is_some() {
+                    "Unavailable, using system default".into()
+                } else {
+                    "System default".into()
+                }
+            });
+        let input_button = device_button(input, inputs, true, cx);
+        let output_button = device_button(output, outputs, false, cx);
+        let testing = self.microphone_test.is_some();
+        let level = self
+            .microphone_test
+            .as_ref()
+            .map_or(0.0, |test| test.level());
+        let desktop_for_test = cx.entity().downgrade();
+        let test_button = div()
+            .id("voice-mic-test")
+            .cursor_pointer()
+            .text_size(px(13.))
+            .text_color(rgb(TEXT))
+            .child(if testing {
+                "Stop microphone test"
+            } else {
+                "Test microphone"
+            })
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                if let Some(entity) = desktop_for_test.upgrade() {
+                    entity.update(cx, |this, cx| {
+                        if this.microphone_test.is_some() {
+                            this.microphone_test = None;
+                            this.voice_error = None;
+                        } else {
+                            match crate::audio::MicrophoneTest::start(
+                                this.voice_preferences.input_device.as_deref(),
+                            ) {
+                                Ok(test) => {
+                                    this.microphone_test = Some(test);
+                                    this.voice_error = None;
+                                }
+                                Err(error) => this.voice_error = Some(error),
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .into_any_element();
+        let ptt = self.voice_preferences.push_to_talk;
+        let desktop = cx.entity().downgrade();
+        let ptt_button = div()
+            .id("voice-ptt")
+            .cursor_pointer()
+            .text_size(px(13.))
+            .text_color(rgb(TEXT))
+            .child(if ptt { "On" } else { "Off" })
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                if let Some(entity) = desktop.upgrade() {
+                    entity.update(cx, |this, cx| {
+                        this.voice_preferences.push_to_talk = !this.voice_preferences.push_to_talk;
+                        this.voice_preferences.save();
+                        cx.notify();
+                    });
+                }
+            })
+            .into_any_element();
+        let desktop = cx.entity().downgrade();
+        let talk = div()
+            .id("voice-talk-hold")
+            .mt(px(8.))
+            .h(px(32.))
+            .px(px(12.))
+            .rounded(px(7.))
+            .bg(rgb(SELECTED))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(13.))
+            .text_color(rgb(TEXT))
+            .child("Hold to talk · F8")
+            .on_mouse_down(MouseButton::Left, {
+                let desktop = desktop.clone();
+                move |_, _, cx| {
+                    if let Some(entity) = desktop.upgrade() {
+                        entity.update(cx, |this, cx| {
+                            this.push_to_talk_active = true;
+                            this.apply_audio_state();
+                            cx.notify();
+                        });
+                    }
+                }
+            })
+            .on_mouse_up(MouseButton::Left, move |_: &MouseUpEvent, _, cx| {
+                if let Some(entity) = desktop.upgrade() {
+                    entity.update(cx, |this, cx| {
+                        this.push_to_talk_active = false;
+                        this.apply_audio_state();
+                        cx.notify();
+                    });
+                }
+            });
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(group_header("Voice", None))
+            .child(group_card(vec![
+                form_row("Input", input_button),
+                form_row("Output", output_button),
+                form_row("Push to talk", ptt_button),
+            ]))
+            .child(group_card(vec![form_row("Mic test", test_button)]))
+            .child(
+                div()
+                    .mt(px(8.))
+                    .h(px(4.))
+                    .w_full()
+                    .rounded(px(2.))
+                    .bg(rgb(HAIRLINE))
+                    .child(
+                        div()
+                            .h(px(4.))
+                            .rounded(px(2.))
+                            .bg(rgb(SUCCESS))
+                            .w(px(CONTENT_MAX * level.clamp(0.0, 1.0))),
+                    ),
+            )
+            .when(self.voice_error.is_some(), |this| {
+                this.child(
+                    div()
+                        .mt(px(4.))
+                        .text_size(px(12.))
+                        .text_color(rgb(DANGER))
+                        .child(self.voice_error.clone().unwrap_or_default()),
+                )
+            })
+            .when(ptt, |this| this.child(talk))
     }
 
     /// The row's value: the current language and its menu.
@@ -553,6 +723,58 @@ impl Desktop {
             )
             .into_any_element()
     }
+}
+
+fn device_button(
+    current: String,
+    devices: Vec<(String, String)>,
+    input: bool,
+    cx: &mut Context<Desktop>,
+) -> AnyElement {
+    let mut options = vec![None];
+    options.extend(devices.into_iter().map(|(id, _)| Some(id)));
+    let desktop = cx.entity().downgrade();
+    let selected = if input {
+        cx.entity().read(cx).voice_preferences.input_device.clone()
+    } else {
+        cx.entity().read(cx).voice_preferences.output_device.clone()
+    };
+    let next = options
+        .iter()
+        .position(|value| value == &selected)
+        .unwrap_or(0);
+    let value = options
+        .get((next + 1) % options.len().max(1))
+        .cloned()
+        .unwrap_or(None);
+    div()
+        .id(if input {
+            "voice-input-device"
+        } else {
+            "voice-output-device"
+        })
+        .cursor_pointer()
+        .text_size(px(13.))
+        .text_color(rgb(TEXT))
+        .child(current)
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            if let Some(entity) = desktop.upgrade() {
+                entity.update(cx, |this, cx| {
+                    if input {
+                        this.voice_preferences.input_device = value.clone();
+                    } else {
+                        this.voice_preferences.output_device = value.clone();
+                    }
+                    this.push_to_talk_active = false;
+                    this.microphone_test = None;
+                    this.voice_preferences.save();
+                    // Apply routing immediately to an active connection.
+                    this.start_audio();
+                    cx.notify();
+                });
+            }
+        })
+        .into_any_element()
 }
 
 /// A group's title, outside its container, with what sits on its right.
