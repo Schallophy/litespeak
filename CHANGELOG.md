@@ -6,6 +6,18 @@ and [`shells/android/CHANGELOG.md`](shells/android/CHANGELOG.md). Entries below
 predate that split and may mention client changes because the packages shared
 one version then.
 
+## server-v0.5.5 — 2026-12-14
+
+- Keep the current channel visible when switching subscription modes. The old
+  unsubscribe-all reply could remove the client's own member entry and cause
+  audio loss and `invalid clientID`.
+- Track channel subscriptions per connection. On a voluntary move, send newly
+  visible members before the move notification without an extra unsubscribe.
+  Acknowledge the first explicit unsubscribe of the old room and do not
+  reintroduce members the client still knows when it moves back.
+- No configuration or stored-state migration is needed. The current channel
+  remains implicit; explicit subscriptions to other rooms are still supported.
+
 ## server-v0.5.4 — 2026-12-13
 
 - Re-read the unit's environment file when handing over. A handover child is

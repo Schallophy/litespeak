@@ -51,7 +51,8 @@ pub use litespeak_server_core::{
 use views::*;
 pub use views::{channel_created_packet, write_channel_list_part};
 pub use views::{
-    client_enter_view, client_enter_view_with_avatar, client_left_view, join, sweep_temp_channels,
+    client_enter_view, client_enter_view_with_avatar, client_left_view, join,
+    ordered_client_enter_view, sweep_temp_channels,
 };
 
 /// `client_idle_time` in milliseconds, or zero before the first command.
@@ -1534,7 +1535,9 @@ impl Dispatcher {
             b"channeledit" => self.channel_edit(client_id, command, out),
             b"channeldelete" => self.channel_delete(client_id, command, out),
             b"channelsubscribe" | b"channelsubscribeall" => self.subscribe(client_id, command, out),
-            b"channelunsubscribe" | b"channelunsubscribeall" => self.unsubscribe(command, out),
+            b"channelunsubscribe" | b"channelunsubscribeall" => {
+                self.unsubscribe(client_id, command, out)
+            }
             b"clientdbinfo" => self.client_db_info(client_id, command, out),
             b"clientgetdbidfromuid" => self.client_db_id_from_uid(client_id, command, out),
             b"clientgetids" => self.client_ids_from_uid(command, out),

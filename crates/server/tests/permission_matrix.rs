@@ -780,7 +780,7 @@ fn a_fresh_guest_may_not_administer() {
 /// client was an admin and every read succeeded. Re-run against a server with
 /// the stock Guest default, a 3.13.9 refuses all of them. A client still gets
 /// its tree through the join's `channellist`: `channelsubscribeall` is not
-/// gated and answers with `notifychannelsubscribed` per channel. It must not
+/// gated and answers with a subscription notification for eligible other channels. It must not
 /// repeat the tree as `notifychannelcreated`; the client already has those ids
 /// and rejects the duplicates with `invalid channelID`.
 #[test]
@@ -852,12 +852,8 @@ fn subscribing_only_acknowledges_the_subscriptions() {
     });
     let packets = d.handle(guest, b"channelsubscribeall");
     let text = body(&packets);
-    for cid in [1, 2] {
-        assert!(
-            text.contains(&format!("notifychannelsubscribed cid={cid}")),
-            "channel {cid} was not acknowledged: {text}"
-        );
-    }
+    assert!(text.contains("notifychannelsubscribed cid=2 es="), "{text}");
+    assert!(!text.contains("notifychannelsubscribed cid=1"), "{text}");
     assert!(
         !text.contains("notifychannelcreated"),
         "subscribing repeated the tree and duplicated ids: {text}"
