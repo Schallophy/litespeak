@@ -5,14 +5,19 @@
 //! and puts a hairline between them, and a field is a label beside an input
 //! that has no box of its own.
 
-use gpui::{
-    Anchor, AnyElement, Context, Div, FontWeight, MouseButton, WeakEntity, div, prelude::*, px, rgb,
-};
+#[cfg(target_os = "macos")]
+use gpui::MouseDownEvent;
+#[cfg(not(target_os = "macos"))]
+use gpui::{Anchor, WeakEntity};
+use gpui::{AnyElement, Context, Div, FontWeight, MouseButton, div, prelude::*, px, rgb};
 use gpui_kit::assets::IconName;
+#[cfg(not(target_os = "macos"))]
 use gpui_kit::base::Popover;
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::input::Input;
+#[cfg(target_os = "macos")]
+use gpui_kit::component::native_menu::NativeMenu;
 
 use crate::app::{AccountField, Desktop};
 use crate::i18n::{self, Language};
@@ -159,51 +164,86 @@ impl Desktop {
                 Icon::new(IconName::ChevronsUpDown)
                     .with_size(px(14.))
                     .text_color(rgb(MUTED)),
-            )
-            .into_any_element();
+            );
 
-        let desktop = cx.entity().downgrade();
-        let open_change = {
-            let desktop = desktop.clone();
-            move |open: &bool, _window: &mut gpui::Window, cx: &mut gpui::App| {
-                if let Some(desktop) = desktop.upgrade() {
-                    desktop.update(cx, |this, cx| {
-                        this.language_dropdown_open = *open;
-                        cx.notify();
-                    });
-                }
-            }
-        };
-
-        div()
-            .w_full()
-            .flex()
-            .justify_end()
-            .child(
-                Popover::new("language-menu")
-                    .anchor(Anchor::TopRight)
-                    .offset(px(4.))
-                    .open(self.language_dropdown_open)
-                    .on_open_change(open_change)
-                    .trigger_with(move |_, _, _| trigger)
-                    .content(move |_, _, _| {
-                        div()
-                            .min_w(px(160.))
-                            .bg(rgb(INPUT))
-                            .border_1()
-                            .border_color(rgb(HAIRLINE))
-                            .rounded(px(6.))
-                            .shadow_lg()
-                            .child(language_option(
+        // macOS shows the platform's own menu: a check beside the current
+        // language, the system's material, and the system's dismissal. Nothing
+        // in the shell has to track whether it is open.
+        #[cfg(target_os = "macos")]
+        {
+            let _open = self.language_dropdown_open;
+            div()
+                .w_full()
+                .flex()
+                .justify_end()
+                .child(trigger.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        let current = this.language;
+                        NativeMenu::new()
+                            .menu_with_check(
                                 "简体中文",
-                                Language::ZhHans,
-                                language,
-                                &desktop,
-                            ))
-                            .child(language_option("English", Language::En, language, &desktop))
+                                current == Language::ZhHans,
+                                Box::new(crate::SetLanguageZh),
+                            )
+                            .menu_with_check(
+                                "English",
+                                current == Language::En,
+                                Box::new(crate::SetLanguageEn),
+                            )
+                            .show(event.position, window, cx);
                     }),
-            )
-            .into_any_element()
+                ))
+                .into_any_element()
+        }
+
+        // Elsewhere the shell draws the menu itself: the platform has no menu
+        // it can borrow, and a GPUI popover reports its dismissal.
+        #[cfg(not(target_os = "macos"))]
+        {
+            let desktop = cx.entity().downgrade();
+            let open_change = {
+                let desktop = desktop.clone();
+                move |open: &bool, _window: &mut gpui::Window, cx: &mut gpui::App| {
+                    if let Some(desktop) = desktop.upgrade() {
+                        desktop.update(cx, |this, cx| {
+                            this.language_dropdown_open = *open;
+                            cx.notify();
+                        });
+                    }
+                }
+            };
+            let trigger = trigger.into_any_element();
+            div()
+                .w_full()
+                .flex()
+                .justify_end()
+                .child(
+                    Popover::new("language-menu")
+                        .anchor(Anchor::TopRight)
+                        .offset(px(4.))
+                        .open(self.language_dropdown_open)
+                        .on_open_change(open_change)
+                        .trigger_with(move |_, _, _| trigger)
+                        .content(move |_, _, _| {
+                            div()
+                                .min_w(px(160.))
+                                .bg(rgb(INPUT))
+                                .border_1()
+                                .border_color(rgb(HAIRLINE))
+                                .rounded(px(6.))
+                                .shadow_lg()
+                                .child(language_option(
+                                    "简体中文",
+                                    Language::ZhHans,
+                                    language,
+                                    &desktop,
+                                ))
+                                .child(language_option("English", Language::En, language, &desktop))
+                        }),
+                )
+                .into_any_element()
+        }
     }
 
     fn render_account_group(&self, language: Language, cx: &mut Context<Self>) -> Div {
@@ -622,6 +662,7 @@ fn form_row(label: &'static str, content: AnyElement, focused: bool) -> Div {
 }
 
 /// One language in the menu.
+#[cfg(not(target_os = "macos"))]
 fn language_option(
     label: &'static str,
     value: Language,
