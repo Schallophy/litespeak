@@ -22,6 +22,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::live::LiveClient;
 use crate::store::Stored;
 use crate::world::World;
 
@@ -103,6 +104,22 @@ impl VirtualServer {
     /// The stored shape with the live world folded in.
     pub fn snapshot(&self) -> Stored {
         self.world.with_state(|state| state.to_stored(&self.stored))
+    }
+
+    /// The live shape for a replacement process, never for the disk store.
+    fn snapshot_for_handover(&self) -> (Stored, Vec<LiveClient>) {
+        self.world.with_state(|state| {
+            let snapshot = state.to_handover(&self.stored);
+            // Take channels and their inhabitants under the same lock.
+            // Query sessions have their own sockets and are not handed over.
+            let members = state
+                .clients
+                .values()
+                .filter(|client| client.client_type == 0)
+                .map(LiveClient::from_client)
+                .collect();
+            (snapshot, members)
+        })
     }
 
     /// The config a session or dispatcher on this server needs.
@@ -299,6 +316,18 @@ impl Registry {
             .map(|server| (server.id, server.snapshot()))
             .collect()
     }
+
+    /// Every server's live shape, including temporary and semi-permanent rooms.
+    pub fn snapshot_all_for_handover(&self) -> (Vec<(u64, Stored)>, Vec<LiveClient>) {
+        let mut worlds = Vec::new();
+        let mut members = Vec::new();
+        for server in self.list() {
+            let (world, clients) = server.snapshot_for_handover();
+            worlds.push((server.id, world));
+            members.extend(clients);
+        }
+        (worlds, members)
+    }
 }
 
 #[cfg(test)]
@@ -314,6 +343,35 @@ mod tests {
         let registry = registry();
         assert_eq!(registry.len(), 1);
         assert_eq!(registry.default_server().expect("one").id, 1);
+    }
+
+    #[test]
+    fn registry_keeps_transient_rooms_only_in_handover_snapshots() {
+        let registry = registry();
+        let second = registry.create("second", 9987);
+        let room = second.world.with_state(|state| {
+            let id = state.next_channel_id();
+            state.channels.insert(
+                id,
+                crate::world::Channel {
+                    id,
+                    is_default: false,
+                    is_permanent: false,
+                    is_semi: true,
+                    ..crate::world::Channel::default_channel()
+                },
+            );
+            id
+        });
+        let persisted = registry.snapshot_all();
+        let (handover, _) = registry.snapshot_all_for_handover();
+        let includes = |snapshots: &[(u64, Stored)]| {
+            snapshots
+                .iter()
+                .any(|(id, state)| *id == second.id && state.channels.iter().any(|c| c.id == room))
+        };
+        assert!(!includes(&persisted));
+        assert!(includes(&handover));
     }
 
     #[test]

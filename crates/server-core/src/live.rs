@@ -13,6 +13,7 @@
 //! with the rest of the handover.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// One connected client, as it travels to the new process.
 ///
@@ -33,6 +34,11 @@ pub struct LiveClient {
     pub hwid: String,
     /// The channel the client is in.
     pub channel: u64,
+    // Older handovers do not contain these fields.
+    #[serde(default)]
+    pub subscribed_channels: Option<BTreeSet<u64>>,
+    #[serde(default)]
+    pub retained_implicit_channels: BTreeSet<u64>,
     /// The client's type: `0` for a voice client, `1` for a query session.
     pub client_type: u32,
     pub input_muted: bool,
@@ -83,6 +89,8 @@ impl LiveClient {
             nickname: client.nickname.clone(),
             hwid: client.hwid.clone(),
             channel: client.channel,
+            subscribed_channels: client.subscribed_channels.clone(),
+            retained_implicit_channels: client.retained_implicit_channels.clone(),
             client_type: client.client_type,
             input_muted: client.input_muted,
             output_muted: client.output_muted,
@@ -128,6 +136,12 @@ impl LiveClient {
         client.nickname = self.nickname.clone();
         client.hwid = self.hwid.clone();
         client.channel = self.channel;
+        client
+            .subscribed_channels
+            .clone_from(&self.subscribed_channels);
+        client
+            .retained_implicit_channels
+            .clone_from(&self.retained_implicit_channels);
         client.client_type = self.client_type;
         client.input_muted = self.input_muted;
         client.output_muted = self.output_muted;

@@ -95,6 +95,24 @@ pub struct SessionHandover {
     pub session: tsproto::handover::SessionState,
 }
 
+/// Restore only members whose channels exist, and only transport sessions
+/// with a live member behind them. Old senders may omit transient rooms.
+pub fn restore_members(
+    world: &litespeak_server_core::world::World,
+    members: &[litespeak_server_core::live::LiveClient],
+    sessions: &mut Vec<SessionHandover>,
+) -> usize {
+    let live: std::collections::HashSet<_> = world.with_state(|state| {
+        members
+            .iter()
+            .filter(|member| state.restore_member(member))
+            .map(|member| member.id)
+            .collect()
+    });
+    sessions.retain(|session| live.contains(&session.client_id));
+    live.len()
+}
+
 /// Where the new process listens for a handover.
 ///
 /// The path is derived from the state file, so a server and the one that

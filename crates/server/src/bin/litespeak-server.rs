@@ -195,13 +195,19 @@ async fn main() -> std::io::Result<()> {
     // their accounts, not their sessions, and without them the permission
     // check would refuse every command.
     #[cfg(unix)]
-    if !taken_members.is_empty() {
-        world.with_state(|state| {
-            for member in &taken_members {
-                state.restore_member(member);
-            }
-        });
-        log::info!("put {} handed-over members back", taken_members.len());
+    if !taken_members.is_empty() || !taken_sessions.is_empty() {
+        let restored = litespeak_server::handover::restore_members(
+            &world,
+            &taken_members,
+            &mut taken_sessions,
+        );
+        if restored != taken_members.len() {
+            log::warn!(
+                "ignored {} handed-over members in missing channels; those clients can reconnect",
+                taken_members.len() - restored
+            );
+        }
+        log::info!("put {restored} handed-over members back");
     }
     let bootstrap = world.with_state(|state| {
         let admin = state.admin_group();
@@ -904,7 +910,7 @@ async fn hand_over(
     save(store, registry, transfer_port, local.port());
 
     // The state that travels.
-    let servers = registry.snapshot_all();
+    let (servers, members) = registry.snapshot_all_for_handover();
     let Some((_, first)) = servers.first() else {
         return Err(std::io::Error::other("the registry has no server"));
     };
@@ -917,20 +923,6 @@ async fn hand_over(
             server: server.clone(),
         })
         .collect();
-    let members: Vec<litespeak_server::live::LiveClient> = registry
-        .list()
-        .iter()
-        .flat_map(|server| {
-            server.world.with_state(|state| {
-                state
-                    .clients
-                    .values()
-                    .map(litespeak_server::live::LiveClient::from_client)
-                    .collect::<Vec<_>>()
-            })
-        })
-        .collect();
-
     // Only the sessions that still have a member. A fast reconnect replaces
     // the member, and the old session takes a moment to notice; carrying it
     // would give the new process a connection with no member behind it.

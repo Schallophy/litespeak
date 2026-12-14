@@ -159,7 +159,7 @@ impl Server {
         let sessions = self.sessions.snapshot();
         let world = self
             .world
-            .with_state(|state| state.to_stored(&litespeak_server::store::Stored::fresh(9987)));
+            .with_state(|state| state.to_handover(&litespeak_server::store::Stored::fresh(9987)));
         let members = self.world.with_state(|state| {
             state
                 .clients
@@ -196,7 +196,7 @@ impl Server {
             )
             .expect("send handover");
 
-        let (handover, socket) = received.join().expect("the handover thread");
+        let (mut handover, socket) = received.join().expect("the handover thread");
         assert_eq!(
             handover.sessions.len(),
             sessions.len(),
@@ -209,11 +209,14 @@ impl Server {
         assert_eq!(addr, self.addr, "the new server is not on the same port");
 
         let world = World::from_stored(&handover.world);
-        world.with_state(|state| {
-            for member in &handover.members {
-                state.restore_member(member);
-            }
-        });
+        assert_eq!(
+            litespeak_server::handover::restore_members(
+                &world,
+                &handover.members,
+                &mut handover.sessions,
+            ),
+            handover.members.len(),
+        );
         let sessions = Arc::new(Sessions::new());
         let spawn_socket = socket.clone();
         let spawn_world = world.clone();
@@ -695,4 +698,157 @@ async fn the_handover_survives_its_encoding() {
         client_id: session.client_id,
         session: session.session,
     };
+}
+
+/// The handover carries rooms that a cold restart deliberately discards.
+/// A joining peer must never receive a member referencing a missing room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn transient_rooms_and_their_members_survive_a_live_handover() {
+    use litespeak_server::store::Stored;
+    use litespeak_server::world::Channel;
+    let server = Server::start("transient-rooms").await;
+    let (temporary, semi) = server.world.with_state(|state| {
+        let temporary = state.next_channel_id();
+        let semi = state.next_channel_id();
+        for (id, name, is_semi) in [(temporary, "Temporary", false), (semi, "Semi", true)] {
+            state.channels.insert(
+                id,
+                Channel {
+                    id,
+                    name: name.into(),
+                    is_default: false,
+                    is_permanent: false,
+                    is_semi,
+                    ..Channel::default_channel()
+                },
+            );
+        }
+        (temporary, semi)
+    });
+    let first = connect(server.addr, "TemporaryOccupant").await;
+    let second = connect(server.addr, "SemiOccupant").await;
+    for (client, channel) in [(&first, temporary), (&second, semi)] {
+        client.send(
+            litespeak_client::command::parse(
+                "join_channel",
+                &format!(r#"{{"channelId":{channel}}}"#),
+            )
+            .expect("join command"),
+        );
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while first.snapshot().own_channel_id != Some(temporary as i64)
+        || second.snapshot().own_channel_id != Some(semi as i64)
+        || server.sessions.snapshot().len() != 2
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "both users must enter their rooms: {:?} {:?}",
+            first.snapshot().own_channel_id,
+            second.snapshot().own_channel_id
+        );
+        tokio::time::sleep(Duration::from_millis(35)).await;
+    }
+    let before = [
+        first.snapshot().own_client_id,
+        second.snapshot().own_client_id,
+    ];
+    server.world.with_state(|state| {
+        let durable = state.to_stored(&Stored::fresh(9987));
+        assert!(
+            !durable
+                .channels
+                .iter()
+                .any(|room| room.id == temporary || room.id == semi)
+        );
+    });
+
+    let replacement = server.hand_over().await;
+    replacement.world.with_state(|state| {
+        assert!(!state.channels[&temporary].is_semi);
+        assert!(state.channels[&semi].is_semi);
+        assert!(!state.channels[&temporary].is_permanent && !state.channels[&semi].is_permanent);
+        assert_eq!(
+            state.clients[&(before[0].unwrap() as u16)].channel,
+            temporary
+        );
+        assert_eq!(state.clients[&(before[1].unwrap() as u16)].channel, semi);
+        let durable = state.to_stored(&Stored::fresh(9987));
+        assert!(
+            !durable
+                .channels
+                .iter()
+                .any(|room| room.id == temporary || room.id == semi)
+        );
+    });
+    let fresh = connect(replacement.addr, "FreshObserver").await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let snapshot = fresh.snapshot();
+        if snapshot
+            .users
+            .iter()
+            .any(|m| m.nickname == "TemporaryOccupant" && m.channel_id == temporary as i64)
+            && snapshot
+                .users
+                .iter()
+                .any(|m| m.nickname == "SemiOccupant" && m.channel_id == semi as i64)
+        {
+            assert!(
+                snapshot
+                    .channels
+                    .iter()
+                    .any(|room| room.id == temporary as i64)
+            );
+            assert!(snapshot.channels.iter().any(|room| room.id == semi as i64));
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "fresh join did not see both valid members: {snapshot:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(35)).await;
+    }
+    assert_eq!(first.snapshot().own_client_id, before[0]);
+    assert_eq!(second.snapshot().own_client_id, before[1]);
+}
+
+/// A pre-fix sender may omit the room even though it passes the live member.
+/// The receiver must not advertise an impossible member in the next join.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_older_handover_does_not_restore_a_member_in_a_missing_room() {
+    let old = Server::start("legacy-missing-room").await;
+    let client = connect(old.addr, "LegacyOccupant").await;
+    let id = client.snapshot().own_client_id.expect("own client ID") as u16;
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    let mut sessions = loop {
+        let sessions = old.sessions.snapshot();
+        if sessions.iter().any(|session| session.client_id == id) {
+            break sessions;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "session state was not published"
+        );
+        tokio::time::sleep(Duration::from_millis(35)).await;
+    };
+    let member = old
+        .world
+        .with_state(|state| litespeak_server::live::LiveClient::from_client(&state.clients[&id]));
+    let mut legacy = serde_json::to_value(&member).expect("serialize member");
+    let object = legacy.as_object_mut().expect("object");
+    object.remove("subscribed_channels");
+    object.remove("retained_implicit_channels");
+    object.insert("channel".into(), serde_json::json!(u64::MAX));
+    let member = serde_json::from_value(legacy).expect("read an older sender's member");
+    let replacement = World::new();
+    assert_eq!(
+        litespeak_server::handover::restore_members(&replacement, &[member], &mut sessions),
+        0
+    );
+    assert!(
+        sessions.is_empty(),
+        "must not resume transport without a member"
+    );
+    replacement.with_state(|state| assert!(state.clients.is_empty()));
 }
