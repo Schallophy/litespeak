@@ -638,6 +638,27 @@ pub fn open_window(cx: &mut App) {
                     |this: &mut Desktop, window, cx| {
                         this.language = cx.global::<LanguagePreference>().0;
                         this.language_dropdown_open = false;
+                        let language = this.language;
+                        // The hints are set once when the inputs are built, so
+                        // a new language has to set them again.
+                        this.account_password.update(cx, |state, cx| {
+                            state.set_placeholder(i18n::account_required(language), window, cx)
+                        });
+                        this.account_otp.update(cx, |state, cx| {
+                            state.set_placeholder(
+                                i18n::account_otp_placeholder(language),
+                                window,
+                                cx,
+                            )
+                        });
+                        this.account_recovery.update(cx, |state, cx| {
+                            state.set_placeholder(
+                                i18n::account_recovery_placeholder(language),
+                                window,
+                                cx,
+                            )
+                        });
+                        this.set_chat_placeholder(window, cx);
                         let connections = cx.global::<Connections>().0.clone();
                         cx.set_menus(app_menus(this.language, &connections));
                         this.recompute_status(window);
