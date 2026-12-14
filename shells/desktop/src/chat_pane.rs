@@ -260,6 +260,21 @@ impl Desktop {
                         Box::new(crate::CopyChatMessage { key }),
                     )
                     .show(event.position, window, cx);
+                // The OS menu tracks its own events, so the press that dismisses
+                // it never reaches GPUI and the highlight would wait for the
+                // next click. The menu's task blocks until its loop returns; a
+                // task queued behind it runs once the menu is gone, chosen or
+                // dismissed. The GPUI-drawn fallback closes through ordinary
+                // events, so it does not need this.
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                cx.spawn(async move |this, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.chat_selected.take().is_some() {
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
             }),
         );
         let bubble = bubble.child(div().text_sm().text_color(rgb(TEXT)).child(
