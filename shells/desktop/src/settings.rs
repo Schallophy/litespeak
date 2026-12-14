@@ -639,7 +639,8 @@ fn language_option(
         .text_size(px(13.))
         .text_color(if selected { rgb(TEXT) } else { rgb(MUTED) })
         .when(selected, |this| this.bg(rgb(SELECTED)))
-        .hover(|this| this.bg(rgb(HOVER)))
+        // The chosen row keeps its chosen surface; only the other one hovers.
+        .when(!selected, |this| this.hover(|this| this.bg(rgb(HOVER))))
         .on_mouse_down(MouseButton::Left, move |_, _window, cx| {
             if let Some(desktop) = desktop.upgrade() {
                 desktop.update(cx, |this, cx| {
