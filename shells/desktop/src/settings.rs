@@ -592,22 +592,20 @@ fn group_header(title: &'static str, right: Option<AnyElement>) -> Div {
         .children(right)
 }
 
-/// A group's container: one rounded surface, with a hairline between rows.
+/// A group's rows: one rounded surface each, with a small gap between them.
 fn group_card(rows: Vec<Div>) -> Div {
-    let mut card = div()
-        .w_full()
-        .rounded(px(GROUP_RADIUS))
-        .overflow_hidden()
-        .bg(rgb(INPUT))
-        .flex()
-        .flex_col();
-    for (index, row) in rows.into_iter().enumerate() {
-        if index > 0 {
-            card = card.child(div().w_full().h(px(1.)).bg(rgb(HAIRLINE)));
-        }
-        card = card.child(row);
+    let mut group = div().w_full().flex().flex_col().gap(px(6.));
+    for row in rows {
+        group = group.child(
+            div()
+                .w_full()
+                .rounded(px(GROUP_RADIUS))
+                .overflow_hidden()
+                .bg(rgb(INPUT))
+                .child(row),
+        );
     }
-    card
+    group
 }
 
 /// One row: a label, then the control that fills the rest.
