@@ -173,6 +173,10 @@ impl Account {
 pub struct AccountError {
     pub kind: &'static str,
     pub message: String,
+    /// The server's code behind this failure, when there was one, such as
+    /// `ERROR_AUTH_REQUIRES_OTP`. Empty for a local failure. A shell switches
+    /// on this to pick the next step; the message is for a person.
+    pub code: String,
 }
 
 /// The kind names, in one place so a shell and this crate cannot disagree about
@@ -205,6 +209,21 @@ impl AccountError {
         AccountError {
             kind,
             message: message.into(),
+            code: String::new(),
+        }
+    }
+
+    /// A failure that carries the server's own code, for a shell that has to
+    /// act on it rather than only show the prose.
+    pub fn with_code(
+        kind: &'static str,
+        message: impl Into<String>,
+        code: impl Into<String>,
+    ) -> AccountError {
+        AccountError {
+            kind,
+            message: message.into(),
+            code: code.into(),
         }
     }
 }
@@ -214,6 +233,7 @@ impl From<String> for AccountError {
         AccountError {
             kind: kind::ACCOUNT,
             message,
+            code: String::new(),
         }
     }
 }
@@ -322,6 +342,11 @@ pub struct AccountReport {
     /// Empty when `lastError` is empty. A shell switches on this to translate the
     /// message or offer the next step; the prose is for a person.
     pub last_error_kind: String,
+    /// The server's code behind `last_error`, when there was one:
+    /// `ERROR_AUTH_REQUIRES_OTP`, `ERROR_2FA_OTP_INVALID`,
+    /// `ERROR_LOGIN_EMAIL_PENDING`, … Empty for a local failure. A shell that
+    /// has to offer the next step switches on this, not on the sentence.
+    pub last_error_code: String,
     /// Where the last write's pre-flight backup landed.
     pub last_backup: String,
     /// Human-readable progress for a multi-step command (`3/25 restored`).
@@ -479,6 +504,7 @@ impl Default for AccountReport {
             command: String::new(),
             last_error: String::new(),
             last_error_kind: String::new(),
+            last_error_code: String::new(),
             last_backup: String::new(),
             progress: String::new(),
             status: 0,
@@ -764,6 +790,7 @@ impl AccountEngine {
         report.command = command.to_string();
         report.last_error = error.map(|e| e.message.clone()).unwrap_or_default();
         report.last_error_kind = error.map(|e| e.kind.to_string()).unwrap_or_default();
+        report.last_error_code = error.map(|e| e.code.clone()).unwrap_or_default();
         // `progress` belongs to a command in flight; this function only builds
         // settled reports, so it is cleared here and set explicitly by restore.
         report.progress.clear();
@@ -957,9 +984,10 @@ impl AccountEngine {
         if outcome.status != 200 || !outcome.error.is_empty() {
             // Keep the previous login: a failed re-login must not silently sign
             // the user out of a session that still works.
-            let error = AccountError::new(
+            let error = AccountError::with_code(
                 kind::LOGIN,
                 login_error_message(outcome.status, &outcome.error, &outcome.profile),
+                outcome.error.clone(),
             );
             let report = self.rebuild_report("account_login", Some(&error));
             self.publish(report);
@@ -2816,9 +2844,10 @@ pub async fn renew_session(context: &AccountContext, account: &Account) -> Accou
         .await
         .map_err(|e| AccountError::new(kind::LOGIN, e.message))?;
     if outcome.status != 200 || !outcome.error.is_empty() {
-        return fail(AccountError::new(
+        return fail(AccountError::with_code(
             kind::LOGIN,
             login_error_message(outcome.status, &outcome.error, &outcome.profile),
+            outcome.error.clone(),
         ));
     }
     let mut renewed = outcome.account;
@@ -3640,6 +3669,10 @@ fn login_error_message(status: u16, error: &str, profile: &Value) -> String {
              (a remembered hash goes stale after a password change)"
                 .to_string()
         }
+        "ERROR_LOGIN_EMAIL_PENDING" => {
+            "the address has not been activated: open the activation link the sign-up sent it"
+                .to_string()
+        }
         // The service's own web login switches to its code step on this
         // code; the one-time codes it accepts are six digits, and a recovery
         // key stands in for a lost authenticator. A wrong code is answered
@@ -4264,6 +4297,7 @@ mod tests {
             "busy",
             "command",
             "lastError",
+            "lastErrorCode",
             "lastBackup",
             "progress",
             "status",
@@ -4309,6 +4343,26 @@ mod tests {
         let message = login_error_message(200, "ERROR_2FA_OTP_INVALID", &serde_json::json!({}));
         assert!(message.contains("not accepted"), "{message}");
         assert!(message.contains("ERROR_2FA_OTP_INVALID"), "{message}");
+
+        // An unconfirmed address is its own failure: the fix is in the inbox,
+        // not in the password.
+        let message = login_error_message(400, "ERROR_LOGIN_EMAIL_PENDING", &serde_json::json!({}));
+        assert!(message.contains("activation link"), "{message}");
+        assert!(message.contains("ERROR_LOGIN_EMAIL_PENDING"), "{message}");
+    }
+
+    /// A server code travels beside the sentence, so a shell can offer the
+    /// next step without parsing prose.
+    #[test]
+    fn a_failure_keeps_the_servers_code() {
+        let error = AccountError::with_code(
+            kind::LOGIN,
+            "the account uses two-factor authentication",
+            "ERROR_AUTH_REQUIRES_OTP",
+        );
+        assert_eq!(error.code, "ERROR_AUTH_REQUIRES_OTP");
+        assert_eq!(error.kind, "login");
+        assert!(AccountError::new(kind::LOGIN, "local").code.is_empty());
     }
 
     /// A plan remembers the cursors it was built against, so the write can be

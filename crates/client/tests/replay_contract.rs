@@ -267,6 +267,9 @@ struct Sessions {
     expired: bool,
     /// Set to refuse logins the way a changed password would.
     refuse_login: bool,
+    /// When set, answer every login with this server code instead, e.g.
+    /// `ERROR_AUTH_REQUIRES_OTP`. Empty means the normal reply.
+    login_refusal: Option<String>,
     /// Set to refuse every `synchronizeItems` with a non-`IN_SYNC` status.
     ///
     /// The server accepts a write and stores it, so a harness cannot otherwise
@@ -352,6 +355,11 @@ impl ReplayServer {
 
     fn refuse_logins(&self) {
         self.sessions().refuse_login = true;
+    }
+
+    /// Answers a login with this server code, as a two-factor account does.
+    fn answer_login_with(&self, code: &str) {
+        self.sessions().login_refusal = Some(code.to_string());
     }
 
     fn refuse_writes(&self) {
@@ -452,6 +460,13 @@ fn route(
             .unwrap_or_default();
         sessions.logins += 1;
         sessions.last_hash = hash;
+        if let Some(code) = sessions.login_refusal.clone() {
+            return (
+                401,
+                "application/json",
+                serde_json::to_vec(&json!({ "error": code })).expect("serialize a refusal"),
+            );
+        }
         if sessions.refuse_login {
             return (
                 200,
@@ -1945,4 +1960,54 @@ fn the_fixture_matches_the_recorded_shape() {
     let mut expected: Vec<ItemClass> = COUNTS.iter().map(|(c, _, _)| *c).collect();
     expected.sort();
     assert_eq!(seen, expected, "one cursor per class that holds items");
+}
+
+/// A two-factor refusal is not a wrong password. The shell cannot tell the
+/// two apart from prose, so the server's code has to travel beside it.
+#[test]
+fn a_two_factor_refusal_carries_its_code_to_the_report() {
+    let server = ReplayServer::start(Fixture::build());
+    wait_ready(server.port);
+    server.answer_login_with("ERROR_AUTH_REQUIRES_OTP");
+
+    let session = Session::account_only_with_http(
+        AccountConfig {
+            legacy_db: None,
+            backup_dir: Some(temp_dir()),
+            credential_file: None,
+            baseline_file: None,
+            remember_login: false,
+        },
+        Http::with_endpoints(Endpoints {
+            rest: format!("http://127.0.0.1:{}/api", server.port),
+            cloud: format!("http://127.0.0.1:{}", server.port),
+            allow_plain_http: true,
+        }),
+    )
+    .expect("an account session on the recorded server");
+
+    let error = session.exec(
+        "account_login",
+        &json!({ "email": EMAIL, "password": PASSWORD }).to_string(),
+    );
+    assert_eq!(error, "", "the command is accepted; it runs later");
+
+    let account = settled_account(&session, Duration::from_secs(30));
+    assert_eq!(
+        account["lastErrorKind"].as_str(),
+        Some("login"),
+        "a refusal is a login failure: {account}"
+    );
+    assert_eq!(
+        account["lastErrorCode"].as_str(),
+        Some("ERROR_AUTH_REQUIRES_OTP"),
+        "the code the shell switches on: {account}"
+    );
+    assert!(
+        account["lastError"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("two-factor"),
+        "{account}"
+    );
 }
