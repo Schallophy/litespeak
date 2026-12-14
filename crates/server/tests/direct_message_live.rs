@@ -120,9 +120,17 @@ async fn a_direct_message_reaches_only_its_target() {
 
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     let mut delivered = false;
+    let mut accepted = false;
+    let mut leaked = false;
     loop {
-        for _ in sender.drain_events() {}
-        for _ in bystander.drain_events() {}
+        accepted |= sender
+            .drain_events()
+            .iter()
+            .any(|event| is_text_receipt(event, "command_ok"));
+        leaked |= bystander
+            .drain_events()
+            .iter()
+            .any(|event| event.kind == "text_message");
         for event in target.drain_events() {
             if event.kind == "text_message"
                 && event.data.iter().any(
@@ -132,23 +140,61 @@ async fn a_direct_message_reaches_only_its_target() {
                 delivered = true;
             }
         }
-        if delivered {
+        if delivered && accepted {
             break;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "the direct message never reached its target"
+            "the direct message was not both acknowledged and delivered"
         );
         std::thread::sleep(Duration::from_millis(50));
     }
 
     // The bystander, in the same channel, must not have received it. Collect
     // what it saw before the drain so a late copy is caught.
-    let leaked = bystander.drain_events().into_iter().any(|event| {
+    leaked |= bystander.drain_events().into_iter().any(|event| {
         event.kind == "text_message"
             && event.data.iter().any(
                 |(name, value)| matches!(value, litespeak_client::Value::Str(text) if name == "message" && text == "psst"),
             )
     });
     assert!(!leaked, "the direct message leaked to a bystander");
+}
+
+fn is_text_receipt(event: &litespeak_client::QueuedEvent, kind: &str) -> bool {
+    event.kind == kind
+        && event.data.iter().any(|(name, value)| {
+            matches!(value, litespeak_client::Value::Str(command) if name == "command" && command == "send_text")
+        })
+        && event.data.iter().any(|(name, _)| name == "command_id")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_direct_message_has_a_text_command_error() {
+    let addr = spawn_server().await;
+    let sender = connect(addr, "Alice");
+    wait_connected(&sender);
+    sender.send(
+        litespeak_client::command::parse(
+            "send_text",
+            r#"{"target":"client","clientId":65535,"message":"hello"}"#,
+        )
+        .expect("valid command for an absent client"),
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if sender
+            .drain_events()
+            .iter()
+            .any(|event| is_text_receipt(event, "command_error"))
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "missing send_text error receipt"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
