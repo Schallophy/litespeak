@@ -85,8 +85,6 @@ impl Desktop {
             .flex()
             .items_center()
             .justify_between()
-            .border_b_1()
-            .border_color(rgb(HAIRLINE))
             .child(
                 div()
                     .text_size(px(15.))
