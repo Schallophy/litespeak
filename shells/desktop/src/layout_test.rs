@@ -53,17 +53,21 @@ fn desktop(
         password_prompt: None,
         chat_scope: crate::chat::ChatScope::Channel,
         chat_peer: 0,
-        chat_peer_name: String::new(),
         chat_peer_uid: String::new(),
         private_chats: Vec::new(),
         chat_drafts: std::collections::HashMap::new(),
-        chat_read_counts: std::collections::HashMap::new(),
         chat_input: cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx)),
         chat_scroll: gpui::ScrollHandle::new(),
-        seen_chat_count: 0,
+        seen_chat_sequence: None,
         right_tab: crate::app::RightTab::Chat,
         demo_status: None,
         audio: None,
+        voice_preferences: crate::voice::Preferences::default(),
+        push_to_talk_active: false,
+        microphone_test: None,
+        voice_error: None,
+        voice_input_fallback: false,
+        voice_output_fallback: false,
         account,
         account_seen_signed_in: false,
         account_email: cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx)),
@@ -242,8 +246,16 @@ fn resetting_a_session_clears_chat_state(cx: &mut TestAppContext) {
             desktop.chat_input.update(cx, |input, cx| {
                 input.set_value("synthetic draft", window, cx);
             });
-            desktop.open_private_chat(7, "Bob".to_string());
-            desktop.seen_chat_count = 3;
+            desktop.select_private_chat(
+                crate::chat::PeerKey {
+                    id: 7,
+                    uid: "uid-7".into(),
+                },
+                "Bob".into(),
+                window,
+                cx,
+            );
+            desktop.seen_chat_sequence = Some(3);
             desktop.seen_log_revision = 4;
             crate::demo::apply_phase(desktop, 1);
             desktop.reset_session(window, cx);
@@ -253,9 +265,8 @@ fn resetting_a_session_clears_chat_state(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         let desktop = desktop.read(cx);
         assert_eq!(desktop.chat_peer, 0);
-        assert!(desktop.chat_peer_name.is_empty());
         assert_eq!(desktop.chat_scope, crate::chat::ChatScope::Channel);
-        assert_eq!(desktop.seen_chat_count, 0);
+        assert_eq!(desktop.seen_chat_sequence, None);
         assert_eq!(desktop.seen_log_revision, 0);
         assert!(desktop.demo_status.is_none());
         assert!(desktop.connection.is_none());
@@ -292,4 +303,63 @@ fn disconnected_chat_offers_a_connection(cx: &mut TestAppContext) {
         let _ = window.draw(cx);
     });
     assert!(cx.debug_bounds("chat-connect").is_some());
+}
+
+#[gpui::test]
+fn switching_conversations_preserves_each_draft(cx: &mut TestAppContext) {
+    use crate::chat::{ChatScope, PeerKey};
+
+    let (desktop, mut cx) = desktop(cx, 1000., false, None);
+    cx.update(|window, cx| {
+        desktop.update(cx, |this, cx| {
+            let bob = PeerKey {
+                id: 2,
+                uid: "uid-2".into(),
+            };
+            let carol = PeerKey {
+                id: 3,
+                uid: "uid-3".into(),
+            };
+            this.chat_input
+                .update(cx, |input, cx| input.set_value("channel draft", window, cx));
+            this.select_private_chat(bob.clone(), "Bob".into(), window, cx);
+            assert!(this.chat_input.read(cx).value().is_empty());
+            this.chat_input
+                .update(cx, |input, cx| input.set_value("Bob draft", window, cx));
+            this.select_private_chat(carol, "Carol".into(), window, cx);
+            assert!(this.chat_input.read(cx).value().is_empty());
+            this.select_private_chat(bob, "Bob".into(), window, cx);
+            assert_eq!(this.chat_input.read(cx).value(), "Bob draft");
+            this.select_chat_scope(ChatScope::Channel, window, cx);
+            assert_eq!(this.chat_input.read(cx).value(), "channel draft");
+        });
+    });
+}
+
+#[gpui::test]
+fn private_unread_survives_chat_history_eviction(cx: &mut TestAppContext) {
+    use crate::chat::{MAX_MESSAGES, message_from_event, push_message};
+
+    let (desktop, mut cx) = desktop(cx, 1000., false, None);
+    cx.update(|_, cx| {
+        desktop.update(cx, |this, _| {
+            this.connection = Some(crate::session::Connection::for_test(1, Default::default()));
+            let message = message_from_event(
+                &litespeak_client::QueuedEvent::new("text_message")
+                    .str("target", "client")
+                    .int("from_id", 2)
+                    .str("from_uid", "uid-2")
+                    .str("from_name", "Bob")
+                    .str("message", "hello"),
+            )
+            .unwrap();
+            for _ in 0..=MAX_MESSAGES {
+                push_message(&mut this.connection.as_mut().unwrap().chat, message.clone());
+                this.refresh_private_chats();
+            }
+            assert_eq!(this.private_chats[0].unread, MAX_MESSAGES + 1);
+            this.refresh_private_chats();
+            assert_eq!(this.private_chats[0].unread, MAX_MESSAGES + 1);
+        });
+    });
 }

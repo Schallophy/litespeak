@@ -23,7 +23,6 @@ use crate::window_root::WindowRoot;
 pub(crate) struct ConnectWindow {
     parent: gpui::AnyWindowHandle,
     desktop: WeakEntity<Desktop>,
-    autofilled: bool,
     password_address: Option<String>,
     storage_failed: bool,
     language: Language,
@@ -97,8 +96,7 @@ impl ConnectWindow {
             content_height: 0.,
             parent,
             desktop,
-            autofilled: !saved.password.is_empty(),
-            password_address: (!saved.password.is_empty()).then(|| saved.address.clone()),
+            password_address: (!saved.password.is_empty()).then(|| saved.address.trim().to_owned()),
             storage_failed: error.is_some(),
             language,
             address,
@@ -162,11 +160,9 @@ impl ConnectWindow {
                 && self.password_address.as_deref() != Some(self.address.read(cx).value().trim())
             {
                 self.password_address = None;
-                self.autofilled = false;
                 self.password
                     .update(cx, |state, cx| state.set_value("", window, cx));
             } else if source == &self.password {
-                self.autofilled = false;
                 self.password_address = Some(self.address.read(cx).value().trim().to_string());
             }
         }
@@ -179,41 +175,29 @@ impl ConnectWindow {
         self.connect(false, window, cx);
     }
 
-    fn select_server(
-        &mut self,
-        server: crate::persist::SavedServer,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let password = crate::persist::password_for(&server.address);
-        let address = server.address.clone();
-        self.address
-            .update(cx, |state, cx| state.set_value(server.address, window, cx));
-        self.nickname
-            .update(cx, |state, cx| state.set_value(server.nickname, window, cx));
-        let password = match password {
-            Ok(password) => password,
-            Err(_) => {
-                self.storage_failed = true;
-                self.error = Some(i18n::storage_error(self.language).to_owned());
-                String::new()
-            }
-        };
-        self.password.update(cx, |state, cx| {
-            state.set_value(password.clone(), window, cx)
-        });
-        self.autofilled = !password.is_empty();
-        self.password_address = (!password.is_empty()).then_some(address);
-        cx.notify();
-    }
-
     fn reconnect_server(
         &mut self,
         server: crate::persist::SavedServer,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.select_server(server, window, cx);
+        let address = server.address.trim().to_owned();
+        let password = match crate::persist::password_for(&address) {
+            Ok(password) => password,
+            Err(_) => {
+                self.storage_failed = true;
+                self.error = Some(i18n::storage_error(self.language).to_owned());
+                cx.notify();
+                return;
+            }
+        };
+        self.address
+            .update(cx, |state, cx| state.set_value(address.clone(), window, cx));
+        self.nickname
+            .update(cx, |state, cx| state.set_value(server.nickname, window, cx));
+        self.password
+            .update(cx, |state, cx| state.set_value(password, window, cx));
+        self.password_address = Some(address);
         self.connect(false, window, cx);
     }
 
@@ -231,7 +215,10 @@ impl ConnectWindow {
         } else {
             nickname
         };
-        let password = self.password.read(cx).value().to_string();
+        let password = match self.password_address.as_deref() {
+            Some(owner) if owner == address => self.password.read(cx).value().to_string(),
+            _ => String::new(),
+        };
         let identity = if temporary {
             String::new()
         } else {
@@ -450,7 +437,7 @@ impl Render for ConnectWindow {
                             .cursor_pointer()
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
+                                cx.listener(|this, _, _window, cx| {
                                     let address = this.address.read(cx).value().trim().to_string();
                                     if address.is_empty() {
                                         return;
@@ -618,11 +605,10 @@ impl Desktop {
                 && !c.ended
                 && c.outgoing.is_none()
                 && (self.chat_scope != crate::chat::ChatScope::Private
-                    || self.chat_peer_uid.is_empty()
-                    || c.snapshot
-                        .users
-                        .iter()
-                        .any(|user| user.id == self.chat_peer && user.uid == self.chat_peer_uid))
+                    || (!self.chat_peer_uid.is_empty()
+                        && c.snapshot.users.iter().any(|user| {
+                            user.id == self.chat_peer && user.uid == self.chat_peer_uid
+                        })))
                 && c.recipient(self.chat_scope, self.chat_peer).is_some()
         })
     }
@@ -661,24 +647,6 @@ impl Desktop {
         cx.notify();
     }
 
-    /// Opens the private conversation with a client.
-    ///
-    /// The conversation is a scope of the one log of every message, so
-    /// switching to it shows what was already said to that client.
-    pub(crate) fn open_private_chat(&mut self, peer_id: i32, peer_name: String) {
-        let uid = self
-            .connection
-            .as_ref()
-            .and_then(|c| c.snapshot.users.iter().find(|u| u.id == peer_id))
-            .map(|u| u.uid.clone())
-            .unwrap_or_default();
-        self.chat_peer = peer_id;
-        self.chat_peer_name = peer_name;
-        self.chat_peer_uid = uid;
-        self.chat_scope = crate::chat::ChatScope::Private;
-        self.right_tab = crate::app::RightTab::Chat;
-    }
-
     pub(crate) fn select_private_chat(
         &mut self,
         peer: crate::chat::PeerKey,
@@ -686,15 +654,7 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let old = (
-            self.chat_scope,
-            crate::chat::PeerKey {
-                id: self.chat_peer,
-                uid: self.chat_peer_uid.clone(),
-            },
-        );
-        self.chat_drafts
-            .insert(old, self.chat_input.read(cx).value().to_string());
+        self.save_chat_draft(cx);
         let draft = self
             .chat_drafts
             .get(&(crate::chat::ChatScope::Private, peer.clone()))
@@ -702,39 +662,23 @@ impl Desktop {
             .unwrap_or_default();
         self.chat_peer = peer.id;
         self.chat_peer_uid = peer.uid.clone();
-        self.chat_peer_name = name.clone();
         self.chat_scope = crate::chat::ChatScope::Private;
         self.right_tab = crate::app::RightTab::Chat;
-        self.private_chats.retain(|c| c.peer != peer);
-        self.private_chats.push(crate::chat::PrivateConversation {
-            peer,
-            name,
-            unread: 0,
-            last_sequence: 0,
-        });
-        if let Some(current) = self.private_chats.last() {
-            let sequence = self
-                .connection
-                .as_ref()
-                .and_then(|c| {
-                    c.chat
-                        .iter()
-                        .filter(|m| {
-                            m.scope == crate::chat::ChatScope::Private
-                                && m.peer_id == current.peer.id
-                                && (current.peer.uid.is_empty() || m.peer_uid == current.peer.uid)
-                        })
-                        .map(|m| m.sequence)
-                        .max()
-                })
-                .unwrap_or(0);
-            self.chat_read_counts
-                .insert(current.peer.clone(), sequence as usize);
+        if let Some(conversation) = self.private_chats.iter_mut().find(|c| c.peer == peer) {
+            conversation.unread = 0;
+        } else {
+            self.private_chats.push(crate::chat::PrivateConversation {
+                peer,
+                name,
+                unread: 0,
+                last_sequence: 0,
+            });
         }
         self.chat_input
             .update(cx, |state, cx| state.set_value(draft, window, cx));
         self.set_chat_placeholder(window, cx);
-        self.seen_chat_count = 0;
+        self.seen_chat_sequence = None;
+        self.chat_scroll.scroll_to_bottom();
     }
 
     pub(crate) fn select_chat_scope(
@@ -743,15 +687,7 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let old = (
-            self.chat_scope,
-            crate::chat::PeerKey {
-                id: self.chat_peer,
-                uid: self.chat_peer_uid.clone(),
-            },
-        );
-        self.chat_drafts
-            .insert(old, self.chat_input.read(cx).value().to_string());
+        self.save_chat_draft(cx);
         self.chat_scope = scope;
         let peer = if scope == crate::chat::ChatScope::Private {
             crate::chat::PeerKey {
@@ -772,7 +708,29 @@ impl Desktop {
         self.chat_input
             .update(cx, |state, cx| state.set_value(draft, window, cx));
         self.set_chat_placeholder(window, cx);
-        self.seen_chat_count = 0;
+        self.seen_chat_sequence = None;
+        self.chat_scroll.scroll_to_bottom();
+    }
+
+    fn save_chat_draft(&mut self, cx: &mut Context<Self>) {
+        let peer = if self.chat_scope == crate::chat::ChatScope::Private {
+            crate::chat::PeerKey {
+                id: self.chat_peer,
+                uid: self.chat_peer_uid.clone(),
+            }
+        } else {
+            crate::chat::PeerKey {
+                id: 0,
+                uid: String::new(),
+            }
+        };
+        let key = (self.chat_scope, peer);
+        let text = self.chat_input.read(cx).value().to_string();
+        if text.is_empty() {
+            self.chat_drafts.remove(&key);
+        } else {
+            self.chat_drafts.insert(key, text);
+        }
     }
 
     /// Folds a channel's member list away, or unfolds it.
@@ -919,6 +877,8 @@ impl Desktop {
             Connection::connect(1, config, address, account.map(|account| account.session()))?;
         self.reset_session(window, cx);
         self.connection = Some(connection);
+        self.voice_input_fallback = false;
+        self.voice_output_fallback = false;
         self.start_audio();
         self.sync_connections(cx);
 
@@ -932,12 +892,31 @@ impl Desktop {
     /// A device that will not open is logged and the rest of the shell carries
     /// on: a client without a microphone is a listener, which is still a
     /// perfectly good way to be on a server.
-    fn start_audio(&mut self) {
-        self.audio = None;
-        let Some(session) = self.connection.as_ref().and_then(|c| c.session.as_ref()) else {
+    pub(crate) fn start_audio(&mut self) {
+        if let Some(audio) = self.audio.take() {
+            audio.set_microphone_open(false);
+        }
+        let Some(session) = self
+            .connection
+            .as_ref()
+            .filter(|c| !c.ended)
+            .and_then(|c| c.session.as_ref())
+        else {
             return;
         };
-        let (audio, failures) = crate::audio::Audio::start(session.voice());
+        let (audio, failures) = crate::audio::Audio::start(
+            session.voice(),
+            if self.voice_input_fallback {
+                None
+            } else {
+                self.voice_preferences.input_device.as_deref()
+            },
+            if self.voice_output_fallback {
+                None
+            } else {
+                self.voice_preferences.output_device.as_deref()
+            },
+        );
         if let Some(connection) = self.connection.as_mut() {
             for failure in failures {
                 connection.push_device_error(failure.key());
@@ -953,7 +932,7 @@ impl Desktop {
     /// that decides whether the microphone is captured and the speaker plays.
     /// A refused mute therefore leaves the device as it was, which matches the
     /// button.
-    fn apply_audio_state(&self) {
+    pub(crate) fn apply_audio_state(&self) {
         let (Some(connection), Some(audio)) = (&self.connection, &self.audio) else {
             return;
         };
@@ -963,7 +942,12 @@ impl Desktop {
         // permission prompt comes when the user clicks connect, but capture
         // begins when there is a channel to speak in.
         let joined = connection.is_connected() && connection.snapshot.own_channel_id.is_some();
-        audio.set_microphone_open(joined && !connection.snapshot.input_muted);
+        audio.set_microphone_open(
+            joined
+                && !connection.snapshot.input_muted
+                && self.microphone_test.is_none()
+                && (!self.voice_preferences.push_to_talk || self.push_to_talk_active),
+        );
         audio.set_speaker_open(!connection.snapshot.output_muted);
     }
 
@@ -1029,6 +1013,8 @@ impl Desktop {
     }
 
     pub(crate) fn reset_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.push_to_talk_active = false;
+        self.microphone_test = None;
         self.audio = None;
         self.connection = None;
         self.password_prompt = None;
@@ -1036,14 +1022,12 @@ impl Desktop {
         self.fold_animations.clear();
         self.chat_selected = None;
         self.chat_peer = 0;
-        self.chat_peer_name.clear();
         self.chat_peer_uid.clear();
         self.private_chats.clear();
         self.chat_drafts.clear();
-        self.chat_read_counts.clear();
         self.chat_scope = crate::chat::ChatScope::Channel;
         self.right_tab = crate::app::RightTab::Chat;
-        self.seen_chat_count = 0;
+        self.seen_chat_sequence = None;
         self.seen_log_revision = 0;
         self.chat_scroll = gpui::ScrollHandle::new();
         self.log_scroll = gpui::ScrollHandle::new();
@@ -1115,6 +1099,15 @@ impl Desktop {
                     // can be fetched at all, and the connection's fetcher is
                     // told before it polls.
                     let mut changed = false;
+                    if let Some(test) = this.microphone_test.as_ref() {
+                        if test.failed() {
+                            this.microphone_test = None;
+                            this.voice_error =
+                                Some(i18n::microphone_test_lost(this.language).into());
+                            this.apply_audio_state();
+                        }
+                        cx.notify();
+                    }
                     if let Some(account) = &mut this.account {
                         changed |= account.poll();
                     }
@@ -1155,8 +1148,34 @@ impl Desktop {
                         address: connection.address.clone(),
                         nickname: connection.nickname.clone(),
                     });
+                    let audio_failures = this
+                        .audio
+                        .as_ref()
+                        .map(crate::audio::Audio::take_failures)
+                        .unwrap_or_default();
+                    let mut restart_audio = false;
+                    for failure in audio_failures {
+                        connection.push_device_error(failure.key());
+                        this.push_to_talk_active = false;
+                        let fallback = match failure {
+                            crate::audio::AudioFailure::Microphone => {
+                                &mut this.voice_input_fallback
+                            }
+                            crate::audio::AudioFailure::Speaker => &mut this.voice_output_fallback,
+                        };
+                        restart_audio |= !*fallback;
+                        *fallback = true;
+                        changed = true;
+                    }
+                    if !connection.is_connected() {
+                        this.push_to_talk_active = false;
+                        if let Some(audio) = this.audio.as_ref() {
+                            audio.set_microphone_open(false);
+                        }
+                    }
                     if connection.ended {
                         this.audio = None;
+                        restart_audio = false;
                     }
                     if let Some(server) = recent
                         && crate::persist::record_success(server).is_err()
@@ -1164,10 +1183,14 @@ impl Desktop {
                         connection.push_error("Could not save recent connection");
                     }
                     if changed {
+                        this.refresh_private_chats();
                         this.sync_connections(cx);
                         cx.notify();
                     }
                     this.apply_audio_state();
+                    if restart_audio {
+                        this.start_audio();
+                    }
                 });
                 if poll.is_err() {
                     break;
@@ -1213,22 +1236,25 @@ fn server_list(
         .flex_col()
         .gap_1()
         .child(div().text_xs().text_color(rgb(MUTED)).child(title))
-        .children(servers.into_iter().take(5).map(move |server| {
-            let entity = entity.clone();
-            div()
-                .id(server.address.clone())
-                .text_xs()
-                .text_color(rgb(TEXT))
-                .cursor_pointer()
-                .child(format!(
-                    "{}: {}  {}",
-                    action_label, server.address, server.nickname
-                ))
-                .on_mouse_down(MouseButton::Left, move |_, _, window, cx| {
-                    let server = server.clone();
-                    entity.update(cx, |this, cx| this.reconnect_server(server, window, cx));
-                })
-        }))
+        .child(div().id(title).max_h(px(96.)).overflow_y_scroll().children(
+            servers.into_iter().map(move |server| {
+                let entity = entity.clone();
+                div()
+                    .id(server.address.clone())
+                    .text_xs()
+                    .text_color(rgb(TEXT))
+                    .cursor_pointer()
+                    .py_1()
+                    .child(format!(
+                        "{}  {}  {}",
+                        action_label, server.address, server.nickname
+                    ))
+                    .on_click(move |_, window, cx| {
+                        let server = server.clone();
+                        entity.update(cx, |this, cx| this.reconnect_server(server, window, cx));
+                    })
+            }),
+        ))
 }
 
 fn check_close_position(window: &mut Window, entity: Entity<ConnectWindow>, remaining: usize) {

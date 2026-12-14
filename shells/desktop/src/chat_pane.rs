@@ -17,7 +17,7 @@ use gpui::{Context, Div, MouseButton, div, prelude::*, px, rgb};
 use gpui_kit::component::input::Input;
 #[cfg(not(target_os = "macos"))]
 use gpui_kit::component::menu::ContextMenuExt as _;
-use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::scroll::{ScrollableElement, Scrollbar};
 
 use crate::app::Desktop;
 use crate::chat::{ChatMessage, ChatScope};
@@ -34,7 +34,6 @@ impl Desktop {
         let language = self.language;
         let scope = self.chat_scope;
         let peer_id = self.chat_peer;
-        let peer_name = self.chat_peer_name.clone();
 
         let messages: Vec<ChatMessage> = match &self.connection {
             Some(connection) => connection
@@ -56,15 +55,12 @@ impl Desktop {
             !connection.is_connected() && !connection.failed && !connection.ended
         });
 
-        let at_bottom = self.chat_scroll.offset().y >= -self.chat_scroll.max_offset().y + px(48.);
-        if messages.len() != self.seen_chat_count && at_bottom {
-            self.seen_chat_count = messages.len();
-            // A new message means the view should follow it, the way every
-            // chat does.
+        let at_bottom = self.chat_scroll.offset().y <= -self.chat_scroll.max_offset().y + px(48.);
+        let newest = messages.last().map(|message| message.sequence);
+        if newest != self.seen_chat_sequence && at_bottom {
             self.chat_scroll.scroll_to_bottom();
-        } else {
-            self.seen_chat_count = messages.len();
         }
+        self.seen_chat_sequence = newest;
 
         let mut rows = div().flex().flex_col().py(px(6.));
         for (index, message) in messages.iter().enumerate() {
@@ -137,7 +133,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .debug_selector(|| "chat-panel".to_string())
-            .child(self.render_scope_row(cx, scope, peer_id, &peer_name, language))
+            .child(self.render_scope_row(cx, scope, peer_id, language))
             .child(message_area)
             .child(self.render_composer(cx, language))
     }
@@ -148,7 +144,6 @@ impl Desktop {
         cx: &mut Context<Self>,
         scope: ChatScope,
         peer_id: i32,
-        peer_name: &str,
         language: Language,
     ) -> Div {
         let mut row = div()
@@ -175,22 +170,10 @@ impl Desktop {
             row = row.child(self.render_scope_button(cx, candidate, scope, label, id));
         }
 
-        // The private scope needs a client to talk to, so it is only offered
-        // when there is one: a private chat with nobody is an empty box.
-        if peer_id != 0 {
-            row = row.child(self.render_scope_button(
-                cx,
-                ChatScope::Private,
-                scope,
-                peer_name,
-                "private",
-            ));
-        }
-
         for conversation in self.private_chats.clone() {
             let active = scope == ChatScope::Private
                 && peer_id == conversation.peer.id
-                && (self.chat_peer_uid.is_empty() || self.chat_peer_uid == conversation.peer.uid);
+                && self.chat_peer_uid == conversation.peer.uid;
             let label = if conversation.unread > 0 {
                 format!("{} · {}", conversation.name, conversation.unread)
             } else {
@@ -202,6 +185,8 @@ impl Desktop {
                 div()
                     .id(format!("chat-peer-{}-{}", peer.id, peer.uid))
                     .px(px(2.))
+                    .flex_none()
+                    .whitespace_nowrap()
                     .cursor_pointer()
                     .text_xs()
                     .text_color(if active { rgb(TEXT) } else { rgb(MUTED) })
@@ -217,7 +202,10 @@ impl Desktop {
             );
         }
 
-        row
+        div()
+            .h(px(SCOPE_HEIGHT))
+            .flex_none()
+            .child(row.overflow_x_scrollbar())
     }
 
     /// One scope in the scope row.
@@ -233,6 +221,8 @@ impl Desktop {
         div()
             .id(format!("chat-scope-{id}"))
             .px(px(2.))
+            .flex_none()
+            .whitespace_nowrap()
             .cursor_pointer()
             .text_xs()
             .text_color(if selected { rgb(TEXT) } else { rgb(MUTED) })
@@ -505,84 +495,64 @@ impl Desktop {
             )
     }
 
-    fn refresh_private_chats(&mut self) {
+    pub(crate) fn refresh_private_chats(&mut self) {
         let Some(connection) = self.connection.as_ref() else {
             return;
         };
-        let mut found: Vec<crate::chat::PrivateConversation> = Vec::new();
         for message in connection
             .chat
             .iter()
-            .filter(|m| m.scope == ChatScope::Private)
+            .filter(|m| m.scope == ChatScope::Private && m.peer_id != 0)
         {
-            if message.peer_id == 0 {
-                continue;
-            }
-            let uid = if !message.peer_uid.is_empty() {
-                message.peer_uid.clone()
-            } else {
-                connection
-                    .snapshot
-                    .users
-                    .iter()
-                    .find(|u| u.id == message.peer_id)
-                    .map(|u| u.uid.clone())
-                    .unwrap_or_default()
-            };
-            let peer = crate::chat::PeerKey {
-                id: message.peer_id,
-                uid,
-            };
-            let name = if message.mine {
-                connection
-                    .snapshot
-                    .users
-                    .iter()
-                    .find(|u| u.id == peer.id)
-                    .map(|u| u.nickname.clone())
-                    .unwrap_or_else(|| message.from_name.clone())
-            } else {
-                message.from_name.clone()
-            };
-            let read_sequence = self.chat_read_counts.get(&peer).copied().unwrap_or(0) as u64;
-            if let Some(existing) = found.iter_mut().find(|c| c.peer == peer) {
-                if !name.is_empty() {
-                    existing.name = name.clone();
+            let read_here = !self.show_settings
+                && self.right_tab == crate::app::RightTab::Chat
+                && self.chat_scope == ChatScope::Private
+                && self.chat_peer == message.peer_id
+                && self.chat_peer_uid == message.peer_uid;
+            let conversation = match self
+                .private_chats
+                .iter_mut()
+                .find(|c| c.peer.id == message.peer_id && c.peer.uid == message.peer_uid)
+            {
+                Some(conversation) => conversation,
+                None => {
+                    let name = if message.mine {
+                        connection
+                            .snapshot
+                            .users
+                            .iter()
+                            .find(|u| u.id == message.peer_id && u.uid == message.peer_uid)
+                            .map_or_else(|| format!("#{}", message.peer_id), |u| u.nickname.clone())
+                    } else {
+                        message.from_name.clone()
+                    };
+                    self.private_chats.push(crate::chat::PrivateConversation {
+                        peer: crate::chat::PeerKey {
+                            id: message.peer_id,
+                            uid: message.peer_uid.clone(),
+                        },
+                        name,
+                        unread: 0,
+                        last_sequence: 0,
+                    });
+                    self.private_chats.last_mut().unwrap()
                 }
-                existing.last_sequence = existing.last_sequence.max(message.sequence);
-                if !message.mine && message.sequence > read_sequence {
-                    existing.unread += 1;
-                }
-            } else {
-                found.push(crate::chat::PrivateConversation {
-                    peer,
-                    name,
-                    unread: usize::from(!message.mine && message.sequence > read_sequence),
-                    last_sequence: message.sequence,
-                });
-            }
-        }
-        for conversation in &mut found {
-            let read_here = self.chat_scope == ChatScope::Private
-                && self.chat_peer == conversation.peer.id
-                && (self.chat_peer_uid.is_empty() || self.chat_peer_uid == conversation.peer.uid);
-            let read = self
-                .chat_read_counts
-                .entry(conversation.peer.clone())
-                .or_default();
-            if read_here {
-                *read = conversation.last_sequence as usize;
-            }
+            };
             if read_here {
                 conversation.unread = 0;
             }
-        }
-        for conversation in &self.private_chats {
-            if !found.iter().any(|c| c.peer == conversation.peer) {
-                found.push(conversation.clone());
+            if message.sequence > conversation.last_sequence {
+                conversation.last_sequence = message.sequence;
+                if !message.mine {
+                    if !message.from_name.is_empty() {
+                        conversation.name.clone_from(&message.from_name);
+                    }
+                    if !read_here {
+                        conversation.unread = conversation.unread.saturating_add(1);
+                    }
+                }
             }
         }
-        self.private_chats = found;
     }
 }
 

@@ -149,8 +149,18 @@ fn the_private_scope_shows_one_conversation() {
     let to_nine = message_from_event(&private_message_from(9, "Bob", "hi")).expect("a message");
     let to_ten = message_from_event(&private_message_from(10, "Carol", "hi")).expect("a message");
 
-    assert!(is_in_scope(&to_nine, ChatScope::Private, 9));
-    assert!(!is_in_scope(&to_ten, ChatScope::Private, 9));
+    assert!(crate::chat::is_in_peer_scope(
+        &to_nine,
+        ChatScope::Private,
+        9,
+        "uid-3"
+    ));
+    assert!(!crate::chat::is_in_peer_scope(
+        &to_ten,
+        ChatScope::Private,
+        9,
+        "uid-3"
+    ));
 }
 
 #[test]

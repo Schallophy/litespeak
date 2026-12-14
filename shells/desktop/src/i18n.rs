@@ -540,3 +540,10 @@ pub fn temporary_connect(language: Language) -> &'static str {
         Language::En => "Connect with a temporary identity without saving",
     }
 }
+
+pub fn microphone_test_lost(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "麦克风测试已停止。请检查输入设备后重试。",
+        Language::En => "Microphone test stopped. Check the input device and try again.",
+    }
+}

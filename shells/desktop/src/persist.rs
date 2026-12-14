@@ -72,18 +72,6 @@ fn load_from(
         }
     }
     let legacy: serde_json::Value = serde_json::from_slice(&bytes)?;
-    saved.favorites = legacy
-        .get("favorites")
-        .cloned()
-        .map(serde_json::from_value)
-        .transpose()?
-        .unwrap_or_default();
-    saved.recent = legacy
-        .get("recent")
-        .cloned()
-        .map(serde_json::from_value)
-        .transpose()?
-        .unwrap_or_default();
     if legacy.get("password").is_some() {
         write(path, &saved)?;
     }

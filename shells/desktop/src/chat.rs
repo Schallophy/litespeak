@@ -190,6 +190,7 @@ pub(crate) fn push_message(log: &mut ChatLog, message: ChatMessage) {
 ///
 /// The private scope shows one conversation at a time: the one with the
 /// client the user is talking to.
+#[cfg(test)]
 pub(crate) fn is_in_scope(message: &ChatMessage, scope: ChatScope, peer_id: i32) -> bool {
     is_in_peer_scope(message, scope, peer_id, "")
 }
@@ -205,9 +206,7 @@ pub(crate) fn is_in_peer_scope(
         ChatScope::Server => message.scope == ChatScope::Server,
         ChatScope::Private => {
             message.scope == ChatScope::Private
-                && (peer_id == 0
-                    || ((message.peer_id == peer_id || message.from_id == peer_id)
-                        && (peer_uid.is_empty() || message.peer_uid == peer_uid)))
+                && (peer_id == 0 || (message.peer_id == peer_id && message.peer_uid == peer_uid))
         }
     }
 }

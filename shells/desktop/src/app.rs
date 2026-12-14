@@ -3,9 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, canvas, div, point, prelude::*, px, rgb, rgba, size,
+    AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollHandle, TitlebarOptions,
+    Window, WindowBounds, WindowOptions, canvas, div, point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
@@ -83,21 +83,16 @@ pub struct Desktop {
     /// a private chat with nobody is an empty box.
     pub(crate) chat_peer: i32,
     /// The name of that client, shown in the scope row.
-    pub(crate) chat_peer_name: String,
     pub(crate) chat_peer_uid: String,
     /// Conversations discovered from the member list or private events.
     pub(crate) private_chats: Vec<crate::chat::PrivateConversation>,
     /// Drafts are held in memory and keyed by stable peer identity.
     pub(crate) chat_drafts: HashMap<(crate::chat::ChatScope, crate::chat::PeerKey), String>,
-    pub(crate) chat_read_counts: HashMap<crate::chat::PeerKey, usize>,
     /// The message being typed.
     pub(crate) chat_input: Entity<gpui_kit::component::input::InputState>,
     pub(crate) chat_scroll: ScrollHandle,
-    /// How many messages were on screen last frame.
-    ///
-    /// A new message means the view should follow it: a chat that stays
-    /// scrolled where it was hides the thing the user is waiting for.
-    pub(crate) seen_chat_count: usize,
+    /// The newest visible message from the previous frame, even at the history limit.
+    pub(crate) seen_chat_sequence: Option<u64>,
     /// Which pane the right column is showing.
     pub(crate) right_tab: RightTab,
     /// What the demo carousel is showing, when there is one.
@@ -106,6 +101,14 @@ pub struct Desktop {
     ///
     /// Dropping this stops both devices, which is what a disconnect is.
     pub(crate) audio: Option<crate::audio::Audio>,
+    /// Persisted local voice routing and talk mode.
+    pub(crate) voice_preferences: crate::voice::Preferences,
+    pub(crate) push_to_talk_active: bool,
+    pub(crate) microphone_test: Option<crate::audio::MicrophoneTest>,
+    pub(crate) voice_error: Option<String>,
+    /// Runtime-only fallback flags; keep the user's selected IDs persisted.
+    pub(crate) voice_input_fallback: bool,
+    pub(crate) voice_output_fallback: bool,
     /// The myTeamSpeak account side, when it could be started.
     ///
     /// Not part of the connection: signing in works before a server is chosen
@@ -240,6 +243,27 @@ impl Render for Desktop {
             .bg(rgb(BG))
             .key_context("Desktop")
             .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.voice_preferences.push_to_talk
+                    && event.keystroke.key == "f8"
+                    && !event.is_held
+                    && this
+                        .connection
+                        .as_ref()
+                        .is_some_and(|c| c.is_connected() && !c.ended)
+                {
+                    this.push_to_talk_active = true;
+                    this.apply_audio_state();
+                    cx.notify();
+                }
+            }))
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+                if event.keystroke.key == "f8" {
+                    this.push_to_talk_active = false;
+                    this.apply_audio_state();
+                    cx.notify();
+                }
+            }))
             // Above the content, like the base root: it paints the selection
             // and turns a selected range into clipboard text.
             .child(gpui_kit::base::TextSelectionLayer)
@@ -480,6 +504,8 @@ impl Render for Desktop {
                                     cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.show_settings = false;
+                                        this.microphone_test = None;
+                                        this.apply_audio_state();
                                         this.language_dropdown_open = false;
                                         cx.notify();
                                     }),
@@ -661,18 +687,22 @@ pub fn open_window(cx: &mut App) {
                     password_prompt: None,
                     chat_scope: crate::chat::ChatScope::Channel,
                     chat_peer: 0,
-                    chat_peer_name: String::new(),
                     chat_peer_uid: String::new(),
                     private_chats: Vec::new(),
                     chat_drafts: HashMap::new(),
-                    chat_read_counts: HashMap::new(),
                     chat_input: cx
                         .new(|cx| gpui_kit::component::input::InputState::new(window, cx)),
                     chat_scroll: ScrollHandle::new(),
-                    seen_chat_count: 0,
+                    seen_chat_sequence: None,
                     right_tab: crate::app::RightTab::Chat,
                     demo_status: None,
                     audio: None,
+                    voice_preferences: crate::voice::Preferences::load(),
+                    push_to_talk_active: false,
+                    microphone_test: None,
+                    voice_error: None,
+                    voice_input_fallback: false,
+                    voice_output_fallback: false,
                     account: crate::account::Account::start(Some(
                         litespeak_client::account::credentials::default_credential_file(),
                     )),
@@ -722,6 +752,30 @@ pub fn open_window(cx: &mut App) {
                 )
                 .detach();
                 desktop
+            });
+            let focus_handle = desktop.read(cx).focus_handle.clone();
+            let desktop_on_blur = desktop.downgrade();
+            window
+                .on_focus_out(&focus_handle, cx, move |_, _, cx| {
+                    if let Some(desktop) = desktop_on_blur.upgrade() {
+                        desktop.update(cx, |this, cx| {
+                            this.push_to_talk_active = false;
+                            this.apply_audio_state();
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            desktop.update(cx, |_, cx| {
+                cx.observe_window_activation(window, |this, window, cx| {
+                    if !window.is_window_active() {
+                        this.push_to_talk_active = false;
+                        this.microphone_test = None;
+                        this.apply_audio_state();
+                        cx.notify();
+                    }
+                })
+                .detach();
             });
             if demo::enabled() {
                 demo::start_carousel(desktop.clone(), cx);

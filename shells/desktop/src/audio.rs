@@ -12,12 +12,89 @@
 //! behind for the moment it is switched back on.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
 use litespeak_client::Voice;
+
+/// An explicitly started local capture used to check microphone level.
+pub(crate) struct MicrophoneTest {
+    _stream: Stream,
+    peak: Arc<AtomicU32>,
+    failed: Arc<AtomicBool>,
+}
+
+impl MicrophoneTest {
+    pub(crate) fn start(device_id: Option<&str>) -> Result<Self, String> {
+        use std::str::FromStr;
+        let host = cpal::default_host();
+        let device = device_id
+            .and_then(|id| cpal::DeviceId::from_str(id).ok())
+            .and_then(|id| host.device_by_id(&id))
+            .or_else(|| host.default_input_device())
+            .ok_or_else(|| "No input device is available".to_string())?;
+        let config = device.default_input_config().map_err(|e| e.to_string())?;
+        let peak = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+        let stream_config = config.config();
+        let failed = Arc::new(AtomicBool::new(false));
+        let stream = match config.sample_format() {
+            SampleFormat::F32 => {
+                build_meter::<f32>(&device, stream_config, peak.clone(), failed.clone())
+            }
+            SampleFormat::I16 => {
+                build_meter::<i16>(&device, stream_config, peak.clone(), failed.clone())
+            }
+            SampleFormat::U16 => {
+                build_meter::<u16>(&device, stream_config, peak.clone(), failed.clone())
+            }
+            other => Err(format!("unsupported microphone format {other}")),
+        }?;
+        stream.play().map_err(|e| e.to_string())?;
+        Ok(Self {
+            _stream: stream,
+            peak,
+            failed,
+        })
+    }
+
+    pub(crate) fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn level(&self) -> f32 {
+        f32::from_bits(self.peak.load(Ordering::Relaxed))
+    }
+}
+
+fn build_meter<T: SizedSample + Send + 'static>(
+    device: &cpal::Device,
+    config: StreamConfig,
+    peak: Arc<AtomicU32>,
+    failed: Arc<AtomicBool>,
+) -> Result<Stream, String>
+where
+    f32: FromSample<T>,
+{
+    device
+        .build_input_stream(
+            config,
+            move |data: &[T], _: &cpal::InputCallbackInfo| {
+                let level = data
+                    .iter()
+                    .map(|sample| (<f32 as Sample>::from_sample(*sample)).abs())
+                    .fold(0.0f32, f32::max);
+                peak.store(level.to_bits(), Ordering::Relaxed);
+            },
+            move |error| {
+                failed.store(true, Ordering::Relaxed);
+                log::warn!("Microphone test: {error}");
+            },
+            None,
+        )
+        .map_err(|e| e.to_string())
+}
 
 /// The rate the client library speaks, in both directions.
 const RATE: u32 = 48_000;
@@ -42,8 +119,9 @@ pub(crate) struct Audio {
     _input: Option<Stream>,
     _output: Option<Stream>,
     voice: Voice,
-    microphone_open: Arc<AtomicBool>,
+    microphone_open: Arc<Mutex<bool>>,
     speaker_open: Arc<AtomicBool>,
+    failed: Arc<AtomicU8>,
 }
 
 /// A device that could not be opened.
@@ -69,13 +147,25 @@ impl Audio {
     /// A missing microphone is not fatal: without one the client is a listener,
     /// which is a perfectly good way to be on a server. The failure is reported
     /// so the user knows why nobody hears them.
-    pub(crate) fn start(voice: Voice) -> (Self, Vec<AudioFailure>) {
+    pub(crate) fn start(
+        voice: Voice,
+        input_name: Option<&str>,
+        output_name: Option<&str>,
+    ) -> (Self, Vec<AudioFailure>) {
         let host = cpal::default_host();
-        let microphone_open = Arc::new(AtomicBool::new(true));
-        let speaker_open = Arc::new(AtomicBool::new(true));
+        // Route callbacks stay silent until server mute/PTT state is applied.
+        let microphone_open = Arc::new(Mutex::new(false));
+        let speaker_open = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicU8::new(0));
         let mut failures = Vec::new();
 
-        let input = match open_input(&host, voice.clone(), microphone_open.clone()) {
+        let input = match open_input(
+            &host,
+            voice.clone(),
+            microphone_open.clone(),
+            input_name,
+            failed.clone(),
+        ) {
             Ok(stream) => Some(stream),
             Err(e) => {
                 log::warn!("Microphone: {e}");
@@ -83,7 +173,13 @@ impl Audio {
                 None
             }
         };
-        let output = match open_output(&host, voice.clone(), speaker_open.clone()) {
+        let output = match open_output(
+            &host,
+            voice.clone(),
+            speaker_open.clone(),
+            output_name,
+            failed.clone(),
+        ) {
             Ok(stream) => Some(stream),
             Err(e) => {
                 log::warn!("Speaker: {e}");
@@ -99,6 +195,7 @@ impl Audio {
                 voice,
                 microphone_open,
                 speaker_open,
+                failed,
             },
             failures,
         )
@@ -109,10 +206,14 @@ impl Audio {
     /// Closing it also drops what was already queued: audio captured a moment
     /// before the click is not something the user meant to say.
     pub(crate) fn set_microphone_open(&self, open: bool) {
-        let was_open = self.microphone_open.swap(open, Ordering::Relaxed);
-        if was_open && !open {
+        let Ok(mut gate) = self.microphone_open.lock() else {
+            self.voice.clear_capture();
+            return;
+        };
+        if *gate && !open {
             self.voice.clear_capture();
         }
+        *gate = open;
     }
 
     /// Whether other people are heard.
@@ -123,12 +224,37 @@ impl Audio {
     pub(crate) fn set_speaker_open(&self, open: bool) {
         self.speaker_open.store(open, Ordering::Relaxed);
     }
+
+    pub(crate) fn take_failures(&self) -> Vec<AudioFailure> {
+        let flags = self.failed.swap(0, Ordering::Relaxed);
+        let mut failures = Vec::new();
+        if flags & 1 != 0 {
+            failures.push(AudioFailure::Microphone);
+        }
+        if flags & 2 != 0 {
+            failures.push(AudioFailure::Speaker);
+        }
+        failures
+    }
+}
+
+fn selected_device(host: &cpal::Host, wanted: Option<&str>) -> Option<cpal::Device> {
+    use std::str::FromStr;
+    wanted
+        .and_then(|id| cpal::DeviceId::from_str(id).ok())
+        .and_then(|id| host.device_by_id(&id))
 }
 
 /// Opens the default microphone at 48 kHz when the device allows it.
-fn open_input(host: &cpal::Host, voice: Voice, open: Arc<AtomicBool>) -> Result<Stream, String> {
-    let device = host
-        .default_input_device()
+fn open_input(
+    host: &cpal::Host,
+    voice: Voice,
+    open: Arc<Mutex<bool>>,
+    name: Option<&str>,
+    failed: Arc<AtomicU8>,
+) -> Result<Stream, String> {
+    let device = selected_device(host, name)
+        .or_else(|| host.default_input_device())
         .ok_or_else(|| "no input device".to_string())?;
     let default = device.default_input_config().map_err(|e| e.to_string())?;
     let supported = device
@@ -147,11 +273,19 @@ fn open_input(host: &cpal::Host, voice: Voice, open: Arc<AtomicBool>) -> Result<
         cpal::BufferSize::Fixed(CAPTURE_FRAMES),
         voice.clone(),
         open.clone(),
+        failed.clone(),
     ) {
         Ok(stream) => stream,
         Err(e) => {
             log::info!("Fixed capture buffer refused ({e}); using the device default");
-            build_input_device(&device, &config, cpal::BufferSize::Default, voice, open)?
+            build_input_device(
+                &device,
+                &config,
+                cpal::BufferSize::Default,
+                voice,
+                open,
+                failed,
+            )?
         }
     };
     stream.play().map_err(|e| e.to_string())?;
@@ -159,9 +293,15 @@ fn open_input(host: &cpal::Host, voice: Voice, open: Arc<AtomicBool>) -> Result<
 }
 
 /// Opens the default speaker at 48 kHz when the device allows it.
-fn open_output(host: &cpal::Host, voice: Voice, open: Arc<AtomicBool>) -> Result<Stream, String> {
-    let device = host
-        .default_output_device()
+fn open_output(
+    host: &cpal::Host,
+    voice: Voice,
+    open: Arc<AtomicBool>,
+    name: Option<&str>,
+    failed: Arc<AtomicU8>,
+) -> Result<Stream, String> {
+    let device = selected_device(host, name)
+        .or_else(|| host.default_output_device())
         .ok_or_else(|| "no output device".to_string())?;
     let default = device.default_output_config().map_err(|e| e.to_string())?;
     let supported = device
@@ -176,11 +316,19 @@ fn open_output(host: &cpal::Host, voice: Voice, open: Arc<AtomicBool>) -> Result
         cpal::BufferSize::Fixed(PLAYBACK_FRAMES),
         voice.clone(),
         open.clone(),
+        failed.clone(),
     ) {
         Ok(stream) => stream,
         Err(e) => {
             log::info!("Fixed playback buffer refused ({e}); using the device default");
-            build_output_device(&device, &config, cpal::BufferSize::Default, voice, open)?
+            build_output_device(
+                &device,
+                &config,
+                cpal::BufferSize::Default,
+                voice,
+                open,
+                failed,
+            )?
         }
     };
     stream.play().map_err(|e| e.to_string())?;
@@ -193,14 +341,15 @@ fn build_input_device(
     config: &cpal::SupportedStreamConfig,
     buffer_size: cpal::BufferSize,
     voice: Voice,
-    open: Arc<AtomicBool>,
+    open: Arc<Mutex<bool>>,
+    failed: Arc<AtomicU8>,
 ) -> Result<Stream, String> {
     let mut stream_config = config.config();
     stream_config.buffer_size = buffer_size;
     match config.sample_format() {
-        SampleFormat::F32 => build_input::<f32>(device, stream_config, voice, open),
-        SampleFormat::I16 => build_input::<i16>(device, stream_config, voice, open),
-        SampleFormat::U16 => build_input::<u16>(device, stream_config, voice, open),
+        SampleFormat::F32 => build_input::<f32>(device, stream_config, voice, open, failed),
+        SampleFormat::I16 => build_input::<i16>(device, stream_config, voice, open, failed),
+        SampleFormat::U16 => build_input::<u16>(device, stream_config, voice, open, failed),
         other => Err(format!("unsupported capture format {other}")),
     }
 }
@@ -212,13 +361,14 @@ fn build_output_device(
     buffer_size: cpal::BufferSize,
     voice: Voice,
     open: Arc<AtomicBool>,
+    failed: Arc<AtomicU8>,
 ) -> Result<Stream, String> {
     let mut stream_config = config.config();
     stream_config.buffer_size = buffer_size;
     match config.sample_format() {
-        SampleFormat::F32 => build_output::<f32>(device, stream_config, voice, open),
-        SampleFormat::I16 => build_output::<i16>(device, stream_config, voice, open),
-        SampleFormat::U16 => build_output::<u16>(device, stream_config, voice, open),
+        SampleFormat::F32 => build_output::<f32>(device, stream_config, voice, open, failed),
+        SampleFormat::I16 => build_output::<i16>(device, stream_config, voice, open, failed),
+        SampleFormat::U16 => build_output::<u16>(device, stream_config, voice, open, failed),
         other => Err(format!("unsupported playback format {other}")),
     }
 }
@@ -393,7 +543,8 @@ fn build_input<T>(
     device: &cpal::Device,
     config: StreamConfig,
     voice: Voice,
-    open: Arc<AtomicBool>,
+    open: Arc<Mutex<bool>>,
+    failed: Arc<AtomicU8>,
 ) -> Result<Stream, String>
 where
     T: SizedSample + Send + 'static,
@@ -404,13 +555,18 @@ where
         .build_input_stream(
             config,
             move |data: &[T], _: &cpal::InputCallbackInfo| {
-                if !open.load(Ordering::Relaxed) {
-                    return;
+                // The device callback never waits for the UI. Holding the gate
+                // through the write makes closing it and flushing the queue atomic
+                // with respect to capture.
+                let Ok(gate) = open.try_lock() else { return };
+                if *gate {
+                    voice.write(capture.frame(data));
                 }
-                let pcm = capture.frame(data);
-                voice.write(pcm);
             },
-            |error| log::warn!("Microphone: {error}"),
+            move |error| {
+                failed.fetch_or(1, Ordering::Relaxed);
+                log::warn!("Microphone: {error}");
+            },
             None,
         )
         .map_err(|e| e.to_string())
@@ -421,6 +577,7 @@ fn build_output<T>(
     config: StreamConfig,
     voice: Voice,
     open: Arc<AtomicBool>,
+    failed: Arc<AtomicU8>,
 ) -> Result<Stream, String>
 where
     T: SizedSample + Send + 'static,
@@ -443,7 +600,10 @@ where
                     }
                 }
             },
-            |error| log::warn!("Speaker: {error}"),
+            move |error| {
+                failed.fetch_or(2, Ordering::Relaxed);
+                log::warn!("Speaker: {error}");
+            },
             None,
         )
         .map_err(|e| e.to_string())
