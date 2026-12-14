@@ -955,14 +955,11 @@ impl Resender {
 
                 let timers = con.resender.timers.as_mut().project();
                 if let Poll::Ready(()) = timers.ping_timeout.poll(cx) {
-                    // Check for timeouts
+                    // An incoming packet clears the keepalive history above. The
+                    // remaining probes are unanswered, even if latency probes
+                    // used some of the same wire sequence numbers in between.
                     if con.resender.last_pings.len() >= PING_COUNT {
-                        let diff = con.resender.last_pings.last().unwrap().id
-                            - con.resender.last_pings.first().unwrap().id;
-                        // We did not receive a pong in between the last pings
-                        if diff as usize == con.resender.last_pings.len() - 1 {
-                            return Err(Error::Timeout("Server did not respond to pings"));
-                        }
+                        return Err(Error::Timeout("Server did not respond to pings"));
                     }
 
                     // Send ping
@@ -1184,5 +1181,61 @@ impl PacketStat {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::poll_fn;
+    use tokio::net::UdpSocket;
+
+    async fn connection_with_unanswered_pings() -> Connection {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap();
+        let mut connection = Connection::new(true, address, Box::new(socket));
+        connection.resender.set_state(ResenderState::Connected);
+        let now = Instant::now();
+        connection.resender.last_receive =
+            now - Duration::from_secs((PING_COUNT as u64 + 2) * PING_SECONDS);
+        for index in 0..PING_COUNT {
+            // Model a reporting Ping consuming a wire ID halfway through.
+            let packet_id = index + usize::from(index >= PING_COUNT / 2);
+            connection.resender.last_pings.push(Ping {
+                id: PartialPacketId {
+                    generation_id: 0,
+                    packet_id: packet_id as u16,
+                },
+                sent: now - Duration::from_secs((PING_COUNT - index + 1) as u64 * PING_SECONDS),
+            });
+        }
+        connection
+    }
+
+    #[tokio::test]
+    async fn keepalive_times_out_with_a_reporting_ping_id_gap() {
+        let mut connection = connection_with_unanswered_pings().await;
+        let result = tokio::time::timeout(
+            Duration::from_millis(500),
+            poll_fn(|cx| match Resender::poll_ping(&mut connection, cx) {
+                Ok(()) => Poll::Pending,
+                Err(error) => Poll::Ready(error),
+            }),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Ok(Error::Timeout("Server did not respond to pings"))
+        ));
+    }
+
+    #[tokio::test]
+    async fn new_traffic_clears_unanswered_keepalives() {
+        let mut connection = connection_with_unanswered_pings().await;
+        connection.resender.received_packet();
+        poll_fn(|cx| Poll::Ready(Resender::poll_ping(&mut connection, cx)))
+            .await
+            .unwrap();
+        assert!(connection.resender.last_pings.is_empty());
     }
 }
