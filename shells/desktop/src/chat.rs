@@ -12,7 +12,7 @@
 use litespeak_client::{QueuedEvent, Value};
 
 /// Which conversation a message belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ChatScope {
     /// The channel this client is in.
     Channel,
@@ -25,9 +25,13 @@ pub(crate) enum ChatScope {
 /// One line in the chat.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ChatMessage {
+    /// Monotonic position in the connection's chat stream.
+    pub(crate) sequence: u64,
     pub(crate) scope: ChatScope,
     /// The client id of the other side, for a private message. `0` otherwise.
     pub(crate) peer_id: i32,
+    /// Stable identity of the private peer when the server supplies it.
+    pub(crate) peer_uid: String,
     pub(crate) from_id: i32,
     pub(crate) from_name: String,
     pub(crate) text: String,
@@ -50,6 +54,22 @@ pub(crate) const MAX_MESSAGES: usize = 500;
 /// The chat's messages, newest last.
 pub(crate) type ChatLog = Vec<ChatMessage>;
 
+/// A private peer identity. Client ids can be reused after a reconnect or
+/// client replacement, so a known UID is part of the conversation key.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct PeerKey {
+    pub(crate) id: i32,
+    pub(crate) uid: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PrivateConversation {
+    pub(crate) peer: PeerKey,
+    pub(crate) name: String,
+    pub(crate) unread: usize,
+    pub(crate) last_sequence: u64,
+}
+
 /// Reads a chat message out of a `text_message` event.
 ///
 /// Returns `None` for an event that is not one, so the caller can go on to
@@ -67,6 +87,7 @@ pub(crate) fn message_from_event(event: &QueuedEvent) -> Option<ChatMessage> {
     let from_id = int_field(event, "from_id");
     let mine = bool_field(event, "from_self");
     Some(ChatMessage {
+        sequence: 0,
         scope,
         // The other side of a private message. A message this client sent
         // names the recipient in `to_id`; one that arrived names the sender
@@ -76,6 +97,12 @@ pub(crate) fn message_from_event(event: &QueuedEvent) -> Option<ChatMessage> {
         } else {
             from_id
         },
+        peer_uid: if mine {
+            text_field(event, "to_uid")
+        } else {
+            text_field(event, "from_uid")
+        }
+        .unwrap_or_default(),
         from_id,
         from_name: text_field(event, "from_name").unwrap_or_default(),
         text: text_field(event, "message").unwrap_or_default(),
@@ -94,8 +121,10 @@ pub(crate) fn poke_from_event(event: &QueuedEvent) -> Option<ChatMessage> {
         return None;
     }
     Some(ChatMessage {
+        sequence: 0,
         scope: ChatScope::Private,
         peer_id: int_field(event, "from_id"),
+        peer_uid: text_field(event, "from_uid").unwrap_or_default(),
         from_id: int_field(event, "from_id"),
         from_name: text_field(event, "from_name").unwrap_or_default(),
         text: text_field(event, "message").unwrap_or_default(),
@@ -148,6 +177,8 @@ pub(crate) fn starts_a_day(messages: &[ChatMessage], index: usize) -> bool {
 /// The oldest message goes: a chat that only ever grows is a leak, and the
 /// part of a conversation that matters is the recent one.
 pub(crate) fn push_message(log: &mut ChatLog, message: ChatMessage) {
+    let mut message = message;
+    message.sequence = log.last().map_or(1, |last| last.sequence.saturating_add(1));
     log.push(message);
     let excess = log.len().saturating_sub(MAX_MESSAGES);
     if excess > 0 {
@@ -160,12 +191,23 @@ pub(crate) fn push_message(log: &mut ChatLog, message: ChatMessage) {
 /// The private scope shows one conversation at a time: the one with the
 /// client the user is talking to.
 pub(crate) fn is_in_scope(message: &ChatMessage, scope: ChatScope, peer_id: i32) -> bool {
+    is_in_peer_scope(message, scope, peer_id, "")
+}
+
+pub(crate) fn is_in_peer_scope(
+    message: &ChatMessage,
+    scope: ChatScope,
+    peer_id: i32,
+    peer_uid: &str,
+) -> bool {
     match scope {
         ChatScope::Channel => message.scope == ChatScope::Channel,
         ChatScope::Server => message.scope == ChatScope::Server,
         ChatScope::Private => {
             message.scope == ChatScope::Private
-                && (peer_id == 0 || message.peer_id == peer_id || message.from_id == peer_id)
+                && (peer_id == 0
+                    || ((message.peer_id == peer_id || message.from_id == peer_id)
+                        && (peer_uid.is_empty() || message.peer_uid == peer_uid)))
         }
     }
 }

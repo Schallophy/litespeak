@@ -82,6 +82,10 @@ fn tree_with_a_member(cx: &mut TestAppContext) -> (Entity<Desktop>, VisualTestCo
             chat_scope: crate::chat::ChatScope::Channel,
             chat_peer: 0,
             chat_peer_name: String::new(),
+            chat_peer_uid: String::new(),
+            private_chats: Vec::new(),
+            chat_drafts: std::collections::HashMap::new(),
+            chat_read_counts: std::collections::HashMap::new(),
             chat_input: cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx)),
             chat_scroll: gpui::ScrollHandle::new(),
             seen_chat_count: 0,
@@ -306,8 +310,10 @@ fn a_name_sits_outside_the_bubble(cx: &mut TestAppContext) {
 
     let (desktop, mut cx) = tree_with_a_member(cx);
     let message = ChatMessage {
+        sequence: 1,
         scope: ChatScope::Channel,
         peer_id: 0,
+        peer_uid: String::new(),
         from_id: 2,
         from_name: "Bob".to_string(),
         text: "hello".to_string(),

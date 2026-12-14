@@ -244,8 +244,10 @@ fn line(
     at: time::OffsetDateTime,
 ) -> ChatMessage {
     ChatMessage {
+        sequence: 0,
         scope,
         peer_id,
+        peer_uid: String::new(),
         from_id,
         from_name: from_name.to_string(),
         text: text.to_string(),

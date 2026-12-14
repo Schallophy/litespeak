@@ -615,12 +615,23 @@ impl Desktop {
             .debug_selector(|| member.nickname.clone())
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     if event.click_count < 2 {
                         return;
                     }
                     cx.stop_propagation();
-                    this.open_private_chat(id, nickname.clone());
+                    let uid = this
+                        .connection
+                        .as_ref()
+                        .and_then(|c| c.snapshot.users.iter().find(|u| u.id == id))
+                        .map(|u| u.uid.clone())
+                        .unwrap_or_default();
+                    this.select_private_chat(
+                        crate::chat::PeerKey { id, uid },
+                        nickname.clone(),
+                        window,
+                        cx,
+                    );
                     cx.notify();
                 }),
             )
