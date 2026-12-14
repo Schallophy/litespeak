@@ -331,9 +331,9 @@ impl Desktop {
             rows
         };
 
-        // The line under the group holds the account's last answer. It keeps
-        // its height while empty so an answer never moves the button. The
-        // "send a code" answer is left out: the row that appeared says it.
+        // The account's last answer sits beside the button, not above it: the
+        // two share one row, so an answer never moves the action. The "send a
+        // code" answer is left out: the row that appeared says it.
         let caption = if needs_second_factor && report.last_error_code == "ERROR_AUTH_REQUIRES_OTP"
         {
             String::new()
@@ -359,77 +359,87 @@ impl Desktop {
                 Some(status),
             ))
             .child(group_card(rows))
-            .child(
-                div()
-                    .h(px(18.))
-                    .mt(px(6.))
-                    .px(px(12.))
-                    .truncate()
-                    .text_size(px(12.))
-                    .text_color(rgb(colour))
-                    .child(caption),
-            )
+            // The answer and the action share one row: an error never moves
+            // the button, and no empty line is reserved above it.
             .when(!signed_in, |this| {
                 this.child(
-                    div().mt(px(16.)).w_full().flex().justify_end().child(
-                        div()
-                            .id("account-sign-in")
-                            .debug_selector(|| "account-sign-in".to_string())
-                            .h(px(30.))
-                            .px(px(22.))
-                            .rounded(px(7.))
-                            .bg(rgb(SELECTED))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight(600.))
-                            .text_color(rgb(TEXT))
-                            .opacity(if can_submit { 1. } else { 0.55 })
-                            .hover(|this| this.opacity(0.9))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    let language = this.language;
-                                    let email = this.account_email.read(cx).value().to_string();
-                                    let password =
-                                        this.account_password.read(cx).value().to_string();
-                                    let otp =
-                                        if needs_second_factor && !this.account_use_recovery_key {
+                    div()
+                        .mt(px(12.))
+                        .px(px(12.))
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(rgb(colour))
+                                .child(caption),
+                        )
+                        .child(
+                            div()
+                                .id("account-sign-in")
+                                .flex_none()
+                                .debug_selector(|| "account-sign-in".to_string())
+                                .h(px(30.))
+                                .px(px(22.))
+                                .rounded(px(7.))
+                                .bg(rgb(SELECTED))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight(600.))
+                                .text_color(rgb(TEXT))
+                                .opacity(if can_submit { 1. } else { 0.55 })
+                                .hover(|this| this.opacity(0.9))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        let language = this.language;
+                                        let email = this.account_email.read(cx).value().to_string();
+                                        let password =
+                                            this.account_password.read(cx).value().to_string();
+                                        let otp = if needs_second_factor
+                                            && !this.account_use_recovery_key
+                                        {
                                             this.account_otp.read(cx).value().to_string()
                                         } else {
                                             String::new()
                                         };
-                                    let recovery_key =
-                                        if needs_second_factor && this.account_use_recovery_key {
+                                        let recovery_key = if needs_second_factor
+                                            && this.account_use_recovery_key
+                                        {
                                             this.account_recovery.read(cx).value().to_string()
                                         } else {
                                             String::new()
                                         };
-                                    if needs_second_factor
-                                        && otp.trim().is_empty()
-                                        && recovery_key.trim().is_empty()
-                                    {
-                                        return;
-                                    }
-                                    if !needs_second_factor {
-                                        this.account_use_recovery_key = false;
-                                    }
-                                    if let Some(account) = &mut this.account {
-                                        account.login(
-                                            &email,
-                                            &password,
-                                            &otp,
-                                            &recovery_key,
-                                            language,
-                                        );
-                                    }
-                                    cx.notify();
-                                }),
-                            )
-                            .child(i18n::account_sign_in(language)),
-                    ),
+                                        if needs_second_factor
+                                            && otp.trim().is_empty()
+                                            && recovery_key.trim().is_empty()
+                                        {
+                                            return;
+                                        }
+                                        if !needs_second_factor {
+                                            this.account_use_recovery_key = false;
+                                        }
+                                        if let Some(account) = &mut this.account {
+                                            account.login(
+                                                &email,
+                                                &password,
+                                                &otp,
+                                                &recovery_key,
+                                                language,
+                                            );
+                                        }
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(i18n::account_sign_in(language)),
+                        ),
                 )
             })
     }
