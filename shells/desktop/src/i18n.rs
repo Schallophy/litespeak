@@ -254,6 +254,34 @@ pub fn connect_button(language: Language) -> &'static str {
     }
 }
 
+pub fn favorites_label(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "收藏",
+        Language::En => "Favorites",
+    }
+}
+
+pub fn recent_label(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "最近连接",
+        Language::En => "Recent",
+    }
+}
+
+pub fn favorite_current(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "收藏当前服务器（再次点击可取消）",
+        Language::En => "Favorite current server (click again to remove)",
+    }
+}
+
+pub fn quick_connect_label(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "快速连接",
+        Language::En => "Connect",
+    }
+}
+
 pub fn address_required(language: Language) -> &'static str {
     match language {
         Language::ZhHans => "请输入服务器地址",

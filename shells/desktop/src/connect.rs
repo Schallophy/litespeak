@@ -24,6 +24,7 @@ pub(crate) struct ConnectWindow {
     parent: gpui::AnyWindowHandle,
     desktop: WeakEntity<Desktop>,
     autofilled: bool,
+    password_address: Option<String>,
     storage_failed: bool,
     language: Language,
     title_baseline: f32,
@@ -34,6 +35,8 @@ pub(crate) struct ConnectWindow {
     address: Entity<InputState>,
     nickname: Entity<InputState>,
     password: Entity<InputState>,
+    favorites: Vec<crate::persist::SavedServer>,
+    recent: Vec<crate::persist::SavedServer>,
     error: Option<String>,
     /// A press on the title bar that may yet become a window move.
     ///
@@ -95,11 +98,14 @@ impl ConnectWindow {
             parent,
             desktop,
             autofilled: !saved.password.is_empty(),
+            password_address: (!saved.password.is_empty()).then(|| saved.address.clone()),
             storage_failed: error.is_some(),
             language,
             address,
             nickname,
             password,
+            favorites: saved.favorites.clone(),
+            recent: saved.recent.clone(),
             error,
             window_move: WindowMoveState::default(),
         };
@@ -151,13 +157,17 @@ impl ConnectWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.autofilled && matches!(event, InputEvent::Change) {
-            if source == &self.address {
+        if matches!(event, InputEvent::Change) {
+            if source == &self.address
+                && self.password_address.as_deref() != Some(self.address.read(cx).value().trim())
+            {
+                self.password_address = None;
                 self.autofilled = false;
                 self.password
                     .update(cx, |state, cx| state.set_value("", window, cx));
             } else if source == &self.password {
                 self.autofilled = false;
+                self.password_address = Some(self.address.read(cx).value().trim().to_string());
             }
         }
         if matches!(event, InputEvent::PressEnter { .. }) {
@@ -166,6 +176,44 @@ impl ConnectWindow {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.connect(false, window, cx);
+    }
+
+    fn select_server(
+        &mut self,
+        server: crate::persist::SavedServer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let password = crate::persist::password_for(&server.address);
+        let address = server.address.clone();
+        self.address
+            .update(cx, |state, cx| state.set_value(server.address, window, cx));
+        self.nickname
+            .update(cx, |state, cx| state.set_value(server.nickname, window, cx));
+        let password = match password {
+            Ok(password) => password,
+            Err(_) => {
+                self.storage_failed = true;
+                self.error = Some(i18n::storage_error(self.language).to_owned());
+                String::new()
+            }
+        };
+        self.password.update(cx, |state, cx| {
+            state.set_value(password.clone(), window, cx)
+        });
+        self.autofilled = !password.is_empty();
+        self.password_address = (!password.is_empty()).then_some(address);
+        cx.notify();
+    }
+
+    fn reconnect_server(
+        &mut self,
+        server: crate::persist::SavedServer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_server(server, window, cx);
         self.connect(false, window, cx);
     }
 
@@ -191,6 +239,7 @@ impl ConnectWindow {
                 address: address.clone(),
                 nickname: nickname.clone(),
                 password: password.clone(),
+                ..Default::default()
             };
             let Ok(identity) = crate::persist::prepare(&saved, self.storage_failed) else {
                 self.storage_failed = true;
@@ -377,6 +426,62 @@ impl Render for ConnectWindow {
                     .child(field(i18n::address_label(language), &self.address))
                     .child(field(i18n::nickname_label(language), &self.nickname))
                     .child(field(i18n::password_label(language), &self.password))
+                    .when(!self.favorites.is_empty(), |el| {
+                        el.child(server_list(
+                            i18n::favorites_label(language),
+                            i18n::quick_connect_label(language),
+                            self.favorites.clone(),
+                            cx.entity(),
+                        ))
+                    })
+                    .when(!self.recent.is_empty(), |el| {
+                        el.child(server_list(
+                            i18n::recent_label(language),
+                            i18n::quick_connect_label(language),
+                            self.recent.clone(),
+                            cx.entity(),
+                        ))
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(i18n::favorite_current(language))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    let address = this.address.read(cx).value().trim().to_string();
+                                    if address.is_empty() {
+                                        return;
+                                    }
+                                    let nickname = this.nickname.read(cx).value().to_string();
+                                    match crate::persist::toggle_favorite(
+                                        crate::persist::SavedServer { address, nickname },
+                                    ) {
+                                        Ok(_) => match crate::persist::load() {
+                                            Ok(saved) => {
+                                                this.favorites = saved.favorites;
+                                                this.recent = saved.recent;
+                                                this.error = None;
+                                            }
+                                            Err(_) => {
+                                                this.storage_failed = true;
+                                                this.error = Some(
+                                                    i18n::storage_error(this.language).to_owned(),
+                                                );
+                                            }
+                                        },
+                                        Err(_) => {
+                                            this.storage_failed = true;
+                                            this.error =
+                                                Some(i18n::storage_error(this.language).to_owned());
+                                        }
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                    )
                     .when(self.storage_failed, |el| {
                         el.child(
                             div()
@@ -929,9 +1034,21 @@ impl Desktop {
                         }
                         return;
                     };
+                    let was_connected = connection.was_connected;
                     changed |= connection.poll();
+                    let newly_connected =
+                        !was_connected && connection.was_connected && connection.persist_on_success;
+                    let recent = newly_connected.then(|| crate::persist::SavedServer {
+                        address: connection.address.clone(),
+                        nickname: connection.nickname.clone(),
+                    });
                     if connection.ended {
                         this.audio = None;
+                    }
+                    if let Some(server) = recent
+                        && crate::persist::record_success(server).is_err()
+                    {
+                        connection.push_error("Could not save recent connection");
                     }
                     if changed {
                         this.sync_connections(cx);
@@ -970,6 +1087,35 @@ fn field(label: &'static str, state: &Entity<InputState>) -> impl IntoElement {
                 })
                 .child(Input::new(state).focus_bordered(false)),
         )
+}
+
+fn server_list(
+    title: &'static str,
+    action_label: &'static str,
+    servers: Vec<crate::persist::SavedServer>,
+    entity: Entity<ConnectWindow>,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().text_xs().text_color(rgb(MUTED)).child(title))
+        .children(servers.into_iter().take(5).map(move |server| {
+            let entity = entity.clone();
+            div()
+                .id(server.address.clone())
+                .text_xs()
+                .text_color(rgb(TEXT))
+                .cursor_pointer()
+                .child(format!(
+                    "{}: {}  {}",
+                    action_label, server.address, server.nickname
+                ))
+                .on_mouse_down(MouseButton::Left, move |_, _, window, cx| {
+                    let server = server.clone();
+                    entity.update(cx, |this, cx| this.reconnect_server(server, window, cx));
+                })
+        }))
 }
 
 fn check_close_position(window: &mut Window, entity: Entity<ConnectWindow>, remaining: usize) {
