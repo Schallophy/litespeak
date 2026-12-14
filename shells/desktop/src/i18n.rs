@@ -94,6 +94,48 @@ pub fn account_required(language: Language) -> &'static str {
     }
 }
 
+/// The one-time code a two-factor account asks for.
+pub fn account_otp(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "验证码",
+        Language::En => "Code",
+    }
+}
+
+pub fn account_otp_placeholder(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "6 位数字",
+        Language::En => "6 digits",
+    }
+}
+
+/// The recovery key that stands in for a lost authenticator.
+pub fn account_recovery(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "恢复密钥",
+        Language::En => "Recovery key",
+    }
+}
+
+pub fn account_recovery_placeholder(_: Language) -> &'static str {
+    "XXXX-XXXX-XXXX-XXXX"
+}
+
+/// Switches the second-factor row between the two ways in.
+pub fn account_use_recovery(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "用恢复密钥",
+        Language::En => "Use recovery key",
+    }
+}
+
+pub fn account_use_code(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "用验证码",
+        Language::En => "Use code",
+    }
+}
+
 pub fn account_email(language: Language) -> &'static str {
     match language {
         Language::ZhHans => "邮箱",

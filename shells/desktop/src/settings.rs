@@ -222,6 +222,13 @@ impl Desktop {
         } else {
             report.last_error.clone()
         };
+        // The service asks for the second factor with its own code after a
+        // password-only login. Until it does, the form is the two credentials.
+        let needs_second_factor = !signed_in
+            && matches!(
+                report.last_error_code.as_str(),
+                "ERROR_AUTH_REQUIRES_OTP" | "ERROR_2FA_OTP_INVALID"
+            );
 
         let status = div()
             .flex()
@@ -282,6 +289,7 @@ impl Desktop {
                                     if let Some(account) = &mut this.account {
                                         account.logout();
                                     }
+                                    this.account_use_recovery_key = false;
                                     cx.notify();
                                 }),
                             )
@@ -289,7 +297,7 @@ impl Desktop {
                     ),
             ]
         } else {
-            vec![
+            let mut rows = vec![
                 form_row(
                     i18n::account_email(language),
                     Input::new(&self.account_email)
@@ -303,12 +311,44 @@ impl Desktop {
                     self.render_password_field(cx),
                     self.account_focus == Some(AccountField::Password),
                 ),
-            ]
+            ];
+            if needs_second_factor {
+                let recovery = self.account_use_recovery_key;
+                rows.push(form_row(
+                    if recovery {
+                        i18n::account_recovery(language)
+                    } else {
+                        i18n::account_otp(language)
+                    },
+                    self.render_second_factor_field(language, cx),
+                    if recovery {
+                        self.account_focus == Some(AccountField::Recovery)
+                    } else {
+                        self.account_focus == Some(AccountField::Otp)
+                    },
+                ));
+            }
+            rows
         };
 
         // The line under the group holds the account's last answer. It keeps
-        // its height while empty so an answer never moves the button.
-        let colour = if error.is_empty() { MUTED } else { DANGER };
+        // its height while empty so an answer never moves the button. The
+        // "send a code" answer is left out: the row that appeared says it.
+        let caption = if needs_second_factor && report.last_error_code == "ERROR_AUTH_REQUIRES_OTP"
+        {
+            String::new()
+        } else {
+            error
+        };
+        let colour = if caption.is_empty() { MUTED } else { DANGER };
+
+        // A second-factor answer that is still empty cannot be submitted.
+        let second_factor_value = if self.account_use_recovery_key {
+            self.account_recovery.read(cx).value().to_string()
+        } else {
+            self.account_otp.read(cx).value().to_string()
+        };
+        let can_submit = !needs_second_factor || !second_factor_value.trim().is_empty();
 
         div()
             .w_full()
@@ -327,7 +367,7 @@ impl Desktop {
                     .truncate()
                     .text_size(px(12.))
                     .text_color(rgb(colour))
-                    .child(error),
+                    .child(caption),
             )
             .when(!signed_in, |this| {
                 this.child(
@@ -346,16 +386,44 @@ impl Desktop {
                             .text_size(px(13.))
                             .font_weight(FontWeight(600.))
                             .text_color(rgb(TEXT))
+                            .opacity(if can_submit { 1. } else { 0.55 })
                             .hover(|this| this.opacity(0.9))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
+                                cx.listener(move |this, _, _, cx| {
                                     let language = this.language;
                                     let email = this.account_email.read(cx).value().to_string();
                                     let password =
                                         this.account_password.read(cx).value().to_string();
+                                    let otp =
+                                        if needs_second_factor && !this.account_use_recovery_key {
+                                            this.account_otp.read(cx).value().to_string()
+                                        } else {
+                                            String::new()
+                                        };
+                                    let recovery_key =
+                                        if needs_second_factor && this.account_use_recovery_key {
+                                            this.account_recovery.read(cx).value().to_string()
+                                        } else {
+                                            String::new()
+                                        };
+                                    if needs_second_factor
+                                        && otp.trim().is_empty()
+                                        && recovery_key.trim().is_empty()
+                                    {
+                                        return;
+                                    }
+                                    if !needs_second_factor {
+                                        this.account_use_recovery_key = false;
+                                    }
                                     if let Some(account) = &mut this.account {
-                                        account.login(&email, &password, language);
+                                        account.login(
+                                            &email,
+                                            &password,
+                                            &otp,
+                                            &recovery_key,
+                                            language,
+                                        );
                                     }
                                     cx.notify();
                                 }),
@@ -412,9 +480,59 @@ impl Desktop {
                         .text_color(rgb(if masked {
                             MUTED
                         } else {
-                            DIVIDER_ACTIVE
+                            TEXT
                         })),
                     ),
+            )
+            .into_any_element()
+    }
+
+    /// The second-factor answer: the current code, or a recovery key.
+    fn render_second_factor_field(&self, language: Language, cx: &mut Context<Self>) -> AnyElement {
+        let recovery = self.account_use_recovery_key;
+        let input: AnyElement = if recovery {
+            Input::new(&self.account_recovery)
+                .appearance(false)
+                .focus_bordered(false)
+                .into_any_element()
+        } else {
+            Input::new(&self.account_otp)
+                .appearance(false)
+                .focus_bordered(false)
+                .into_any_element()
+        };
+        div()
+            .id("account-second-factor")
+            .debug_selector(|| "account-second-factor".to_string())
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(div().flex_1().min_w(px(0.)).child(input))
+            .child(
+                div()
+                    .id("account-second-factor-toggle")
+                    .h(px(28.))
+                    .px(px(6.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .hover(|this| this.bg(rgb(HOVER)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.account_use_recovery_key = !this.account_use_recovery_key;
+                            cx.notify();
+                        }),
+                    )
+                    .child(if recovery {
+                        i18n::account_use_code(language)
+                    } else {
+                        i18n::account_use_recovery(language)
+                    }),
             )
             .into_any_element()
     }
