@@ -44,7 +44,7 @@ impl Desktop {
             .flex()
             .flex_col()
             .debug_selector(|| "right-column".to_string())
-            .child(self.render_header(language, cx))
+            .child(self.render_header(language))
             .child(
                 div()
                     .id("settings-scroll")
@@ -78,13 +78,10 @@ impl Desktop {
     }
 
     /// The fixed header: the page's name and the way out.
-    fn render_header(&self, language: Language, cx: &mut Context<Self>) -> Div {
+    fn render_header(&self, language: Language) -> Div {
         div()
             .h(px(HEADER_H))
-            // The cross sits at the same offset from the window's right edge
-            // as the title bar's gear, so the two occupy the same place.
-            .pl(px(20.))
-            .pr(px(12.))
+            .px(px(20.))
             .flex()
             .items_center()
             .justify_between()
@@ -94,32 +91,6 @@ impl Desktop {
                     .font_weight(FontWeight(600.))
                     .text_color(rgb(TEXT))
                     .child(i18n::settings_title(language)),
-            )
-            .child(
-                div()
-                    .id("settings-done")
-                    .debug_selector(|| "settings-done".to_string())
-                    .w(px(28.))
-                    .h(px(28.))
-                    .rounded(px(6.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|this| this.bg(rgb(HOVER)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.show_settings = false;
-                            this.language_dropdown_open = false;
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        Icon::new(IconName::X)
-                            .with_size(px(16.))
-                            .text_color(rgb(MUTED)),
-                    ),
             )
     }
 

@@ -169,6 +169,43 @@ fn the_tree_keeps_its_own_minimum(cx: &mut TestAppContext) {
     );
 }
 
+/// The corner button is on top of the title bar, so a press reaches it and
+/// opens the settings page.
+#[gpui::test]
+fn the_settings_button_opens_the_page(cx: &mut TestAppContext) {
+    let (desktop, mut cx) = desktop(cx, 1000., false, None);
+    cx.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+
+    let button = cx
+        .debug_bounds("open-settings")
+        .expect("the settings button was not drawn");
+    cx.simulate_click(button.center(), Default::default());
+
+    let open = cx.update(|_, cx| desktop.read(cx).show_settings);
+    assert!(open, "the settings button did not open the page");
+}
+
+/// The close button must receive the press even though the title bar's drag
+/// region covers the same strip. If it does not, the press falls through to
+/// the drag region, which turns a double click into a window zoom.
+#[gpui::test]
+fn the_settings_page_close_button_is_clickable(cx: &mut TestAppContext) {
+    let (desktop, mut cx) = desktop(cx, 1000., true, None);
+    cx.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+
+    let button = cx
+        .debug_bounds("settings-done")
+        .expect("the close button was not drawn");
+    cx.simulate_click(button.center(), Default::default());
+
+    let open = cx.update(|_, cx| desktop.read(cx).show_settings);
+    assert!(!open, "the close button did not close the page");
+}
+
 /// The settings page carries the myTeamSpeak form a signed-in account needs.
 #[gpui::test]
 fn the_settings_page_carries_the_sign_in_form(cx: &mut TestAppContext) {

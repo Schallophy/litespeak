@@ -449,6 +449,42 @@ impl Render for Desktop {
                                 ),
                         )
                     })
+                    // The page's close button lives in the same layer as the
+                    // gear: a child of the title bar's press region, so it is
+                    // dispatched before that region and a double click on it
+                    // never reaches the region's zoom.
+                    .when(self.show_settings, |this| {
+                        this.child(
+                            div()
+                                .id("settings-done")
+                                .debug_selector(|| "settings-done".to_string())
+                                .absolute()
+                                .right(px(12.))
+                                .top(px((HEADER_HEIGHT - 28.) / 2.))
+                                .w(px(28.))
+                                .h(px(28.))
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|this| this.bg(rgb(HOVER)))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.show_settings = false;
+                                        this.language_dropdown_open = false;
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(
+                                    Icon::new(IconName::X)
+                                        .with_size(px(16.))
+                                        .text_color(rgb(MUTED)),
+                                ),
+                        )
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
