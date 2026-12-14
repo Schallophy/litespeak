@@ -115,8 +115,6 @@ pub struct Desktop {
     pub(crate) account_recovery: Entity<gpui_kit::component::input::InputState>,
     /// Which second-factor form the row shows.
     pub(crate) account_use_recovery_key: bool,
-    /// Which account field has focus, for its row's accent bar.
-    pub(crate) account_focus: Option<AccountField>,
     /// Whether the password is masked, so its eye can say what it will switch
     /// to.
     pub(crate) account_password_masked: bool,
@@ -147,15 +145,6 @@ pub(crate) enum SelfControl {
 pub(crate) enum RightTab {
     Chat,
     Log,
-}
-
-/// Which account field has focus, for its row's accent bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AccountField {
-    Email,
-    Password,
-    Otp,
-    Recovery,
 }
 
 /// The part of the status dot the demo carousel drives.
@@ -528,61 +517,43 @@ pub fn open_window(cx: &mut App) {
                 account_recovery.update(cx, |state, cx| {
                     state.set_placeholder(i18n::account_recovery_placeholder(language), window, cx)
                 });
-                // The rows' accent bar and the numeric-only code want the
-                // inputs' own events: focus is private to the component, but
-                // its Focus/Blur/Change events are not.
-                for (input, field) in [
-                    (account_email.clone(), AccountField::Email),
-                    (account_password.clone(), AccountField::Password),
-                    (account_otp.clone(), AccountField::Otp),
-                    (account_recovery.clone(), AccountField::Recovery),
+                // The two second-factor answers are shaped as they are typed:
+                // the code is six digits, and the recovery key is upper-case
+                // groups of four.
+                for (input, digits_only) in [
+                    (account_otp.clone(), true),
+                    (account_recovery.clone(), false),
                 ] {
                     cx.subscribe_in(
                         &input,
                         window,
-                        move |this: &mut Desktop,
+                        move |_this: &mut Desktop,
                               entity: &Entity<gpui_kit::component::input::InputState>,
                               event: &gpui_kit::component::input::InputEvent,
                               window: &mut Window,
                               cx: &mut Context<Desktop>| {
-                            match event {
-                                gpui_kit::component::input::InputEvent::Focus => {
-                                    this.account_focus = Some(field)
-                                }
-                                gpui_kit::component::input::InputEvent::Blur => {
-                                    // Tab moves focus before the old field
-                                    // blurs; only clear our own state.
-                                    if this.account_focus == Some(field) {
-                                        this.account_focus = None;
-                                    }
-                                }
-                                gpui_kit::component::input::InputEvent::Change
-                                    if field == AccountField::Otp
-                                        || field == AccountField::Recovery =>
-                                {
-                                    let value = entity.read(cx).value().to_string();
-                                    let clean: String = if field == AccountField::Otp {
-                                        value
-                                            .chars()
-                                            .filter(|c| c.is_ascii_digit())
-                                            .take(6)
-                                            .collect()
-                                    } else {
-                                        value
-                                            .chars()
-                                            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-                                            .flat_map(char::to_uppercase)
-                                            .take(19)
-                                            .collect()
-                                    };
-                                    if clean != value {
-                                        entity.update(cx, |state, cx| {
-                                            state.set_value(clean, window, cx)
-                                        });
-                                    }
-                                }
-                                _ => {}
+                            if !matches!(event, gpui_kit::component::input::InputEvent::Change) {
+                                return;
                             }
+                            let value = entity.read(cx).value().to_string();
+                            let clean: String = if digits_only {
+                                value
+                                    .chars()
+                                    .filter(|c| c.is_ascii_digit())
+                                    .take(6)
+                                    .collect()
+                            } else {
+                                value
+                                    .chars()
+                                    .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+                                    .flat_map(char::to_uppercase)
+                                    .take(19)
+                                    .collect()
+                            };
+                            if clean != value {
+                                entity.update(cx, |state, cx| state.set_value(clean, window, cx));
+                            }
+                            // The sign-in button dims while an answer is empty.
                             cx.notify();
                         },
                     )
@@ -629,7 +600,6 @@ pub fn open_window(cx: &mut App) {
                     account_otp,
                     account_recovery,
                     account_use_recovery_key: false,
-                    account_focus: None,
                     account_password_masked: true,
                     chat_selected: None,
                 };

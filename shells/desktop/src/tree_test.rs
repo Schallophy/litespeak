@@ -95,7 +95,6 @@ fn tree_with_a_member(cx: &mut TestAppContext) -> (Entity<Desktop>, VisualTestCo
             account_otp: cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx)),
             account_recovery: cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx)),
             account_use_recovery_key: false,
-            account_focus: None,
             account_password_masked: true,
             chat_selected: None,
         }

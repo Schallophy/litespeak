@@ -19,7 +19,7 @@ use gpui_kit::component::input::Input;
 #[cfg(target_os = "macos")]
 use gpui_kit::component::native_menu::NativeMenu;
 
-use crate::app::{AccountField, Desktop};
+use crate::app::Desktop;
 use crate::i18n::{self, Language};
 use crate::theme::*;
 
@@ -128,7 +128,6 @@ impl Desktop {
             .child(group_card(vec![form_row(
                 i18n::language_label(language),
                 self.render_language_trigger(language, cx),
-                false,
             )]))
     }
 
@@ -344,12 +343,10 @@ impl Desktop {
                         .appearance(false)
                         .focus_bordered(false)
                         .into_any_element(),
-                    self.account_focus == Some(AccountField::Email),
                 ),
                 form_row(
                     i18n::account_password(language),
                     self.render_password_field(cx),
-                    self.account_focus == Some(AccountField::Password),
                 ),
             ];
             if needs_second_factor {
@@ -361,11 +358,6 @@ impl Desktop {
                         i18n::account_otp(language)
                     },
                     self.render_second_factor_field(language, cx),
-                    if recovery {
-                        self.account_focus == Some(AccountField::Recovery)
-                    } else {
-                        self.account_focus == Some(AccountField::Otp)
-                    },
                 ));
             }
             rows
@@ -619,27 +611,13 @@ fn group_card(rows: Vec<Div>) -> Div {
 }
 
 /// One row: a label, then the control that fills the rest.
-fn form_row(label: &'static str, content: AnyElement, focused: bool) -> Div {
+fn form_row(label: &'static str, content: AnyElement) -> Div {
     div()
-        .relative()
         .h(px(ROW_H))
         .px(px(12.))
         .flex()
         .items_center()
         .gap(px(12.))
-        // The focus line belongs to the row, not the input: the input only
-        // occupies part of the row, and the line runs the row's height.
-        .when(focused, |this| {
-            this.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .bottom_0()
-                    .w(px(2.))
-                    .bg(rgb(DIVIDER_ACTIVE)),
-            )
-        })
         .child(
             div()
                 .w(px(LABEL_W))
