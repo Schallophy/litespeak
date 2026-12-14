@@ -10,7 +10,7 @@
 //! the move is a command the shell sends; what the server does with it is
 //! the server's own test's business.
 
-use gpui::{AppContext, Entity, TestAppContext, VisualTestContext, px, size};
+use gpui::{AppContext, Entity, MouseButton, TestAppContext, VisualTestContext, px, size};
 use gpui_kit::component::ResizableState;
 use litespeak_client::state::ChannelNode;
 use litespeak_client::{ChannelEntry, UserEntry};
@@ -97,6 +97,7 @@ fn tree_with_a_member(cx: &mut TestAppContext) -> (Entity<Desktop>, VisualTestCo
             account_use_recovery_key: false,
             account_focus: None,
             account_password_masked: true,
+            chat_selected: None,
         }
     });
     let mut cx = VisualTestContext::from_window(window.into(), cx);
@@ -342,6 +343,71 @@ fn a_name_sits_outside_the_bubble(cx: &mut TestAppContext) {
         name_bottom <= bubble_top + 0.5,
         "the name ran into the bubble: name ends at {name_bottom}, bubble starts at {bubble_top}"
     );
+}
+
+/// The selected look belongs to the open menu. Opening a bubble's menu marks
+/// it, and the menu's own dismissal clears it in the same turn: there is no
+/// wait for a native menu's close animation, and no leftover highlight.
+#[gpui::test]
+fn a_bubble_is_selected_only_while_its_menu_is_open(cx: &mut TestAppContext) {
+    use crate::chat::{ChatMessage, ChatScope};
+
+    let (desktop, mut cx) = tree_with_a_member(cx);
+    let message = ChatMessage {
+        scope: ChatScope::Channel,
+        peer_id: 0,
+        from_id: 2,
+        from_name: "Bob".to_string(),
+        text: "hello".to_string(),
+        mine: false,
+        poke: false,
+        at: time::OffsetDateTime::now_utc(),
+    };
+    let key = crate::chat_pane::message_key(&message);
+    cx.update(|_, cx| {
+        desktop.update(cx, |this, cx| {
+            this.connection
+                .as_mut()
+                .expect("a connection")
+                .chat
+                .push(message);
+            this.right_tab = crate::app::RightTab::Chat;
+            cx.notify();
+        });
+    });
+    cx.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+
+    let bubble = cx
+        .debug_bounds("chat-bubble")
+        .expect("the bubble was not drawn");
+    let press = bubble.center();
+    cx.simulate_mouse_down(press, MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(press, MouseButton::Right, Default::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+
+    let selected = cx.update(|_, cx| desktop.read(cx).chat_selected);
+    assert_eq!(selected, Some(key), "the menu did not mark its bubble");
+
+    // A press outside the menu dismisses it, and the mark goes with it.
+    cx.simulate_mouse_down(
+        gpui::point(px(4.), px(4.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+    cx.simulate_mouse_up(
+        gpui::point(px(4.), px(4.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+    cx.run_until_parked();
+
+    let selected = cx.update(|_, cx| desktop.read(cx).chat_selected);
+    assert_eq!(selected, None, "the highlight outlived its menu");
 }
 
 /// Every toggle counts, so each click restarts the animation and the final

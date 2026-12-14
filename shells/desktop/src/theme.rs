@@ -13,6 +13,7 @@ pub const INPUT: u32 = 0x1B1B1B;
 /// Bubbles are read as one block at a time, so they need to sit clearly above
 /// the page behind them; the input colour they used to share was almost the
 /// background.
+pub const BUBBLE_SELECTED: u32 = 0x35464A;
 pub const BUBBLE_IN: u32 = 0x2C2C2C;
 /// This client's own bubble: a step stronger than an incoming one, because it
 /// is what the eye scans for when checking what it said.

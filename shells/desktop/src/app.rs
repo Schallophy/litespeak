@@ -120,6 +120,11 @@ pub struct Desktop {
     /// Whether the password is masked, so its eye can say what it will switch
     /// to.
     pub(crate) account_password_masked: bool,
+    /// The bubble whose menu is open, for its selected look.
+    ///
+    /// One bubble at a time: each bubble has its own menu, and the selection
+    /// of a text run inside it is the window's, not the shell's.
+    pub(crate) chat_selected: Option<u64>,
 }
 
 /// One of this client's own states, shown at the foot of the tree.
@@ -626,6 +631,7 @@ pub fn open_window(cx: &mut App) {
                     account_use_recovery_key: false,
                     account_focus: None,
                     account_password_masked: true,
+                    chat_selected: None,
                 };
                 cx.observe_global_in::<LanguagePreference>(
                     window,

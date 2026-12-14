@@ -9,8 +9,9 @@
 //! channel readable at a glance. A poke is not text: it arrives in the
 //! conversation of the client that sent it and is drawn as an amber line.
 
-use gpui::{Context, Div, MouseButton, MouseDownEvent, div, prelude::*, px, rgb};
+use gpui::{Context, DismissEvent, Div, MouseButton, div, prelude::*, px, rgb};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::scroll::Scrollbar;
 
 use crate::app::Desktop;
@@ -203,18 +204,21 @@ impl Desktop {
         // both need to find this line again, so each gets a key from the
         // message's content. The chat is append-only, so the key is stable.
         let key = message_key(message);
+        let selected = self.chat_selected == Some(key);
 
         // Own messages sit on the right; everyone else's on the left. That
         // asymmetry already says who wrote it, so an own message carries no
         // name — the side of the window is the label.
-        let mut bubble = div()
+        let bubble = div()
             .id(("chat-bubble", key as usize))
             .debug_selector(|| "chat-bubble".to_string())
             .max_w(px(420.))
             .px(px(10.))
             .py(px(6.))
             .rounded(px(BUBBLE_RADIUS))
-            .bg(if message.mine {
+            .bg(if selected {
+                rgb(BUBBLE_SELECTED)
+            } else if message.mine {
                 rgb(BUBBLE_OUT)
             } else {
                 rgb(BUBBLE_IN)
@@ -233,24 +237,38 @@ impl Desktop {
                 .debug_selector(|| "chat-name".to_string())
                 .child(message.from_name.clone())
         });
-        // Right-clicking the bubble opens the system menu, and nothing else:
-        // the menu is drawn by the operating system rather than by GPUI, taking
-        // the platform's own material and, on macOS, extending past the window
-        // where a GPUI-drawn popup would be cut off. A bubble highlight would
-        // have to wait for the menu's dismiss animation to end before it could
-        // be cleared, because that animation holds the main thread, so the
-        // menu is the cue.
-        bubble = bubble.on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                gpui_kit::component::native_menu::NativeMenu::new()
-                    .menu(
-                        i18n::chat_copy(this.language),
-                        Box::new(crate::CopyChatMessage { key }),
-                    )
-                    .show(event.position, window, cx);
-            }),
-        );
+        // Right-clicking the bubble opens its menu through the component's
+        // context menu: GPUI draws it (with GPUI Fast it may paint beyond the
+        // window) and it dismisses through ordinary events. That matters for
+        // the selected look: the menu reports its dismissal, so the highlight
+        // can follow it in the same turn instead of waiting out a native
+        // menu's close animation, which holds the main thread.
+        let desktop = cx.entity().downgrade();
+        let bubble = bubble.context_menu(move |menu, _window, cx| {
+            if let Some(desktop) = desktop.upgrade() {
+                desktop.update(cx, |this, cx| {
+                    if this.chat_selected != Some(key) {
+                        this.chat_selected = Some(key);
+                        cx.notify();
+                    }
+                });
+            }
+            let desktop_for_dismiss = desktop.clone();
+            cx.subscribe_self(move |_, _: &DismissEvent, cx| {
+                if let Some(desktop) = desktop_for_dismiss.upgrade() {
+                    desktop.update(cx, |this, cx| {
+                        if this.chat_selected.take().is_some() {
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+            menu.menu(
+                i18n::chat_copy(language),
+                Box::new(crate::CopyChatMessage { key }),
+            )
+        });
         let bubble = bubble.child(div().text_sm().text_color(rgb(TEXT)).child(
             gpui_kit::base::SelectableText::new(("chat-text", key as usize), message.text.clone()),
         ));
