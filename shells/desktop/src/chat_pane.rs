@@ -9,8 +9,14 @@
 //! channel readable at a glance. A poke is not text: it arrives in the
 //! conversation of the client that sent it and is drawn as an amber line.
 
-use gpui::{Context, Div, MouseButton, MouseDownEvent, div, prelude::*, px, rgb};
+#[cfg(not(target_os = "macos"))]
+use gpui::DismissEvent;
+#[cfg(target_os = "macos")]
+use gpui::MouseDownEvent;
+use gpui::{Context, Div, MouseButton, div, prelude::*, px, rgb};
 use gpui_kit::component::input::Input;
+#[cfg(not(target_os = "macos"))]
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::scroll::Scrollbar;
 
 use crate::app::Desktop;
@@ -208,7 +214,7 @@ impl Desktop {
         // Own messages sit on the right; everyone else's on the left. That
         // asymmetry already says who wrote it, so an own message carries no
         // name — the side of the window is the label.
-        let mut bubble = div()
+        let bubble = div()
             .id(("chat-bubble", key as usize))
             .debug_selector(|| "chat-bubble".to_string())
             .max_w(px(420.))
@@ -223,7 +229,13 @@ impl Desktop {
                 rgb(BUBBLE_IN)
             })
             .flex()
-            .flex_col();
+            .flex_col()
+            .child(div().text_sm().text_color(rgb(TEXT)).child(
+                gpui_kit::base::SelectableText::new(
+                    ("chat-text", key as usize),
+                    message.text.clone(),
+                ),
+            ));
         // The name is on the first line of a run, above the bubble: repeating
         // it above every line of the same person says the same thing over and
         // over, and the run is what the eye follows. It sits outside the
@@ -236,40 +248,72 @@ impl Desktop {
                 .debug_selector(|| "chat-name".to_string())
                 .child(message.from_name.clone())
         });
-        // Right-clicking the bubble selects it and opens the system menu.
+        // The menu and the selection highlight both belong to the bubble.
         //
-        // The menu is drawn by the operating system: it takes the platform's
-        // own material and may extend past the window. It tracks its own
-        // events, so the press that dismisses it never reaches GPUI, and
-        // AppKit fades it out while holding the main thread; the task below
-        // clears the selection once the loop returns, a beat after the menu
-        // is gone. Skipping that fade was tried and is not reachable early
-        // enough; the beat is the platform's.
-        bubble = bubble.on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                this.chat_selected = Some(key);
-                cx.notify();
-                gpui_kit::component::native_menu::NativeMenu::new()
-                    .menu(
-                        i18n::chat_copy(this.language),
+        // macOS keeps its system menu: the platform's own material, and it may
+        // extend past the window. It tracks its own events, so the dismissing
+        // press never reaches GPUI and AppKit fades it out while holding the
+        // main thread; the task clears the selection once the loop returns, a
+        // beat after the menu is gone.
+        #[cfg(target_os = "macos")]
+        let bubble = bubble
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.chat_selected = Some(key);
+                    cx.notify();
+                    gpui_kit::component::native_menu::NativeMenu::new()
+                        .menu(
+                            i18n::chat_copy(this.language),
+                            Box::new(crate::CopyChatMessage { key }),
+                        )
+                        .show(event.position, window, cx);
+                    cx.spawn(async move |this, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            if this.chat_selected.take().is_some() {
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                }),
+            )
+            .into_any_element();
+
+        // Windows and Linux have no system menu GPUI can borrow, so the shell
+        // draws one: it dismisses through ordinary events, and it reports the
+        // dismissal, so the selection lives exactly as long as the menu does.
+        #[cfg(not(target_os = "macos"))]
+        let bubble = {
+            let desktop = cx.entity().downgrade();
+            bubble
+                .context_menu(move |menu, _window, cx| {
+                    if let Some(desktop) = desktop.upgrade() {
+                        desktop.update(cx, |this, cx| {
+                            if this.chat_selected != Some(key) {
+                                this.chat_selected = Some(key);
+                                cx.notify();
+                            }
+                        });
+                    }
+                    let desktop_for_dismiss = desktop.clone();
+                    cx.subscribe_self(move |_, _: &DismissEvent, cx| {
+                        if let Some(desktop) = desktop_for_dismiss.upgrade() {
+                            desktop.update(cx, |this, cx| {
+                                if this.chat_selected.take().is_some() {
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
+                    .detach();
+                    menu.menu(
+                        i18n::chat_copy(language),
                         Box::new(crate::CopyChatMessage { key }),
                     )
-                    .show(event.position, window, cx);
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
-                cx.spawn(async move |this, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        if this.chat_selected.take().is_some() {
-                            cx.notify();
-                        }
-                    });
                 })
-                .detach();
-            }),
-        );
-        let bubble = bubble.child(div().text_sm().text_color(rgb(TEXT)).child(
-            gpui_kit::base::SelectableText::new(("chat-text", key as usize), message.text.clone()),
-        ));
+                .into_any_element()
+        };
 
         // The time sits on the outer side of the bubble: to the right of
         // somebody else's, to the left of this client's own, so an own bubble
