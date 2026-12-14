@@ -6,6 +6,13 @@ and [`shells/android/CHANGELOG.md`](shells/android/CHANGELOG.md). Entries below
 predate that split and may mention client changes because the packages shared
 one version then.
 
+## Unreleased
+
+- Carry temporary and semi-permanent channels, live members, and their channel
+  subscriptions into a hot handover without persisting transient rooms to disk.
+  Receivers of older handover payloads now discard sessions whose room is
+  missing rather than advertising invalid member rows to new connections.
+
 ## server-v0.5.5 — 2026-12-14
 
 - Keep the current channel visible when switching subscription modes. The old

@@ -1730,6 +1730,14 @@ impl State {
         stored
     }
 
+    /// A hot handover is not a cold restart. Carry every live channel into
+    /// the replacement process without writing transient channels to disk.
+    pub fn to_handover(&self, template: &Stored) -> Stored {
+        let mut snapshot = self.to_stored(template);
+        snapshot.channels = self.channels.values().map(StoredChannel::from).collect();
+        snapshot
+    }
+
     /// Whether a ServerQuery login matches, by name and password.
     pub fn query_login_matches(&self, name: &str, password: &str) -> bool {
         self.query_logins.iter().any(|login| {
@@ -1939,7 +1947,12 @@ impl State {
     /// The live table is what the permission check looks the client up in, and
     /// what the member list is built from. A handover has to bring it across,
     /// or the new process knows the accounts but not the sessions.
-    pub fn restore_member(&mut self, member: &crate::live::LiveClient) {
+    pub fn restore_member(&mut self, member: &crate::live::LiveClient) -> bool {
+        // An older sender may omit the transient room. Do not advertise a
+        // dangling member or silently bridge its audio into a different room.
+        if !self.channels.contains_key(&member.channel) {
+            return false;
+        }
         let mut client = Client::new(
             member.id,
             member.database_id,
@@ -1950,6 +1963,7 @@ impl State {
         );
         member.apply(&mut client);
         self.clients.insert(member.id, client);
+        true
     }
 
     /// Adds a client and returns the id and database id it was given.
