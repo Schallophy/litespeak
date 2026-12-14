@@ -924,6 +924,132 @@ pub fn client_left_view(client_id: u16, channel: u64, reason: u32, message: &str
     cmd.into_packet()
 }
 
+/// Builds the client entry in the order expected by the official client.
+pub fn ordered_client_enter_view(
+    client: &Client,
+    avatar_hash: &str,
+    include_meta: bool,
+    reason: u8,
+    groups_override: Option<&str>,
+    wire_198: bool,
+) -> OutPacket {
+    // `notifycliententerview` in the order a stock 3.13.9 sends it. The 3.6.2
+    // client parses these positionally, and the declaration order used by
+    // `client_enter_view` is a different one, so rebuild the body against the
+    // order the official server writes (captured from a live 3.13.9).
+    const ORDER: &[&str] = &[
+        "cfid",
+        "ctid",
+        "reasonid",
+        "clid",
+        "client_unique_identifier",
+        "client_nickname",
+        "client_input_muted",
+        "client_output_muted",
+        "client_outputonly_muted",
+        "client_input_hardware",
+        "client_output_hardware",
+        "client_meta_data",
+        "client_is_recording",
+        "client_database_id",
+        "client_channel_group_id",
+        "client_servergroups",
+        "client_away",
+        "client_away_message",
+        "client_type",
+        "client_flag_avatar",
+        "client_talk_power",
+        "client_talk_request",
+        "client_talk_request_msg",
+        "client_description",
+        "client_is_talker",
+        "client_is_priority_speaker",
+        "client_unread_messages",
+        "client_nickname_phonetic",
+        "client_needed_serverquery_view_power",
+        "client_icon_id",
+        "client_is_channel_commander",
+        "client_country",
+        "client_channel_group_inherited_channel_id",
+        "client_badges",
+        "client_myteamspeak_id",
+        "client_integrations",
+        "client_active_integrations_info",
+        "client_myteamspeak_avatar",
+        "client_signed_badges",
+    ];
+    // The metadata blob travels only on the client's own enter view: a TS6
+    // token must not be pushed to every other member.
+    let packet = if include_meta {
+        client_enter_view_with_avatar(client, avatar_hash)
+    } else {
+        let mut public = client.clone();
+        public.meta_data.clear();
+        client_enter_view_with_avatar(&public, avatar_hash)
+    };
+    let text = String::from_utf8_lossy(packet.content()).into_owned();
+    let mut tokens: Vec<&str> = text.split(' ').filter(|t| !t.is_empty()).collect();
+    let command = tokens.remove(0);
+    let mut body = String::from(command);
+    for name in ORDER {
+        if *name == "client_servergroups" {
+            match groups_override {
+                Some("empty") => {
+                    body.push_str(" client_servergroups=");
+                    continue;
+                }
+                Some(value) => {
+                    body.push_str(&format!(" client_servergroups={value}"));
+                    continue;
+                }
+                None => {}
+            }
+        }
+        if *name == "reasonid" {
+            body.push(' ');
+            body.push_str(&format!("reasonid={reason}"));
+            continue;
+        }
+        if *name == "client_channel_group_inherited_channel_id" {
+            // A stock server sends the channel the group is inherited from,
+            // which is the current channel for the default group.
+            body.push(' ');
+            body.push_str(&format!(
+                "client_channel_group_inherited_channel_id={}",
+                client.channel
+            ));
+            continue;
+        }
+        // An empty value is written as the bare name (`client_flag_avatar`),
+        // not `client_flag_avatar=`: matching only the `=` form dropped every
+        // empty-but-required field, and the client dropped the whole packet.
+        let prefix = format!("{name}=");
+        if let Some(pos) = tokens
+            .iter()
+            .position(|t| *t == *name || t.starts_with(&prefix))
+        {
+            body.push(' ');
+            body.push_str(tokens.remove(pos));
+        }
+    }
+    // `client_enter_view_with_avatar` already writes the myTeamSpeak tail in
+    // the order above; every field is selected from that body, so an absent
+    // value stays the bare argument name a stock server sends.
+    if wire_198 {
+        body = body.replace("ctid=1 ", "ctid=198 ").replace(
+            "client_channel_group_inherited_channel_id=1 ",
+            "client_channel_group_inherited_channel_id=198 ",
+        );
+    }
+    let mut out = tsproto_packets::packets::OutPacket::new_with_dir(
+        tsproto_packets::packets::Direction::S2C,
+        tsproto_packets::packets::Flags::empty(),
+        tsproto_packets::packets::PacketType::Command,
+    );
+    out.data_mut().extend_from_slice(body.as_bytes());
+    out
+}
+
 /// A `notifycliententerview` without the avatar hash.
 ///
 /// Callers that know where avatars are stored use

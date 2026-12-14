@@ -16,8 +16,8 @@
 //!
 //! # Subscribers
 //!
-//! A connected client is unfiltered: its book needs every change, so it receives
-//! everything. A ServerQuery connection is a subscriber with a list of
+//! Voice clients receive member events only for visible channels. ServerQuery
+//! connections are subscribers with separate lists of
 //! [`EventCategory`]s, registered with `servernotifyregister`, and gets only
 //! those. The two share the peer table so a change and the packets it produces
 //! are computed under one lock.
@@ -28,13 +28,14 @@
 //! permissions, bans, tokens and the persisted database. Everything a real client
 //! observes goes through here; there is no second copy.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::store::{Stored, StoredBan, StoredChannel, StoredClient, StoredGroup, StoredToken};
 use crate::wire::{WriteArg, command};
+use tsproto_packets::commands::{CommandItem, CommandParser};
 use tsproto_packets::packets::OutPacket;
 
 /// The id every server reserves for its default channel.
@@ -225,6 +226,13 @@ pub struct Client {
     /// reconnect, not to identify or persist the account.
     pub hwid: String,
     pub channel: u64,
+    /// Explicit subscriptions, in addition to the current (implicit) channel.
+    /// `None` keeps the full initial join view until a subscription command
+    /// selects a concrete set. This belongs to a session, not to the database.
+    pub subscribed_channels: Option<BTreeSet<u64>>,
+    /// Former current rooms still in the client's book until it sends an
+    /// unsubscribe. Moving alone does not tell TS3 to discard these occupants.
+    pub retained_implicit_channels: BTreeSet<u64>,
     pub client_type: u32,
     pub input_muted: bool,
     pub output_muted: bool,
@@ -319,6 +327,30 @@ pub struct Client {
 }
 
 impl Client {
+    pub fn sees_channel(&self, channel: u64) -> bool {
+        self.channel == channel
+            || self.retained_implicit_channels.contains(&channel)
+            || self
+                .subscribed_channels
+                .as_ref()
+                .is_none_or(|channels| channels.contains(&channel))
+    }
+
+    /// Move while remembering the old room until the client's unsubscribe.
+    /// Private rooms are not retained after leaving them.
+    pub fn move_to_channel(&mut self, target: u64, may_retain_previous: bool) {
+        if target != self.channel
+            && may_retain_previous
+            && self
+                .subscribed_channels
+                .as_ref()
+                .is_some_and(|set| !set.contains(&self.channel))
+        {
+            self.retained_implicit_channels.insert(self.channel);
+        }
+        self.channel = target;
+    }
+
     fn new(
         id: u16,
         database_id: i64,
@@ -334,6 +366,8 @@ impl Client {
             nickname,
             hwid: String::new(),
             channel: DEFAULT_CHANNEL,
+            subscribed_channels: None,
+            retained_implicit_channels: BTreeSet::new(),
             client_type: 0,
             input_muted: false,
             output_muted: false,
@@ -1760,11 +1794,7 @@ impl State {
     /// *server layout* — what an operator built — and deploying one must not
     /// disconnect the people standing in it or restore keys that were already
     /// redeemed.
-    pub fn deploy_snapshot(
-        &mut self,
-        data: &str,
-        config: &crate::ServerConfig,
-    ) -> Vec<(u64, u64)> {
+    pub fn deploy_snapshot(&mut self, data: &str, config: &crate::ServerConfig) -> Vec<(u64, u64)> {
         // Split on `|`, then on spaces, then on the first `=`. Values were
         // escaped on the way out; this reads them back the way `CommandParser`
         // would.
@@ -2336,20 +2366,81 @@ impl World {
         packet: &OutPacket,
         category: EventCategory,
     ) {
-        self.with_peers(|peers| {
-            for peer in peers.iter() {
-                if matches!(peer.id, PeerId::Client(id) if Some(id) == except) {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (state, peers) = &*guard;
+        let (name, args) = CommandParser::new(packet.content());
+        let channel_field: &[u8] = match name {
+            b"notifycliententerview" => b"ctid",
+            b"notifyclientleftview" => b"cfid",
+            b"notifyclientupdated" | b"notifyclientchannelgroupchanged" => b"clid",
+            _ => b"",
+        };
+        let subject = args
+            .filter_map(|item| match item {
+                CommandItem::Argument(arg) if arg.name() == channel_field => {
+                    arg.value().get_str().ok()?.parse::<u64>().ok()
+                }
+                _ => None,
+            })
+            .next();
+        let member_channel = match name {
+            b"notifyclientupdated" | b"notifyclientchannelgroupchanged" => subject
+                .and_then(|id| u16::try_from(id).ok())
+                .and_then(|id| state.clients.get(&id))
+                .map(|member| member.channel),
+            _ => subject,
+        };
+        for peer in peers {
+            if let PeerId::Client(id) = peer.id {
+                if Some(id) == except
+                    || member_channel.is_some_and(|cid| {
+                        state
+                            .clients
+                            .get(&id)
+                            .is_some_and(|viewer| !viewer.sees_channel(cid))
+                    })
+                {
                     continue;
                 }
-                if !peer.wants(category) {
-                    continue;
-                }
-                // A closed channel means that session has ended; `remove` will
-                // drop it on the way out, so a failure here is expected and
-                // harmless.
+            }
+            if peer.wants(category) {
                 let _ = peer.sender.send(packet.clone());
             }
-        });
+        }
+    }
+
+    /// Other clients see a move, an arrival, a departure, or nothing,
+    /// depending on which sides of the move their books contain.
+    pub fn broadcast_member_move(
+        &self,
+        invoker: u16,
+        member: u16,
+        from: u64,
+        to: u64,
+        [moved, entered, left]: [&OutPacket; 3],
+    ) {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (state, peers) = &*guard;
+        for peer in peers {
+            let packet = match peer.id {
+                PeerId::Client(id) if id == invoker || id == member => continue,
+                PeerId::Client(id) => {
+                    let viewer = state.clients.get(&id);
+                    match (
+                        viewer.is_none_or(|v| v.sees_channel(from)),
+                        viewer.is_none_or(|v| v.sees_channel(to)),
+                    ) {
+                        (true, true) => moved,
+                        (false, true) => entered,
+                        (true, false) => left,
+                        (false, false) => continue,
+                    }
+                }
+                PeerId::Query(_) if peer.wants(EventCategory::Channel(to)) => moved,
+                PeerId::Query(_) => continue,
+            };
+            let _ = peer.sender.send(packet.clone());
+        }
     }
 
     /// Sends `packet` only to query subscribers that asked for `category`.

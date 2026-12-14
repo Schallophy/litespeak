@@ -987,6 +987,12 @@ impl Connection {
         })
     }
 
+    /// Whether this session requested all channels, rather than the current
+    /// channel plus individual subscriptions.
+    pub fn subscribed_to_all_channels(&self) -> bool {
+        matches!(&self.state, ConnectionState::Connected { con, .. } if con.subscribed)
+    }
+
     /// Get the current state of clients and channels of this connection.
     ///
     /// Fails if the connection is currently not connected to the server.
