@@ -14,8 +14,10 @@ use litespeak_client::QueuedEvent;
 fn a_messages_key_is_its_own() {
     let at = time::OffsetDateTime::from_unix_timestamp(1_700_000_000).expect("a timestamp");
     let one = ChatMessage {
+        sequence: 1,
         scope: ChatScope::Channel,
         peer_id: 0,
+        peer_uid: String::new(),
         from_id: 1,
         from_name: "Alice".to_string(),
         text: "same words".to_string(),
@@ -152,6 +154,45 @@ fn the_private_scope_shows_one_conversation() {
 }
 
 #[test]
+fn reused_client_ids_are_separated_by_uid() {
+    let mut old_peer = private_message_from(9, "Bob", "earlier");
+    old_peer
+        .data
+        .iter_mut()
+        .find(|(key, _)| key == "from_uid")
+        .unwrap()
+        .1 = litespeak_client::Value::Str("uid-old".into());
+    let mut new_peer = private_message_from(9, "Carol", "later");
+    new_peer
+        .data
+        .iter_mut()
+        .find(|(key, _)| key == "from_uid")
+        .unwrap()
+        .1 = litespeak_client::Value::Str("uid-new".into());
+    let old_peer = message_from_event(&old_peer).unwrap();
+    let new_peer = message_from_event(&new_peer).unwrap();
+
+    assert!(crate::chat::is_in_peer_scope(
+        &old_peer,
+        ChatScope::Private,
+        9,
+        "uid-old"
+    ));
+    assert!(!crate::chat::is_in_peer_scope(
+        &old_peer,
+        ChatScope::Private,
+        9,
+        "uid-new"
+    ));
+    assert!(crate::chat::is_in_peer_scope(
+        &new_peer,
+        ChatScope::Private,
+        9,
+        "uid-new"
+    ));
+}
+
+#[test]
 fn the_channel_scope_hides_private_and_server_messages() {
     let channel = message_from_event(&channel_message(2, "Bob", "hi", false)).expect("a message");
     let private = message_from_event(&private_message_from(9, "Bob", "hi")).expect("a message");
@@ -174,8 +215,10 @@ fn the_log_stops_growing() {
         push_message(
             &mut log,
             ChatMessage {
+                sequence: index as u64 + 1,
                 scope: ChatScope::Channel,
                 peer_id: 0,
+                peer_uid: String::new(),
                 from_id: 1,
                 from_name: "Me".to_string(),
                 text: format!("{index}"),
@@ -193,6 +236,7 @@ fn the_log_stops_growing() {
         log.last().expect("a message").text,
         (MAX_MESSAGES + 19).to_string()
     );
+    assert_eq!(log.last().unwrap().sequence, (MAX_MESSAGES + 20) as u64);
 }
 
 #[test]
@@ -233,8 +277,10 @@ fn a_message_with_a_quote_in_it_survives_the_trip() {
 /// One line, built directly rather than through an event.
 fn line(from_id: i32, from_name: &str, mine: bool, poke: bool) -> ChatMessage {
     ChatMessage {
+        sequence: 0,
         scope: ChatScope::Channel,
         peer_id: 0,
+        peer_uid: String::new(),
         from_id,
         from_name: from_name.to_string(),
         text: "x".to_string(),

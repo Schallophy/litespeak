@@ -617,6 +617,12 @@ impl Desktop {
                 && c.session.is_some()
                 && !c.ended
                 && c.outgoing.is_none()
+                && (self.chat_scope != crate::chat::ChatScope::Private
+                    || self.chat_peer_uid.is_empty()
+                    || c.snapshot
+                        .users
+                        .iter()
+                        .any(|user| user.id == self.chat_peer && user.uid == self.chat_peer_uid))
                 && c.recipient(self.chat_scope, self.chat_peer).is_some()
         })
     }
@@ -660,10 +666,113 @@ impl Desktop {
     /// The conversation is a scope of the one log of every message, so
     /// switching to it shows what was already said to that client.
     pub(crate) fn open_private_chat(&mut self, peer_id: i32, peer_name: String) {
+        let uid = self
+            .connection
+            .as_ref()
+            .and_then(|c| c.snapshot.users.iter().find(|u| u.id == peer_id))
+            .map(|u| u.uid.clone())
+            .unwrap_or_default();
         self.chat_peer = peer_id;
         self.chat_peer_name = peer_name;
+        self.chat_peer_uid = uid;
         self.chat_scope = crate::chat::ChatScope::Private;
         self.right_tab = crate::app::RightTab::Chat;
+    }
+
+    pub(crate) fn select_private_chat(
+        &mut self,
+        peer: crate::chat::PeerKey,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let old = (
+            self.chat_scope,
+            crate::chat::PeerKey {
+                id: self.chat_peer,
+                uid: self.chat_peer_uid.clone(),
+            },
+        );
+        self.chat_drafts
+            .insert(old, self.chat_input.read(cx).value().to_string());
+        let draft = self
+            .chat_drafts
+            .get(&(crate::chat::ChatScope::Private, peer.clone()))
+            .cloned()
+            .unwrap_or_default();
+        self.chat_peer = peer.id;
+        self.chat_peer_uid = peer.uid.clone();
+        self.chat_peer_name = name.clone();
+        self.chat_scope = crate::chat::ChatScope::Private;
+        self.right_tab = crate::app::RightTab::Chat;
+        self.private_chats.retain(|c| c.peer != peer);
+        self.private_chats.push(crate::chat::PrivateConversation {
+            peer,
+            name,
+            unread: 0,
+            last_sequence: 0,
+        });
+        if let Some(current) = self.private_chats.last() {
+            let sequence = self
+                .connection
+                .as_ref()
+                .and_then(|c| {
+                    c.chat
+                        .iter()
+                        .filter(|m| {
+                            m.scope == crate::chat::ChatScope::Private
+                                && m.peer_id == current.peer.id
+                                && (current.peer.uid.is_empty() || m.peer_uid == current.peer.uid)
+                        })
+                        .map(|m| m.sequence)
+                        .max()
+                })
+                .unwrap_or(0);
+            self.chat_read_counts
+                .insert(current.peer.clone(), sequence as usize);
+        }
+        self.chat_input
+            .update(cx, |state, cx| state.set_value(draft, window, cx));
+        self.set_chat_placeholder(window, cx);
+        self.seen_chat_count = 0;
+    }
+
+    pub(crate) fn select_chat_scope(
+        &mut self,
+        scope: crate::chat::ChatScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let old = (
+            self.chat_scope,
+            crate::chat::PeerKey {
+                id: self.chat_peer,
+                uid: self.chat_peer_uid.clone(),
+            },
+        );
+        self.chat_drafts
+            .insert(old, self.chat_input.read(cx).value().to_string());
+        self.chat_scope = scope;
+        let peer = if scope == crate::chat::ChatScope::Private {
+            crate::chat::PeerKey {
+                id: self.chat_peer,
+                uid: self.chat_peer_uid.clone(),
+            }
+        } else {
+            crate::chat::PeerKey {
+                id: 0,
+                uid: String::new(),
+            }
+        };
+        let draft = self
+            .chat_drafts
+            .get(&(scope, peer))
+            .cloned()
+            .unwrap_or_default();
+        self.chat_input
+            .update(cx, |state, cx| state.set_value(draft, window, cx));
+        self.set_chat_placeholder(window, cx);
+        self.seen_chat_count = 0;
     }
 
     /// Folds a channel's member list away, or unfolds it.
@@ -928,6 +1037,10 @@ impl Desktop {
         self.chat_selected = None;
         self.chat_peer = 0;
         self.chat_peer_name.clear();
+        self.chat_peer_uid.clear();
+        self.private_chats.clear();
+        self.chat_drafts.clear();
+        self.chat_read_counts.clear();
         self.chat_scope = crate::chat::ChatScope::Channel;
         self.right_tab = crate::app::RightTab::Chat;
         self.seen_chat_count = 0;

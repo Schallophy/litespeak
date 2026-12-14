@@ -1,6 +1,6 @@
 //! Main view state and root layout.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, MouseButton, MouseDownEvent,
@@ -84,6 +84,12 @@ pub struct Desktop {
     pub(crate) chat_peer: i32,
     /// The name of that client, shown in the scope row.
     pub(crate) chat_peer_name: String,
+    pub(crate) chat_peer_uid: String,
+    /// Conversations discovered from the member list or private events.
+    pub(crate) private_chats: Vec<crate::chat::PrivateConversation>,
+    /// Drafts are held in memory and keyed by stable peer identity.
+    pub(crate) chat_drafts: HashMap<(crate::chat::ChatScope, crate::chat::PeerKey), String>,
+    pub(crate) chat_read_counts: HashMap<crate::chat::PeerKey, usize>,
     /// The message being typed.
     pub(crate) chat_input: Entity<gpui_kit::component::input::InputState>,
     pub(crate) chat_scroll: ScrollHandle,
@@ -656,6 +662,10 @@ pub fn open_window(cx: &mut App) {
                     chat_scope: crate::chat::ChatScope::Channel,
                     chat_peer: 0,
                     chat_peer_name: String::new(),
+                    chat_peer_uid: String::new(),
+                    private_chats: Vec::new(),
+                    chat_drafts: HashMap::new(),
+                    chat_read_counts: HashMap::new(),
                     chat_input: cx
                         .new(|cx| gpui_kit::component::input::InputState::new(window, cx)),
                     chat_scroll: ScrollHandle::new(),

@@ -442,9 +442,27 @@ impl Connection {
 
     /// Puts a message into the chat, if the event carries one.
     fn record_chat(&mut self, event: QueuedEvent) {
-        if let Some(message) = crate::chat::message_from_event(&event) {
+        if let Some(mut message) = crate::chat::message_from_event(&event) {
+            if message.scope == crate::chat::ChatScope::Private && message.peer_uid.is_empty() {
+                message.peer_uid = self
+                    .snapshot
+                    .users
+                    .iter()
+                    .find(|u| u.id == message.peer_id)
+                    .map(|u| u.uid.clone())
+                    .unwrap_or_default();
+            }
             crate::chat::push_message(&mut self.chat, message);
-        } else if let Some(message) = crate::chat::poke_from_event(&event) {
+        } else if let Some(mut message) = crate::chat::poke_from_event(&event) {
+            if message.peer_uid.is_empty() {
+                message.peer_uid = self
+                    .snapshot
+                    .users
+                    .iter()
+                    .find(|u| u.id == message.peer_id)
+                    .map(|u| u.uid.clone())
+                    .unwrap_or_default();
+            }
             crate::chat::push_message(&mut self.chat, message);
         }
     }
