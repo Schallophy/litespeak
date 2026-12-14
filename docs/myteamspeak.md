@@ -382,10 +382,17 @@ Decision points a shell has to rely on, and the reason each is the way it is:
   `SHA-512("ts3RecoveryKey" + code)` under `recoveryKey`. The code is the one
   the service's web login switches its code step on, and the official client's
   login message (`LoginData`) carries the same two fields; a wrong code comes
-  back separately as `ERROR_2FA_OTP_INVALID`. This client's REST login sends
-  both fields, but `/client/login` accepting a code is the part no offline
-  fixture proves: the two surfaces differ (`clientapi.myteamspeak.com/authentication`
-  vs `www.myteamspeak.com/api`).
+  back separately as `ERROR_2FA_OTP_INVALID`.
+* **The REST login acts on that code.** A live check on a two-factor test
+  account settled it: `/client/login` answers 401 `ERROR_AUTH_REQUIRES_OTP`
+  to a password-only login, `ERROR_2FA_OTP_INVALID` to a wrong code, and
+  `ERROR_LOGIN_OK` once the current code is sent. Enabling 2FA uses the same
+  session's `/me` resources (`add-2fa`, `confirm-2fa`, `2fa-status`,
+  `regenerate-recovery-keys`, `remove-2fa`); `POST /confirm-2fa` wants the
+  hashed password beside the code and the hashed recovery keys, and enabling
+  revokes the session that set it up. The web login page (`/api/login`) is
+  behind Cloudflare's browser check, so the same changes are made with the
+  client session and `X-Authorization`.
 * **Two user agents, deliberately.** The REST surface (`www.myteamspeak.com/api`)
   and the protobuf surface (`clientapi.myteamspeak.com`) sit behind different
   edges. The cloud call must claim `cpp-httplib/0.11.1`; sending that string to
