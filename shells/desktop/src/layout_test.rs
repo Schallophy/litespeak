@@ -69,7 +69,6 @@ fn desktop(
         account_use_recovery_key: false,
         account_focus: None,
         account_password_masked: true,
-        chat_selected: None,
     });
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     cx.run_until_parked();

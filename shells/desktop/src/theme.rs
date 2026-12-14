@@ -44,7 +44,6 @@ pub const SHEET_RADIUS: f32 = 16.;
 ///
 /// Tinted rather than merely lighter or darker: a selected bubble must read as
 /// selected whether it is an incoming or an outgoing one.
-pub const BUBBLE_SELECTED: u32 = 0x35464A;
 pub const SUCCESS: u32 = 0x9CC28A;
 pub const DANGER: u32 = 0xD98282;
 

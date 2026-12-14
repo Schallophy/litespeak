@@ -75,16 +75,9 @@ impl Desktop {
                             .size_full()
                             .track_scroll(&self.chat_scroll)
                             .overflow_y_scroll()
-                            // A press elsewhere in the panel drops the bubble
-                            // selected, the way a click elsewhere would.
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    if this.chat_selected.take().is_some() {
-                                        cx.notify();
-                                    }
-                                }),
-                            )
+                            // A press elsewhere in the panel does not need
+                            // to undo anything: the menu is the only cue a
+                            // right-click leaves, and it paints itself.
                             .child(rows),
                     )
                     .child(Scrollbar::vertical(&self.chat_scroll)),
@@ -210,7 +203,6 @@ impl Desktop {
         // both need to find this line again, so each gets a key from the
         // message's content. The chat is append-only, so the key is stable.
         let key = message_key(message);
-        let selected = self.chat_selected == Some(key);
 
         // Own messages sit on the right; everyone else's on the left. That
         // asymmetry already says who wrote it, so an own message carries no
@@ -222,9 +214,7 @@ impl Desktop {
             .px(px(10.))
             .py(px(6.))
             .rounded(px(BUBBLE_RADIUS))
-            .bg(if selected {
-                rgb(BUBBLE_SELECTED)
-            } else if message.mine {
+            .bg(if message.mine {
                 rgb(BUBBLE_OUT)
             } else {
                 rgb(BUBBLE_IN)
@@ -243,38 +233,22 @@ impl Desktop {
                 .debug_selector(|| "chat-name".to_string())
                 .child(message.from_name.clone())
         });
-        // Right-clicking the bubble selects it and opens the system menu.
-        //
-        // The menu is drawn by the operating system rather than by GPUI: it
-        // takes the platform's own material — on macOS that is the current
-        // system design — and it may extend past the window, which a
-        // GPUI-drawn popup cannot.
+        // Right-clicking the bubble opens the system menu, and nothing else:
+        // the menu is drawn by the operating system rather than by GPUI, taking
+        // the platform's own material and, on macOS, extending past the window
+        // where a GPUI-drawn popup would be cut off. A bubble highlight would
+        // have to wait for the menu's dismiss animation to end before it could
+        // be cleared, because that animation holds the main thread, so the
+        // menu is the cue.
         bubble = bubble.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                this.chat_selected = Some(key);
-                cx.notify();
                 gpui_kit::component::native_menu::NativeMenu::new()
                     .menu(
                         i18n::chat_copy(this.language),
                         Box::new(crate::CopyChatMessage { key }),
                     )
                     .show(event.position, window, cx);
-                // The OS menu tracks its own events, so the press that dismisses
-                // it never reaches GPUI and the highlight would wait for the
-                // next click. The menu's task blocks until its loop returns; a
-                // task queued behind it runs once the menu is gone, chosen or
-                // dismissed. The GPUI-drawn fallback closes through ordinary
-                // events, so it does not need this.
-                #[cfg(any(target_os = "macos", target_os = "windows"))]
-                cx.spawn(async move |this, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        if this.chat_selected.take().is_some() {
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
             }),
         );
         let bubble = bubble.child(div().text_sm().text_color(rgb(TEXT)).child(
