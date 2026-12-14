@@ -26,6 +26,7 @@ const DRAWN: &[IconName] = &[
     IconName::ChevronsUpDown,
     IconName::Eye,
     IconName::EyeOff,
+    IconName::Settings,
 ];
 
 #[test]

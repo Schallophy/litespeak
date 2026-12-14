@@ -7,6 +7,9 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds,
     WindowOptions, canvas, div, point, prelude::*, px, rgb, rgba, size,
 };
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
+use gpui_kit::component::Sizable;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ResizableState, h_resizable, resizable_panel};
 
@@ -413,6 +416,39 @@ impl Render for Desktop {
                     .w(px((viewport_width - tree_width - DIVIDER_HIT).max(0.)))
                     .h(px(HEADER_HEIGHT))
                     .bg(header_bg)
+                    .when(!self.show_settings, |this| {
+                        this.child(
+                            div()
+                                .id("open-settings")
+                                .debug_selector(|| "open-settings".to_string())
+                                .absolute()
+                                .right(px(12.))
+                                .top(px((HEADER_HEIGHT - 28.) / 2.))
+                                .w(px(28.))
+                                .h(px(28.))
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|this| this.bg(rgb(HOVER)))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        // The press belongs to the button, not
+                                        // to the title bar's drag region.
+                                        cx.stop_propagation();
+                                        this.show_settings = true;
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(
+                                    Icon::new(IconName::Settings)
+                                        .with_size(px(16.))
+                                        .text_color(rgb(MUTED)),
+                                ),
+                        )
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
