@@ -1617,7 +1617,7 @@ fn channelunsubscribe_never_notifies_for_the_callers_current_channel() {
 #[test]
 fn selective_self_move_does_not_emit_a_second_tree_update() {
     let world = World::new();
-    let (mover, home, other) = world.with_state(|state| {
+    let (mover, home, other, group) = world.with_state(|state| {
         let home = state.default_channel();
         let other = state.next_channel_id();
         state.channels.insert(
@@ -1645,7 +1645,7 @@ fn selective_self_move_does_not_emit_a_second_tree_update() {
             String::new(),
             String::new(),
         );
-        (mover, home, other)
+        (mover, home, other, state.clients[&mover].channel_group)
     });
     let dispatcher = Dispatcher::new(world, ServerConfig::default());
     let reply = dispatcher.handle(mover, format!("clientmove cid={other} clid=0").as_bytes());
@@ -1653,17 +1653,24 @@ fn selective_self_move_does_not_emit_a_second_tree_update() {
         .iter()
         .map(|p| String::from_utf8_lossy(p.content()))
         .collect::<Vec<_>>();
-    assert_eq!(reply.len(), 3, "{reply:?}");
+    assert_eq!(reply.len(), 4, "{reply:?}");
     assert!(reply[0].starts_with("notifycliententerview "), "{reply:?}");
     assert_eq!(
         reply[1],
         format!("notifyclientmoved ctid={other} reasonid=0 clid={mover}")
     );
-    assert!(reply[2].starts_with("error id=0"), "{reply:?}");
+    let group_changed = |channel| {
+        format!(
+            "notifyclientchannelgroupchanged invokerid=0 invokername=Server cgid={group} cid={channel} clid={mover} cgi={channel}"
+        )
+    };
+    assert_eq!(reply[2], group_changed(other));
+    assert!(reply[3].starts_with("error id=0"), "{reply:?}");
 
     let back = dispatcher.handle(mover, format!("clientmove cid={home} clid=0").as_bytes());
-    assert_eq!(back.len(), 2, "{back:?}"); // This roster was never dropped.
+    assert_eq!(back.len(), 3, "{back:?}"); // This roster was never dropped.
     assert!(back[0].content().starts_with(b"notifyclientmoved "));
+    assert_eq!(back[1].content(), group_changed(home).as_bytes());
 
     // The official client explicitly drops the room after moving. Only its
     // first unsubscribe earns an acknowledgement; immediately reentering
@@ -1679,9 +1686,10 @@ fn selective_self_move_does_not_emit_a_second_tree_update() {
     assert_eq!(repeated.len(), 1, "{repeated:?}");
     assert!(repeated[0].content().starts_with(b"error id=0"));
     let revisit = dispatcher.handle(mover, format!("clientmove cid={other} clid=0").as_bytes());
-    assert_eq!(revisit.len(), 3, "{revisit:?}");
+    assert_eq!(revisit.len(), 4, "{revisit:?}");
     assert!(revisit[0].content().starts_with(b"notifycliententerview "));
     assert!(revisit[1].content().starts_with(b"notifyclientmoved "));
+    assert_eq!(revisit[2].content(), group_changed(other).as_bytes());
 }
 
 /// `client_talk_request` is stored and reported, and so is the message.

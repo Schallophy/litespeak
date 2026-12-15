@@ -1037,6 +1037,17 @@ impl Dispatcher {
         leaves.arg("clid", member.id);
         let leaves = leaves.into_packet();
 
+        // The group ID can stay the same while its source changes to the new
+        // channel. Send the source after the move, as stock 3.13.9 does.
+        let mut group_changed = new_command("notifyclientchannelgroupchanged");
+        group_changed.arg("invokerid", 0);
+        group_changed.arg("invokername", "Server");
+        group_changed.arg("cgid", member.channel_group);
+        group_changed.arg("cid", to);
+        group_changed.arg("clid", member.id);
+        group_changed.arg("cgi", to);
+        let group_changed = group_changed.into_packet();
+
         let mut mover = Vec::new();
         let knew_destination = member.retained_implicit_channels.contains(&to)
             || member
@@ -1056,6 +1067,7 @@ impl Dispatcher {
             }
         }
         mover.push(packet.clone());
+        mover.push(group_changed.clone());
         // A move changes the implicitly visible room. It is not an explicit
         // unsubscribe of the old room: a second tree notification here makes
         // the official client redraw the tree again.
@@ -1074,14 +1086,19 @@ impl Dispatcher {
                     .is_none_or(|viewer| viewer.sees_channel(to))
             });
             match (known_to_invoker, sees_to) {
-                (true, true) => out.push(packet.clone()),
+                (true, true) => out.extend([packet.clone(), group_changed.clone()]),
                 (false, true) => out.push(enters.clone()),
                 (true, false) => out.push(leaves.clone()),
                 (false, false) => {}
             }
         }
-        self.world
-            .broadcast_member_move(invoker, member.id, from, to, [packet, &enters, &leaves]);
+        self.world.broadcast_member_move(
+            invoker,
+            member.id,
+            from,
+            to,
+            [packet, &group_changed, &enters, &leaves],
+        );
     }
 
     pub(super) fn client_db_info(
