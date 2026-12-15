@@ -609,6 +609,7 @@ impl Snapshot {
     pub fn sync_from(
         &mut self,
         book: &data::Connection,
+        subscribed_to_all: bool,
         talking: &[i32],
         client_badges: &HashMap<i32, Vec<String>>,
         client_details: &HashMap<i32, ClientDetails>,
@@ -621,6 +622,10 @@ impl Snapshot {
             self.channels.iter().map(|c| (c.id, c.clone())).collect();
 
         let own_id = book.own_client.0 as i32;
+        let current_channel = book
+            .clients
+            .get(&book.own_client)
+            .map(|client| client.channel);
         // The relayed talking set never contains this client; its row is built
         // from the flag the voice tick keeps. Reading it here as well means a
         // book resync mid-sentence does not silence our own row until the next
@@ -679,7 +684,9 @@ impl Snapshot {
                         Some(MaxClients::Inherited) => -2,
                         Some(MaxClients::Unlimited) | None => -1,
                     },
-                    subscribed: channel.subscribed,
+                    subscribed: subscribed_to_all
+                        || channel.subscribed
+                        || current_channel == Some(*id),
                     icon_id: channel.icon.map(|icon| icon.0 as i64).unwrap_or(0),
                     is_private: channel.is_private.unwrap_or(false),
                     needed_talk_power: channel.needed_talk_power.unwrap_or(0),
@@ -743,6 +750,19 @@ impl Snapshot {
         // ── clients ─────────────────────────────────────────────────────────
         let mut next_users: BTreeMap<i32, UserEntry> = BTreeMap::new();
         for (id, client) in &book.clients {
+            // Stock TS3 retains known member rows across voluntary moves.
+            // Keep the book intact, but project only the implicitly current
+            // room and explicitly watched rooms into the frontend.
+            if !subscribed_to_all
+                && *id != book.own_client
+                && current_channel.is_some_and(|cid| cid != client.channel)
+                && !book
+                    .channels
+                    .get(&client.channel)
+                    .is_some_and(|room| room.subscribed)
+            {
+                continue;
+            }
             let details = client_details.get(&(id.0 as i32));
             let away_message = client.away_message.clone().unwrap_or_default();
             if let Some(badges) = &client.signed_badges {

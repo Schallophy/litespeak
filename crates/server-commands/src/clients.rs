@@ -961,9 +961,12 @@ impl Dispatcher {
             if client.talk_power < needed_talk {
                 return Some(Err(ERROR_CHANNEL_INSUFFICIENT_TALK_POWER));
             }
-            let client = state.clients.get_mut(&target_client)?;
-            let from = client.channel;
-            client.channel = target;
+            let from = state.clients.get(&target_client)?.channel;
+            let may_retain = state.channels.get(&from).is_some_and(|c| !c.is_private);
+            state
+                .clients
+                .get_mut(&target_client)?
+                .move_to_channel(target, may_retain);
             // The destination's channel grants now apply, so the client's talk
             // power can change on a move. Resolve it before anyone can ask.
             state.refresh_talk_power();
@@ -978,18 +981,23 @@ impl Dispatcher {
             Err(code) => return code,
         };
 
-        let (invoker_name, invoker_uid) = self.invoker(client_id);
+        // A voluntary move has no actor fields or old channel on stock TS3.
+        // These fields and reason 1 are for a client moved by someone else.
         let mut cmd = new_command("notifyclientmoved");
-        cmd.arg("clid", client.id);
-        cmd.arg("reasonid", 1);
-        cmd.arg("cfid", from);
         cmd.arg("ctid", target);
-        cmd.arg("invokerid", client_id);
-        cmd.arg("invokername", &invoker_name);
-        cmd.arg("invokeruid", &invoker_uid);
+        if client.id == client_id {
+            cmd.arg("reasonid", 0);
+        } else {
+            let (invoker_name, invoker_uid) = self.invoker(client_id);
+            cmd.arg("reasonid", 1);
+            cmd.arg("invokerid", client_id);
+            cmd.arg("invokername", &invoker_name);
+            cmd.arg("invokeruid", &invoker_uid);
+        }
+        cmd.arg("clid", client.id);
         let packet = cmd.into_packet();
 
-        out.push(packet.clone());
+        self.dispatch_member_move(client_id, &client, from, &packet, out);
         self.log.record(
             crate::logs::Category::Client,
             format!(
@@ -997,17 +1005,83 @@ impl Dispatcher {
                 client.nickname, client.id
             ),
         );
-        // A move concerns both channels: the one left and the one entered.
-        //
-        // It is sent once. Sending it per channel reaches a voice client
-        // twice, because a voice client subscribes to nothing and therefore
-        // receives every channel event — and a client that applies the same
-        // move twice answers "already member of channel" and drops the
-        // connection. That is how one person's channel switch could disconnect
-        // everyone else on the server.
-        self.world
-            .broadcast_event(Some(client_id), &packet, EventCategory::Channel(target));
         0
+    }
+
+    pub(super) fn subscription_member(&self, member: &Client) -> OutPacket {
+        let hash =
+            crate::files::AvatarFiles::new(&self.files_dir, self.server_id).hash(&member.uid);
+        ordered_client_enter_view(member, &hash, false, 2, None, false)
+    }
+
+    pub(super) fn dispatch_member_move(
+        &self,
+        invoker: u16,
+        member: &Client,
+        from: u64,
+        packet: &OutPacket,
+        out: &mut Vec<OutPacket>,
+    ) {
+        let to = member.channel;
+        let known_to_invoker = self.world.with_state(|state| {
+            state
+                .clients
+                .get(&invoker)
+                .is_none_or(|viewer| viewer.sees_channel(from))
+        });
+        let enters = self.subscription_member(member);
+        let mut leaves = new_command("notifyclientleftview");
+        leaves.arg("cfid", from);
+        leaves.arg("ctid", to);
+        leaves.arg("reasonid", 1);
+        leaves.arg("clid", member.id);
+        let leaves = leaves.into_packet();
+
+        let mut mover = Vec::new();
+        let knew_destination = member.retained_implicit_channels.contains(&to)
+            || member
+                .subscribed_channels
+                .as_ref()
+                .is_none_or(|set| set.contains(&to));
+        if from != to && !knew_destination {
+            // The stock server introduces the destination's members before
+            // sending the move that makes the destination the current room.
+            for other in self
+                .world
+                .others(member.id)
+                .into_iter()
+                .filter(|c| c.channel == to)
+            {
+                mover.push(self.subscription_member(&other));
+            }
+        }
+        mover.push(packet.clone());
+        // A move changes the implicitly visible room. It is not an explicit
+        // unsubscribe of the old room: a second tree notification here makes
+        // the official client redraw the tree again.
+        if invoker == member.id {
+            out.extend(mover);
+        } else {
+            for update in mover {
+                self.world.send_to(member.id, &update);
+            }
+            // An administrative move also has to be represented in the
+            // invoker's view; do not move an unknown member in its book.
+            let sees_to = self.world.with_state(|state| {
+                state
+                    .clients
+                    .get(&invoker)
+                    .is_none_or(|viewer| viewer.sees_channel(to))
+            });
+            match (known_to_invoker, sees_to) {
+                (true, true) => out.push(packet.clone()),
+                (false, true) => out.push(enters.clone()),
+                (true, false) => out.push(leaves.clone()),
+                (false, false) => {}
+            }
+        }
+        self.world
+            .broadcast_member_move(invoker, member.id, from, to, [packet, &enters, &leaves]);
     }
 
     pub(super) fn client_db_info(

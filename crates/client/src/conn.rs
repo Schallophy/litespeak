@@ -653,6 +653,7 @@ fn handle_stream_item(
                     group_events.extend(snapshot.take_group_events());
                     let mut events = snapshot.sync_from(
                         book,
+                        connection.subscribed_to_all_channels(),
                         &talking,
                         &inner.client_badges(),
                         &inner.client_details(),

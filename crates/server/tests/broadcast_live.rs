@@ -13,12 +13,15 @@ use tokio::net::UdpSocket;
 
 use litespeak_client::{ConnectParams, Handle, Snapshot};
 use litespeak_server::commands::ServerConfig;
-use litespeak_server::world::World;
+use litespeak_server::world::{Channel, World};
 
 async fn spawn_server() -> SocketAddr {
+    spawn_server_with_world(World::new()).await
+}
+
+async fn spawn_server_with_world(world: Arc<World>) -> SocketAddr {
     let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
     let addr = socket.local_addr().expect("local addr");
-    let world = World::new();
     let config = ServerConfig::default();
 
     let udp = socket.clone();
@@ -383,6 +386,211 @@ async fn a_server_group_delete_reaches_the_other_client() {
     wait_for(&[&first, &second], "the group to disappear", |s| {
         s.iter()
             .all(|s| !s.server_groups.iter().any(|g| g.name == "Doomed"))
+    })
+    .await;
+}
+
+/// Switching to selective subscriptions must not clear the current room's
+/// members, including the client itself, from the TeamSpeak client book.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unsubscribe_all_keeps_the_current_channel_members() {
+    let world = World::new();
+    let other = world.with_state(|state| {
+        let id = state.next_channel_id();
+        state.channels.insert(
+            id,
+            Channel {
+                id,
+                name: "Other".into(),
+                ..Channel::default_channel()
+            },
+        );
+        id as i64
+    });
+    let addr = spawn_server_with_world(world).await;
+    let first = connect(addr, "first");
+    let second = connect(addr, "second");
+    let send = |name| {
+        first.send(litespeak_client::command::parse(name, "").expect("valid command"));
+    };
+    let subscribed = |s: &Snapshot, id| {
+        s.channels
+            .iter()
+            .find(|c| c.id == id)
+            .expect("known channel")
+            .subscribed
+    };
+
+    let before = wait_for(&[&first, &second], "both current members to appear", |s| {
+        s.iter().all(|s| s.users.len() == 2)
+    })
+    .await;
+    let own = before[0].own_client_id.expect("own client ID");
+    let current = before[0].own_channel_id.expect("current channel");
+    assert_ne!(current, other);
+
+    for _ in 0..2 {
+        send("channel_subscribe_all");
+        wait_for(&[&first], "both channels to be subscribed", |s| {
+            subscribed(&s[0], other)
+        })
+        .await;
+        send("channel_unsubscribe_all");
+        let after = wait_for(&[&first], "the other channel to unsubscribe", |s| {
+            !subscribed(&s[0], other)
+        })
+        .await;
+        let first = &after[0];
+        assert_eq!(first.own_channel_id, Some(current));
+        assert!(
+            first.users.iter().any(|u| u.id == own),
+            "the client lost itself"
+        );
+        assert!(
+            first.users.iter().any(|u| u.nickname == "second"),
+            "the client lost its channel peer"
+        );
+    }
+
+    // A member who stayed visible must still be audible. Feed synthetic PCM
+    // through the real encoder, UDP relay and receiving client's decoder.
+    let tone: [i16; 960] =
+        std::array::from_fn(|i| (4000.0 * (std::f32::consts::TAU * i as f32 / 96.0).sin()) as i16);
+    let mut audible = false;
+    let mut received = [0; 960];
+    for _ in 0..100 {
+        second.inner().push_capture(&tone);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let count = first.inner().read_playback(&mut received);
+        if received[..count]
+            .iter()
+            .any(|sample| sample.unsigned_abs() > 100)
+        {
+            audible = true;
+            break;
+        }
+    }
+    assert!(audible, "the current channel peer was no longer audible");
+}
+
+/// The official server keeps only the current channel in selective mode.
+/// Occupants of both rooms make stale visibility and missing arrivals observable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn selective_subscriptions_follow_a_move_and_keep_manual_subscriptions() {
+    let world = World::new();
+    let (home, away) = world.with_state(|state| {
+        let home = state.default_channel() as i64;
+        let away = state.next_channel_id();
+        state.channels.insert(
+            away,
+            Channel {
+                id: away,
+                name: "Away".into(),
+                is_default: false,
+                ..Channel::default_channel()
+            },
+        );
+        (home, away as i64)
+    });
+    let addr = spawn_server_with_world(world).await;
+    let traveler = connect(addr, "traveler");
+    let home_peer = connect(addr, "home");
+    let away_peer = connect(addr, "away");
+    let send = |h: &Handle, name, args: &str| {
+        h.send(litespeak_client::command::parse(name, args).expect("valid command"));
+    };
+    let knows = |s: &Snapshot, nick| s.users.iter().any(|m| m.nickname == nick);
+    wait_for(&[&traveler, &home_peer, &away_peer], "three members", |s| {
+        s.iter().all(|s| s.users.len() == 3)
+    })
+    .await;
+    send(
+        &away_peer,
+        "join_channel",
+        &format!(r#"{{"channelId":{away}}}"#),
+    );
+    wait_for(&[&traveler, &away_peer], "away resident to move", |s| {
+        s[0].users
+            .iter()
+            .any(|m| m.nickname == "away" && m.channel_id == away)
+            && s[1].own_channel_id == Some(away)
+    })
+    .await;
+    for h in [&traveler, &home_peer, &away_peer] {
+        send(h, "channel_unsubscribe_all", "");
+    }
+    wait_for(
+        &[&traveler, &home_peer, &away_peer],
+        "only current room members",
+        |s| {
+            s[0].users.len() == 2
+                && s[1].users.len() == 2
+                && s[2].users.len() == 1
+                && !knows(&s[0], "away")
+                && !knows(&s[2], "traveler")
+        },
+    )
+    .await;
+    send(
+        &traveler,
+        "join_channel",
+        &format!(r#"{{"channelId":{away}}}"#),
+    );
+    wait_for(
+        &[&traveler, &home_peer, &away_peer],
+        "membership to follow the move",
+        |s| {
+            s[0].own_channel_id == Some(away)
+                && knows(&s[0], "away")
+                && !knows(&s[0], "home")
+                && !knows(&s[1], "traveler")
+                && knows(&s[2], "traveler")
+        },
+    )
+    .await;
+
+    send(
+        &traveler,
+        "channel_subscribe",
+        &format!(r#"{{"channelId":{home},"subscribed":true}}"#),
+    );
+    wait_for(
+        &[&traveler],
+        "manual subscription shows the other resident",
+        |s| knows(&s[0], "home"),
+    )
+    .await;
+    send(
+        &traveler,
+        "join_channel",
+        &format!(r#"{{"channelId":{home}}}"#),
+    );
+    wait_for(
+        &[&traveler, &home_peer, &away_peer],
+        "membership to follow the return move",
+        |s| {
+            s[0].own_channel_id == Some(home)
+                && knows(&s[0], "home")
+                && !knows(&s[0], "away")
+                && knows(&s[1], "traveler")
+                && !knows(&s[2], "traveler")
+        },
+    )
+    .await;
+    send(&traveler, "channel_subscribe_all", "");
+    wait_for(
+        &[&traveler],
+        "full subscription restores the other room",
+        |s| knows(&s[0], "away"),
+    )
+    .await;
+    send(
+        &traveler,
+        "join_channel",
+        &format!(r#"{{"channelId":{away}}}"#),
+    );
+    wait_for(&[&traveler], "full subscription retains both rooms", |s| {
+        s[0].own_channel_id == Some(away) && knows(&s[0], "home") && knows(&s[0], "away")
     })
     .await;
 }

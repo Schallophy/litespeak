@@ -1568,6 +1568,122 @@ fn channelunsubscribe_answers_with_its_notification() {
     assert!(body.contains("cid=1"), "got {body}");
 }
 
+/// A selective unsubscribe keeps the actual current channel, not merely the
+/// server's default channel, and still acknowledges the requested changes.
+#[test]
+fn channelunsubscribe_never_notifies_for_the_callers_current_channel() {
+    let world = World::new();
+    let (client, default, current) = world.with_state(|state| {
+        let default = state.default_channel();
+        let current = state.next_channel_id();
+        state.channels.insert(
+            current,
+            crate::world::Channel {
+                id: current,
+                name: "Other".into(),
+                ..crate::world::Channel::default_channel()
+            },
+        );
+        let (client, _) =
+            state.add_client("uid".into(), "probe".into(), String::new(), String::new());
+        state.clients.get_mut(&client).expect("client").channel = current;
+        (client, default, current)
+    });
+    let dispatcher = Dispatcher::new(world, ServerConfig::default());
+
+    let all = dispatcher.handle(client, b"channelunsubscribeall");
+    let notifications = |packets: &[tsproto_packets::packets::OutPacket]| {
+        packets
+            .iter()
+            .map(|p| String::from_utf8_lossy(p.content()).into_owned())
+            .filter(|p| p.starts_with("notifychannelunsubscribed"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        notifications(&all),
+        vec![format!("notifychannelunsubscribed cid={default}")]
+    );
+
+    let own = dispatcher.handle(
+        client,
+        format!("channelunsubscribe cid={current}").as_bytes(),
+    );
+    assert!(notifications(&own).is_empty());
+    assert!(own.iter().any(|p| p.content().starts_with(b"error id=0")));
+}
+
+/// Stock TS3 replays the destination roster before a voluntary move, and
+/// does not turn leaving the implicitly visible room into an unsubscribe.
+#[test]
+fn selective_self_move_does_not_emit_a_second_tree_update() {
+    let world = World::new();
+    let (mover, home, other) = world.with_state(|state| {
+        let home = state.default_channel();
+        let other = state.next_channel_id();
+        state.channels.insert(
+            other,
+            crate::world::Channel {
+                id: other,
+                name: "Other".into(),
+                is_default: false,
+                ..crate::world::Channel::default_channel()
+            },
+        );
+        let (mover, _) =
+            state.add_client("uid-1".into(), "mover".into(), String::new(), String::new());
+        let (occupant, _) = state.add_client(
+            "uid-2".into(),
+            "occupant".into(),
+            String::new(),
+            String::new(),
+        );
+        state.clients.get_mut(&mover).unwrap().subscribed_channels = Some(Default::default());
+        state.clients.get_mut(&occupant).unwrap().channel = other;
+        state.add_client(
+            "uid-3".into(),
+            "home occupant".into(),
+            String::new(),
+            String::new(),
+        );
+        (mover, home, other)
+    });
+    let dispatcher = Dispatcher::new(world, ServerConfig::default());
+    let reply = dispatcher.handle(mover, format!("clientmove cid={other} clid=0").as_bytes());
+    let reply = reply
+        .iter()
+        .map(|p| String::from_utf8_lossy(p.content()))
+        .collect::<Vec<_>>();
+    assert_eq!(reply.len(), 3, "{reply:?}");
+    assert!(reply[0].starts_with("notifycliententerview "), "{reply:?}");
+    assert_eq!(
+        reply[1],
+        format!("notifyclientmoved ctid={other} reasonid=0 clid={mover}")
+    );
+    assert!(reply[2].starts_with("error id=0"), "{reply:?}");
+
+    let back = dispatcher.handle(mover, format!("clientmove cid={home} clid=0").as_bytes());
+    assert_eq!(back.len(), 2, "{back:?}"); // This roster was never dropped.
+    assert!(back[0].content().starts_with(b"notifyclientmoved "));
+
+    // The official client explicitly drops the room after moving. Only its
+    // first unsubscribe earns an acknowledgement; immediately reentering
+    // after that must reintroduce the occupant exactly once.
+    let command = format!("channelunsubscribe cid={other}");
+    let first = dispatcher.handle(mover, command.as_bytes());
+    assert_eq!(first.len(), 2, "{first:?}");
+    assert_eq!(
+        first[0].content(),
+        format!("notifychannelunsubscribed cid={other}").as_bytes()
+    );
+    let repeated = dispatcher.handle(mover, command.as_bytes());
+    assert_eq!(repeated.len(), 1, "{repeated:?}");
+    assert!(repeated[0].content().starts_with(b"error id=0"));
+    let revisit = dispatcher.handle(mover, format!("clientmove cid={other} clid=0").as_bytes());
+    assert_eq!(revisit.len(), 3, "{revisit:?}");
+    assert!(revisit[0].content().starts_with(b"notifycliententerview "));
+    assert!(revisit[1].content().starts_with(b"notifyclientmoved "));
+}
+
 /// `client_talk_request` is stored and reported, and so is the message.
 ///
 /// The client sends this when it asks to speak; it is a statement for the

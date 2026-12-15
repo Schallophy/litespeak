@@ -395,8 +395,9 @@ impl Dispatcher {
         if !is_permanent && !is_semi {
             let moved = self.world.with_state(|state| {
                 let from = state.clients.get(&client_id)?.channel;
+                let may_retain = state.channels.get(&from).is_some_and(|c| !c.is_private);
                 let client = state.clients.get_mut(&client_id)?;
-                client.channel = channel.id;
+                client.move_to_channel(channel.id, may_retain);
                 Some((from, client.clone()))
             });
             if let Some((from, client)) = moved {
@@ -410,8 +411,7 @@ impl Dispatcher {
                 cmd.arg("invokername", &invoker_name);
                 cmd.arg("invokeruid", &invoker_uid);
                 let packet = cmd.into_packet();
-                out.push(packet.clone());
-                self.world.broadcast(Some(client_id), &packet);
+                self.dispatch_member_move(client_id, &client, from, &packet, out);
             }
         }
 
@@ -857,97 +857,181 @@ impl Dispatcher {
         command: &Command,
         out: &mut Vec<OutPacket>,
     ) -> u32 {
-        // Subscribing is a power, compared against the channel's
-        // `i_channel_needed_subscribe_power`. A channel can hide its events from
-        // clients below that floor, which is what keeps a busy channel's traffic
-        // off a guest's connection.
-        let (channels, power) = self.world.with_state(|state| {
+        let requested = command.number::<u64>("cid");
+        let result = self.world.with_state(|state| {
+            let current = state.clients.get(&client_id).map(|client| client.channel);
             let power = state
                 .effective_permission(client_id, crate::perm::known::i_channel_subscribe_power())
                 .unwrap_or(0);
-            let channels = match command.number::<u64>("cid") {
-                Some(id) if state.channels.contains_key(&id) => vec![id],
-                Some(_) => Vec::new(),
-                // `channelsubscribeall` names no channel; every one is meant.
-                None => state.channels.keys().copied().collect(),
-            };
-            (channels, power)
-        });
-
-        // A client may hold at most `i_client_max_channel_subscriptions`
-        // subscriptions. `-1` is unlimited, which is the stock value. The count
-        // is the channels this command would add, checked before any of them is
-        // acknowledged so a partial subscribe cannot leave the client over.
-        let max_subs = self.world.with_state(|state| {
-            state
+            let limit = state
                 .effective_permission(
                     client_id,
                     crate::perm::known::i_client_max_channel_subscriptions(),
                 )
-                .unwrap_or(-1)
-        });
-        if max_subs >= 0 && channels.len() as i32 > max_subs {
-            out.push(missing_permission_packet(
-                crate::perm::known::i_client_max_channel_subscriptions(),
-                "",
-            ));
-            return ERROR_INSUFFICIENT_PERMISSIONS;
-        }
-
-        let mut subscribed = Vec::new();
-        for id in channels {
-            let needed = self.world.with_state(|state| {
-                state
-                    .channels
-                    .get(&id)
-                    .and_then(|c| {
-                        c.permissions
-                            .get(&crate::perm::known::i_channel_needed_subscribe_power())
+                .unwrap_or(-1);
+            let previous = state
+                .clients
+                .get(&client_id)
+                .and_then(|c| c.subscribed_channels.clone())
+                .unwrap_or_else(|| state.channels.keys().copied().collect());
+            let retained = state
+                .clients
+                .get(&client_id)
+                .map(|c| c.retained_implicit_channels.clone())
+                .unwrap_or_default();
+            let mut subscribed = if requested.is_some() {
+                previous.clone()
+            } else {
+                BTreeSet::new()
+            };
+            let mut acknowledgements = Vec::new();
+            let mut arrivals = Vec::new();
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+            for (&id, channel) in &state.channels {
+                if requested.is_some_and(|wanted| wanted != id) {
+                    continue;
+                }
+                let needed = channel
+                    .permissions
+                    .get(&crate::perm::known::i_channel_needed_subscribe_power())
+                    .map(|grant| grant.value)
+                    .unwrap_or(0);
+                if power < needed || (channel.is_private && client_id != 0) {
+                    if requested.is_some() {
+                        return Err(crate::perm::known::i_channel_subscribe_power());
+                    }
+                    continue;
+                }
+                if Some(id) == current {
+                    if requested.is_none() {
+                        // Full mode keeps this room visible even after leaving it.
+                        subscribed.insert(id);
+                    }
+                    continue;
+                }
+                if limit >= 0
+                    && !subscribed.contains(&id)
+                    && subscribed
+                        .iter()
+                        .filter(|&&cid| Some(cid) != current)
+                        .count()
+                        >= limit as usize
+                {
+                    return Err(crate::perm::known::i_client_max_channel_subscriptions());
+                }
+                subscribed.insert(id);
+                let occupants = state
+                    .clients
+                    .values()
+                    .filter(|member| member.channel == id && member.client_type == 0);
+                let empty_since = if occupants.clone().next().is_none() {
+                    Some(now.saturating_sub(*state.empty_since.entry(id).or_insert(now)))
+                } else {
+                    None
+                };
+                if !previous.contains(&id) && !retained.contains(&id) {
+                    arrivals.extend(occupants.cloned());
+                }
+                acknowledgements.push((id, empty_since));
+            }
+            let removed = if requested.is_none() {
+                previous
+                    .union(&retained)
+                    .copied()
+                    .filter(|id| {
+                        Some(*id) != current
+                            && !subscribed.contains(id)
+                            && state.channels.contains_key(id)
                     })
-                    .map(|g| g.value)
-                    .unwrap_or(0)
-            });
-            if power < needed {
-                out.push(missing_permission_packet(
-                    crate::perm::known::i_channel_subscribe_power(),
-                    "",
-                ));
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            if let Some(client) = state.clients.get_mut(&client_id) {
+                if requested.is_none() {
+                    client.retained_implicit_channels.clear();
+                } else {
+                    client
+                        .retained_implicit_channels
+                        .retain(|id| !subscribed.contains(id));
+                }
+                client.subscribed_channels = Some(subscribed);
+            }
+            Ok((arrivals, acknowledgements, removed))
+        });
+        let (arrivals, acknowledgements, removed) = match result {
+            Ok(result) => result,
+            Err(permission) => {
+                out.push(missing_permission_packet(permission, ""));
                 return ERROR_INSUFFICIENT_PERMISSIONS;
             }
-            subscribed.push(id);
+        };
+        if let Some(packet) = unsubscribed_channels(removed) {
+            out.push(packet);
         }
-
-        // `channelsubscribeall` is only the subscription acknowledgement.
-        // The tree arrives in the join's single `channellist`; answering this
-        // with a `notifychannelcreated` per channel repeats every id the client
-        // already has, and its book rejects the duplicate with
-        // `invalid channelID` (0x0300) and drops the connection. A stock server
-        // sends one `notifychannelsubscribed` per channel and nothing else.
-        for id in subscribed {
+        for member in arrivals {
+            out.push(self.subscription_member(&member));
+        }
+        if !acknowledgements.is_empty() {
+            // Stock sends occupants first, then a single multipart acknowledgement.
+            // `es` is seconds empty; it is absent when there are occupants.
             let mut cmd = new_command("notifychannelsubscribed");
-            cmd.arg("cid", id);
+            for (i, (id, seconds_empty)) in acknowledgements.into_iter().enumerate() {
+                if i > 0 {
+                    cmd.start_new_part();
+                }
+                cmd.arg("cid", id);
+                if let Some(seconds) = seconds_empty {
+                    cmd.arg("es", seconds);
+                }
+            }
             out.push(cmd.into_packet());
         }
         0
     }
 
-    /// `channelunsubscribe` — the counterpart of `channelsubscribe`.
-    ///
-    /// A client that stops watching a channel expects the confirmation, the same
-    /// way it gets `notifychannelsubscribed` when it starts. Answering `ok`
-    /// without it leaves a shell waiting for an event that never comes.
-    pub(super) fn unsubscribe(&self, command: &Command, out: &mut Vec<OutPacket>) -> u32 {
-        let channels = self
-            .world
-            .with_state(|state| match command.number::<u64>("cid") {
-                Some(id) if state.channels.contains_key(&id) => vec![id],
-                Some(_) => Vec::new(),
-                None => state.channels.keys().copied().collect(),
-            });
-        for id in channels {
-            let mut cmd = new_command("notifychannelunsubscribed");
-            cmd.arg("cid", id);
-            out.push(cmd.into_packet());
+    pub(super) fn unsubscribe(
+        &self,
+        client_id: u16,
+        command: &Command,
+        out: &mut Vec<OutPacket>,
+    ) -> u32 {
+        let requested = command.number::<u64>("cid");
+        let channels = self.world.with_state(|state| {
+            let current = state.clients.get(&client_id).map(|client| client.channel);
+            let mut watched = state
+                .clients
+                .get(&client_id)
+                .and_then(|c| c.subscribed_channels.clone())
+                .unwrap_or_else(|| state.channels.keys().copied().collect());
+            let retained = state
+                .clients
+                .get(&client_id)
+                .map(|c| c.retained_implicit_channels.clone())
+                .unwrap_or_default();
+            let removed = watched
+                .union(&retained)
+                .copied()
+                .filter(|id| {
+                    requested.is_none_or(|wanted| *id == wanted) && state.channels.contains_key(id)
+                })
+                .collect::<Vec<_>>();
+            if let Some(client) = state.clients.get_mut(&client_id) {
+                for id in &removed {
+                    watched.remove(id);
+                    client.retained_implicit_channels.remove(id);
+                }
+                client.subscribed_channels = Some(watched);
+            }
+            // Never announce removal of the current implicit channel: the
+            // client would discard its own ID along with the other members.
+            removed
+                .into_iter()
+                .filter(|&id| Some(id) != current)
+                .collect::<Vec<_>>()
+        });
+        if let Some(packet) = unsubscribed_channels(channels) {
+            out.push(packet);
         }
         0
     }
@@ -1082,4 +1166,18 @@ impl Dispatcher {
     pub(super) fn channel_files(&self, channel: u64) -> crate::files::ChannelFiles {
         crate::files::ChannelFiles::new(self.files_base(), self.server_id, channel)
     }
+}
+
+fn unsubscribed_channels(channels: Vec<u64>) -> Option<OutPacket> {
+    if channels.is_empty() {
+        return None;
+    }
+    let mut cmd = new_command("notifychannelunsubscribed");
+    for (i, id) in channels.into_iter().enumerate() {
+        if i > 0 {
+            cmd.start_new_part();
+        }
+        cmd.arg("cid", id);
+    }
+    Some(cmd.into_packet())
 }
