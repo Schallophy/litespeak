@@ -2392,7 +2392,7 @@ impl World {
         member: u16,
         from: u64,
         to: u64,
-        [moved, entered, left]: [&OutPacket; 3],
+        [moved, group_changed, entered, left]: [&OutPacket; 4],
     ) {
         let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let (state, peers) = &*guard;
@@ -2405,7 +2405,10 @@ impl World {
                         viewer.is_none_or(|v| v.sees_channel(from)),
                         viewer.is_none_or(|v| v.sees_channel(to)),
                     ) {
-                        (true, true) => moved,
+                        (true, true) => {
+                            let _ = peer.sender.send(moved.clone());
+                            group_changed
+                        }
                         (false, true) => entered,
                         (true, false) => left,
                         (false, false) => continue,
