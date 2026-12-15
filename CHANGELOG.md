@@ -6,6 +6,14 @@ and [`shells/android/CHANGELOG.md`](shells/android/CHANGELOG.md). Entries below
 predate that split and may mention client changes because the packages shared
 one version then.
 
+## server-v0.5.7 — 2026-12-16
+
+- Refresh the channel-group source after a move even when the group stays the
+  same. TeamSpeak clients no longer show the previous channel as the source of
+  the default Guest group.
+- No configuration or persistent database migration is needed when upgrading
+  from 0.5.6. The hot-upgrade limitation for 0.5.5 and older still applies.
+
 ## server-v0.5.6 — 2026-12-14
 
 - Carry temporary and semi-permanent channels, live members, and their channel
