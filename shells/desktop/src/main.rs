@@ -7,6 +7,7 @@ mod assets_test;
 mod audio;
 mod avatar;
 mod avatars;
+mod badges;
 mod channels;
 mod chat;
 mod chat_pane;
@@ -129,6 +130,9 @@ struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        if path.starts_with("badges/") {
+            return Ok(badges::asset(path).map(Cow::Borrowed));
+        }
         if let Some(bytes) = LucideIcons.load(path)? {
             return Ok(Some(bytes));
         }
@@ -138,6 +142,12 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
         let mut paths = LucideIcons.list(path)?;
         paths.extend(gpui_kit::assets::Assets.list(path).unwrap_or_default());
+        paths.extend(
+            badges::BADGES
+                .iter()
+                .filter(|(name, _)| name.starts_with(path))
+                .map(|(name, _)| SharedString::from(*name)),
+        );
         paths.sort();
         paths.dedup();
         Ok(paths)

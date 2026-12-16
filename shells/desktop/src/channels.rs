@@ -17,8 +17,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, Context, Div, MouseButton, MouseDownEvent, Window, div, prelude::*,
-    px, radians, rgb,
+    Animation, AnimationExt, Context, Div, MouseButton, MouseDownEvent, Window, div, img,
+    prelude::*, px, radians, relative, rgb,
 };
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
@@ -28,6 +28,7 @@ use gpui_kit::component::menu::ContextMenuExt as _;
 #[cfg(target_os = "macos")]
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::tooltip::Tooltip;
 
 use crate::app::{Desktop, SelfControl};
 use crate::theme::*;
@@ -50,6 +51,8 @@ const MEMBER_AVATAR: f32 = 20.;
 
 /// How far the three parts of a member row sit from each other.
 const MEMBER_GAP: f32 = 6.;
+
+const MEMBER_BADGE_SIZE: f32 = 16.;
 
 /// How tall the strip of own-state controls at the foot of the tree is.
 ///
@@ -364,6 +367,8 @@ impl Desktop {
 
         // The tree is built from owned copies: the listeners below outlive
         // this call, so they cannot borrow the snapshot.
+        let channel_groups = visible_group_names(&snapshot.channel_groups);
+        let server_groups = visible_group_names(&snapshot.server_groups);
         let own_channel_id = snapshot.own_channel_id;
         let language = self.language;
         let tree: Vec<ChannelRow> = snapshot
@@ -397,6 +402,21 @@ impl Desktop {
                             mic_muted: user.input_muted,
                             speaker_muted: user.output_muted,
                             commander: user.is_channel_commander,
+                            badges: user
+                                .signed_badges
+                                .iter()
+                                .filter_map(|uuid| crate::badges::path_for(uuid))
+                                .collect(),
+                            groups: channel_groups
+                                .get(&user.channel_group)
+                                .into_iter()
+                                .chain(
+                                    user.server_groups
+                                        .iter()
+                                        .filter_map(|id| server_groups.get(id)),
+                                )
+                                .map(|name| gpui::SharedString::from((*name).to_owned()))
+                                .collect(),
                         })
                         .collect(),
                 })
@@ -845,7 +865,66 @@ impl Desktop {
                     .truncate()
                     .child(member.nickname.clone()),
             )
+            .when(
+                !member.badges.is_empty() || !member.groups.is_empty(),
+                |row| {
+                    row.child(
+                        div()
+                            .id("member-decorations")
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .min_w(px(0.))
+                            .max_w(relative(0.5))
+                            .overflow_x_scroll()
+                            .children(member.badges.iter().map(|path| {
+                                img(path.clone()).flex_none().size(px(MEMBER_BADGE_SIZE))
+                            }))
+                            .children(member.groups.iter().enumerate().map(|(index, name)| {
+                                let full_name = name.clone();
+                                let initial = name
+                                    .chars()
+                                    .next()
+                                    .expect("group names are nonempty")
+                                    .to_ascii_uppercase()
+                                    .to_string();
+                                div()
+                                    .id(("member-group", index))
+                                    .flex_none()
+                                    .size(px(MEMBER_BADGE_SIZE))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(4.))
+                                    .bg(rgb(INPUT))
+                                    .border_1()
+                                    .border_color(rgb(HAIRLINE))
+                                    .text_color(rgb(TEXT))
+                                    .text_size(px(10.))
+                                    .child(initial)
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(full_name.clone()).build(window, cx)
+                                    })
+                            })),
+                    )
+                },
+            )
     }
+}
+
+/// Index the groups Android would display, leaving membership order to the row.
+fn visible_group_names(groups: &[litespeak_client::state::GroupEntry]) -> HashMap<i64, &str> {
+    groups
+        .iter()
+        .filter_map(|group| {
+            let name = group.name.trim();
+            (group.id != 0
+                && group.group_type != "template"
+                && !name.is_empty()
+                && !name.eq_ignore_ascii_case("Guest"))
+            .then_some((group.id, name))
+        })
+        .collect()
 }
 
 /// One channel as the tree draws it.
@@ -874,4 +953,6 @@ struct Member {
     mic_muted: bool,
     speaker_muted: bool,
     commander: bool,
+    badges: Vec<gpui::SharedString>,
+    groups: Vec<gpui::SharedString>,
 }
