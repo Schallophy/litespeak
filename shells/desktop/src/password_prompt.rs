@@ -25,11 +25,28 @@ impl Desktop {
     /// The prompt's Enter key is the same gesture as the button: the user
     /// has typed the password and means to go.
     pub(crate) fn submit_channel_password(&mut self, cx: &mut Context<Self>) {
-        let Some(prompt) = self.password_prompt.take() else {
+        let Some(prompt) = self.password_prompt.as_ref() else {
             return;
         };
         let password = prompt.password.read(cx).value().to_string();
-        self.join_channel(prompt.channel_id, Some(password));
+        let channel_id = prompt.channel_id;
+        if channel_id.is_none() && password.trim().is_empty() {
+            return;
+        }
+        self.password_prompt = None;
+        if let Some(channel_id) = channel_id {
+            self.join_channel(channel_id, Some(password));
+        } else if let Some(connection) = self
+            .connection
+            .as_mut()
+            .filter(|c| c.is_connected() && !c.ended)
+        {
+            let args = serde_json::json!({"key": password.trim()}).to_string();
+            let error = connection.exec("privilege_key_use", &args);
+            if !error.is_empty() {
+                connection.push_error(&error);
+            }
+        }
         cx.notify();
     }
 
@@ -38,6 +55,7 @@ impl Desktop {
         let prompt = self.password_prompt.as_ref()?;
         let language = self.language;
         let channel_name = prompt.channel_name.clone();
+        let is_key = prompt.channel_id.is_none();
 
         Some(
             div()
@@ -75,18 +93,17 @@ impl Desktop {
                             // backdrop does not dismiss.
                             cx.stop_propagation();
                         })
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(TEXT))
-                                .child(i18n::channel_password_title(language)),
-                        )
-                        .child(
+                        .child(div().text_sm().text_color(rgb(TEXT)).child(if is_key {
+                            i18n::privilege_key_title(language)
+                        } else {
+                            i18n::channel_password_title(language)
+                        }))
+                        .children((!is_key).then(|| {
                             div()
                                 .text_sm()
                                 .text_color(rgb(MUTED))
-                                .child(i18n::channel_password_prompt(language, &channel_name)),
-                        )
+                                .child(i18n::channel_password_prompt(language, &channel_name))
+                        }))
                         .child(
                             div()
                                 .h(px(CONTROL_HEIGHT))
@@ -113,8 +130,7 @@ impl Desktop {
     /// The prompt's two buttons.
     fn render_prompt_buttons(&self, cx: &mut Context<Self>, prompt: &ChannelPrompt) -> AnyElement {
         let language = self.language;
-        let channel_id = prompt.channel_id;
-        let password = prompt.password.clone();
+        let is_key = prompt.channel_id.is_none();
 
         div()
             .flex()
@@ -156,14 +172,13 @@ impl Desktop {
                     .text_color(rgb(TEXT))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            let password = password.read(cx).value().to_string();
-                            this.password_prompt = None;
-                            this.join_channel(channel_id, Some(password));
-                            cx.notify();
-                        }),
+                        cx.listener(|this, _, _, cx| this.submit_channel_password(cx)),
                     )
-                    .child(i18n::enter_channel(language)),
+                    .child(if is_key {
+                        i18n::privilege_key_title(language)
+                    } else {
+                        i18n::enter_channel(language)
+                    }),
             )
             .into_any_element()
     }

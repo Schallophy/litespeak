@@ -169,10 +169,10 @@ pub(crate) struct DemoStatus {
     pub(crate) commander: bool,
 }
 
-/// A channel whose password the shell is asking for.
+/// A prompt for a channel password or a server privilege key.
 pub(crate) struct ChannelPrompt {
-    /// The channel to enter once the password is given.
-    pub(crate) channel_id: i64,
+    /// The channel to enter, or no channel when redeeming a privilege key.
+    pub(crate) channel_id: Option<i64>,
     /// The channel's name, shown so the prompt says what it is for.
     pub(crate) channel_name: String,
     /// The password field.
@@ -308,6 +308,9 @@ impl Render for Desktop {
             .on_action(cx.listener(|this, _: &crate::OpenSettings, _, cx| {
                 this.show_settings = true;
                 cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &crate::UsePrivilegeKey, window, cx| {
+                this.open_privilege_key(window, cx);
             }))
             .on_action(cx.listener(|this, _: &crate::Connect, window, cx| {
                 this.open_connect(window, cx);

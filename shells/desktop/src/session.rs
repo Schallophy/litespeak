@@ -19,6 +19,7 @@ pub(crate) enum LogKind {
         name: String,
         version: String,
     },
+    PrivilegeKeyUsed,
     Disconnected,
     Reconnecting,
     Error {
@@ -35,7 +36,7 @@ pub(crate) enum LogKind {
 impl LogKind {
     pub(crate) fn level(&self) -> LogLevel {
         match self {
-            LogKind::Connected { .. } => LogLevel::Success,
+            LogKind::Connected { .. } | LogKind::PrivilegeKeyUsed => LogLevel::Success,
             LogKind::Error { .. } | LogKind::CommandError { .. } => LogLevel::Error,
             _ => LogLevel::Info,
         }
@@ -45,6 +46,7 @@ impl LogKind {
         match self {
             LogKind::Connecting(address) => i18n::log_connecting(language, address),
             LogKind::Connected { name, version } => i18n::log_connected(language, name, version),
+            LogKind::PrivilegeKeyUsed => i18n::privilege_key_used(language).to_string(),
             LogKind::Disconnected => i18n::log_disconnected(language).to_string(),
             LogKind::Reconnecting => i18n::log_reconnecting(language).to_string(),
             LogKind::Error { kind, message } => i18n::log_error(language, kind, message),
@@ -410,6 +412,12 @@ impl Connection {
                     message: text_field(&event, "message"),
                 }
             }
+            "token_used" => {
+                if self.snapshot.own_client_id != Some(int_field(&event, "client_id")) {
+                    return;
+                }
+                LogKind::PrivilegeKeyUsed
+            }
             "command_error" => LogKind::CommandError {
                 code: int_field(&event, "code"),
                 message: text_field(&event, "message"),
@@ -559,6 +567,25 @@ mod delivery_tests {
         c.record_event(QueuedEvent::new("command_ok").str("command", "send_text"));
         assert!(c.outgoing.is_none());
     }
+    #[test]
+    fn only_the_local_clients_key_redemption_is_logged_without_the_key() {
+        let mut snapshot = Snapshot::default();
+        snapshot.own_client_id = Some(1);
+        let mut connection = Connection::for_test(1, snapshot);
+        let redeemed = |id| {
+            QueuedEvent::new("token_used")
+                .int("client_id", id)
+                .str("token", "fixture-key")
+        };
+        let original_len = connection.log.len();
+        connection.record_event(redeemed(2));
+        assert_eq!(connection.log.len(), original_len);
+        connection.record_event(redeemed(1));
+        assert_eq!(connection.log.len(), original_len + 1);
+        let entry = connection.log.last().unwrap();
+        assert_eq!(entry.kind.text(Language::En), "Privilege key redeemed");
+    }
+
     #[test]
     fn retry_target_changes_when_a_channel_or_identity_changes() {
         let mut c = pending();

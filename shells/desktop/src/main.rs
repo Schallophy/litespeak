@@ -55,6 +55,7 @@ actions!(
         SetLanguageZh,
         SetLanguageEn,
         Connect,
+        UsePrivilegeKey,
         CopySelection
     ]
 );
@@ -164,6 +165,8 @@ pub(crate) fn app_menus(language: Language, connections: &[ConnectionSummary]) -
         ]),
         Menu::new(i18n::connections_menu(language)).items([
             MenuItem::action(i18n::connect_menu(language), Connect),
+            MenuItem::action(i18n::privilege_key_title(language), UsePrivilegeKey)
+                .disabled(connections.is_empty()),
             MenuItem::submenu(Menu::new(i18n::disconnect_menu(language)).items(disconnect_items)),
         ]),
     ]

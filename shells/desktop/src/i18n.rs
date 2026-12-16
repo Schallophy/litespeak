@@ -487,6 +487,13 @@ pub fn log_command_error(
     message: &str,
     missing_permission: &str,
 ) -> String {
+    if code == 0x0f00 {
+        return match language {
+            Language::ZhHans => "权限密钥无效或已使用".to_string(),
+            Language::En => "Privilege key is invalid or has already been used".to_string(),
+        };
+    }
+
     let label = if !missing_permission.is_empty() {
         match language {
             Language::ZhHans => "权限不足",
@@ -510,6 +517,23 @@ pub fn log_command_error(
             Language::ZhHans => format!("{label}（{code}）：{message}"),
             Language::En => format!("{label} ({code}): {message}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_privilege_key_has_a_clear_localized_message() {
+        assert_eq!(
+            log_command_error(Language::ZhHans, 0x0f00, "invalid id", ""),
+            "权限密钥无效或已使用"
+        );
+        assert_eq!(
+            log_command_error(Language::En, 0x0f00, "invalid id", ""),
+            "Privilege key is invalid or has already been used"
+        );
     }
 }
 
@@ -545,5 +569,19 @@ pub fn microphone_test_lost(language: Language) -> &'static str {
     match language {
         Language::ZhHans => "麦克风测试已停止。请检查输入设备后重试。",
         Language::En => "Microphone test stopped. Check the input device and try again.",
+    }
+}
+
+pub fn privilege_key_title(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "使用权限密钥",
+        Language::En => "Use Privilege Key",
+    }
+}
+
+pub fn privilege_key_used(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "权限密钥已兑换",
+        Language::En => "Privilege key redeemed",
     }
 }

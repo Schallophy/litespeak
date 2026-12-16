@@ -801,12 +801,33 @@ impl Desktop {
         cx.subscribe_in(&password, window, Self::on_password_event)
             .detach();
         self.password_prompt = Some(crate::app::ChannelPrompt {
-            channel_id,
+            channel_id: Some(channel_id),
             channel_name: channel.name.clone(),
             password: password.clone(),
         });
         // The prompt is a question, so the field that answers it has the
         // keyboard: the user should be able to type straight away.
+        password.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn open_privilege_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .connection
+            .as_ref()
+            .is_some_and(|c| c.is_connected() && !c.ended)
+        {
+            return;
+        }
+        let password = cx.new(|cx| InputState::new(window, cx));
+        password.update(cx, |state, cx| state.set_masked(true, window, cx));
+        cx.subscribe_in(&password, window, Self::on_password_event)
+            .detach();
+        self.password_prompt = Some(crate::app::ChannelPrompt {
+            channel_id: None,
+            channel_name: String::new(),
+            password: password.clone(),
+        });
         password.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
