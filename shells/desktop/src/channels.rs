@@ -17,11 +17,16 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, Context, Div, MouseButton, MouseDownEvent, div, prelude::*, px,
-    radians, rgb,
+    Animation, AnimationExt, Context, Div, MouseButton, MouseDownEvent, Window, div, prelude::*,
+    px, radians, rgb,
 };
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+#[cfg(not(target_os = "macos"))]
+use gpui_kit::component::menu::ContextMenuExt as _;
+#[cfg(target_os = "macos")]
+use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::scroll::ScrollableElement;
 
 use crate::app::{Desktop, SelfControl};
@@ -161,6 +166,176 @@ pub(crate) fn self_state(
 }
 
 impl Desktop {
+    pub(crate) fn open_channel_create(
+        &mut self,
+        parent_id: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .connection
+            .as_ref()
+            .is_some_and(|c| c.is_connected() && !c.ended)
+        {
+            return;
+        }
+        let name = cx.new(|cx| InputState::new(window, cx));
+        name.update(cx, |state, cx| {
+            state.set_placeholder(crate::i18n::channel_name(self.language), window, cx);
+            state.focus(window, cx);
+        });
+        cx.subscribe_in(&name, window, Self::on_channel_create_input)
+            .detach();
+        self.channel_create_prompt = Some(crate::app::ChannelCreatePrompt { parent_id, name });
+        cx.notify();
+    }
+
+    fn on_channel_create_input(
+        &mut self,
+        _: &gpui::Entity<InputState>,
+        event: &InputEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(event, InputEvent::PressEnter { .. }) {
+            self.submit_channel_create(cx);
+        }
+    }
+
+    fn submit_channel_create(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = self.channel_create_prompt.take() else {
+            return;
+        };
+        let name = prompt.name.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            self.channel_create_prompt = Some(prompt);
+            return;
+        }
+        if let Some(connection) = self
+            .connection
+            .as_mut()
+            .filter(|c| c.is_connected() && !c.ended)
+        {
+            let args = serde_json::json!({"parentId": prompt.parent_id, "name": name}).to_string();
+            let error = connection.exec("channel_create", &args);
+            if !error.is_empty() {
+                connection.push_error(&error);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn render_channel_create_prompt(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let prompt = self.channel_create_prompt.as_ref()?;
+        let language = self.language;
+        Some(
+            div()
+                .absolute()
+                .size_full()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.channel_create_prompt = None;
+                        cx.notify();
+                    }),
+                )
+                .child(div().absolute().inset_0().bg(rgb(0x000000)).opacity(0.5))
+                .child(
+                    div()
+                        .absolute()
+                        .top_1_3()
+                        .left_1_2()
+                        .w(px(320.))
+                        .mx(px(-160.))
+                        .rounded_lg()
+                        .bg(rgb(BG))
+                        .border_1()
+                        .border_color(rgb(HAIRLINE))
+                        .shadow_lg()
+                        .p(px(SETTINGS_PAD))
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx: &mut gpui::App| {
+                            cx.stop_propagation()
+                        })
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(TEXT))
+                                .child(crate::i18n::create_subchannel(language)),
+                        )
+                        .child(
+                            div()
+                                .h(px(CONTROL_HEIGHT))
+                                .rounded_md()
+                                .bg(rgb(INPUT))
+                                .border_1()
+                                .border_color(rgb(HAIRLINE))
+                                .flex()
+                                .items_center()
+                                .child(
+                                    Input::new(&prompt.name)
+                                        .appearance(false)
+                                        .focus_bordered(false),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .id("channel-create-cancel")
+                                        .h(px(CONTROL_HEIGHT))
+                                        .px(px(12.))
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(rgb(HAIRLINE))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .text_sm()
+                                        .text_color(rgb(MUTED))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.channel_create_prompt = None;
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(crate::i18n::cancel(language)),
+                                )
+                                .child(
+                                    div()
+                                        .id("channel-create-submit")
+                                        .h(px(CONTROL_HEIGHT))
+                                        .px(px(12.))
+                                        .rounded_md()
+                                        .bg(rgb(SELECTED))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .text_sm()
+                                        .text_color(rgb(TEXT))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.submit_channel_create(cx)
+                                            }),
+                                        )
+                                        .child(crate::i18n::create_channel(language)),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// The channel tree.
     pub(crate) fn render_channels(&mut self, cx: &mut Context<Self>) -> Div {
         let Some(connection) = &self.connection else {
@@ -190,6 +365,7 @@ impl Desktop {
         // The tree is built from owned copies: the listeners below outlive
         // this call, so they cannot borrow the snapshot.
         let own_channel_id = snapshot.own_channel_id;
+        let language = self.language;
         let tree: Vec<ChannelRow> = snapshot
             .channel_tree
             .iter()
@@ -271,69 +447,75 @@ impl Desktop {
                 )
             };
 
+            let channel_header = div()
+                .id(("channel-row", row.id as usize))
+                .flex()
+                .items_center()
+                .when(row.is_current, |this| this.bg(rgb(SELECTED)))
+                .gap_2()
+                .h(px(28.))
+                .pl(px(12. + row.depth as f32 * 14.))
+                .pr(px(12.))
+                .hover(|this| this.bg(rgb(HOVER)))
+                .child(self.render_fold_arrow(cx, row.id, row.folded))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .debug_selector(|| "channel-name".to_string())
+                        .text_sm()
+                        .text_color(if row.is_current {
+                            rgb(TEXT)
+                        } else {
+                            rgb(MUTED)
+                        })
+                        .truncate()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                this.on_channel_name_click(event, channel_id, window, cx);
+                            }),
+                        )
+                        .child(row.name.clone()),
+                )
+                .when(row.user_count > 0, |this| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(format!("{}", row.user_count)),
+                    )
+                });
+            #[cfg(not(target_os = "macos"))]
+            let channel_header = channel_header.context_menu(move |menu, _, _| {
+                menu.menu(
+                    crate::i18n::create_subchannel(language),
+                    Box::new(crate::CreateSubchannel {
+                        parent_id: channel_id,
+                    }),
+                )
+            });
+            #[cfg(target_os = "macos")]
+            let channel_header = channel_header.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |_, event: &MouseDownEvent, window, cx| {
+                    NativeMenu::new()
+                        .menu(
+                            crate::i18n::create_subchannel(language),
+                            Box::new(crate::CreateSubchannel {
+                                parent_id: channel_id,
+                            }),
+                        )
+                        .show(event.position, window, cx);
+                }),
+            );
+
             rows = rows.child(
                 div()
                     .relative()
                     .flex()
                     .flex_col()
-                    .child(
-                        // The name row carries its own id, the way every other
-                        // hoverable control in the shell does: an element with
-                        // a hover style but no id of its own is one the frame
-                        // machinery has to special-case, and a row inside a
-                        // scroll area is the worst place to rely on that.
-                        //
-                        // The selected background belongs here too, on the
-                        // name row alone. Put on the container it painted
-                        // every member of this client's own channel as well,
-                        // and the whole channel read as "selected".
-                        div()
-                            .id(("channel-row", row.id as usize))
-                            .flex()
-                            .items_center()
-                            .when(row.is_current, |this| this.bg(rgb(SELECTED)))
-                            // The arrow is its own target, so it needs room of its
-                            // own: with no gap its chevron sat almost against the
-                            // name it folds.
-                            .gap_2()
-                            .h(px(28.))
-                            .pl(px(12. + row.depth as f32 * 14.))
-                            .pr(px(12.))
-                            .hover(|this| this.bg(rgb(HOVER)))
-                            .child(self.render_fold_arrow(cx, row.id, row.folded))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .debug_selector(|| "channel-name".to_string())
-                                    .text_sm()
-                                    .text_color(if row.is_current {
-                                        rgb(TEXT)
-                                    } else {
-                                        rgb(MUTED)
-                                    })
-                                    .truncate()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(
-                                            move |this, event: &MouseDownEvent, window, cx| {
-                                                this.on_channel_name_click(
-                                                    event, channel_id, window, cx,
-                                                );
-                                            },
-                                        ),
-                                    )
-                                    .child(row.name.clone()),
-                            )
-                            .when(row.user_count > 0, |this| {
-                                this.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(MUTED))
-                                        .child(format!("{}", row.user_count)),
-                                )
-                            }),
-                    )
+                    .child(channel_header)
                     .when(!row.folded || toggles > 0, |this| this.children(members)),
             );
         }

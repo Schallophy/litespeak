@@ -90,6 +90,13 @@ pub(crate) struct CopyChatMessage {
     pub key: u64,
 }
 
+/// Opens the create-child-channel form for the channel under the pointer.
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = desktop, no_json)]
+pub(crate) struct CreateSubchannel {
+    pub parent_id: i64,
+}
+
 pub(crate) struct LanguagePreference(pub(crate) Language);
 impl gpui::Global for LanguagePreference {}
 

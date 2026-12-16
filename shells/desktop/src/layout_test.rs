@@ -51,6 +51,7 @@ fn desktop(
         folded_channels: std::collections::HashSet::new(),
         fold_animations: std::collections::HashMap::new(),
         password_prompt: None,
+        channel_create_prompt: None,
         chat_scope: crate::chat::ChatScope::Channel,
         chat_peer: 0,
         chat_peer_uid: String::new(),

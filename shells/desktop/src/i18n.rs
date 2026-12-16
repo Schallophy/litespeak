@@ -205,6 +205,27 @@ pub fn no_connected_servers(language: Language) -> &'static str {
     }
 }
 
+pub fn create_subchannel(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "创建子频道…",
+        Language::En => "Create subchannel…",
+    }
+}
+
+pub fn channel_name(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "频道名称",
+        Language::En => "Channel name",
+    }
+}
+
+pub fn create_channel(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "创建频道",
+        Language::En => "Create channel",
+    }
+}
+
 pub fn connecting(language: Language) -> &'static str {
     match language {
         Language::ZhHans => "连接中…",
