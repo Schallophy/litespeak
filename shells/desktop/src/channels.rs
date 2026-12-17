@@ -183,20 +183,39 @@ impl Desktop {
         else {
             return;
         };
-        let Some(channel) = connection
-            .snapshot
-            .channels
-            .iter()
-            .find(|channel| channel.id == action.channel_id)
-        else {
-            return;
+        let current_name = match action.operation {
+            ChannelNameOperation::Create { parent_id: None } => None,
+            ChannelNameOperation::Create {
+                parent_id: Some(parent_id),
+            } => {
+                if !connection
+                    .snapshot
+                    .channels
+                    .iter()
+                    .any(|channel| channel.id == parent_id)
+                {
+                    return;
+                }
+                None
+            }
+            ChannelNameOperation::Rename { channel_id } => {
+                let Some(channel) = connection
+                    .snapshot
+                    .channels
+                    .iter()
+                    .find(|channel| channel.id == channel_id)
+                else {
+                    return;
+                };
+                Some(channel.name.clone())
+            }
         };
 
         let name = cx.new(|cx| InputState::new(window, cx));
         name.update(cx, |input, cx| {
             input.set_placeholder(i18n::channel_name(self.language), window, cx);
-            if action.operation == ChannelNameOperation::Rename {
-                input.set_value(channel.name.clone(), window, cx);
+            if let Some(current_name) = current_name {
+                input.set_value(current_name, window, cx);
             }
             input.focus(window, cx);
         });
@@ -228,10 +247,7 @@ impl Desktop {
             return;
         }
 
-        let NameChannel {
-            channel_id,
-            operation,
-        } = prompt.action;
+        let operation = prompt.action.operation;
         self.channel_name_prompt = None;
         cx.notify();
 
@@ -243,11 +259,14 @@ impl Desktop {
             return;
         };
         let (command, args) = match operation {
-            ChannelNameOperation::CreateSubchannel => (
-                "channel_create",
-                serde_json::json!({"parentId": channel_id, "name": name}),
-            ),
-            ChannelNameOperation::Rename => (
+            ChannelNameOperation::Create { parent_id } => {
+                let mut args = serde_json::json!({"name": name});
+                if let Some(parent_id) = parent_id {
+                    args["parentId"] = parent_id.into();
+                }
+                ("channel_create", args)
+            }
+            ChannelNameOperation::Rename { channel_id } => (
                 "channel_edit",
                 serde_json::json!({"channelId": channel_id, "name": name}),
             ),
@@ -265,11 +284,15 @@ impl Desktop {
         let prompt = self.channel_name_prompt.as_ref()?;
         let language = self.language;
         let (title, submit) = match prompt.action.operation {
-            ChannelNameOperation::CreateSubchannel => (
+            ChannelNameOperation::Create { parent_id: None } => (
+                i18n::create_top_level_channel(language),
+                i18n::create_channel(language),
+            ),
+            ChannelNameOperation::Create { parent_id: Some(_) } => (
                 i18n::create_subchannel(language),
                 i18n::create_channel(language),
             ),
-            ChannelNameOperation::Rename => {
+            ChannelNameOperation::Rename { .. } => {
                 let label = i18n::rename_channel(language);
                 (label, label)
             }
@@ -383,6 +406,8 @@ impl Desktop {
                 .debug_selector(|| "channel-tree".to_string());
         };
 
+        let can_create =
+            connection.session.is_some() && connection.is_connected() && !connection.ended;
         let snapshot = &connection.snapshot;
         // The demo's carousel moves the ball without touching the snapshot, and
         // this client's member row is the same ball: the tree and the status bar
@@ -461,7 +486,7 @@ impl Desktop {
             })
             .collect();
 
-        let mut rows = div().flex().flex_col().py(px(4.));
+        let mut rows = div().flex_none().flex().flex_col().py(px(4.));
         for row in tree {
             let channel_id = row.id;
             let mut members = div()
@@ -545,12 +570,12 @@ impl Desktop {
                     )
                 });
             let create = NameChannel {
-                channel_id,
-                operation: ChannelNameOperation::CreateSubchannel,
+                operation: ChannelNameOperation::Create {
+                    parent_id: Some(channel_id),
+                },
             };
             let rename = NameChannel {
-                channel_id,
-                operation: ChannelNameOperation::Rename,
+                operation: ChannelNameOperation::Rename { channel_id },
             };
             #[cfg(not(target_os = "macos"))]
             let channel_header = channel_header.context_menu(move |menu, _, _| {
@@ -584,6 +609,37 @@ impl Desktop {
             );
         }
 
+        // Give the free space its own hitbox so a channel or user row never
+        // opens the top-level menu.
+        let blank = div().id("channel-tree-blank").w_full().flex_1();
+        let blank = if can_create {
+            let create = NameChannel {
+                operation: ChannelNameOperation::Create { parent_id: None },
+            };
+            #[cfg(target_os = "macos")]
+            let blank = blank.on_mouse_down(
+                MouseButton::Right,
+                move |event: &MouseDownEvent, window, cx| {
+                    NativeMenu::new()
+                        .menu(
+                            i18n::create_top_level_channel(language),
+                            Box::new(create.clone()),
+                        )
+                        .show(event.position, window, cx);
+                },
+            );
+            #[cfg(not(target_os = "macos"))]
+            let blank = blank.context_menu(move |menu, _, _| {
+                menu.menu(
+                    i18n::create_top_level_channel(language),
+                    Box::new(create.clone()),
+                )
+            });
+            blank.into_any_element()
+        } else {
+            blank.into_any_element()
+        };
+
         div()
             .size_full()
             .bg(rgb(SIDEBAR))
@@ -595,8 +651,11 @@ impl Desktop {
                 div()
                     .flex_1()
                     .min_h(px(0.))
+                    .flex()
+                    .flex_col()
                     .overflow_y_scrollbar()
-                    .child(rows),
+                    .child(rows)
+                    .child(blank),
             )
             .child(self.render_self_status(cx))
     }

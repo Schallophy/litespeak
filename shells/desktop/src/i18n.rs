@@ -233,6 +233,13 @@ pub fn channel_name(language: Language) -> &'static str {
     }
 }
 
+pub fn create_top_level_channel(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "创建顶层频道",
+        Language::En => "Create top-level channel",
+    }
+}
+
 pub fn create_channel(language: Language) -> &'static str {
     match language {
         Language::ZhHans => "创建频道",
