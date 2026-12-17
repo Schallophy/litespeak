@@ -40,8 +40,7 @@ impl PendingWindowMove {
 
 /// Tracks the press that may turn into a window move.
 ///
-/// The state lives here rather than in each window's view, so the main window
-/// and the connect window move the same way.
+/// The state lives here so the title bar can distinguish a click from a drag.
 #[derive(Default)]
 pub(crate) struct WindowMoveState {
     pending: Option<PendingWindowMove>,

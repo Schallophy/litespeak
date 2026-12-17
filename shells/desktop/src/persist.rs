@@ -13,15 +13,6 @@ pub(crate) struct SavedConnection {
     pub(crate) nickname: String,
     #[serde(skip_serializing)]
     pub(crate) password: String,
-    pub(crate) favorites: Vec<SavedServer>,
-    pub(crate) recent: Vec<SavedServer>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub(crate) struct SavedServer {
-    pub(crate) address: String,
-    pub(crate) nickname: String,
 }
 
 fn entry(name: &str) -> keyring::Result<Entry> {
@@ -84,62 +75,8 @@ pub(crate) fn prepare(saved: &SavedConnection, retry: bool) -> anyhow::Result<St
         load()?;
     }
     let id = identity(&entry("identity")?)?;
-    let mut merged = load_book(&config_path()?)?;
-    merged.address = saved.address.clone();
-    merged.nickname = saved.nickname.clone();
-    merged.password = saved.password.clone();
-    save(&merged)?;
+    save(saved)?;
     Ok(id)
-}
-
-pub(crate) fn record_success(server: SavedServer) -> anyhow::Result<()> {
-    let path = config_path()?;
-    let mut saved = load_book(&path)?;
-    saved.recent.retain(|item| item.address != server.address);
-    saved.recent.insert(0, server);
-    saved.recent.truncate(10);
-    write(&path, &saved)
-}
-
-pub(crate) fn password_for(address: &str) -> anyhow::Result<String> {
-    match password(address)?.get_password() {
-        Ok(value) => Ok(value),
-        Err(Error::NoEntry) => Ok(String::new()),
-        Err(error) => Err(error.into()),
-    }
-}
-
-pub(crate) fn toggle_favorite(server: SavedServer) -> anyhow::Result<bool> {
-    if server.address.trim().is_empty() {
-        anyhow::bail!("empty server address");
-    }
-    let path = config_path()?;
-    let mut saved = load_book(&path)?;
-    let added = if let Some(index) = saved
-        .favorites
-        .iter()
-        .position(|item| item.address == server.address)
-    {
-        saved.favorites.remove(index);
-        false
-    } else {
-        saved.favorites.push(server);
-        true
-    };
-    write(&path, &saved)?;
-    Ok(added)
-}
-
-fn load_book(path: &Path) -> anyhow::Result<SavedConnection> {
-    if !path.try_exists()? {
-        return Ok(SavedConnection::default());
-    }
-    let bytes = fs::read(path)?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes)?;
-    if value.get("password").is_some() {
-        return load_from(path, password);
-    }
-    Ok(serde_json::from_value(value)?)
 }
 
 fn save(saved: &SavedConnection) -> anyhow::Result<()> {
@@ -196,32 +133,25 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert!(json.get("password").is_none());
         assert_eq!(json["nickname"], "Alice");
-        assert_eq!(json["favorites"][0]["address"], "127.0.0.1");
+        assert!(json.get("favorites").is_none());
+        assert!(json.get("recent").is_none());
         fs::remove_file(path).unwrap();
     }
 
     #[test]
-    fn connection_book_round_trips_without_secrets() {
+    fn connection_round_trips_without_secrets() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("connection.json");
         let saved = SavedConnection {
             address: "example.com".into(),
             nickname: "Alice".into(),
             password: "fixture-secret".into(),
-            favorites: vec![SavedServer {
-                address: "127.0.0.1".into(),
-                nickname: "Bob".into(),
-            }],
-            recent: vec![SavedServer {
-                address: "example.net".into(),
-                nickname: "Alice".into(),
-            }],
         };
         write(&path, &saved).unwrap();
         let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert!(value.get("password").is_none());
-        assert_eq!(value["favorites"][0]["address"], "127.0.0.1");
-        assert_eq!(value["recent"][0]["address"], "example.net");
+        assert_eq!(value["address"], "example.com");
+        assert_eq!(value["nickname"], "Alice");
     }
     #[test]
     fn generated_identity_round_trips() {

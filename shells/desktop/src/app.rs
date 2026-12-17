@@ -3,9 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollHandle, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, canvas, div, point, prelude::*, px, rgb, rgba, size,
+    App, Bounds, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollHandle, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, canvas, div, point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
@@ -52,7 +52,7 @@ pub struct Desktop {
     pub(crate) status_cache: String,
     pub(crate) connection: Option<crate::session::Connection>,
     pub(crate) poll_task: Option<gpui::Task<()>>,
-    pub(crate) connect_window: Option<AnyWindowHandle>,
+    pub(crate) connect_dialog_open: bool,
     pub(crate) log_scroll: ScrollHandle,
     pub(crate) seen_log_revision: u64,
     /// The channels whose member list the user has folded away.
@@ -249,101 +249,107 @@ impl Render for Desktop {
             .flex()
             .size_full()
             .bg(rgb(BG))
-            .key_context("Desktop")
             .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if this.voice_preferences.push_to_talk
-                    && event.keystroke.key == "f8"
-                    && !event.is_held
-                    && this
-                        .connection
-                        .as_ref()
-                        .is_some_and(|c| c.is_connected() && !c.ended)
-                {
-                    this.push_to_talk_active = true;
-                    this.apply_audio_state();
-                    cx.notify();
-                }
-            }))
-            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
-                if event.keystroke.key == "f8" {
-                    this.push_to_talk_active = false;
-                    this.apply_audio_state();
-                    cx.notify();
-                }
-            }))
-            // Above the content, like the base root: it paints the selection
-            // and turns a selected range into clipboard text.
-            .child(gpui_kit::base::TextSelectionLayer)
-            .on_action(cx.listener(|_this, _: &crate::CopySelection, window, cx| {
-                let copied = gpui_kit::base::TextSelection::selected_text(window, cx);
-                let text = copied.trim();
-                if text.is_empty() {
-                    cx.propagate();
-                    return;
-                }
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
-            }))
-            .on_action(
-                cx.listener(|this, action: &crate::CopyChatMessage, window, cx| {
-                    // The system menu runs an action, not a closure, so the
-                    // message is found again by the key the menu carried.
-                    let bubble = this
-                        .connection
-                        .as_ref()
-                        .and_then(|connection| {
-                            connection
-                                .chat
-                                .iter()
-                                .find(|message| {
-                                    crate::chat_pane::message_key(message) == action.key
+            .when(self.connect_dialog_open, |root| {
+                // A macOS menu action can still be routed to the main window
+                // while its sheet has keyboard focus.
+                root.capture_action(|_: &crate::CloseWindow, _, cx| cx.stop_propagation())
+            })
+            .when(!self.connect_dialog_open, |root| {
+                root.key_context("Desktop")
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if this.voice_preferences.push_to_talk
+                            && event.keystroke.key == "f8"
+                            && !event.is_held
+                            && this
+                                .connection
+                                .as_ref()
+                                .is_some_and(|c| c.is_connected() && !c.ended)
+                        {
+                            this.push_to_talk_active = true;
+                            this.apply_audio_state();
+                            cx.notify();
+                        }
+                    }))
+                    .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+                        if event.keystroke.key == "f8" {
+                            this.push_to_talk_active = false;
+                            this.apply_audio_state();
+                            cx.notify();
+                        }
+                    }))
+                    .on_action(cx.listener(|_this, _: &crate::CopySelection, window, cx| {
+                        let copied = gpui_kit::base::TextSelection::selected_text(window, cx);
+                        let text = copied.trim();
+                        if text.is_empty() {
+                            cx.propagate();
+                            return;
+                        }
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
+                    }))
+                    .on_action(
+                        cx.listener(|this, action: &crate::CopyChatMessage, window, cx| {
+                            // The system menu runs an action, not a closure, so the
+                            // message is found again by the key the menu carried.
+                            let bubble = this
+                                .connection
+                                .as_ref()
+                                .and_then(|connection| {
+                                    connection
+                                        .chat
+                                        .iter()
+                                        .find(|message| {
+                                            crate::chat_pane::message_key(message) == action.key
+                                        })
+                                        .map(|message| message.text.clone())
                                 })
-                                .map(|message| message.text.clone())
-                        })
-                        .unwrap_or_default();
-                    let selected = gpui_kit::base::TextSelection::selected_text(window, cx);
-                    let text = if selected.trim().is_empty() {
-                        bubble
-                    } else {
-                        selected
-                    };
-                    if !text.trim().is_empty() {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_action(cx.listener(|this, _: &crate::OpenSettings, _, cx| {
-                this.show_settings = true;
-                cx.notify();
-            }))
-            .on_action(
-                cx.listener(|this, action: &crate::settings::SelectAudioDevice, _, cx| {
-                    this.select_audio_device(action, cx);
-                }),
-            )
-            .on_action(cx.listener(|this, _: &crate::UsePrivilegeKey, window, cx| {
-                this.open_privilege_key(window, cx);
-            }))
-            .on_action(
-                cx.listener(|this, action: &crate::NameChannel, window, cx| {
-                    this.open_channel_name(action.clone(), window, cx);
-                }),
-            )
-            .on_action(cx.listener(|this, _: &crate::Connect, window, cx| {
-                this.open_connect(window, cx);
-            }))
-            .on_action(
-                cx.listener(|this, action: &crate::DisconnectServer, window, cx| {
-                    if this
-                        .connection
-                        .as_ref()
-                        .is_some_and(|connection| connection.id == action.id)
-                    {
-                        this.disconnect_active(window, cx);
-                    }
-                }),
-            )
+                                .unwrap_or_default();
+                            let selected = gpui_kit::base::TextSelection::selected_text(window, cx);
+                            let text = if selected.trim().is_empty() {
+                                bubble
+                            } else {
+                                selected
+                            };
+                            if !text.trim().is_empty() {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .on_action(cx.listener(|this, _: &crate::OpenSettings, _, cx| {
+                        this.show_settings = true;
+                        cx.notify();
+                    }))
+                    .on_action(cx.listener(
+                        |this, action: &crate::settings::SelectAudioDevice, _, cx| {
+                            this.select_audio_device(action, cx);
+                        },
+                    ))
+                    .on_action(cx.listener(|this, _: &crate::UsePrivilegeKey, window, cx| {
+                        this.open_privilege_key(window, cx);
+                    }))
+                    .on_action(
+                        cx.listener(|this, action: &crate::NameChannel, window, cx| {
+                            this.open_channel_name(action.clone(), window, cx);
+                        }),
+                    )
+                    .on_action(cx.listener(|this, _: &crate::Connect, window, cx| {
+                        this.open_connect(window, cx);
+                    }))
+                    .on_action(
+                        cx.listener(|this, action: &crate::DisconnectServer, window, cx| {
+                            if this
+                                .connection
+                                .as_ref()
+                                .is_some_and(|connection| connection.id == action.id)
+                            {
+                                this.disconnect_active(window, cx);
+                            }
+                        }),
+                    )
+                    // Paint the selection and expose its clipboard action.
+                    .child(gpui_kit::base::TextSelectionLayer)
+            })
             .on_action(cx.listener(|this, _: &crate::Quit, _window, cx| {
                 // Quitting is leaving too. The goodbye has to go out before
                 // the process ends, so it happens here and not in the
@@ -376,19 +382,6 @@ impl Render for Desktop {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, _cx| {
-                        window.on_mouse_event({
-                            let entity = entity.clone();
-                            move |_: &MouseDownEvent, _, window, cx| {
-                                if let Some(child) = entity.read(cx).connect_window {
-                                    let parent = window::native_window_id(window);
-                                    let _ = child.update(cx, |_, child_window, _| {
-                                        if let Some(parent) = parent {
-                                            window::raise_window_above(child_window, parent);
-                                        }
-                                    });
-                                }
-                            }
-                        });
                         window.on_mouse_event({
                             let entity = entity.clone();
                             move |event: &MouseMoveEvent, _, window, cx| {
@@ -701,7 +694,7 @@ pub fn open_window(cx: &mut App) {
                     status_cache: i18n::not_connected(language).to_string(),
                     connection: demo::enabled().then(demo::connection),
                     poll_task: None,
-                    connect_window: None,
+                    connect_dialog_open: false,
                     log_scroll: ScrollHandle::new(),
                     seen_log_revision: 0,
                     folded_channels: HashSet::new(),

@@ -101,7 +101,6 @@ pub(crate) struct Connection {
     pub(crate) outgoing: Option<Outgoing>,
     pub(crate) id: u64,
     pub(crate) address: String,
-    pub(crate) nickname: String,
     /// The live session, when there is one.
     ///
     /// The tree draws the snapshot, not the session, so a connection that
@@ -116,8 +115,6 @@ pub(crate) struct Connection {
     pub(crate) ended: bool,
     pub(crate) failed: bool,
     pub(crate) was_connected: bool,
-    /// Whether a successful connection should enter persistent recents.
-    pub(crate) persist_on_success: bool,
     /// The member pictures this connection has, and the ones it is fetching.
     pub(crate) avatars: crate::avatars::Avatars,
     /// The myTeamSpeak account side, when one is signed in.
@@ -139,8 +136,6 @@ impl Connection {
         address: String,
         account: Option<&Session>,
     ) -> Result<Self, String> {
-        let persist_on_success = !config.identity.is_empty();
-        let nickname = config.nickname.clone();
         let session = match account {
             Some(account) => Session::connect_with_account(config, account)?,
             None => Session::connect(config)?,
@@ -149,7 +144,6 @@ impl Connection {
         let mut connection = Self {
             id,
             address,
-            nickname,
             session: Some(session),
             snapshot: Snapshot::default(),
             log: Vec::new(),
@@ -159,7 +153,6 @@ impl Connection {
             ended: false,
             failed: false,
             was_connected: false,
-            persist_on_success,
             avatars: crate::avatars::Avatars::new(),
             avatar_source,
         };
@@ -177,7 +170,6 @@ impl Connection {
         Self {
             id,
             address: "127.0.0.1:9987".to_string(),
-            nickname: String::new(),
             session: None,
             snapshot,
             log: Vec::new(),
@@ -187,7 +179,6 @@ impl Connection {
             ended: false,
             failed: false,
             was_connected: false,
-            persist_on_success: false,
             avatars: crate::avatars::Avatars::default(),
             avatar_source: None,
         }
@@ -203,7 +194,6 @@ impl Connection {
         Self {
             id: 0,
             address: "demo.example.com".to_string(),
-            nickname: String::new(),
             session: None,
             snapshot,
             log,
@@ -213,7 +203,6 @@ impl Connection {
             ended: false,
             failed: false,
             was_connected: true,
-            persist_on_success: false,
             avatars: crate::avatars::Avatars::default(),
             avatar_source: None,
         }

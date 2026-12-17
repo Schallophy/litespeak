@@ -45,7 +45,7 @@ fn desktop(
         status_cache: String::new(),
         connection: None,
         poll_task: None,
-        connect_window: None,
+        connect_dialog_open: false,
         log_scroll: gpui::ScrollHandle::new(),
         seen_log_revision: 0,
         folded_channels: std::collections::HashSet::new(),

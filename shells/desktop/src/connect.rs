@@ -3,9 +3,8 @@
 use std::time::Duration;
 
 use gpui::{
-    App, Context, Entity, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Render,
-    WeakEntity, Window, WindowBounds, WindowOptions, canvas, div, point, prelude::*, px, rgb, rgba,
-    size,
+    App, Context, Entity, KeyDownEvent, MouseButton, MouseDownEvent, Render, WeakEntity, Window,
+    WindowBounds, WindowOptions, div, point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use litespeak_client::SessionConfig;
@@ -17,8 +16,19 @@ use crate::app_menus;
 use crate::i18n::{self, Language};
 use crate::session::Connection;
 use crate::theme::*;
-use crate::window_move::{self, WindowMoveState};
 use crate::window_root::WindowRoot;
+
+const FORM_TOP_PAD: f32 = 8.;
+const FORM_ROW_GAP: f32 = 12.;
+const FOOTER_HEIGHT: f32 = 36.;
+// Three fields and a footer that also fits the storage error and fallback link.
+// An AppKit sheet starts animating as soon as it opens, so use its final size.
+const CONNECT_WINDOW_HEIGHT: f32 = HEADER_HEIGHT
+    + FORM_TOP_PAD
+    + SETTINGS_PAD
+    + 3. * CONTROL_HEIGHT
+    + FOOTER_HEIGHT
+    + 3. * FORM_ROW_GAP;
 
 pub(crate) struct ConnectWindow {
     parent: gpui::AnyWindowHandle,
@@ -30,19 +40,10 @@ pub(crate) struct ConnectWindow {
     title_metrics: Option<crate::typography::Metrics>,
     close_rect: Option<crate::window::DebugRect>,
     debug_alignment: bool,
-    content_height: f32,
     address: Entity<InputState>,
     nickname: Entity<InputState>,
     password: Entity<InputState>,
-    favorites: Vec<crate::persist::SavedServer>,
-    recent: Vec<crate::persist::SavedServer>,
     error: Option<String>,
-    /// A press on the title bar that may yet become a window move.
-    ///
-    /// The move is not asked for on the press itself: macOS starts a drag
-    /// session for a press that never moved and complains about it. The press
-    /// is remembered here and the move is asked for once the pointer travels.
-    window_move: WindowMoveState,
 }
 
 impl ConnectWindow {
@@ -87,13 +88,19 @@ impl ConnectWindow {
             .detach();
         cx.subscribe_in(&password, window, Self::on_input_event)
             .detach();
+        cx.on_release(|this, cx| {
+            let _ = this.desktop.update(cx, |desktop, cx| {
+                desktop.connect_dialog_open = false;
+                cx.notify();
+            });
+        })
+        .detach();
 
         let mut this = Self {
             title_baseline: 0.,
             title_metrics: None,
             close_rect: None,
             debug_alignment,
-            content_height: 0.,
             parent,
             desktop,
             password_address: (!saved.password.is_empty()).then(|| saved.address.trim().to_owned()),
@@ -102,10 +109,7 @@ impl ConnectWindow {
             address,
             nickname,
             password,
-            favorites: saved.favorites.clone(),
-            recent: saved.recent.clone(),
             error,
-            window_move: WindowMoveState::default(),
         };
         this.refresh_text_metrics(window);
 
@@ -138,16 +142,6 @@ impl ConnectWindow {
         true
     }
 
-    fn fit_content(&mut self, content_height: f32, window: &mut Window, cx: &mut Context<Self>) {
-        if (self.content_height - content_height).abs() < 0.5 {
-            return;
-        }
-        self.content_height = content_height;
-        let width = window.viewport_size().width;
-        window.resize(size(width, px(HEADER_HEIGHT + content_height)));
-        cx.notify();
-    }
-
     fn on_input_event(
         &mut self,
         source: &Entity<InputState>,
@@ -172,32 +166,6 @@ impl ConnectWindow {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.connect(false, window, cx);
-    }
-
-    fn reconnect_server(
-        &mut self,
-        server: crate::persist::SavedServer,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let address = server.address.trim().to_owned();
-        let password = match crate::persist::password_for(&address) {
-            Ok(password) => password,
-            Err(_) => {
-                self.storage_failed = true;
-                self.error = Some(i18n::storage_error(self.language).to_owned());
-                cx.notify();
-                return;
-            }
-        };
-        self.address
-            .update(cx, |state, cx| state.set_value(address.clone(), window, cx));
-        self.nickname
-            .update(cx, |state, cx| state.set_value(server.nickname, window, cx));
-        self.password
-            .update(cx, |state, cx| state.set_value(password, window, cx));
-        self.password_address = Some(address);
         self.connect(false, window, cx);
     }
 
@@ -226,7 +194,6 @@ impl ConnectWindow {
                 address: address.clone(),
                 nickname: nickname.clone(),
                 password: password.clone(),
-                ..Default::default()
             };
             let Ok(identity) = crate::persist::prepare(&saved, self.storage_failed) else {
                 self.storage_failed = true;
@@ -292,10 +259,12 @@ impl Render for ConnectWindow {
         let error = self.error.as_deref().unwrap_or("");
         let window_height: f32 = window.viewport_size().height.into();
         let window_width: f32 = window.viewport_size().width.into();
-        let row_top = window_height - SETTINGS_PAD - CONTROL_HEIGHT;
+        let row_top =
+            window_height - SETTINGS_PAD - FOOTER_HEIGHT + (FOOTER_HEIGHT - CONTROL_HEIGHT) / 2.;
         let row_center = row_top + CONTROL_HEIGHT / 2.;
         let error_ink = if self.debug_alignment && !error.is_empty() {
-            let layout = crate::typography::center_on(window, error, 14., row_center);
+            let error_center = row_center - if self.storage_failed { 8. } else { 0. };
+            let layout = crate::typography::center_on(window, error, 14., error_center);
             layout.metrics.map(|metrics| crate::window::DebugRect {
                 left: SETTINGS_PAD,
                 top: layout.top + metrics.ink_top_from_line_top(layout.baseline),
@@ -320,6 +289,11 @@ impl Render for ConnectWindow {
             .flex()
             .flex_col()
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    window.remove_window();
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key != "tab" {
                     return;
                 }
@@ -336,35 +310,9 @@ impl Render for ConnectWindow {
             .child(
                 div()
                     .relative()
-                    .h(px(52.))
+                    .h(px(HEADER_HEIGHT))
+                    .flex_none()
                     .w_full()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                            if this.window_move.press(event) {
-                                // A double click in the title bar zooms the
-                                // window, the way the platform's own title
-                                // bar does.
-                                window.zoom_window();
-                                cx.stop_propagation();
-                            }
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                        // The window moves once the pointer has travelled:
-                        // asking for the move on the press alone starts a
-                        // drag session that never begins, which AppKit
-                        // complains about.
-                        if window_move::move_window_on_drag(&mut this.window_move, event, window) {
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, _| {
-                            this.window_move.release();
-                        }),
-                    )
                     .child(
                         div()
                             .absolute()
@@ -381,111 +329,19 @@ impl Render for ConnectWindow {
                 div()
                     .relative()
                     .px(px(SETTINGS_PAD))
-                    .pt(px(8.))
+                    .pt(px(FORM_TOP_PAD))
                     .pb(px(SETTINGS_PAD))
                     .flex()
+                    .flex_1()
                     .flex_col()
-                    .gap_3()
-                    .child(
-                        canvas(
-                            {
-                                let entity = cx.entity();
-                                let known_height = self.content_height;
-                                move |bounds, window, _cx| {
-                                    let height: f32 = bounds.size.height.into();
-                                    if (height - known_height).abs() < 0.5 {
-                                        return;
-                                    }
-                                    window.on_next_frame(move |window, cx| {
-                                        entity.update(cx, |this, cx| {
-                                            this.fit_content(height, window, cx);
-                                        });
-                                    });
-                                }
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full(),
-                    )
+                    .gap(px(FORM_ROW_GAP))
                     .child(field(i18n::address_label(language), &self.address))
                     .child(field(i18n::nickname_label(language), &self.nickname))
                     .child(field(i18n::password_label(language), &self.password))
-                    .when(!self.favorites.is_empty(), |el| {
-                        el.child(server_list(
-                            i18n::favorites_label(language),
-                            i18n::quick_connect_label(language),
-                            self.favorites.clone(),
-                            cx.entity(),
-                        ))
-                    })
-                    .when(!self.recent.is_empty(), |el| {
-                        el.child(server_list(
-                            i18n::recent_label(language),
-                            i18n::quick_connect_label(language),
-                            self.recent.clone(),
-                            cx.entity(),
-                        ))
-                    })
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child(i18n::favorite_current(language))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _window, cx| {
-                                    let address = this.address.read(cx).value().trim().to_string();
-                                    if address.is_empty() {
-                                        return;
-                                    }
-                                    let nickname = this.nickname.read(cx).value().to_string();
-                                    match crate::persist::toggle_favorite(
-                                        crate::persist::SavedServer { address, nickname },
-                                    ) {
-                                        Ok(_) => match crate::persist::load() {
-                                            Ok(saved) => {
-                                                this.favorites = saved.favorites;
-                                                this.recent = saved.recent;
-                                                this.error = None;
-                                            }
-                                            Err(_) => {
-                                                this.storage_failed = true;
-                                                this.error = Some(
-                                                    i18n::storage_error(this.language).to_owned(),
-                                                );
-                                            }
-                                        },
-                                        Err(_) => {
-                                            this.storage_failed = true;
-                                            this.error =
-                                                Some(i18n::storage_error(this.language).to_owned());
-                                        }
-                                    }
-                                    cx.notify();
-                                }),
-                            ),
-                    )
-                    .when(self.storage_failed, |el| {
-                        el.child(
-                            div()
-                                .id("temporary-connect")
-                                .text_sm()
-                                .text_color(rgb(TEXT))
-                                .cursor_pointer()
-                                .underline()
-                                .child(i18n::temporary_connect(language))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.connect(true, window, cx)
-                                })),
-                        )
-                    })
-                    .child(
-                        div()
-                            .h(px(CONTROL_HEIGHT))
+                            .h(px(FOOTER_HEIGHT))
+                            .flex_none()
                             .flex()
                             .items_center()
                             .justify_between()
@@ -494,11 +350,44 @@ impl Render for ConnectWindow {
                                 div()
                                     .flex_1()
                                     .min_w(px(0.))
-                                    .whitespace_nowrap()
-                                    .truncate()
+                                    .flex()
+                                    .flex_col()
                                     .text_sm()
-                                    .text_color(rgba(0xE06C6CFF))
-                                    .child(self.error.clone().unwrap_or_default()),
+                                    .line_height(px(16.))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_color(rgba(0xE06C6CFF))
+                                            .child(error.to_owned()),
+                                    )
+                                    .when(self.storage_failed, |footer| {
+                                        footer.child(
+                                            div()
+                                                .id("temporary-connect")
+                                                .text_color(rgb(TEXT))
+                                                .cursor_pointer()
+                                                .underline()
+                                                .child(i18n::temporary_connect(language))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.connect(true, window, cx)
+                                                })),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("connect-cancel")
+                                    .px_3()
+                                    .h(px(CONTROL_HEIGHT))
+                                    .flex()
+                                    .items_center()
+                                    .rounded_md()
+                                    .text_sm()
+                                    .text_color(rgb(TEXT))
+                                    .cursor_pointer()
+                                    .hover(|this| this.bg(rgb(HOVER)))
+                                    .on_click(|_, window, _| window.remove_window())
+                                    .child(i18n::cancel(language)),
                             )
                             .child(
                                 div()
@@ -850,33 +739,45 @@ impl Desktop {
     }
 
     pub(crate) fn open_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.connect_dialog_open {
+            return;
+        }
+        self.connect_dialog_open = true;
+        self.push_to_talk_active = false;
+        self.apply_audio_state();
+        cx.notify();
         let parent = window.window_handle();
         let desktop = cx.entity().downgrade();
         let language = self.language;
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(520.), px(280.)), cx)),
+            kind: gpui::WindowKind::Dialog,
+            window_bounds: Some(WindowBounds::centered(
+                None,
+                size(px(520.), px(CONNECT_WINDOW_HEIGHT)),
+                cx,
+            )),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some(i18n::connections_menu(language).into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(18.), px(20.))),
             }),
-            is_movable: true,
-            app_owns_titlebar_drag: true,
+            is_movable: false,
             is_resizable: false,
             is_minimizable: false,
             ..Default::default()
         };
         let desktop_for_handle = desktop.clone();
         let window_task = cx.open_window(options, move |window, cx| {
+            crate::window::pin_layer_contents(window);
             crate::window::hide_minimize_and_zoom(window);
             let content =
                 cx.new(|cx| ConnectWindow::new(window, cx, parent, desktop.clone(), language));
             cx.new(|_cx| WindowRoot::new(content))
         });
         cx.spawn(async move |_this, cx| {
-            if let Ok(handle) = window_task.await {
+            if window_task.await.is_err() {
                 let _ = desktop_for_handle.update(cx, |this, cx| {
-                    this.connect_window = Some(handle.into());
+                    this.connect_dialog_open = false;
                     cx.notify();
                 });
             }
@@ -1163,14 +1064,7 @@ impl Desktop {
                         }
                         return;
                     };
-                    let was_connected = connection.was_connected;
                     changed |= connection.poll();
-                    let newly_connected =
-                        !was_connected && connection.was_connected && connection.persist_on_success;
-                    let recent = newly_connected.then(|| crate::persist::SavedServer {
-                        address: connection.address.clone(),
-                        nickname: connection.nickname.clone(),
-                    });
                     let audio_failures = this
                         .audio
                         .as_ref()
@@ -1200,11 +1094,6 @@ impl Desktop {
                         this.audio = None;
                         restart_audio = false;
                     }
-                    if let Some(server) = recent
-                        && crate::persist::record_success(server).is_err()
-                    {
-                        connection.push_error("Could not save recent connection");
-                    }
                     if changed {
                         this.refresh_private_chats();
                         this.sync_connections(cx);
@@ -1225,6 +1114,8 @@ impl Desktop {
 
 fn field(label: &'static str, state: &Entity<InputState>) -> impl IntoElement {
     div()
+        .h(px(CONTROL_HEIGHT))
+        .flex_none()
         .flex()
         .items_center()
         .gap_3()
@@ -1246,38 +1137,6 @@ fn field(label: &'static str, state: &Entity<InputState>) -> impl IntoElement {
                 })
                 .child(Input::new(state).focus_bordered(false)),
         )
-}
-
-fn server_list(
-    title: &'static str,
-    action_label: &'static str,
-    servers: Vec<crate::persist::SavedServer>,
-    entity: Entity<ConnectWindow>,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(div().text_xs().text_color(rgb(MUTED)).child(title))
-        .child(div().id(title).max_h(px(96.)).overflow_y_scroll().children(
-            servers.into_iter().map(move |server| {
-                let entity = entity.clone();
-                div()
-                    .id(server.address.clone())
-                    .text_xs()
-                    .text_color(rgb(TEXT))
-                    .cursor_pointer()
-                    .py_1()
-                    .child(format!(
-                        "{}  {}  {}",
-                        action_label, server.address, server.nickname
-                    ))
-                    .on_click(move |_, window, cx| {
-                        let server = server.clone();
-                        entity.update(cx, |this, cx| this.reconnect_server(server, window, cx));
-                    })
-            }),
-        ))
 }
 
 fn check_close_position(window: &mut Window, entity: Entity<ConnectWindow>, remaining: usize) {
