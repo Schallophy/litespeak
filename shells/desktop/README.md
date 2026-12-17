@@ -37,9 +37,9 @@ The 0.1.0 preview needs one manual upgrade to a release that includes Sparkle.
 To package an Apple Silicon release, use the official Sparkle 2.11.0 SDK
 and set `SPARKLE_SDK` to its absolute path. On the release Mac, create the
 Sparkle signing key once with `"$SPARKLE_SDK/bin/generate_keys" --account
-litespeak-desktop` and keep the same key for future releases. Set
-`LITESPEAK_SIGN_IDENTITY` to the Developer ID Application identity and
-`LITESPEAK_NOTARY_PROFILE` to the credentials profile for `xcrun notarytool`.
+litespeak-desktop` and keep the same key for future releases. The Apple Silicon
+app uses ad-hoc signing. Sparkle uses the project's Ed25519 key to sign both
+the update archive and the appcast.
 
 For each desktop release, update the Cargo package version, increase the
 integer `CFBundleVersion` in `Info.plist`, and add the matching changelog

@@ -1,17 +1,15 @@
 #!/usr/bin/env bash
 # Build the Apple Silicon desktop release and its signed Sparkle appcast.
-# Run from a release Mac with a Developer ID identity and a notarytool profile.
+# Run from an Apple Silicon Mac with the project's Sparkle key in Keychain.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 : "${SPARKLE_SDK:?Set the absolute path to the extracted Sparkle 2.11.0 SDK}"
-: "${LITESPEAK_SIGN_IDENTITY:?Set the Developer ID Application identity}"
-: "${LITESPEAK_NOTARY_PROFILE:?Set the notarytool keychain profile}"
-
-if [[ "$(uname -m)" != arm64 || "$LITESPEAK_SIGN_IDENTITY" != "Developer ID Application:"* ]]; then
-    echo "Use an Apple Silicon Mac and a Developer ID Application identity." >&2
+if [[ "$(uname -m)" != arm64 ]]; then
+    echo "Use an Apple Silicon Mac." >&2
     exit 1
 fi
+export LITESPEAK_SIGN_IDENTITY=-
 version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml)"
 tag="desktop-v$version"
 if ! rg -q "^## ${tag//./\\.} — [0-9]{4}-[0-9]{2}-[0-9]{2}$" CHANGELOG.md; then
@@ -36,11 +34,6 @@ cargo build --release --locked --bin LiteSpeak
 app="$stage/LiteSpeak.app"
 ./scripts/bundle.sh release "$app"
 [[ "$(lipo -archs "$app/Contents/MacOS/LiteSpeak")" == arm64 ]]
-ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
-xcrun notarytool submit "$archive" --keychain-profile "$LITESPEAK_NOTARY_PROFILE" --wait
-xcrun stapler staple "$app"
-xcrun stapler validate "$app"
-rm "$archive"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$archive"
 rm -rf "$app"
 

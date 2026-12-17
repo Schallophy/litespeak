@@ -8,8 +8,9 @@
 - Configure voice shortcuts and select audio devices from native macOS menus.
 - Use a simplified connection dialog.
 - Refresh channel group membership after moves.
+- Check for signed updates from the LiteSpeak menu. Upgrading from 0.1.0
+  requires one manual installation.
 - This Apple Silicon preview uses ad-hoc signing and has no notarization.
-  This build requires manual installation and updates.
 
 ## desktop-v0.1.0 — 2026-12-15
 
