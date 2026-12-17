@@ -32,6 +32,7 @@ mod persist;
 mod right_column;
 mod session;
 mod settings;
+mod shortcuts;
 mod theme;
 #[cfg(test)]
 mod tree_test;
@@ -43,7 +44,7 @@ mod window_root;
 
 use std::borrow::Cow;
 
-use gpui::{App, AssetSource, BorrowAppContext, KeyBinding, Menu, MenuItem, SharedString, actions};
+use gpui::{App, AssetSource, BorrowAppContext, Menu, MenuItem, SharedString, actions};
 use gpui_kit::component::{Theme, ThemeMode};
 
 use i18n::Language;
@@ -245,14 +246,7 @@ fn main() {
             }
             cx.on_action(|_: &CheckForUpdates, _| updater::check());
         }
-        cx.bind_keys([
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("cmd-w", CloseWindow, None),
-            KeyBinding::new("cmd-,", OpenSettings, None),
-            // Text selection lives in the window, and the window is the only
-            // place that can turn one into clipboard text.
-            KeyBinding::new("cmd-c", CopySelection, Some("Desktop")),
-        ]);
+        shortcuts::bind_app_keys(cx);
         let language = cx.global::<LanguagePreference>().0;
         let connections = cx.global::<Connections>().0.clone();
         cx.set_menus(app_menus(language, &connections));

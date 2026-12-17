@@ -3,9 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollHandle, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, canvas, div, point, prelude::*, px, rgb, rgba, size,
+    App, Bounds, Context, Entity, FocusHandle, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div,
+    point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
@@ -106,6 +106,7 @@ pub struct Desktop {
     /// Persisted local voice routing and talk mode.
     pub(crate) voice_preferences: crate::voice::Preferences,
     pub(crate) push_to_talk_active: bool,
+    pub(crate) shortcut_editor: crate::shortcuts::Editor,
     pub(crate) microphone_test: Option<crate::audio::MicrophoneTest>,
     pub(crate) voice_error: Option<String>,
     /// Runtime-only fallback flags; keep the user's selected IDs persisted.
@@ -257,27 +258,19 @@ impl Render for Desktop {
             })
             .when(!self.connect_dialog_open, |root| {
                 root.key_context("Desktop")
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                        if this.voice_preferences.push_to_talk
-                            && event.keystroke.key == "f8"
-                            && !event.is_held
-                            && this
-                                .connection
-                                .as_ref()
-                                .is_some_and(|c| c.is_connected() && !c.ended)
-                        {
-                            this.push_to_talk_active = true;
-                            this.apply_audio_state();
-                            cx.notify();
+                    .capture_key_down(cx.listener(|this, event, window, cx| {
+                        if !window.default_prevented() {
+                            this.shortcut_down(event, window, cx);
                         }
                     }))
-                    .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
-                        if event.keystroke.key == "f8" {
-                            this.push_to_talk_active = false;
-                            this.apply_audio_state();
-                            cx.notify();
-                        }
+                    .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
+                        this.shortcut_up(&event.keystroke, cx)
                     }))
+                    .on_modifiers_changed(cx.listener(
+                        |this, event: &gpui::ModifiersChangedEvent, _, cx| {
+                            this.shortcut_modifiers_changed(event.modifiers, cx);
+                        },
+                    ))
                     .on_action(cx.listener(|_this, _: &crate::CopySelection, window, cx| {
                         let copied = gpui_kit::base::TextSelection::selected_text(window, cx);
                         let text = copied.trim();
@@ -518,6 +511,8 @@ impl Render for Desktop {
                                     cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.show_settings = false;
+                                        this.shortcut_editor.recording = None;
+                                        this.shortcut_editor.error = None;
                                         this.microphone_test = None;
                                         this.apply_audio_state();
                                         this.language_dropdown_open = false;
@@ -715,6 +710,7 @@ pub fn open_window(cx: &mut App) {
                     audio: None,
                     voice_preferences: crate::voice::Preferences::load(),
                     push_to_talk_active: false,
+                    shortcut_editor: Default::default(),
                     microphone_test: None,
                     voice_error: None,
                     voice_input_fallback: false,
@@ -769,6 +765,23 @@ pub fn open_window(cx: &mut App) {
                 .detach();
                 desktop
             });
+            let shortcut_window = window.window_handle().window_id();
+            let shortcut_desktop = desktop.downgrade();
+            let interceptor = cx.intercept_keystrokes(move |event, window, cx| {
+                if window.window_handle().window_id() != shortcut_window {
+                    return;
+                }
+                if shortcut_desktop
+                    .update(cx, |this, cx| this.record_shortcut(&event.keystroke, cx))
+                    .unwrap_or(false)
+                {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                }
+            });
+            desktop.update(cx, |this, _| {
+                this.shortcut_editor.interceptor = Some(interceptor)
+            });
             let focus_handle = desktop.read(cx).focus_handle.clone();
             let desktop_on_blur = desktop.downgrade();
             window
@@ -785,6 +798,7 @@ pub fn open_window(cx: &mut App) {
             desktop.update(cx, |_, cx| {
                 cx.observe_window_activation(window, |this, window, cx| {
                     if !window.is_window_active() {
+                        this.shortcut_editor.recording = None;
                         this.push_to_talk_active = false;
                         this.microphone_test = None;
                         this.apply_audio_state();

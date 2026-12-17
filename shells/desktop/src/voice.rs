@@ -9,6 +9,7 @@ pub(crate) struct Preferences {
     pub input_device: Option<String>,
     pub output_device: Option<String>,
     pub push_to_talk: bool,
+    pub shortcuts: crate::shortcuts::Bindings,
 }
 
 impl Preferences {
@@ -20,15 +21,21 @@ impl Preferences {
     }
 
     pub(crate) fn save(&self) {
-        let Some(path) = path() else { return };
-        let Some(parent) = path.parent() else { return };
-        if fs::create_dir_all(parent).is_ok()
-            && let Ok(file) = tempfile::NamedTempFile::new_in(parent)
-        {
-            if serde_json::to_writer_pretty(file.as_file(), self).is_ok() {
-                let _ = file.persist(path);
-            }
+        if let Err(error) = self.try_save() {
+            log::warn!("Could not save voice preferences: {error}");
         }
+    }
+
+    pub(crate) fn try_save(&self) -> anyhow::Result<()> {
+        let path = path().ok_or_else(|| anyhow::anyhow!("missing config directory"))?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("missing config directory"))?;
+        fs::create_dir_all(parent)?;
+        let file = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer_pretty(file.as_file(), self)?;
+        file.persist(path)?;
+        Ok(())
     }
 }
 
@@ -67,6 +74,7 @@ mod tests {
             input_device: Some("Fixture microphone".into()),
             output_device: None,
             push_to_talk: true,
+            ..Default::default()
         };
         let json = serde_json::to_string(&pref).unwrap();
         let restored: Preferences = serde_json::from_str(&json).unwrap();

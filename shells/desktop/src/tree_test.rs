@@ -93,6 +93,7 @@ fn tree_with_a_member(cx: &mut TestAppContext) -> (Entity<Desktop>, VisualTestCo
             audio: None,
             voice_preferences: crate::voice::Preferences::default(),
             push_to_talk_active: false,
+            shortcut_editor: Default::default(),
             microphone_test: None,
             voice_error: None,
             voice_input_fallback: false,

@@ -25,6 +25,7 @@ use gpui_kit::component::native_menu::NativeMenu;
 
 use crate::app::Desktop;
 use crate::i18n::{self, Language};
+use crate::shortcuts::{self, Bindings, Command};
 use crate::theme::*;
 
 /// The header's height.
@@ -72,6 +73,7 @@ impl Desktop {
                                     .flex_col()
                                     .child(self.render_general_group(language, cx))
                                     .child(div().mt(px(28.)).child(self.render_voice_group(cx)))
+                                    .child(div().mt(px(28.)).child(self.render_shortcut_group(cx)))
                                     .child(
                                         div()
                                             .mt(px(28.))
@@ -239,11 +241,108 @@ impl Desktop {
                 )
             })
             .when(ptt, |this| {
-                this.child(div().mt_2().text_xs().text_color(rgb(MUTED)).child(label(
-                    "窗口激活时，按住 F8 说话。",
-                    "Hold F8 to talk while this window is active.",
-                )))
+                let hint = if let Some(binding) =
+                    self.voice_preferences.shortcuts.get(Command::Talk)
+                {
+                    let key = binding.display(cx);
+                    match self.language {
+                        Language::ZhHans => format!("窗口激活时，按住 {key} 说话。"),
+                        Language::En => format!("Hold {key} to talk while this window is active."),
+                    }
+                } else {
+                    label(
+                        "请在快捷键设置中绑定按键说话。",
+                        "Assign push to talk in Shortcuts.",
+                    )
+                    .to_owned()
+                };
+                this.child(div().mt_2().text_xs().text_color(rgb(MUTED)).child(hint))
             })
+    }
+
+    fn render_shortcut_group(&self, cx: &mut Context<Self>) -> Div {
+        let label = |zh, en| shortcuts::local(self.language, zh, en);
+        let rows = Command::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(index, command)| {
+                let recording = self.shortcut_editor.recording == Some(command);
+                let value = if recording {
+                    label("请按快捷键…", "Press shortcut…").to_owned()
+                } else {
+                    self.voice_preferences.shortcuts.get(command).map_or_else(
+                        || label("未设置", "Unassigned").to_owned(),
+                        |key| key.display(cx),
+                    )
+                };
+                div()
+                    .h(px(ROW_H))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .text_color(rgb(MUTED))
+                            .child(command.label(self.language)),
+                    )
+                    .child(
+                        div()
+                            .id(("record-shortcut", index))
+                            .px_2()
+                            .h(px(28.))
+                            .flex()
+                            .items_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_size(px(13.))
+                            .text_color(rgb(TEXT))
+                            .hover(|this| this.bg(rgb(HOVER)))
+                            .child(value)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.focus_handle.focus(window, cx);
+                                this.stop_shortcut_talk(cx);
+                                this.shortcut_editor.recording = Some(command);
+                                this.shortcut_editor.error = None;
+                                cx.notify();
+                            })),
+                    )
+            })
+            .collect();
+        let reset = div()
+            .id("restore-shortcuts")
+            .cursor_pointer()
+            .text_color(rgb(MUTED))
+            .hover(|this| this.text_color(rgb(TEXT)))
+            .child(label("恢复默认", "Restore defaults"))
+            .on_click(cx.listener(|this, _, _, cx| this.save_shortcuts(Bindings::default(), cx)))
+            .into_any_element();
+        let hint = if self.shortcut_editor.recording.is_some() {
+            label(
+                "Esc 取消，退格键清除绑定。",
+                "Esc cancels. Backspace clears the shortcut.",
+            )
+        } else {
+            label(
+                "仅在 LiteSpeak 主窗口激活时生效。",
+                "Shortcuts work when the LiteSpeak main window is active.",
+            )
+        };
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(group_header(label("快捷键", "Shortcuts"), Some(reset)))
+            .child(group_card(rows))
+            .child(div().mt_2().text_xs().text_color(rgb(MUTED)).child(hint))
+            .children(
+                self.shortcut_editor
+                    .error
+                    .clone()
+                    .map(|error| div().mt_1().text_xs().text_color(rgb(DANGER)).child(error)),
+            )
     }
 
     /// The row's value: the current language and its menu.
