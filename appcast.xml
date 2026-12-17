@@ -1,0 +1,20 @@
+<?xml version="1.0" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>LiteSpeak</title>
+        <sparkle:bundleIdentifier>io.github.schallophy.litespeak</sparkle:bundleIdentifier>
+        <item>
+            <title>0.2.0</title>
+            <pubDate>Thu, 17 Dec 2026 22:02:00 +0800</pubDate>
+            <sparkle:version>2</sparkle:version>
+            <sparkle:shortVersionString>0.2.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>11.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/Schallophy/litespeak/releases/download/desktop-v0.2.0/LiteSpeak-0.2.0-macos-arm64.zip" length="17422047" type="application/octet-stream" sparkle:edSignature="UGaTgwCSWBiCRKI6WWvpeUJJTPRdHIF3YUs5p3SSUReVxhRFFUHw1aJz9jwyGDXsBNL3I4xoeY927ysguN8ADg=="></enclosure>
+        </item>
+    </channel>
+</rss><!-- sparkle-signatures:
+edSignature: tyag23mNENje5n27MNKOfaPnMNA3kunPN8/2Xu7nSn7AYzTDfgMyfs2/szGRk72s0VSEwPkS9cJiQEGGNJsDAg==
+length: 1238
+-->
