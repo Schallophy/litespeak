@@ -48,6 +48,12 @@ use gpui_kit::component::{Theme, ThemeMode};
 
 use i18n::Language;
 
+#[cfg(target_os = "macos")]
+mod updater;
+
+#[cfg(target_os = "macos")]
+actions!(desktop, [CheckForUpdates]);
+
 actions!(
     desktop,
     [
@@ -187,7 +193,16 @@ pub(crate) fn app_menus(language: Language, connections: &[ConnectionSummary]) -
     };
 
     vec![
-        Menu::new("LiteSpeak").items([
+        Menu::new("LiteSpeak").items(vec![
+            #[cfg(target_os = "macos")]
+            MenuItem::action(
+                match language {
+                    Language::ZhHans => "检查更新…",
+                    Language::En => "Check for Updates…",
+                },
+                CheckForUpdates,
+            )
+            .disabled(!updater::available()),
             MenuItem::action(i18n::settings_menu(language), OpenSettings),
             MenuItem::separator(),
             MenuItem::submenu(Menu::new(i18n::language_menu(language)).items([
@@ -223,6 +238,13 @@ fn main() {
         }
         cx.set_global(LanguagePreference(Language::from_env()));
         cx.set_global(Connections::default());
+        #[cfg(target_os = "macos")]
+        {
+            if !demo::enabled() {
+                updater::start();
+            }
+            cx.on_action(|_: &CheckForUpdates, _| updater::check());
+        }
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-w", CloseWindow, None),
