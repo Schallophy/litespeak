@@ -92,11 +92,18 @@ pub(crate) struct CopyChatMessage {
     pub key: u64,
 }
 
-/// Opens the create-child-channel form for the channel under the pointer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ChannelNameOperation {
+    CreateSubchannel,
+    Rename,
+}
+
+/// Opens the channel name form for the row under the pointer.
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
 #[action(namespace = desktop, no_json)]
-pub(crate) struct CreateSubchannel {
-    pub parent_id: i64,
+pub(crate) struct NameChannel {
+    pub channel_id: i64,
+    pub operation: ChannelNameOperation,
 }
 
 pub(crate) struct LanguagePreference(pub(crate) Language);

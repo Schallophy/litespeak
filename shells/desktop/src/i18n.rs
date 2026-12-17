@@ -212,6 +212,20 @@ pub fn create_subchannel(language: Language) -> &'static str {
     }
 }
 
+pub fn rename_channel(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "重命名频道",
+        Language::En => "Rename channel",
+    }
+}
+
+pub fn rename_channel_menu(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "重命名频道…",
+        Language::En => "Rename channel…",
+    }
+}
+
 pub fn channel_name(language: Language) -> &'static str {
     match language {
         Language::ZhHans => "频道名称",

@@ -897,6 +897,7 @@ impl Desktop {
         let connection =
             Connection::connect(1, config, address, account.map(|account| account.session()))?;
         self.reset_session(window, cx);
+        self.channel_name_prompt = None;
         self.connection = Some(connection);
         self.voice_input_fallback = false;
         self.voice_output_fallback = false;
@@ -1039,6 +1040,7 @@ impl Desktop {
         self.audio = None;
         self.connection = None;
         self.password_prompt = None;
+        self.channel_name_prompt = None;
         self.folded_channels.clear();
         self.fold_animations.clear();
         self.chat_selected = None;

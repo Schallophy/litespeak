@@ -30,8 +30,9 @@ use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::tooltip::Tooltip;
 
-use crate::app::{Desktop, SelfControl};
+use crate::app::{ChannelNamePrompt, Desktop, SelfControl};
 use crate::theme::*;
+use crate::{ChannelNameOperation, NameChannel, i18n};
 
 /// How far the members of a channel are indented under it.
 const MEMBER_INDENT: f32 = 26.;
@@ -169,31 +170,43 @@ pub(crate) fn self_state(
 }
 
 impl Desktop {
-    pub(crate) fn open_channel_create(
+    pub(crate) fn open_channel_name(
         &mut self,
-        parent_id: i64,
+        action: NameChannel,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self
+        let Some(connection) = self
             .connection
             .as_ref()
-            .is_some_and(|c| c.is_connected() && !c.ended)
-        {
+            .filter(|c| c.session.is_some() && c.is_connected() && !c.ended)
+        else {
             return;
-        }
+        };
+        let Some(channel) = connection
+            .snapshot
+            .channels
+            .iter()
+            .find(|channel| channel.id == action.channel_id)
+        else {
+            return;
+        };
+
         let name = cx.new(|cx| InputState::new(window, cx));
-        name.update(cx, |state, cx| {
-            state.set_placeholder(crate::i18n::channel_name(self.language), window, cx);
-            state.focus(window, cx);
+        name.update(cx, |input, cx| {
+            input.set_placeholder(i18n::channel_name(self.language), window, cx);
+            if action.operation == ChannelNameOperation::Rename {
+                input.set_value(channel.name.clone(), window, cx);
+            }
+            input.focus(window, cx);
         });
-        cx.subscribe_in(&name, window, Self::on_channel_create_input)
+        cx.subscribe_in(&name, window, Self::on_channel_name_input)
             .detach();
-        self.channel_create_prompt = Some(crate::app::ChannelCreatePrompt { parent_id, name });
+        self.channel_name_prompt = Some(ChannelNamePrompt { action, name });
         cx.notify();
     }
 
-    fn on_channel_create_input(
+    fn on_channel_name_input(
         &mut self,
         _: &gpui::Entity<InputState>,
         event: &InputEvent,
@@ -201,39 +214,66 @@ impl Desktop {
         cx: &mut Context<Self>,
     ) {
         if matches!(event, InputEvent::PressEnter { .. }) {
-            self.submit_channel_create(cx);
+            self.submit_channel_name(cx);
         }
     }
 
-    fn submit_channel_create(&mut self, cx: &mut Context<Self>) {
-        let Some(prompt) = self.channel_create_prompt.take() else {
+    fn submit_channel_name(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = self.channel_name_prompt.as_ref() else {
             return;
         };
-        let name = prompt.name.read(cx).value().trim().to_string();
-        if name.is_empty() {
-            self.channel_create_prompt = Some(prompt);
+        let input = prompt.name.read(cx);
+        let name = input.value().trim().to_string();
+        if input.is_composing() || name.is_empty() {
             return;
         }
-        if let Some(connection) = self
+
+        let NameChannel {
+            channel_id,
+            operation,
+        } = prompt.action;
+        self.channel_name_prompt = None;
+        cx.notify();
+
+        let Some(connection) = self
             .connection
             .as_mut()
-            .filter(|c| c.is_connected() && !c.ended)
-        {
-            let args = serde_json::json!({"parentId": prompt.parent_id, "name": name}).to_string();
-            let error = connection.exec("channel_create", &args);
-            if !error.is_empty() {
-                connection.push_error(&error);
-            }
+            .filter(|c| c.session.is_some() && c.is_connected() && !c.ended)
+        else {
+            return;
+        };
+        let (command, args) = match operation {
+            ChannelNameOperation::CreateSubchannel => (
+                "channel_create",
+                serde_json::json!({"parentId": channel_id, "name": name}),
+            ),
+            ChannelNameOperation::Rename => (
+                "channel_edit",
+                serde_json::json!({"channelId": channel_id, "name": name}),
+            ),
+        };
+        let error = connection.exec(command, &args.to_string());
+        if !error.is_empty() {
+            connection.push_error(&error);
         }
-        cx.notify();
     }
 
-    pub(crate) fn render_channel_create_prompt(
+    pub(crate) fn render_channel_name_prompt(
         &mut self,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let prompt = self.channel_create_prompt.as_ref()?;
+        let prompt = self.channel_name_prompt.as_ref()?;
         let language = self.language;
+        let (title, submit) = match prompt.action.operation {
+            ChannelNameOperation::CreateSubchannel => (
+                i18n::create_subchannel(language),
+                i18n::create_channel(language),
+            ),
+            ChannelNameOperation::Rename => {
+                let label = i18n::rename_channel(language);
+                (label, label)
+            }
+        };
         Some(
             div()
                 .absolute()
@@ -241,7 +281,7 @@ impl Desktop {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
-                        this.channel_create_prompt = None;
+                        this.channel_name_prompt = None;
                         cx.notify();
                     }),
                 )
@@ -265,12 +305,7 @@ impl Desktop {
                         .on_mouse_down(MouseButton::Left, |_, _, cx: &mut gpui::App| {
                             cx.stop_propagation()
                         })
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(TEXT))
-                                .child(crate::i18n::create_subchannel(language)),
-                        )
+                        .child(div().text_sm().text_color(rgb(TEXT)).child(title))
                         .child(
                             div()
                                 .h(px(CONTROL_HEIGHT))
@@ -293,7 +328,7 @@ impl Desktop {
                                 .gap_3()
                                 .child(
                                     div()
-                                        .id("channel-create-cancel")
+                                        .id("channel-name-cancel")
                                         .h(px(CONTROL_HEIGHT))
                                         .px(px(12.))
                                         .rounded_md()
@@ -307,7 +342,7 @@ impl Desktop {
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(|this, _, _, cx| {
-                                                this.channel_create_prompt = None;
+                                                this.channel_name_prompt = None;
                                                 cx.notify();
                                             }),
                                         )
@@ -315,7 +350,7 @@ impl Desktop {
                                 )
                                 .child(
                                     div()
-                                        .id("channel-create-submit")
+                                        .id("channel-name-submit")
                                         .h(px(CONTROL_HEIGHT))
                                         .px(px(12.))
                                         .rounded_md()
@@ -328,10 +363,10 @@ impl Desktop {
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(|this, _, _, cx| {
-                                                this.submit_channel_create(cx)
+                                                this.submit_channel_name(cx)
                                             }),
                                         )
-                                        .child(crate::i18n::create_channel(language)),
+                                        .child(submit),
                                 ),
                         ),
                 )
@@ -509,25 +544,31 @@ impl Desktop {
                             .child(format!("{}", row.user_count)),
                     )
                 });
+            let create = NameChannel {
+                channel_id,
+                operation: ChannelNameOperation::CreateSubchannel,
+            };
+            let rename = NameChannel {
+                channel_id,
+                operation: ChannelNameOperation::Rename,
+            };
             #[cfg(not(target_os = "macos"))]
             let channel_header = channel_header.context_menu(move |menu, _, _| {
-                menu.menu(
-                    crate::i18n::create_subchannel(language),
-                    Box::new(crate::CreateSubchannel {
-                        parent_id: channel_id,
-                    }),
-                )
+                menu.menu(i18n::create_subchannel(language), Box::new(create.clone()))
+                    .menu(
+                        i18n::rename_channel_menu(language),
+                        Box::new(rename.clone()),
+                    )
             });
             #[cfg(target_os = "macos")]
             let channel_header = channel_header.on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |_, event: &MouseDownEvent, window, cx| {
                     NativeMenu::new()
+                        .menu(i18n::create_subchannel(language), Box::new(create.clone()))
                         .menu(
-                            crate::i18n::create_subchannel(language),
-                            Box::new(crate::CreateSubchannel {
-                                parent_id: channel_id,
-                            }),
+                            i18n::rename_channel_menu(language),
+                            Box::new(rename.clone()),
                         )
                         .show(event.position, window, cx);
                 }),
@@ -940,5 +981,43 @@ struct Member {
     speaker_muted: bool,
     commander: bool,
     badges: Vec<gpui::SharedString>,
-    groups: Vec<gpui::SharedString>,
+    groups: Vec<GroupMark>,
+}
+
+struct GroupMark {
+    name: gpui::SharedString,
+    icon_id: i64,
+}
+
+impl GroupMark {
+    fn render(&self, index: usize) -> impl IntoElement {
+        let name = self.name.clone();
+        let mark = div()
+            .id(("member-group", index))
+            .flex_none()
+            .size(px(MEMBER_BADGE_SIZE))
+            .flex()
+            .items_center()
+            .justify_center()
+            .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx));
+
+        if let Some(path) = crate::group_icons::path_for(self.icon_id) {
+            mark.child(img(path).size_full())
+        } else {
+            let initial = self
+                .name
+                .chars()
+                .next()
+                .expect("group names are nonempty")
+                .to_ascii_uppercase()
+                .to_string();
+            mark.rounded(px(4.))
+                .bg(rgb(INPUT))
+                .border_1()
+                .border_color(rgb(HAIRLINE))
+                .text_color(rgb(TEXT))
+                .text_size(px(10.))
+                .child(initial)
+        }
+    }
 }

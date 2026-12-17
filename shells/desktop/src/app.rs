@@ -75,8 +75,8 @@ pub struct Desktop {
     /// floating layer over the window, not a row in the layout, so the tree
     /// does not jump when it opens.
     pub(crate) password_prompt: Option<ChannelPrompt>,
-    /// The new channel name and parent while the create prompt is open.
-    pub(crate) channel_create_prompt: Option<ChannelCreatePrompt>,
+    /// The name form for creating or renaming a channel.
+    pub(crate) channel_name_prompt: Option<ChannelNamePrompt>,
     /// Which conversation the chat is showing.
     pub(crate) chat_scope: crate::chat::ChatScope,
     /// The client the private conversation is with, or `0` for none.
@@ -181,9 +181,9 @@ pub(crate) struct ChannelPrompt {
     pub(crate) password: Entity<InputState>,
 }
 
-/// A small form for creating a child channel.
-pub(crate) struct ChannelCreatePrompt {
-    pub(crate) parent_id: i64,
+/// The channel and operation targeted by the name form.
+pub(crate) struct ChannelNamePrompt {
+    pub(crate) action: crate::NameChannel,
     pub(crate) name: Entity<InputState>,
 }
 
@@ -321,8 +321,8 @@ impl Render for Desktop {
                 this.open_privilege_key(window, cx);
             }))
             .on_action(
-                cx.listener(|this, action: &crate::CreateSubchannel, window, cx| {
-                    this.open_channel_create(action.parent_id, window, cx);
+                cx.listener(|this, action: &crate::NameChannel, window, cx| {
+                    this.open_channel_name(action.clone(), window, cx);
                 }),
             )
             .on_action(cx.listener(|this, _: &crate::Connect, window, cx| {
@@ -576,7 +576,7 @@ impl Render for Desktop {
                     .bg(rgba(0xFF4444CC))
             }))
             .children(self.render_password_prompt(cx))
-            .children(self.render_channel_create_prompt(cx))
+            .children(self.render_channel_name_prompt(cx))
     }
 }
 
@@ -702,7 +702,7 @@ pub fn open_window(cx: &mut App) {
                     folded_channels: HashSet::new(),
                     fold_animations: std::collections::HashMap::new(),
                     password_prompt: None,
-                    channel_create_prompt: None,
+                    channel_name_prompt: None,
                     chat_scope: crate::chat::ChatScope::Channel,
                     chat_peer: 0,
                     chat_peer_uid: String::new(),
