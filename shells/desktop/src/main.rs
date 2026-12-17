@@ -18,6 +18,7 @@ mod day_line;
 mod debug;
 mod demo;
 mod divider;
+mod group_icons;
 mod i18n;
 #[cfg(test)]
 mod layout_test;
@@ -133,6 +134,9 @@ impl AssetSource for Assets {
         if path.starts_with("badges/") {
             return Ok(badges::asset(path).map(Cow::Borrowed));
         }
+        if path.starts_with("group-icons/") {
+            return Ok(group_icons::asset(path).map(Cow::Borrowed));
+        }
         if let Some(bytes) = LucideIcons.load(path)? {
             return Ok(Some(bytes));
         }
@@ -147,6 +151,12 @@ impl AssetSource for Assets {
                 .iter()
                 .filter(|(name, _)| name.starts_with(path))
                 .map(|(name, _)| SharedString::from(*name)),
+        );
+        paths.extend(
+            group_icons::GROUP_ICONS
+                .iter()
+                .filter(|(_, name, _)| name.starts_with(path))
+                .map(|(_, name, _)| SharedString::from(*name)),
         );
         paths.sort();
         paths.dedup();

@@ -367,8 +367,8 @@ impl Desktop {
 
         // The tree is built from owned copies: the listeners below outlive
         // this call, so they cannot borrow the snapshot.
-        let channel_groups = visible_group_names(&snapshot.channel_groups);
-        let server_groups = visible_group_names(&snapshot.server_groups);
+        let channel_groups = visible_groups(&snapshot.channel_groups);
+        let server_groups = visible_groups(&snapshot.server_groups);
         let own_channel_id = snapshot.own_channel_id;
         let language = self.language;
         let tree: Vec<ChannelRow> = snapshot
@@ -415,7 +415,10 @@ impl Desktop {
                                         .iter()
                                         .filter_map(|id| server_groups.get(id)),
                                 )
-                                .map(|name| gpui::SharedString::from((*name).to_owned()))
+                                .map(|group| GroupMark {
+                                    name: group.name.trim().to_owned().into(),
+                                    icon_id: group.icon_id,
+                                })
                                 .collect(),
                         })
                         .collect(),
@@ -880,32 +883,13 @@ impl Desktop {
                             .children(member.badges.iter().map(|path| {
                                 img(path.clone()).flex_none().size(px(MEMBER_BADGE_SIZE))
                             }))
-                            .children(member.groups.iter().enumerate().map(|(index, name)| {
-                                let full_name = name.clone();
-                                let initial = name
-                                    .chars()
-                                    .next()
-                                    .expect("group names are nonempty")
-                                    .to_ascii_uppercase()
-                                    .to_string();
-                                div()
-                                    .id(("member-group", index))
-                                    .flex_none()
-                                    .size(px(MEMBER_BADGE_SIZE))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(4.))
-                                    .bg(rgb(INPUT))
-                                    .border_1()
-                                    .border_color(rgb(HAIRLINE))
-                                    .text_color(rgb(TEXT))
-                                    .text_size(px(10.))
-                                    .child(initial)
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(full_name.clone()).build(window, cx)
-                                    })
-                            })),
+                            .children(
+                                member
+                                    .groups
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(index, group)| group.render(index)),
+                            ),
                     )
                 },
             )
@@ -913,7 +897,9 @@ impl Desktop {
 }
 
 /// Index the groups Android would display, leaving membership order to the row.
-fn visible_group_names(groups: &[litespeak_client::state::GroupEntry]) -> HashMap<i64, &str> {
+fn visible_groups(
+    groups: &[litespeak_client::state::GroupEntry],
+) -> HashMap<i64, &litespeak_client::state::GroupEntry> {
     groups
         .iter()
         .filter_map(|group| {
@@ -922,7 +908,7 @@ fn visible_group_names(groups: &[litespeak_client::state::GroupEntry]) -> HashMa
                 && group.group_type != "template"
                 && !name.is_empty()
                 && !name.eq_ignore_ascii_case("Guest"))
-            .then_some((group.id, name))
+            .then_some((group.id, group))
         })
         .collect()
 }

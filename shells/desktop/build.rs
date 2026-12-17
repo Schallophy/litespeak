@@ -1,6 +1,16 @@
-use std::{collections::BTreeMap, env, fs, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    env, fs, io,
+    path::{Path, PathBuf},
+};
 
 fn main() {
+    let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
+    build_badges(&output);
+    build_group_icons(&output);
+}
+
+fn build_badges(output: &Path) {
     // Both shells use the same offline artwork. Prefer the PNGs provided for
     // badges whose SVGs needed a raster fallback on Android.
     let source = "../android/badges";
@@ -26,6 +36,29 @@ fn main() {
     }
     table.push_str("];\n");
 
-    let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     fs::write(output.join("badges.rs"), table).expect("write embedded badge table");
+}
+
+fn build_group_icons(output: &Path) {
+    let pack = "../icons/teamspeak-dark/dark.ts3_iconpack";
+    println!("cargo:rerun-if-changed={pack}");
+    let mut archive =
+        zip::ZipArchive::new(fs::File::open(pack).expect("open TeamSpeak dark icon pack"))
+            .expect("read TeamSpeak dark icon pack");
+    let mut table = String::from("pub(crate) static GROUP_ICONS: &[(i64, &str, &[u8])] = &[\n");
+    for id in [100, 200, 300, 500, 600] {
+        let file = format!("group_{id}.svg");
+        let entry = format!("gfx/dark/{file}");
+        let mut svg = archive
+            .by_name(&entry)
+            .unwrap_or_else(|error| panic!("{entry}: {error}"));
+        let mut destination =
+            fs::File::create(output.join(&file)).expect("create embedded group icon");
+        io::copy(&mut svg, &mut destination).expect("extract embedded group icon");
+        table.push_str(&format!(
+            "    ({id}, \"group-icons/{file}\", include_bytes!({file:?})),\n",
+        ));
+    }
+    table.push_str("];\n");
+    fs::write(output.join("group_icons.rs"), table).expect("write embedded group icon table");
 }

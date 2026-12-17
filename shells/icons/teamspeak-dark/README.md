@@ -22,8 +22,8 @@ shell converts it to its own format; the zip itself is not read at runtime.
   One icon, `moderated`, is converted from
   `tools/iconpack-overrides/moderated.svg` instead: the pack draws its "M" as
   `<text>` in a macOS-only font, which cannot be outlined portably.
-- `shells/desktop` — not wired yet; it reads the same zip when it starts
-  drawing the pack.
+- `shells/desktop` — Cargo extracts the five built-in group icons and embeds
+  their SVGs. The macOS bundle carries the icon pack license.
 
 The pack is BSD-3-Clause. `LICENSE-TEAMSPEAK-ICONS` here is the canonical text;
 the Android shell also copies it into its APK assets.
