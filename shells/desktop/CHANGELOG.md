@@ -1,5 +1,16 @@
 # Desktop changelog
 
+## desktop-v0.2.0 — 2026-12-17
+
+- Create top-level channels and subchannels from the channel tree and rename
+  existing channels when permitted.
+- Redeem server privilege keys and see server and channel groups beside members.
+- Configure voice shortcuts and select audio devices from native macOS menus.
+- Use a simplified connection dialog.
+- Refresh channel group membership after moves.
+- This Apple Silicon preview uses ad-hoc signing and has no notarization.
+  This build requires manual installation and updates.
+
 ## desktop-v0.1.0 — 2026-12-15
 
 Preview of the GPUI desktop app for macOS. Development is ongoing and features

@@ -4877,7 +4877,7 @@ dependencies = [
 
 [[package]]
 name = "litespeak-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "cocoa 0.26.0",
