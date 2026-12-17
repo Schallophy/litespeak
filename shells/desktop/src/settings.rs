@@ -15,8 +15,10 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::Popover;
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
+#[cfg(not(target_os = "macos"))]
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
+#[cfg(not(target_os = "macos"))]
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 #[cfg(target_os = "macos")]
 use gpui_kit::component::native_menu::NativeMenu;
@@ -255,28 +257,8 @@ impl Desktop {
             Language::ZhHans => "简体中文",
             Language::En => "English",
         };
-        let trigger = div()
-            .id("language-combo")
-            .debug_selector(|| "language-combo".to_string())
-            .h(px(28.))
-            .px(px(4.))
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .rounded(px(6.))
-            .cursor_pointer()
-            .hover(|this| this.bg(rgb(HOVER)))
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .text_color(rgb(TEXT))
-                    .child(current),
-            )
-            .child(
-                Icon::new(IconName::ChevronsUpDown)
-                    .with_size(px(14.))
-                    .text_color(rgb(MUTED)),
-            );
+        let trigger = dropdown_trigger("language-combo", current)
+            .debug_selector(|| "language-combo".to_string());
 
         // macOS shows the platform's own menu: a check beside the current
         // language, the system's material, and the system's dismissal. Nothing
@@ -693,6 +675,34 @@ impl Desktop {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = desktop, no_json)]
+pub(crate) struct SelectAudioDevice {
+    pub(crate) input: bool,
+    pub(crate) device: Option<String>,
+}
+
+impl Desktop {
+    pub(crate) fn select_audio_device(
+        &mut self,
+        action: &SelectAudioDevice,
+        cx: &mut Context<Self>,
+    ) {
+        if action.input {
+            self.voice_preferences.input_device = action.device.clone();
+            self.voice_input_fallback = false;
+        } else {
+            self.voice_preferences.output_device = action.device.clone();
+            self.voice_output_fallback = false;
+        }
+        self.push_to_talk_active = false;
+        self.microphone_test = None;
+        self.voice_preferences.save();
+        self.start_audio();
+        cx.notify();
+    }
+}
+
 fn device_button(
     input: bool,
     selected: Option<&String>,
@@ -702,7 +712,6 @@ fn device_button(
     cx: &mut Context<Desktop>,
 ) -> AnyElement {
     let devices = crate::voice::device_choices(input);
-    let desktop = cx.entity().downgrade();
     let selected = selected.cloned();
     let name = match selected.as_ref() {
         Some(id) if !fallback => devices
@@ -712,51 +721,105 @@ fn device_button(
         Some(_) => unavailable.to_owned(),
         None => default_name.to_owned(),
     };
-    Button::new(if input {
+    let choices = std::iter::once((None, default_name.to_owned()))
+        .chain(devices.into_iter().map(|(id, name)| (Some(id), name)))
+        .collect::<Vec<_>>();
+    let id = if input {
         "voice-input-device"
     } else {
         "voice-output-device"
-    })
-    .ghost()
-    .small()
-    .label(name)
-    .dropdown_menu(move |menu, _, _| {
-        std::iter::once((None, default_name.to_owned()))
-            .chain(
-                devices
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cx;
+        let trigger = dropdown_trigger(id, name).on_mouse_down(
+            MouseButton::Left,
+            move |event: &MouseDownEvent, window, cx| {
+                let menu = choices
                     .iter()
-                    .map(|(id, name)| (Some(id.clone()), name.clone())),
-            )
-            .fold(
-                menu.scrollable(true).max_h(px(220.)),
-                |menu, (value, name)| {
-                    let desktop = desktop.clone();
-                    menu.item(
-                        PopupMenuItem::new(name)
-                            .checked(!fallback && value == selected)
-                            .on_click(move |_, _, cx| {
-                                if let Some(entity) = desktop.upgrade() {
-                                    entity.update(cx, |this, cx| {
-                                        if input {
-                                            this.voice_preferences.input_device = value.clone();
-                                            this.voice_input_fallback = false;
-                                        } else {
-                                            this.voice_preferences.output_device = value.clone();
-                                            this.voice_output_fallback = false;
-                                        }
-                                        this.push_to_talk_active = false;
-                                        this.microphone_test = None;
-                                        this.voice_preferences.save();
-                                        this.start_audio();
-                                        cx.notify();
-                                    });
-                                }
+                    .fold(NativeMenu::new(), |menu, (device, name)| {
+                        menu.menu_with_check(
+                            name.clone(),
+                            device == &selected && !fallback,
+                            Box::new(SelectAudioDevice {
+                                input,
+                                device: device.clone(),
                             }),
-                    )
-                },
-            )
-    })
-    .into_any_element()
+                        )
+                    });
+                menu.show(event.position, window, cx);
+            },
+        );
+        div()
+            .w_full()
+            .flex()
+            .justify_end()
+            .child(trigger)
+            .into_any_element()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let desktop = cx.entity().downgrade();
+        Button::new(id)
+            .ghost()
+            .small()
+            .label(name)
+            .dropdown_menu(move |menu, _, _| {
+                choices.iter().fold(
+                    menu.scrollable(true).max_h(px(220.)),
+                    |menu, (device, name)| {
+                        let desktop = desktop.clone();
+                        let action = SelectAudioDevice {
+                            input,
+                            device: device.clone(),
+                        };
+                        menu.item(
+                            PopupMenuItem::new(name.clone())
+                                .checked(device == &selected && !fallback)
+                                .on_click(move |_, _, cx| {
+                                    if let Some(entity) = desktop.upgrade() {
+                                        entity.update(cx, |this, cx| {
+                                            this.select_audio_device(&action, cx)
+                                        });
+                                    }
+                                }),
+                        )
+                    },
+                )
+            })
+            .into_any_element()
+    }
+}
+
+fn dropdown_trigger(id: &'static str, label: impl Into<gpui::SharedString>) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .min_w(px(0.))
+        .h(px(28.))
+        .px(px(4.))
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|this| this.bg(rgb(HOVER)))
+        .child(
+            div()
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(13.))
+                .text_color(rgb(TEXT))
+                .child(label.into()),
+        )
+        .child(
+            div().flex_none().flex().items_center().child(
+                Icon::new(IconName::ChevronsUpDown)
+                    .with_size(px(14.))
+                    .text_color(rgb(MUTED)),
+            ),
+        )
 }
 
 /// A group's title, outside its container, with what sits on its right.

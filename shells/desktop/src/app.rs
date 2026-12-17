@@ -317,6 +317,11 @@ impl Render for Desktop {
                 this.show_settings = true;
                 cx.notify();
             }))
+            .on_action(
+                cx.listener(|this, action: &crate::settings::SelectAudioDevice, _, cx| {
+                    this.select_audio_device(action, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &crate::UsePrivilegeKey, window, cx| {
                 this.open_privilege_key(window, cx);
             }))
