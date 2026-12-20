@@ -15,6 +15,7 @@ use tracing::{Span, info_span};
 use tsproto_packets::packets::*;
 use tsproto_types::crypto::EccKeyPubP256;
 
+use crate::algorithms as algs;
 use crate::packet_codec::PacketCodec;
 use crate::resend::{PacketId, PartialPacketId, Resender, ResenderState};
 use crate::{Error, MAX_UDP_PACKET_LENGTH, Result, UDP_SINK_CAPACITY};
@@ -102,6 +103,15 @@ pub struct Connection {
     /// The address of the other side, where packets are coming from and going
     /// to.
     pub address: SocketAddr,
+    /// Whether a packet from a different source address may move this
+    /// connection to that address when it authenticates with the session's
+    /// keys (or, for an unencrypted packet, carries its shared MAC).
+    ///
+    /// The server enables this once a client is established: an outage that
+    /// changes the client's UDP source port or NAT mapping should not kill a
+    /// connection whose peer still has its keys. The client side leaves it
+    /// off.
+    pub allow_peer_roaming: bool,
 
     pub resender: Resender,
     pub codec: PacketCodec,
@@ -177,6 +187,7 @@ impl Connection {
             span,
             params: None,
             address,
+            allow_peer_roaming: false,
             resender: Default::default(),
             codec: Default::default(),
             udp_socket,
@@ -312,6 +323,49 @@ impl Connection {
         }
     }
 
+    /// Whether a packet from another address authenticates as this peer's.
+    ///
+    /// Encrypted packets must decrypt with the session's shared IV; that MAC
+    /// check is what makes moving the peer address safe. Unencrypted packets
+    /// (Ping/Pong, plaintext voice) carry the session's shared MAC instead.
+    fn authenticates_peer(&mut self, data: &[u8]) -> bool {
+        let dir = if self.is_client {
+            Direction::S2C
+        } else {
+            Direction::C2S
+        };
+        let Ok(packet) = InPacket::try_new(dir, data) else {
+            return false;
+        };
+        let p_type = packet.header().packet_type();
+        if p_type == PacketType::Init {
+            return false;
+        }
+        let id = packet.header().packet_id();
+        let (in_recv_win, gen_id, _, _) = self.in_receive_window(p_type, id);
+        // A stale duplicate (for example a delayed datagram from the old
+        // address) is outside the receive window and must not move the peer
+        // address back after a migration.
+        if !in_recv_win {
+            return false;
+        }
+        let unencrypted = packet.header().flags().contains(Flags::UNENCRYPTED);
+        let Some(params) = self.params.as_mut() else {
+            return false;
+        };
+        if unencrypted {
+            return packet.header().mac() == &params.shared_mac;
+        }
+        let encrypted_class = matches!(
+            p_type,
+            PacketType::Ack | PacketType::AckLow | PacketType::Voice | PacketType::VoiceWhisper
+        ) || in_recv_win;
+        if !encrypted_class {
+            return false;
+        }
+        algs::decrypt(&packet, gen_id, &params.shared_iv, &mut params.key_cache).is_ok()
+    }
+
     fn handle_udp_packet(
         &mut self,
         cx: &mut Context,
@@ -320,9 +374,15 @@ impl Connection {
     ) -> Result<()> {
         let _span = self.span.clone().entered();
         if addr != self.address {
-            self.stream_items
-                .push_back(StreamItem::Error(Error::WrongAddress));
-            return Ok(());
+            if self.allow_peer_roaming && self.authenticates_peer(&udp_buffer) {
+                self.address = addr;
+            } else {
+                if !self.allow_peer_roaming {
+                    self.stream_items
+                        .push_back(StreamItem::Error(Error::WrongAddress));
+                }
+                return Ok(());
+            }
         }
 
         let dir = if self.is_client {

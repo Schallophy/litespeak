@@ -1204,6 +1204,28 @@ now accepts 0 as "not assigned yet"), and the first enter-view fragment then
 has to be checked against the client's `not connected` parser state. Those are
 protocol/ordering issues, not licence cryptography.
 
+## Connection timeout and peer roaming
+
+The transport resender is the only liveness timeout for an established
+connection: it pings every second and ends the connection after 30 seconds
+without an ack or pong (`ResendConfig::normal_timeout`). The session loop has no
+second application-level idle timer; an earlier 60-second timer never fired
+before the transport's 30-second one and was removed so there is one source of
+truth.
+
+The server follows an established client to a new UDP source address when a
+packet from it authenticates as that session's: encrypted packets must decrypt
+with the session's shared IV, and unencrypted packets (Ping/Pong, plaintext
+voice) must carry its shared MAC, with the packet id inside the receive window
+so a delayed datagram from the old address cannot move it back. The dispatcher
+looks up the session by client id (encrypted C2S headers) or shared MAC
+(unencrypted headers), then moves the route, the session table and any
+handover entry to the new address. A network outage or NAT rebind therefore
+continues the same session without a new handshake while the client still
+considers the connection alive. Once the client's own transport timeout fires
+it discards the keys and reconnects fresh; that is a fast reconnect, not
+roaming.
+
 ## Whisper
 
 A whisper is addressed to specific clients, channels or groups by the speaker, so

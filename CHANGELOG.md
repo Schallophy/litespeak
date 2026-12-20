@@ -6,6 +6,25 @@ and [`shells/android/CHANGELOG.md`](shells/android/CHANGELOG.md). Entries below
 predate that split and may mention client changes because the packages shared
 one version then.
 
+## server-v0.6.0 — 2026-12-20
+
+- Follow an established client to a new UDP source address after a network
+  outage or NAT rebind, as long as the packet authenticates with the session's
+  shared IV (encrypted) or shared MAC (unencrypted) and is inside the receive
+  window. The dispatcher now routes an unknown peer's packet to the session by
+  client id or shared MAC, updates the route, session/handover table and the
+  live member address; the client keeps its connection instead of timing out
+  and reconnecting. Stale duplicates from the old address cannot move it back.
+- Remove the duplicate 60-second application idle timer from the command loop.
+  The transport resender's 30-second timeout is the single liveness timeout;
+  the old timer never fired first for an established connection and only made
+  the effective timeout look like 60 seconds in logs and comments.
+- An outage longer than the client's own transport timeout still drops the
+  client (it discards its session keys); roaming covers source-address changes
+  while the client still believes the connection is alive.
+- No configuration or persistent database migration is needed when upgrading
+  from 0.5.8. The hot-upgrade limitation for 0.5.5 and older still applies.
+
 ## server-v0.5.8 — 2026-12-20
 
 - Combine a client's server groups by best value instead of summing them. A

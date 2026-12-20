@@ -76,6 +76,30 @@ impl Sessions {
         entries.insert(handover.peer, handover);
     }
 
+    /// Moves a live session to a new peer address after the client roamed.
+    ///
+    /// Both the live set and any published handover state are keyed by the
+    /// peer address, so both have to follow the connection or the next
+    /// handover would look for it at the old address.
+    pub fn move_peer(&self, old: std::net::SocketAddr, new: std::net::SocketAddr) {
+        if old == new {
+            return;
+        }
+        {
+            let mut live = self.live.lock().unwrap_or_else(|error| error.into_inner());
+            live.remove(&old);
+            live.insert(new);
+        }
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(mut handover) = entries.remove(&old) {
+            handover.peer = new;
+            entries.insert(new, handover);
+        }
+    }
+
     /// Registers a session that started.
     pub fn join(&self, peer: std::net::SocketAddr) {
         let mut live = self.live.lock().unwrap_or_else(|error| error.into_inner());

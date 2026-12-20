@@ -15,3 +15,5 @@ mod multi_server_live;
 mod official_import;
 #[path = "persistence_live.rs"]
 mod persistence_live;
+#[path = "roaming.rs"]
+mod roaming;
