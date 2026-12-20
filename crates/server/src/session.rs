@@ -49,7 +49,7 @@ use tsproto_types::crypto::EccKeyPubP256;
 
 use crate::commands::{Dispatcher, ServerConfig};
 use crate::handshake::Handshake;
-use crate::socket::ClientSocket;
+use crate::socket::{ClientSocket, Incoming, Router};
 use crate::wire::{WriteArg, command as new_command};
 use crate::world::World;
 
@@ -82,7 +82,7 @@ pub async fn serve(
     udp: Arc<UdpSocket>,
     peer: SocketAddr,
     local: SocketAddr,
-    incoming: UnboundedReceiver<Vec<u8>>,
+    incoming: Incoming,
     world: Arc<World>,
     config: ServerConfig,
 ) -> Result<(), SessionError> {
@@ -112,7 +112,7 @@ pub async fn serve_with_files(
     udp: Arc<UdpSocket>,
     peer: SocketAddr,
     local: SocketAddr,
-    incoming: UnboundedReceiver<Vec<u8>>,
+    incoming: Incoming,
     world: Arc<World>,
     config: ServerConfig,
     files_dir: std::path::PathBuf,
@@ -141,7 +141,7 @@ pub async fn serve_resumed(
     udp: Arc<UdpSocket>,
     peer: SocketAddr,
     local: SocketAddr,
-    incoming: UnboundedReceiver<Vec<u8>>,
+    incoming: Incoming,
     world: Arc<World>,
     config: ServerConfig,
     files_dir: std::path::PathBuf,
@@ -156,7 +156,8 @@ pub async fn serve_resumed(
     // The socket counts the sends, so the report can tell a server that stopped
     // writing from a peer that stopped answering.
     let sent = Arc::new(std::sync::Mutex::new(crate::diagnostics::Sent::default()));
-    let socket = ClientSocket::with_sent(udp, peer, incoming, local, Arc::clone(&sent));
+    let Incoming { packets, router } = incoming;
+    let socket = ClientSocket::with_sent(udp, packets, local, Arc::clone(&sent));
     let mut connection = Connection::new(false, peer, Box::new(socket));
     connection.resender.set_state(ResenderState::Connecting);
     // What this connection last did, so a session that ends can say whether
@@ -177,6 +178,7 @@ pub async fn serve_resumed(
         voice_bind,
         resumed,
         sessions,
+        &router,
     )
     .await;
     // A session that ended is worth a line: "connection timed out" says the
@@ -212,6 +214,7 @@ async fn serve_inner(
     voice_bind: Option<Arc<dyn Fn(u16) -> std::io::Result<u16> + Send + Sync>>,
     resumed: Option<crate::handover::SessionHandover>,
     sessions: Arc<crate::sessions::Sessions>,
+    router: &Router,
 ) -> Result<(), SessionError> {
     let mut handshake = Handshake::with_identity(peer, config.identity.clone());
     let mut client_key: Option<EccKeyPubP256> = None;
@@ -242,6 +245,7 @@ async fn serve_inner(
             voice_bind,
             resumed,
             sessions,
+            router,
         )
         .await;
     }
@@ -1005,6 +1009,7 @@ async fn serve_inner(
         diagnostics,
         sent,
         &sessions,
+        router,
     )
     .await;
 
@@ -1045,6 +1050,7 @@ async fn resume_session(
     voice_bind: Option<Arc<dyn Fn(u16) -> std::io::Result<u16> + Send + Sync>>,
     resumed: crate::handover::SessionHandover,
     sessions: Arc<crate::sessions::Sessions>,
+    router: &Router,
 ) -> Result<(), SessionError> {
     let client_id = resumed.client_id;
     // The keys and the packet numbering come back, so the client keeps
@@ -1092,6 +1098,7 @@ async fn resume_session(
         diagnostics,
         sent,
         &sessions,
+        router,
     )
     .await;
 
@@ -1422,7 +1429,22 @@ async fn goodbye(
 /// Removes a session from the table when it ends, however it ends.
 struct Registration<'a> {
     sessions: &'a crate::sessions::Sessions,
+    router: &'a Router,
     peer: SocketAddr,
+}
+
+impl Registration<'_> {
+    /// Records that the connection moved to a new source address after a
+    /// network outage/NAT rebind.
+    fn migrate(&mut self, new_peer: SocketAddr) {
+        let old_peer = self.peer;
+        if old_peer == new_peer {
+            return;
+        }
+        self.sessions.move_peer(old_peer, new_peer);
+        self.router.migrate(old_peer, new_peer);
+        self.peer = new_peer;
+    }
 }
 
 impl Drop for Registration<'_> {
@@ -1432,7 +1454,34 @@ impl Drop for Registration<'_> {
         // as a session with no member behind it.
         self.sessions.leave(self.peer);
         self.sessions.forget(self.peer);
+        self.router.forget(self.peer);
     }
+}
+
+/// Copies a peer-address change into the diagnostics and the live member
+/// record once the transport accepted a packet from the new address.
+fn notice_peer_change(
+    connection: &Connection,
+    current_peer: &mut SocketAddr,
+    registration: &mut Registration<'_>,
+    diagnostics: &mut crate::diagnostics::Diagnostics,
+    world: &Arc<World>,
+    client_id: u16,
+) {
+    let new_peer = connection.address;
+    if new_peer == *current_peer {
+        return;
+    }
+    let old_peer = *current_peer;
+    log::info!("client {client_id}: peer address changed from {old_peer} to {new_peer}");
+    registration.migrate(new_peer);
+    *current_peer = new_peer;
+    diagnostics.peer = new_peer;
+    world.with_state(|state| {
+        if let Some(client) = state.clients.get_mut(&client_id) {
+            client.ip = new_peer.ip().to_string();
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1445,6 +1494,7 @@ async fn run_command_loop(
     diagnostics: &mut crate::diagnostics::Diagnostics,
     sent: &Arc<std::sync::Mutex<crate::diagnostics::Sent>>,
     sessions: &crate::sessions::Sessions,
+    router: &Router,
 ) -> Result<(), SessionError> {
     // The stock client drops an otherwise healthy connection after ~30 s
     // without server traffic; a real server sends a Ping keepalive. Send one
@@ -1452,36 +1502,47 @@ async fn run_command_loop(
     // with an extra packet).
     // Register before the first packet is handled, so a handover that arrives
     // before the session's first tick knows this session exists.
+    // The connection is established. From here on a packet from a new source
+    // address that authenticates with this session's keys may move the peer
+    // address instead of being dropped as unknown.
+    connection.allow_peer_roaming = true;
     sessions.join(connection.address);
-    let _registration = Registration {
+    let mut registration = Registration {
         sessions,
+        router,
         peer: connection.address,
     };
+    if let Some(params) = connection.params.as_ref() {
+        router.identify(connection.address, client_id, params.shared_mac);
+    }
+    let mut current_peer = connection.address;
     let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(20));
     keepalive.tick().await;
     // The resender updates its counters asynchronously; a one-second tick
     // keeps `clientinfo`/`serverinfo` current even while the client is silent.
     let mut stats_tick = tokio::time::interval(std::time::Duration::from_secs(1));
     stats_tick.tick().await;
-    // Transport idle timeout. A client that stops sending anything — not even
-    // the Pong it owes for a server Ping — is gone, but UDP sending does not
-    // fail, so without this the session and its nickname stay registered
-    // forever and the client cannot reconnect under the same name. Every
-    // received packet, including a Pong, resets the deadline.
-    const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+    // The transport's resender is the single liveness timeout: it pings every
+    // second and ends the connection after 30 s without an ack or pong. There
+    // is no second application-level idle timer to disagree with it.
     // Inbound packet counters live in the resender. Command/Audio items
     // reach `connection.next()`, but Pong/Ping/Ack packets are consumed by the
-    // resender and only change these counters. Without this check a healthy
-    // client that is merely idle would be dropped every 60 seconds — which is
-    // exactly what 0.2.2 did.
+    // resender and only change these counters. They feed the diagnostics
+    // snapshot below.
     let mut last_inbound_packets = inbound_packet_count(connection);
     // How often to report a still-running session, in seconds. Off by default:
     // a healthy server has nothing to say every few seconds.
     let snapshot_interval = crate::diagnostics::interval();
     let mut snapshot_counter: u64 = 0;
-    let idle = tokio::time::sleep(IDLE_TIMEOUT);
-    tokio::pin!(idle);
     loop {
+        notice_peer_change(
+            connection,
+            &mut current_peer,
+            &mut registration,
+            diagnostics,
+            world,
+            client_id,
+        );
         let item = tokio::select! {
             // A handover wants this session's state at the moment it starts.
             // The state is published and the session parks: it must not send
@@ -1513,16 +1574,14 @@ async fn run_command_loop(
                 let inbound_packets = inbound_packet_count(connection);
                 if inbound_packets > last_inbound_packets {
                     last_inbound_packets = inbound_packets;
-                    idle.as_mut()
-                        .reset(tokio::time::Instant::now() + IDLE_TIMEOUT);
                     diagnostics.received();
                 }
                 // A session whose member is gone has nothing left to serve.
                 // That happens on a fast reconnect: the new connection
                 // replaces the old member, and the old session would otherwise
                 // keep its socket, its nickname in the session table and its
-                // place in the next handover until the idle timeout. Ending it
-                // here is what keeps one client to one session.
+                // place in the next handover until its transport times out.
+                // Ending it here is what keeps one client to one session.
                 if !world.with_state(|state| state.clients.contains_key(&client_id)) {
                     log::info!("client {client_id}: replaced or removed, ending the session");
                     return Ok(());
@@ -1564,13 +1623,6 @@ async fn run_command_loop(
                     }
                 }
                 continue;
-            }
-            _ = &mut idle => {
-                log::info!(
-                    "client {client_id}: no packet for {} s, ending the session",
-                    IDLE_TIMEOUT.as_secs()
-                );
-                return Ok(());
             }
             item = connection.next() => item,
             // A packet another session produced for this one. Sending it here is
@@ -1619,8 +1671,6 @@ async fn run_command_loop(
                 | Ok(StreamItem::S2CInit(_))
         );
         if peer_traffic {
-            idle.as_mut()
-                .reset(tokio::time::Instant::now() + IDLE_TIMEOUT);
             diagnostics.received();
         }
 
@@ -1668,8 +1718,8 @@ async fn run_command_loop(
                 // That happens on a fast reconnect: the new connection
                 // replaces the old member, and the old session would otherwise
                 // keep its socket, its nickname in the session table and its
-                // place in the next handover until the idle timeout. Ending it
-                // here is what keeps one client to one session.
+                // place in the next handover until its transport times out.
+                // Ending it here is what keeps one client to one session.
                 if !world.with_state(|state| state.clients.contains_key(&client_id)) {
                     log::info!("client {client_id}: replaced or removed, ending the session");
                     return Ok(());

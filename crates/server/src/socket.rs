@@ -39,11 +39,10 @@ const MAX_PACKET: usize = 4096;
 pub struct ClientSocket {
     /// The server's socket, used for every send.
     udp: Arc<UdpSocket>,
-    /// The peer this connection belongs to, reported as the sender of everything
-    /// that arrives on `incoming`.
-    peer: SocketAddr,
-    /// Packets the dispatcher routed to this peer.
-    incoming: Mutex<mpsc::UnboundedReceiver<Vec<u8>>>,
+    /// Packets the dispatcher routed to this connection, with the address
+    /// each datagram actually came from (which may change after a network
+    /// outage/NAT rebind).
+    incoming: Mutex<mpsc::UnboundedReceiver<(SocketAddr, Vec<u8>)>>,
     /// The address the socket is bound to, for `Connection`'s span.
     local: SocketAddr,
     /// When the last packet left for this peer, and how many have.
@@ -57,30 +56,21 @@ impl ClientSocket {
     /// Wraps the shared socket for one peer.
     pub fn new(
         udp: Arc<UdpSocket>,
-        peer: SocketAddr,
-        incoming: mpsc::UnboundedReceiver<Vec<u8>>,
+        incoming: mpsc::UnboundedReceiver<(SocketAddr, Vec<u8>)>,
         local: SocketAddr,
     ) -> Self {
-        Self::with_sent(
-            udp,
-            peer,
-            incoming,
-            local,
-            Arc::new(Mutex::new(Sent::default())),
-        )
+        Self::with_sent(udp, incoming, local, Arc::new(Mutex::new(Sent::default())))
     }
 
     /// Wraps the shared socket for one peer, with a shared view of its sends.
     pub fn with_sent(
         udp: Arc<UdpSocket>,
-        peer: SocketAddr,
-        incoming: mpsc::UnboundedReceiver<Vec<u8>>,
+        incoming: mpsc::UnboundedReceiver<(SocketAddr, Vec<u8>)>,
         local: SocketAddr,
         sent: Arc<Mutex<Sent>>,
     ) -> Self {
         Self {
             udp,
-            peer,
             incoming: Mutex::new(incoming),
             local,
             sent,
@@ -98,7 +88,7 @@ impl Socket for ClientSocket {
             Err(poisoned) => poisoned.into_inner(),
         };
         match incoming.poll_recv(cx) {
-            Poll::Ready(Some(data)) => {
+            Poll::Ready(Some((peer, data))) => {
                 // A datagram larger than the buffer would be truncated; drop it
                 // rather than hand the codec a half packet it would misparse.
                 if data.len() > buf.remaining() {
@@ -107,7 +97,7 @@ impl Socket for ClientSocket {
                     return Poll::Pending;
                 }
                 buf.put_slice(&data);
-                Poll::Ready(Ok(self.peer))
+                Poll::Ready(Ok(peer))
             }
             // The dispatcher is gone: the server is shutting down.
             Poll::Ready(None) => Poll::Ready(Err(io::Error::new(
@@ -147,6 +137,125 @@ impl Socket for ClientSocket {
     }
 }
 
+/// What a session sends back to the dispatcher.
+#[derive(Debug)]
+enum Control {
+    /// Associate this peer with the tokens that identify its packets:
+    /// the assigned client id (in encrypted headers) and the shared MAC (in
+    /// unencrypted headers).
+    Identify {
+        peer: SocketAddr,
+        client_id: u16,
+        shared_mac: [u8; 8],
+    },
+    /// The connection accepted a packet from a new source address and moved
+    /// there; route subsequent datagrams for it to the new address.
+    Migrate { old: SocketAddr, new: SocketAddr },
+    /// The session ended; forget its routing tokens.
+    Forget { peer: SocketAddr },
+}
+
+/// A cloneable handle a session uses to tell the dispatcher how to recognise
+/// its packets after a network change.
+#[derive(Clone, Debug)]
+pub(crate) struct Router {
+    control: mpsc::UnboundedSender<Control>,
+}
+
+impl Router {
+    pub(crate) fn identify(&self, peer: SocketAddr, client_id: u16, shared_mac: [u8; 8]) {
+        let _ = self.control.send(Control::Identify {
+            peer,
+            client_id,
+            shared_mac,
+        });
+    }
+
+    pub(crate) fn migrate(&self, old: SocketAddr, new: SocketAddr) {
+        if old != new {
+            let _ = self.control.send(Control::Migrate { old, new });
+        }
+    }
+
+    pub(crate) fn forget(&self, peer: SocketAddr) {
+        let _ = self.control.send(Control::Forget { peer });
+    }
+}
+
+/// One session's packet queue, plus the handle it uses to update its route.
+///
+/// Bundled so `spawn` keeps its small signature and a session always gets the
+/// router that belongs to the dispatcher that created it.
+pub struct Incoming {
+    pub(crate) packets: mpsc::UnboundedReceiver<(SocketAddr, Vec<u8>)>,
+    pub(crate) router: Router,
+}
+
+/// A packet from an unknown source address is routed to a known session when
+/// its header identifies one: encrypted headers name the client id, and
+/// unencrypted headers carry the session's shared MAC. The connection itself
+/// still verifies the MAC before moving its address.
+fn roaming_target(
+    data: &[u8],
+    by_client: &HashMap<u16, SocketAddr>,
+    by_mac: &HashMap<[u8; 8], SocketAddr>,
+) -> Option<SocketAddr> {
+    use tsproto_packets::packets::{Direction, Flags, InPacket, PacketType};
+    let packet = InPacket::try_new(Direction::C2S, data).ok()?;
+    let header = packet.header();
+    if header.packet_type() == PacketType::Init {
+        return None;
+    }
+    if header.flags().contains(Flags::UNENCRYPTED) {
+        by_mac.get(header.mac()).copied()
+    } else {
+        let client_id = header.client_id()?;
+        if client_id == 0 {
+            return None;
+        }
+        by_client.get(&client_id).copied()
+    }
+}
+
+fn apply_control(
+    control: Control,
+    routes: &mut HashMap<SocketAddr, Route>,
+    by_client: &mut HashMap<u16, SocketAddr>,
+    by_mac: &mut HashMap<[u8; 8], SocketAddr>,
+) {
+    match control {
+        Control::Identify {
+            peer,
+            client_id,
+            shared_mac,
+        } => {
+            by_client.insert(client_id, peer);
+            by_mac.insert(shared_mac, peer);
+        }
+        Control::Migrate { old, new } => {
+            if old != new {
+                if let Some(route) = routes.remove(&old) {
+                    routes.insert(new, route);
+                }
+                for peer in by_client.values_mut() {
+                    if *peer == old {
+                        *peer = new;
+                    }
+                }
+                for peer in by_mac.values_mut() {
+                    if *peer == old {
+                        *peer = new;
+                    }
+                }
+            }
+        }
+        Control::Forget { peer } => {
+            by_client.retain(|_, known| *known != peer);
+            by_mac.retain(|_, known| *known != peer);
+        }
+    }
+}
+
 /// A peer's live session, and the signal that it has ended.
 ///
 /// The signal matters: a session can end without its queue being closed, because
@@ -155,7 +264,7 @@ impl Socket for ClientSocket {
 /// peer's retries would be routed into a queue nobody reads, which looks exactly
 /// like a server that stopped answering.
 struct Route {
-    packets: mpsc::UnboundedSender<Vec<u8>>,
+    packets: mpsc::UnboundedSender<(SocketAddr, Vec<u8>)>,
     finished: tokio::sync::watch::Receiver<bool>,
 }
 
@@ -207,7 +316,7 @@ impl Route {
 /// fresh session, not vanish into the finished one's queue.
 pub async fn dispatch<F>(udp: Arc<UdpSocket>, spawn: F) -> io::Result<()>
 where
-    F: FnMut(SocketAddr, mpsc::UnboundedReceiver<Vec<u8>>, tokio::sync::watch::Sender<bool>),
+    F: FnMut(SocketAddr, Incoming, tokio::sync::watch::Sender<bool>),
 {
     dispatch_until(udp, spawn, &Never, &Resumed::default()).await
 }
@@ -276,9 +385,15 @@ pub async fn dispatch_until<F>(
     resumed: &Resumed,
 ) -> io::Result<()>
 where
-    F: FnMut(SocketAddr, mpsc::UnboundedReceiver<Vec<u8>>, tokio::sync::watch::Sender<bool>),
+    F: FnMut(SocketAddr, Incoming, tokio::sync::watch::Sender<bool>),
 {
     let mut routes: HashMap<SocketAddr, Route> = HashMap::new();
+    let mut by_client: HashMap<u16, SocketAddr> = HashMap::new();
+    let mut by_mac: HashMap<[u8; 8], SocketAddr> = HashMap::new();
+    let (control_tx, mut control_rx) = mpsc::unbounded_channel();
+    let router = Router {
+        control: control_tx,
+    };
     let mut buf = vec![0u8; MAX_PACKET];
 
     // A session that was handed over is running already: its client is
@@ -295,7 +410,11 @@ where
                 finished: finished_rx,
             },
         );
-        spawn(peer, rx, finished_tx);
+        let incoming = Incoming {
+            packets: rx,
+            router: router.clone(),
+        };
+        spawn(peer, incoming, finished_tx);
     }
 
     loop {
@@ -303,13 +422,21 @@ where
             log::info!("the dispatcher stopped reading the socket");
             return Ok(());
         }
-        let (len, peer) = match udp.recv_from(&mut buf).await {
-            Ok(r) => r,
-            Err(e) => {
-                // A connected UDP socket reports an ICMP error for the *previous*
-                // send on the next receive. That is one peer's problem, not the
-                // server's, so the loop keeps going.
-                log::warn!("receiving a datagram failed: {e}");
+        let (len, peer) = tokio::select! {
+            result = udp.recv_from(&mut buf) => match result {
+                Ok(r) => r,
+                Err(e) => {
+                    // A connected UDP socket reports an ICMP error for the *previous*
+                    // send on the next receive. That is one peer's problem, not the
+                    // server's, so the loop keeps going.
+                    log::warn!("receiving a datagram failed: {e}");
+                    continue;
+                }
+            },
+            control = control_rx.recv() => {
+                if let Some(control) = control {
+                    apply_control(control, &mut routes, &mut by_client, &mut by_mac);
+                }
                 continue;
             }
         };
@@ -323,9 +450,9 @@ where
             // is the one in hand — so it starts a new session instead of being
             // queued for a task that has returned.
             if !route.ended() {
-                match route.packets.send(data) {
+                match route.packets.send((peer, data)) {
                     Ok(()) => continue,
-                    Err(returned) => packet = Some(returned.0),
+                    Err(returned) => packet = Some(returned.0.1),
                 }
             } else {
                 packet = Some(data);
@@ -351,6 +478,16 @@ where
         // keys for them.
         let handed_over = handed;
         if !handed_over && !data.starts_with(b"TS3INIT1") {
+            // An established peer may come back from a different source port
+            // after a network outage (or a NAT rebind). Route its authenticated
+            // packets to the session that owns its client id/shared MAC; the
+            // connection verifies the MAC and moves its address there.
+            if let Some(target) = roaming_target(&data, &by_client, &by_mac)
+                && let Some(route) = routes.get(&target)
+                && !route.ended()
+            {
+                let _ = route.packets.send((peer, data));
+            }
             continue;
         }
 
@@ -358,7 +495,7 @@ where
         let (finished_tx, finished_rx) = tokio::sync::watch::channel(false);
         // A send on this queue cannot fail before the receiver is moved into the
         // session: it exists right here.
-        let _ = tx.send(data);
+        let _ = tx.send((peer, data));
         routes.insert(
             peer,
             Route {
@@ -366,7 +503,11 @@ where
                 finished: finished_rx,
             },
         );
-        spawn(peer, rx, finished_tx);
+        let incoming = Incoming {
+            packets: rx,
+            router: router.clone(),
+        };
+        spawn(peer, incoming, finished_tx);
     }
 }
 
@@ -378,7 +519,7 @@ where
 /// which is an ordinary command, not an init packet.
 pub async fn dispatch_resumed<F>(udp: Arc<UdpSocket>, spawn: F, resumed: Resumed) -> io::Result<()>
 where
-    F: FnMut(SocketAddr, mpsc::UnboundedReceiver<Vec<u8>>, tokio::sync::watch::Sender<bool>),
+    F: FnMut(SocketAddr, Incoming, tokio::sync::watch::Sender<bool>),
 {
     dispatch_until(udp, spawn, &Never, &resumed).await
 }
@@ -478,6 +619,89 @@ mod tests {
         dispatch.abort();
     }
 
+    fn c2s_packet(client_id: u16, flags: u8, packet_type: u8, mac: [u8; 8], id: u16) -> Vec<u8> {
+        let mut packet = vec![0u8; 13];
+        packet[..8].copy_from_slice(&mac);
+        packet[8..10].copy_from_slice(&id.to_be_bytes());
+        packet[10..12].copy_from_slice(&client_id.to_be_bytes());
+        packet[12] = flags | packet_type;
+        packet
+    }
+
+    /// A known session keeps receiving its packets from a new source address,
+    /// and the dispatcher follows the session after it moves.
+    #[tokio::test]
+    async fn a_packet_from_a_new_address_finds_its_session() {
+        let server = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("bind"));
+        let addr = server.local_addr().expect("addr");
+        let first = UdpSocket::bind("127.0.0.1:0").await.expect("first client");
+        let first_addr = first.local_addr().expect("first addr");
+        let moved = UdpSocket::bind("127.0.0.1:0").await.expect("moved client");
+        let moved_addr = moved.local_addr().expect("moved addr");
+
+        let sessions = Arc::new(Mutex::new(Vec::<Incoming>::new()));
+        let recorded = sessions.clone();
+        let dispatch = tokio::spawn(async move {
+            dispatch(server, move |_peer, incoming, _finished| {
+                recorded.lock().expect("lock").push(incoming);
+            })
+            .await
+        });
+
+        first.send_to(b"TS3INIT1\x00", addr).await.expect("init");
+        wait_for(|| sessions.lock().expect("lock").len() == 1).await;
+
+        let client_id = 7;
+        let shared_mac = [0xAB; 8];
+        {
+            let sessions = sessions.lock().expect("lock");
+            sessions[0]
+                .router
+                .identify(first_addr, client_id, shared_mac);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        // An unencrypted ping names the session by shared MAC.
+        let ping = c2s_packet(0, 0x80, 4, shared_mac, 1);
+        moved.send_to(&ping, addr).await.expect("ping");
+        wait_for(|| {
+            let mut sessions = sessions.lock().expect("lock");
+            matches!(sessions[0].packets.try_recv(), Ok((peer, data)) if peer == moved_addr && data == ping)
+        })
+        .await;
+
+        // An encrypted command names it by the client id in the header.
+        let command = c2s_packet(client_id, 0, 2, [0; 8], 2);
+        moved.send_to(&command, addr).await.expect("command");
+        wait_for(|| {
+            let mut sessions = sessions.lock().expect("lock");
+            matches!(sessions[0].packets.try_recv(), Ok((peer, data)) if peer == moved_addr && data == command)
+        })
+        .await;
+
+        // Once the session reports the move, packets from the new address go
+        // through the direct route even without a routable token.
+        {
+            let sessions = sessions.lock().expect("lock");
+            sessions[0].router.migrate(first_addr, moved_addr);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let opaque = c2s_packet(0, 0, 2, [0; 8], 3);
+        moved.send_to(&opaque, addr).await.expect("opaque");
+        wait_for(|| {
+            let mut sessions = sessions.lock().expect("lock");
+            matches!(sessions[0].packets.try_recv(), Ok((peer, data)) if peer == moved_addr && data == opaque)
+        })
+        .await;
+
+        assert_eq!(
+            sessions.lock().expect("lock").len(),
+            1,
+            "roaming started a second session"
+        );
+        dispatch.abort();
+    }
+
     /// Waits for `done`, with a bound so a broken dispatcher fails instead of
     /// hanging the suite.
     async fn wait_for(done: impl Fn() -> bool) {
@@ -502,11 +726,13 @@ mod tests {
 
         let (tx_a, rx_a) = mpsc::unbounded_channel();
         let (tx_b, rx_b) = mpsc::unbounded_channel();
-        let a = ClientSocket::new(server.clone(), "127.0.0.1:1".parse().unwrap(), rx_a, addr);
-        let b = ClientSocket::new(server.clone(), "127.0.0.1:2".parse().unwrap(), rx_b, addr);
+        let a = ClientSocket::new(server.clone(), rx_a, addr);
+        let b = ClientSocket::new(server.clone(), rx_b, addr);
 
-        tx_a.send(vec![1, 2, 3]).expect("queue is open");
-        tx_b.send(vec![9]).expect("queue is open");
+        tx_a.send(("127.0.0.1:1".parse().unwrap(), vec![1, 2, 3]))
+            .expect("queue is open");
+        tx_b.send(("127.0.0.1:2".parse().unwrap(), vec![9]))
+            .expect("queue is open");
 
         let mut buf = [0u8; 16];
         let mut read_buf = ReadBuf::new(&mut buf);

@@ -1108,7 +1108,7 @@ fn spawn_session(
     udp: Arc<UdpSocket>,
     local: std::net::SocketAddr,
     peer: std::net::SocketAddr,
-    incoming: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    incoming: litespeak_server::socket::Incoming,
     finished: tokio::sync::watch::Sender<bool>,
     files_dir: std::path::PathBuf,
     transfers: Arc<Transfers>,
