@@ -11,10 +11,14 @@
 //!
 //! Each source is a map `permid -> (value, negated, skip)`. Resolution walks the
 //! sources in order, stops at the first `skip`, and adds every value that is not
-//! negated, subtracting the ones that are. That is the documented algorithm, and
-//! it is what makes "Server Admin can do anything" and "a channel can require
-//! more talk power than the server default" both expressible without special
-//! cases.
+//! negated, subtracting the ones that are.
+//!
+//! Server groups are the exception: a client can be in several of them, and a
+//! stock server takes the best value in that tier rather than adding the groups
+//! together. [`combine_groups`] does that before the sources are resolved — the
+//! highest positive value wins, or the lowest negated value when any group
+//! negates the permission. Without it a client in both Guest and Server Admin
+//! needed move power 100 instead of 75 and no admin could move another admin.
 //!
 //! # Grants
 //!
@@ -998,6 +1002,49 @@ pub fn admin_server_query_grants() -> Grants {
     grants
 }
 
+/// Combines a client's server groups into one grant set for the server-group
+/// tier.
+///
+/// A stock server picks the best value in the tier, not the sum: the highest
+/// positive grant, or the lowest negated grant when any group negates the
+/// permission. This is why an admin who is still in the default Guest group can
+/// move another admin: `i_client_needed_move_power` is `max(25, 75) = 75`, not
+/// `100`.
+pub fn combine_groups<'a>(groups: impl IntoIterator<Item = &'a Grants>) -> Grants {
+    let mut positive: BTreeMap<u32, Grant> = BTreeMap::new();
+    let mut negated: BTreeMap<u32, Grant> = BTreeMap::new();
+    let mut skipped = std::collections::BTreeSet::new();
+    for grants in groups {
+        for (&permid, &grant) in grants {
+            if grant.skip {
+                skipped.insert(permid);
+            }
+            let signed = |g: Grant| if g.negated { -g.value } else { g.value };
+            if grant.negated {
+                let entry = negated.entry(permid).or_insert(grant);
+                if signed(grant) < signed(*entry) {
+                    *entry = grant;
+                }
+            } else {
+                let entry = positive.entry(permid).or_insert(grant);
+                if signed(grant) > signed(*entry) {
+                    *entry = grant;
+                }
+            }
+        }
+    }
+    // A negated grant in any server group beats the positive values.
+    for (permid, grant) in negated {
+        positive.insert(permid, grant);
+    }
+    for permid in skipped {
+        if let Some(grant) = positive.get_mut(&permid) {
+            grant.skip = true;
+        }
+    }
+    positive
+}
+
 /// The permission value needed to pass a check, defaulting to "any non-negative
 /// value is enough" for boolean permissions.
 fn needed_value(permid: u32) -> i32 {
@@ -1114,6 +1161,43 @@ mod tests {
         let power = grants(&[(known::i_client_talk_power(), Grant::allow(50))]);
         assert!(at_least(&[&power], known::i_client_talk_power(), 50));
         assert!(!at_least(&[&power], known::i_client_talk_power(), 51));
+    }
+
+    /// Multiple server groups pick the highest positive value, not their sum.
+    #[test]
+    fn server_groups_take_the_highest_value_not_the_sum() {
+        let admin = grants(&[
+            (known::i_client_move_power(), Grant::allow(75)),
+            (known::i_client_needed_move_power(), Grant::allow(75)),
+        ]);
+        let guest = grants(&[(known::i_client_needed_move_power(), Grant::allow(25))]);
+        let combined = combine_groups([&admin, &guest]);
+        assert_eq!(
+            combined
+                .get(&known::i_client_needed_move_power())
+                .map(|grant| grant.value),
+            Some(75),
+            "Guest + Server Admin must keep the admin's needed power, not 25 + 75"
+        );
+        assert_eq!(
+            combined
+                .get(&known::i_client_move_power())
+                .map(|grant| grant.value),
+            Some(75)
+        );
+    }
+
+    /// A negated server group wins over a positive one, with its negative value.
+    #[test]
+    fn a_negated_server_group_beats_the_positive_value() {
+        let high = grants(&[(known::i_client_talk_power(), Grant::allow(100))]);
+        let penalty = grants(&[(known::i_client_talk_power(), Grant::deny(30))]);
+        let combined = combine_groups([&high, &penalty]);
+        assert!(combined[&known::i_client_talk_power()].negated);
+        assert_eq!(
+            resolve(&[&combined], known::i_client_talk_power()),
+            -30
+        );
     }
 
     /// The named ids are real permissions, not typos.

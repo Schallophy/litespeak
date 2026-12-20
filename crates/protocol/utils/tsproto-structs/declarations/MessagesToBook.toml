@@ -122,6 +122,9 @@ from = "ClientChannelGroupChanged"
 id = ["ClientId"]
 to = "Client"
 operation = "update"
+properties = [
+	{ from="ChannelGroupIndex", to="InheritedChannelGroupFromChannel" },
+]
 
 [[rule]]
 from = "ClientEnterView"

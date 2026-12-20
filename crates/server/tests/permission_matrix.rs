@@ -540,6 +540,38 @@ fn poking_a_strong_client_is_refused() {
     assert_ne!(error_id(&allowed), Some(2568), "{}", body(&allowed));
 }
 
+/// Multiple server groups are combined by best value, not added. A client that
+/// is still in the default Guest group after being made a Server Admin has a
+/// needed move power of `max(25, 75) = 75`, so another admin can move it. When
+/// the groups were summed (25 + 75 = 100) the move was refused with
+/// `insufficient permissions (i_client_move_power)`.
+#[test]
+fn moving_an_admin_who_is_also_in_guest_uses_the_highest_needed_power() {
+    let (world, d, guest, admin) = two_clients();
+    world.with_state(|state| {
+        let guest_db = state
+            .database
+            .values()
+            .find(|row| row.uid == "guest-uid")
+            .expect("guest row")
+            .database_id;
+        state.promote_to_admin(guest_db);
+    });
+    put_in_second_channel(&world, guest);
+    let moved = d.handle(admin, format!("clientmove clid={guest} cid=1").as_bytes());
+    assert_ne!(
+        error_id(&moved),
+        Some(2568),
+        "moving a client in two server groups was refused: {}",
+        body(&moved)
+    );
+    assert!(
+        body(&moved).contains("notifyclientmoved"),
+        "the target was not moved: {}",
+        body(&moved)
+    );
+}
+
 /// Poking is limited by the target's `i_client_needed_poke_power`.
 ///
 /// The comparison is `>=` (the server's own `permissiondoc.txt`: "equal or

@@ -320,6 +320,12 @@ The table in `permissions.rs` is generated from `Permissions.csv` by
 Resolution follows the documented order: a client's own
 grants beat its server groups, which beat its channel group, which beats the
 channel's own. Each entry can be negated (subtract) or set to stop resolution.
+A client's server groups are combined as one tier before resolution: when it is
+in more than one group the best value wins — highest positive, or lowest when
+negated — rather than the groups being summed. Summing made a client left in
+Guest after being given Server Admin need move power `25 + 75 = 100`, so another
+admin (power 75) was refused with `insufficient permissions`
+(`i_client_move_power`).
 
 On the wire, numeric ids are the official 3.13.9 numbering
 (`official_ids.rs`, generated from a live `permissionlist`, 496 entries including

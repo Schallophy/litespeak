@@ -1111,13 +1111,17 @@ impl State {
             {
                 sources.push(in_channel.clone());
             }
-            // 2. The client's server groups.
-            for group in &row.server_groups {
-                if let Some(group) = self.server_groups.iter().find(|g| g.id == *group)
-                    && !group.permissions.is_empty()
-                {
-                    sources.push(group.permissions.clone());
-                }
+            // 2. The client's server groups, combined as one tier: the best
+            // value wins rather than the groups being summed.
+            let groups: Vec<&crate::perm::Grants> = row
+                .server_groups
+                .iter()
+                .filter_map(|id| self.server_groups.iter().find(|g| g.id == *id))
+                .map(|group| &group.permissions)
+                .collect();
+            let combined = crate::perm::combine_groups(groups);
+            if !combined.is_empty() {
+                sources.push(combined);
             }
             // 3. The client's channel group — unless the client holds
             // `b_client_skip_channelgroup_permissions`. That right is resolved
@@ -1146,12 +1150,15 @@ impl State {
             // nothing: a client that lost its row would otherwise be unable to
             // talk, move or whisper, which looks like a broken server rather
             // than a missing row.
-            for group in &client.server_groups {
-                if let Some(group) = self.server_groups.iter().find(|g| g.id == *group)
-                    && !group.permissions.is_empty()
-                {
-                    sources.push(group.permissions.clone());
-                }
+            let groups: Vec<&crate::perm::Grants> = client
+                .server_groups
+                .iter()
+                .filter_map(|id| self.server_groups.iter().find(|g| g.id == *id))
+                .map(|group| &group.permissions)
+                .collect();
+            let combined = crate::perm::combine_groups(groups);
+            if !combined.is_empty() {
+                sources.push(combined);
             }
             let skips_channel_group = {
                 let refs: Vec<&crate::perm::Grants> = sources.iter().collect();
@@ -2431,7 +2438,7 @@ impl World {
         member: u16,
         from: u64,
         to: u64,
-        [moved, entered, left]: [&OutPacket; 3],
+        [moved, group_changed, entered, left]: [&OutPacket; 4],
     ) {
         let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let (state, peers) = &*guard;
@@ -2444,7 +2451,10 @@ impl World {
                         viewer.is_none_or(|v| v.sees_channel(from)),
                         viewer.is_none_or(|v| v.sees_channel(to)),
                     ) {
-                        (true, true) => moved,
+                        (true, true) => {
+                            let _ = peer.sender.send(moved.clone());
+                            group_changed
+                        }
                         (false, true) => entered,
                         (true, false) => left,
                         (false, false) => continue,
