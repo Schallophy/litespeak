@@ -6,6 +6,18 @@ and [`shells/android/CHANGELOG.md`](shells/android/CHANGELOG.md). Entries below
 predate that split and may mention client changes because the packages shared
 one version then.
 
+## server-v0.5.8 — 2026-12-20
+
+- Combine a client's server groups by best value instead of summing them. A
+  client that was still in Guest after being given Server Admin resolved
+  `i_client_needed_move_power` to `25 + 75 = 100`, so another Server Admin
+  (move power 75) could not move it and got `insufficient permissions`
+  (`i_client_move_power`). The stock rule is the highest positive value in the
+  tier, or the lowest negated one. Moving ordinary clients worked because their
+  single-group needed power was below 75.
+- No configuration or persistent database migration is needed when upgrading
+  from 0.5.7. The hot-upgrade limitation for 0.5.5 and older still applies.
+
 ## server-v0.5.7 — 2026-12-16
 
 - Refresh the channel-group source after a move even when the group stays the
