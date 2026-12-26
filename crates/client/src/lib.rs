@@ -234,22 +234,22 @@ impl Session {
         // connection thread's. Copying field by field here keeps the two names
         // apart — a shell that says `server_password` never has to know that the
         // loop calls it something else.
-        let handle = handle::Handle::create(handle::ConnectParams {
-            address: config.address,
-            identity: config.identity,
-            nickname: config.nickname,
-            server_password: config.server_password,
-            channel: config.channel,
-            channel_password: config.channel_password,
-            version_profile: config.version,
-            privilege_key: config.privilege_key,
-            start_muted: config.start_muted,
-            myts,
-            hardware_id: config.hardware_id,
-        })?;
-        if let Some(engine) = account {
-            handle.inner().set_account_engine(engine);
-        }
+        let handle = handle::Handle::create_attached(
+            handle::ConnectParams {
+                address: config.address,
+                identity: config.identity,
+                nickname: config.nickname,
+                server_password: config.server_password,
+                channel: config.channel,
+                channel_password: config.channel_password,
+                version_profile: config.version,
+                privilege_key: config.privilege_key,
+                start_muted: config.start_muted,
+                myts,
+                hardware_id: config.hardware_id,
+            },
+            account,
+        )?;
         Ok(Session { handle })
     }
 

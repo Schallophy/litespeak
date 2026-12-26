@@ -237,7 +237,7 @@ impl Connection {
         let avatars = &mut self.avatars;
         let session = self.session.as_ref();
         let source = self.avatar_source.as_ref();
-        avatars.request(
+        changed |= avatars.request(
             &self.snapshot,
             source,
             self.snapshot.own_client_id,

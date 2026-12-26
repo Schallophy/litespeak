@@ -127,6 +127,7 @@ enum Step {
     Item(Option<Result<StreamItem, crate::session::Error>>),
     Command(Command),
     CommandsClosed,
+    Avatar(Result<Option<(String, String)>, &'static str>),
     Tick,
     /// A capture frame is complete and can go out.
     Capture,
@@ -204,6 +205,7 @@ pub async fn run(
     // prevent. Retrying can only help when the requested name has no suffix.
     let can_append_suffix =
         !nickname.is_empty() && !nickname.ends_with(|c: char| c.is_ascii_digit());
+    let avatar_account = myts.as_ref().and_then(|_| inner.account_engine());
     let mut reached_session = false;
     'attempt: for attempt in 0..MAX_NAME_ATTEMPTS {
         let candidate = if attempt == 0 {
@@ -233,8 +235,14 @@ pub async fn run(
         // The provider comes from the caller — a session that is already signed
         // in — not from this connection: the login that produces the proof
         // happens on the account side, and `clientinit` is the first packet.
+        let announced_account = Arc::new(std::sync::OnceLock::new());
         if let Some(provider) = myts.clone() {
-            options = options.myts(provider);
+            let announced_account = announced_account.clone();
+            options = options.myts_fn(move |iv| {
+                let account = provider(iv).filter(|params| !params.is_empty())?;
+                let _ = announced_account.set(account.my_teamspeak_id.clone());
+                Some(account)
+            });
         }
         // The server password is not the channel password: one unlocks the
         // server, the other a channel inside it, and a server can require
@@ -333,6 +341,23 @@ pub async fn run(
         // When this client last sent its own tracked Ping.
         let mut last_ping = Instant::now();
 
+        // Look up the reference while the voice session is running. Stock
+        // clients announce their account data after initserver.
+        let mut avatar_lookup = std::pin::pin!(async {
+            match avatar_account.as_ref() {
+                Some(account) => {
+                    tokio::time::timeout(Duration::from_secs(8), account.avatar_announcement())
+                        .await
+                        .map_err(|_| "timed out")
+                        .and_then(|result| result.map_err(|_| "lookup failed"))
+                }
+                None => Ok(None),
+            }
+        });
+        let mut lookup_pending = avatar_account.is_some();
+        let mut avatar_reference: Option<(String, String)> = None;
+        let mut avatar_announced = false;
+
         // Reaching here means the handshake succeeded and the client is in; a
         // later nickname refusal is the only way back to the next attempt.
         reached_session = true;
@@ -342,6 +367,24 @@ pub async fn run(
                 if tokio::time::Instant::now() >= deadline {
                     log::info!("Disconnect wait timed out; closing anyway");
                     break 'session;
+                }
+            }
+
+            if !inner.is_connected() {
+                avatar_announced = false;
+            } else if !avatar_announced
+                && let Some((account_id, file_name)) = avatar_reference.as_ref()
+                && goodbye_deadline.is_none()
+                && announced_account.get() == Some(account_id)
+            {
+                avatar_announced = true;
+                let command = myts_avatar_command(file_name);
+                match command.send_with_result(&mut connection) {
+                    Ok(handle) => {
+                        inner.record_command_name(handle.0, "updatemytsdata");
+                        log::debug!("Sent myTeamSpeak avatar reference");
+                    }
+                    Err(_) => log::debug!("Could not send myTeamSpeak avatar reference"),
                 }
             }
 
@@ -355,10 +398,23 @@ pub async fn run(
                     },
                     _ = ticker.tick() => Step::Tick,
                     _ = capture.tick() => Step::Capture,
+                    avatar = &mut avatar_lookup, if lookup_pending => Step::Avatar(avatar),
                 }
             };
 
             match step {
+                Step::Avatar(result) => {
+                    lookup_pending = false;
+                    match result {
+                        Ok(reference) => {
+                            if reference.is_none() {
+                                log::debug!("No shareable myTeamSpeak avatar reference");
+                            }
+                            avatar_reference = reference;
+                        }
+                        Err(reason) => log::debug!("myTeamSpeak avatar reference {reason}"),
+                    }
+                }
                 Step::CommandsClosed => {
                     log::info!("Handle dropped; closing the connection");
                     break 'session;
@@ -592,6 +648,17 @@ pub async fn run(
     inner.clear_audio();
     inner.push_event(QueuedEvent::new("disconnected"));
     log::info!("Connection thread stopped");
+}
+
+fn myts_avatar_command(file_name: &str) -> OutCommand {
+    let mut command = OutCommand::new(
+        Direction::C2S,
+        Flags::empty(),
+        PacketType::Command,
+        "updatemytsdata",
+    );
+    command.write_arg("myts_avatar", &file_name);
+    command
 }
 
 /// Returns false when the session is over.
@@ -5216,6 +5283,15 @@ fn describe_stream_error(error: &crate::session::Error) -> (String, &'static str
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn myts_avatar_update_uses_the_account_data_command() {
+        let command = super::myts_avatar_command("avatar-alice.png");
+        assert_eq!(
+            command.into_packet().content(),
+            b"updatemytsdata myts_avatar=avatar-alice.png"
+        );
+    }
+
     use super::*;
 
     /// An empty list is answered with `error 1281`, not an empty body.

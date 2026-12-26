@@ -16,6 +16,7 @@
 //! the new one, and two members using the same picture share one file.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 
@@ -123,10 +124,11 @@ impl Avatars {
         source: Option<&AvatarSource>,
         own_id: Option<i32>,
         mut exec: impl FnMut(&str, &str) -> String,
-    ) {
-        self.collect_results();
+    ) -> bool {
+        let completed = self.collect_results();
+        let cached = self.ready.len() + self.myts_ready.len();
         if self.dir.as_os_str().is_empty() {
-            return;
+            return completed;
         }
 
         let mut budget = REQUESTS_PER_POLL;
@@ -143,6 +145,7 @@ impl Avatars {
 
             self.request_account(user, source, own_id == Some(user.id));
         }
+        completed || cached != self.ready.len() + self.myts_ready.len()
     }
 
     /// This client's own account picture, when it is on disk.
@@ -288,21 +291,24 @@ impl Avatars {
     }
 
     /// Picks up what the workers finished since the last poll.
-    fn collect_results(&mut self) {
+    fn collect_results(&mut self) -> bool {
         let Some((_, receiver)) = &self.results else {
-            return;
+            return false;
         };
+        let mut changed = false;
         while let Ok((key, outcome)) = receiver.try_recv() {
             self.myts_inflight = self.myts_inflight.saturating_sub(1);
             match outcome {
                 Ok(path) => {
                     self.myts_ready.insert(key, path);
+                    changed = true;
                 }
                 Err(reason) => {
                     self.myts_failed.insert(key, reason);
                 }
             }
         }
+        changed
     }
 
     /// A transfer finished. If the file is one of ours, the picture is ready.
@@ -334,6 +340,21 @@ impl Avatars {
     }
 }
 
+/// Writes through a unique temporary file so two tabs can cache the same image.
+fn cache_account_picture(dir: &Path, key: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let path = dir.join(format!("{key}.img"));
+    let written = (|| -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        temp.write_all(bytes)?;
+        temp.persist(&path)?;
+        Ok(())
+    })();
+    written
+        .map(|()| path)
+        .map_err(|error| format!("cannot store the avatar: {error}"))
+}
+
 /// Fetches one account avatar and stores its bytes, on the calling thread.
 fn fetch_account(
     source: AvatarSource,
@@ -343,18 +364,7 @@ fn fetch_account(
     sender: Sender<MytsResult>,
 ) {
     let outcome = match source.by_file(&file_name) {
-        Ok(Some(avatar)) => {
-            let path = dir.join(format!("{key}.img"));
-            let written = std::fs::create_dir_all(&dir).and_then(|()| {
-                let temp = dir.join(format!("{key}.part"));
-                std::fs::write(&temp, &avatar.bytes)?;
-                std::fs::rename(&temp, &path)
-            });
-            match written {
-                Ok(()) => Ok(path),
-                Err(e) => Err(format!("cannot store the avatar: {e}")),
-            }
-        }
+        Ok(Some(avatar)) => cache_account_picture(&dir, &key, &avatar.bytes),
         Ok(None) => Err("the account service has no picture for it".to_string()),
         Err(e) => Err(e.message),
     };
@@ -364,18 +374,7 @@ fn fetch_account(
 /// Fetches this client's own account avatar, on the calling thread.
 fn fetch_own(source: AvatarSource, dir: PathBuf, sender: Sender<MytsResult>) {
     let outcome = match source.own() {
-        Ok(Some(avatar)) => {
-            let path = dir.join(format!("{OWN}.img"));
-            let written = std::fs::create_dir_all(&dir).and_then(|()| {
-                let temp = dir.join(format!("{OWN}.part"));
-                std::fs::write(&temp, &avatar.bytes)?;
-                std::fs::rename(&temp, &path)
-            });
-            match written {
-                Ok(()) => Ok(path),
-                Err(e) => Err(format!("cannot store the avatar: {e}")),
-            }
-        }
+        Ok(Some(avatar)) => cache_account_picture(&dir, OWN, &avatar.bytes),
         Ok(None) => Err("the account has no picture".to_string()),
         Err(e) => Err(e.message),
     };
@@ -566,6 +565,23 @@ mod tests {
         });
         assert_eq!(calls, 0);
         assert_eq!(avatars.picture("", "a..p"), Some(file.as_path()));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_account_worker_requests_a_redraw_when_its_picture_arrives() {
+        let (mut avatars, dir) = cache();
+        let (tx, rx) = std::sync::mpsc::channel();
+        avatars.results = Some((tx.clone(), rx));
+        let reference = "avatar-alice";
+        let key = myts_key(reference);
+        let path = cache_account_picture(&avatars.myts_dir, &key, b"picture").unwrap();
+        tx.send((key, Ok(path.clone()))).unwrap();
+
+        let snapshot = snapshot_with(1, "", "", reference);
+        assert!(avatars.request(&snapshot, None, None, |_, _| unreachable!()));
+        assert_eq!(avatars.picture("", "avatar-alice"), Some(path.as_path()));
+        assert!(!avatars.request(&snapshot, None, None, |_, _| unreachable!()));
         let _ = fs::remove_dir_all(dir);
     }
 

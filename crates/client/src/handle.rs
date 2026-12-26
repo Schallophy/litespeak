@@ -203,6 +203,13 @@ impl Handle {
     /// positionally-identical `String`s, so a caller cannot pass the channel
     /// password where the server password belongs.
     pub fn create(params: ConnectParams) -> Result<Handle, String> {
+        Self::create_attached(params, None)
+    }
+
+    pub(crate) fn create_attached(
+        params: ConnectParams,
+        account: Option<Arc<crate::account::AccountEngine>>,
+    ) -> Result<Handle, String> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -213,20 +220,10 @@ impl Handle {
         let (commands, command_rx) = mpsc::unbounded_channel();
         let inner = Arc::new(Inner::new(commands));
 
-        // No account side is created here.
-        //
-        // It used to be: every connection session started a second runtime with
-        // two threads, even though most sessions never sign in. A desktop shell
-        // that opens one session per server paid that per tab, and — worse —
-        // each session carried its own account state, so switching servers meant
-        // logging in again.
-        //
-        // The account belongs to the application, not to a connection. A shell
-        // builds one with `Session::account_only`, signs in once, and either
-        // keeps it separate (reading its snapshot and events) or hands it over
-        // with `Handle::attach_account`, which is what makes a connection carry
-        // the myTS proof and answer account commands. A shell that only wants to
-        // talk needs neither.
+        // Attach the shared account before starting the connection task.
+        if let Some(account) = account {
+            inner.set_account_engine(account);
+        }
 
         // The event queue, the snapshot and the identity all outlive every
         // connection attempt, so a shell keeps reading them across a reconnect.

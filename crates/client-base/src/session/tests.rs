@@ -43,3 +43,17 @@ fn negative_iconid() {
 fn big_iconid() {
     test_iconid("18446744073225738240", 3811153920);
 }
+
+#[test]
+fn an_avatar_update_carries_the_relayed_reference() {
+    let message =
+        parse_msg("notifyclientupdated clid=2 client_myteamspeak_avatar=avatar-alice.png");
+    let InMessage::ClientUpdated(entries) = message else {
+        panic!("expected a client update");
+    };
+    let entry = entries.iter().next().unwrap();
+    assert_eq!(
+        entry.my_team_speak_avatar.as_deref(),
+        Some("avatar-alice.png")
+    );
+}

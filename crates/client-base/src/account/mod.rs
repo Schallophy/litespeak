@@ -2452,6 +2452,35 @@ impl AccountEngine {
         }
     }
 
+    /// Resolves the avatar file name for an enabled voice connection.
+    /// The account session and storage URL stay on the account side.
+    pub async fn avatar_announcement(&self) -> AccountResult<Option<(String, String)>> {
+        let account = self.require_account()?;
+        let Some(identity) = account.identity.as_ref() else {
+            return Ok(None);
+        };
+        let profile = self
+            .handle()
+            .and_then(|inner| {
+                inner.with_state(|snapshot| {
+                    (snapshot.account.uuid == account.uuid)
+                        .then(|| snapshot.account.profile.clone())
+                })
+            })
+            .unwrap_or_default();
+        let name = avatar::announcement_file_name(
+            &self.http,
+            &account.session,
+            &identity.my_teamspeak_id,
+            &profile,
+        )
+        .await?;
+        Ok(name.map(|name| {
+            use base64::prelude::*;
+            (BASE64_STANDARD.encode(&identity.my_teamspeak_id), name)
+        }))
+    }
+
     /// Fetches the signed-in account's myTeamSpeak avatar.
     ///
     /// **Blocking on purpose**: this is a read-only call a shell makes when it

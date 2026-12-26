@@ -206,6 +206,67 @@ pub async fn fetch_self(
     }
 }
 
+/// Resolves the opaque file name that can be shared with a voice server.
+pub(super) async fn announcement_file_name(
+    http: &Http,
+    session: &str,
+    myts_id: &[u8],
+    profile: &Value,
+) -> AccountResult<Option<String>> {
+    let reference = match reference_from_profile(profile) {
+        Some(reference) => Some(reference),
+        None => self_file_name(http, session, Some(myts_id))
+            .await?
+            .as_deref()
+            .and_then(reference_from_str),
+    };
+    match reference {
+        Some(AvatarReference::FileName(name)) => Ok(is_announcement_name(&name).then_some(name)),
+        Some(AvatarReference::Url(url)) => {
+            let Ok(original) = url::Url::parse(&url) else {
+                return Ok(None);
+            };
+            let Some(name) = original.path_segments().and_then(Iterator::last) else {
+                return Ok(None);
+            };
+            if !is_announcement_name(name) {
+                return Ok(None);
+            }
+            // A storage URL is not an announcement. Verify that the name
+            // resolves to the same object before relaying just the name.
+            let urls = request_signed_urls(http, session, name).await?;
+            let Some(resolved) = urls.iter().find(|entry| entry.file_name == name) else {
+                return Ok(None);
+            };
+            let same_path = url::Url::parse(&resolved.signed_url).is_ok_and(|resolved| {
+                resolved.origin() == original.origin() && resolved.path() == original.path()
+            });
+            // The two account endpoints may return different storage aliases.
+            // In that case verify the file contents instead of dropping the name.
+            let same_object = if same_path {
+                true
+            } else {
+                let images = tokio::try_join!(
+                    download(http, original.as_str()),
+                    download(http, &resolved.signed_url),
+                );
+                images.is_ok_and(|(original, resolved)| original.bytes == resolved.bytes)
+            };
+            Ok(same_object.then(|| name.to_owned()))
+        }
+        None => Ok(None),
+    }
+}
+
+fn is_announcement_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+}
+
 async fn download(http: &Http, url: &str) -> AccountResult<Avatar> {
     let reply = http.download(url).await?;
     if reply.status != 200 {
@@ -227,6 +288,20 @@ async fn download(http: &Http, url: &str) -> AccountResult<Avatar> {
 }
 
 async fn signed_url(http: &Http, session: &str, file_name: &str) -> AccountResult<String> {
+    let urls = request_signed_urls(http, session, file_name).await?;
+    let chosen = urls
+        .iter()
+        .find(|entry| entry.file_name == file_name)
+        .or_else(|| urls.first())
+        .ok_or_else(|| "the avatar service returned no signed URL".to_string())?;
+    Ok(chosen.signed_url.clone())
+}
+
+async fn request_signed_urls(
+    http: &Http,
+    session: &str,
+    file_name: &str,
+) -> AccountResult<Vec<SignedUrl>> {
     let payload = signed_url_request(session, file_name);
     let reply = http
         .cloud("/user", "requestAvatarSignedUrl", &payload)
@@ -241,13 +316,7 @@ async fn signed_url(http: &Http, session: &str, file_name: &str) -> AccountResul
             ),
         ));
     }
-    let urls = decode_signed_urls(&reply.body)?;
-    let chosen = urls
-        .iter()
-        .find(|entry| entry.file_name == file_name)
-        .or_else(|| urls.first())
-        .ok_or_else(|| "the avatar service returned no signed URL".to_string())?;
-    Ok(chosen.signed_url.clone())
+    decode_signed_urls(&reply.body).map_err(AccountError::from)
 }
 
 /// Asks `requestContactsAvatar` for the account's own avatar file name.
@@ -737,6 +806,32 @@ mod tests {
         assert_eq!(requests[1].path, format!("/avatar/{FILE_NAME}"));
     }
 
+    #[tokio::test]
+    async fn the_announcement_contains_the_file_name_without_a_signed_url() {
+        let server = MockServer::start();
+        let url = format!("{}/avatar/{FILE_NAME}?signature=test", server.base());
+        server.set_contacts_name(&url);
+        let http = server.http();
+
+        let name = announcement_file_name(&http, SESSION, &[1], &Value::Null)
+            .await
+            .expect("lookup succeeds");
+        assert_eq!(name.as_deref(), Some(FILE_NAME));
+        assert_eq!(server.requests().len(), 2);
+
+        server.set_contacts_name(&format!("{}/alias/{FILE_NAME}", server.base()));
+        let name = announcement_file_name(&http, SESSION, &[1], &Value::Null)
+            .await
+            .expect("lookup succeeds");
+        assert_eq!(name.as_deref(), Some(FILE_NAME));
+
+        server.set_contacts_name(&format!("{}/different/{FILE_NAME}", server.base()));
+        let name = announcement_file_name(&http, SESSION, &[1], &Value::Null)
+            .await
+            .expect("lookup succeeds");
+        assert_eq!(name, None);
+    }
+
     #[test]
     fn a_contacts_avatar_response_prefers_the_online_file() {
         let away = proto::field_string(2, "avatar-alice-away.svg");
@@ -986,7 +1081,7 @@ mod tests {
                     signed_url_reply_file(file_name, &url),
                 )
             }
-        } else if method == "GET" && path.starts_with("/avatar/") {
+        } else if method == "GET" && (path.starts_with("/avatar/") || path.starts_with("/alias/")) {
             (200, "application/octet-stream", IMAGE.to_vec())
         } else {
             (404, "text/plain", b"not found".to_vec())
