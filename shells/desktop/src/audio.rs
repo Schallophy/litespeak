@@ -19,81 +19,275 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
 use litespeak_client::Voice;
 
-/// An explicitly started local capture used to check microphone level.
+/// A local microphone recording and repeatable, processed playback.
+#[derive(Default)]
 pub(crate) struct MicrophoneTest {
-    _stream: Stream,
-    peak: Arc<AtomicU32>,
-    failed: Arc<AtomicBool>,
+    capture: Option<TestCapture>,
+    recording: Option<Arc<[i16]>>,
+    playback: Option<TestPlayback>,
 }
 
+const MIC_TEST_SECONDS: usize = 10;
+const MIC_TEST_SAMPLES: usize = RATE as usize * MIC_TEST_SECONDS;
+
 impl MicrophoneTest {
-    pub(crate) fn start(device_id: Option<&str>) -> Result<Self, String> {
-        use std::str::FromStr;
-        let host = cpal::default_host();
-        let device = device_id
-            .and_then(|id| cpal::DeviceId::from_str(id).ok())
-            .and_then(|id| host.device_by_id(&id))
-            .or_else(|| host.default_input_device())
-            .ok_or_else(|| "No input device is available".to_string())?;
-        let config = device.default_input_config().map_err(|e| e.to_string())?;
-        let peak = Arc::new(AtomicU32::new(0.0f32.to_bits()));
-        let stream_config = config.config();
-        let failed = Arc::new(AtomicBool::new(false));
-        let stream = match config.sample_format() {
-            SampleFormat::F32 => {
-                build_meter::<f32>(&device, stream_config, peak.clone(), failed.clone())
-            }
-            SampleFormat::I16 => {
-                build_meter::<i16>(&device, stream_config, peak.clone(), failed.clone())
-            }
-            SampleFormat::U16 => {
-                build_meter::<u16>(&device, stream_config, peak.clone(), failed.clone())
-            }
-            other => Err(format!("unsupported microphone format {other}")),
-        }?;
-        stream.play().map_err(|e| e.to_string())?;
-        Ok(Self {
-            _stream: stream,
-            peak,
-            failed,
-        })
+    pub(crate) fn is_active(&self) -> bool {
+        self.is_recording() || self.is_playing()
     }
 
-    pub(crate) fn failed(&self) -> bool {
-        self.failed.load(Ordering::Relaxed)
+    pub(crate) fn is_recording(&self) -> bool {
+        self.capture.is_some()
+    }
+
+    pub(crate) fn is_playing(&self) -> bool {
+        self.playback.is_some()
+    }
+
+    pub(crate) fn has_recording(&self) -> bool {
+        self.recording.is_some()
     }
 
     pub(crate) fn level(&self) -> f32 {
-        f32::from_bits(self.peak.load(Ordering::Relaxed))
+        self.capture.as_ref().map_or(0., |capture| {
+            f32::from_bits(capture.shared.peak.load(Ordering::Relaxed))
+        })
+    }
+
+    pub(crate) fn start_recording(&mut self, device_id: Option<&str>) -> Result<(), String> {
+        if self.is_active() {
+            return Ok(());
+        }
+        self.capture = Some(TestCapture::start(device_id)?);
+        self.recording = None;
+        Ok(())
+    }
+
+    pub(crate) fn stop_recording(&mut self) {
+        if let Some(capture) = self.capture.take() {
+            let recording = capture.finish();
+            if !recording.is_empty() {
+                self.recording = Some(recording.into());
+            }
+        }
+    }
+
+    pub(crate) fn start_playback(
+        &mut self,
+        device: Option<String>,
+        gate: Option<i32>,
+        noise_suppression: bool,
+    ) -> Result<(), String> {
+        if self.is_active() {
+            return Ok(());
+        }
+        let Some(recording) = self.recording.clone() else {
+            return Ok(());
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = cancelled.clone();
+        let (done, result) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("microphone-preview".into())
+            .spawn(move || {
+                let pcm = process_test_recording(&recording, gate, noise_suppression);
+                let samples: Vec<f32> = pcm
+                    .iter()
+                    .map(|&sample| f32::from(sample) / 32768.)
+                    .collect();
+                let result = play_local_audio(
+                    &samples,
+                    RATE,
+                    device.as_deref(),
+                    std::time::Duration::from_secs(MIC_TEST_SECONDS as u64 + 5),
+                    Some(&worker_cancelled),
+                );
+                let _ = done.send(result);
+            })
+            .map_err(|error| error.to_string())?;
+        self.playback = Some(TestPlayback { cancelled, result });
+        Ok(())
+    }
+
+    pub(crate) fn stop_playback(&mut self) {
+        if let Some(playback) = self.playback.as_ref() {
+            playback.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn stop(&mut self) {
+        self.stop_recording();
+        self.stop_playback();
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.stop();
+        self.recording = None;
+    }
+
+    pub(crate) fn poll(&mut self) -> Option<MicTestEnd> {
+        if let Some(capture) = self.capture.as_ref() {
+            if capture.shared.failed.load(Ordering::Relaxed) {
+                self.stop_recording();
+                return Some(MicTestEnd::CaptureFailed);
+            }
+            if capture.shared.full.load(Ordering::Relaxed) {
+                self.stop_recording();
+                return Some(MicTestEnd::Finished);
+            }
+        }
+        if let Some(playback) = self.playback.as_ref() {
+            let result = match playback.result.try_recv() {
+                Ok(result) => result,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Err("Playback worker stopped".into())
+                }
+            };
+            self.playback = None;
+            return Some(match result {
+                Ok(()) => MicTestEnd::Finished,
+                Err(error) => MicTestEnd::PlaybackFailed(error),
+            });
+        }
+        None
     }
 }
 
-fn build_meter<T: SizedSample + Send + 'static>(
+pub(crate) enum MicTestEnd {
+    Finished,
+    CaptureFailed,
+    PlaybackFailed(String),
+}
+
+struct TestPlayback {
+    cancelled: Arc<AtomicBool>,
+    result: std::sync::mpsc::Receiver<Result<(), String>>,
+}
+
+impl Drop for TestPlayback {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+struct TestCapture {
+    stream: Stream,
+    shared: Arc<TestCaptureBuffer>,
+}
+
+struct TestCaptureBuffer {
+    peak: AtomicU32,
+    failed: AtomicBool,
+    full: AtomicBool,
+    samples: Mutex<Vec<i16>>,
+}
+
+impl TestCapture {
+    fn start(device_id: Option<&str>) -> Result<Self, String> {
+        let host = cpal::default_host();
+        let device = selected_device(&host, device_id)
+            .or_else(|| host.default_input_device())
+            .ok_or_else(|| "No input device is available".to_string())?;
+        let supported = device
+            .default_input_config()
+            .map_err(|error| error.to_string())?;
+        let config = supported.config();
+        let shared = Arc::new(TestCaptureBuffer {
+            peak: AtomicU32::new(0.0f32.to_bits()),
+            failed: AtomicBool::new(false),
+            full: AtomicBool::new(false),
+            samples: Mutex::new(Vec::with_capacity(MIC_TEST_SAMPLES)),
+        });
+        let stream = match supported.sample_format() {
+            SampleFormat::F32 => build_test_capture::<f32>(&device, config, shared.clone()),
+            SampleFormat::I16 => build_test_capture::<i16>(&device, config, shared.clone()),
+            SampleFormat::U16 => build_test_capture::<u16>(&device, config, shared.clone()),
+            other => Err(format!("unsupported microphone format {other}")),
+        }?;
+        stream.play().map_err(|error| error.to_string())?;
+        Ok(Self { stream, shared })
+    }
+
+    fn finish(self) -> Vec<i16> {
+        drop(self.stream);
+        std::mem::take(
+            &mut *self
+                .shared
+                .samples
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
+        )
+    }
+}
+
+fn build_test_capture<T: SizedSample + Send + 'static>(
     device: &cpal::Device,
     config: StreamConfig,
-    peak: Arc<AtomicU32>,
-    failed: Arc<AtomicBool>,
+    shared: Arc<TestCaptureBuffer>,
 ) -> Result<Stream, String>
 where
     f32: FromSample<T>,
 {
+    let mut capture = Capture::new(usize::from(config.channels), config.sample_rate);
+    let failed = shared.clone();
     device
         .build_input_stream(
             config,
             move |data: &[T], _: &cpal::InputCallbackInfo| {
+                if shared.full.load(Ordering::Relaxed) {
+                    return;
+                }
                 let level = data
                     .iter()
-                    .map(|sample| (<f32 as Sample>::from_sample(*sample)).abs())
+                    .map(|sample| f32::from_sample(*sample).abs())
                     .fold(0.0f32, f32::max);
-                peak.store(level.to_bits(), Ordering::Relaxed);
+                shared.peak.store(level.to_bits(), Ordering::Relaxed);
+                let pcm = capture.frame(data, false);
+                if let Ok(mut samples) = shared.samples.try_lock() {
+                    let remaining = MIC_TEST_SAMPLES - samples.len();
+                    samples.extend_from_slice(&pcm[..remaining.min(pcm.len())]);
+                    if samples.len() == MIC_TEST_SAMPLES {
+                        shared.full.store(true, Ordering::Relaxed);
+                    }
+                }
             },
             move |error| {
-                failed.store(true, Ordering::Relaxed);
+                failed.failed.store(true, Ordering::Relaxed);
                 log::warn!("Microphone test: {error}");
             },
             None,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|error| error.to_string())
+}
+
+fn process_test_recording(
+    recording: &[i16],
+    gate: Option<i32>,
+    noise_suppression: bool,
+) -> Vec<i16> {
+    let frame = nnnoiseless::DenoiseState::FRAME_SIZE;
+    let mut processed = if noise_suppression {
+        let padded = recording.len().next_multiple_of(frame) + frame;
+        let mut samples: Vec<f32> = recording
+            .iter()
+            .map(|&sample| f32::from(sample) / 32768.)
+            .collect();
+        samples.resize(padded, 0.);
+        let mut output = Vec::with_capacity(padded);
+        NoiseFilter::new().process(&samples, &mut output);
+        output
+    } else {
+        recording.to_vec()
+    };
+    if let Some(threshold) = gate {
+        Voice::preview_volume_gate(&mut processed, threshold);
+    }
+    if noise_suppression {
+        // Keep the live gate's frame boundaries, then trim RNNoise's latency.
+        processed.drain(..frame);
+        processed.truncate(recording.len());
+    }
+    processed
 }
 
 /// The rate the client library speaks, in both directions.
@@ -119,9 +313,23 @@ pub(crate) struct Audio {
     _input: Option<Stream>,
     _output: Option<Stream>,
     voice: Voice,
-    microphone_open: Arc<Mutex<bool>>,
+    capture_control: Arc<Mutex<CaptureControl>>,
+    muted_speech: Arc<MutedSpeech>,
     speaker_open: Arc<AtomicBool>,
     failed: Arc<AtomicU8>,
+}
+
+#[derive(Default)]
+struct CaptureControl {
+    open: bool,
+    noise_suppression: bool,
+    generation: u64,
+}
+
+#[derive(Default)]
+struct MutedSpeech {
+    enabled: AtomicBool,
+    pending: AtomicBool,
 }
 
 /// A device that could not be opened.
@@ -154,7 +362,8 @@ impl Audio {
     ) -> (Self, Vec<AudioFailure>) {
         let host = cpal::default_host();
         // Route callbacks stay silent until server mute/PTT state is applied.
-        let microphone_open = Arc::new(Mutex::new(false));
+        let capture_control = Arc::new(Mutex::new(CaptureControl::default()));
+        let muted_speech = Arc::new(MutedSpeech::default());
         let speaker_open = Arc::new(AtomicBool::new(false));
         let failed = Arc::new(AtomicU8::new(0));
         let mut failures = Vec::new();
@@ -162,9 +371,10 @@ impl Audio {
         let input = match open_input(
             &host,
             voice.clone(),
-            microphone_open.clone(),
+            capture_control.clone(),
             input_name,
             failed.clone(),
+            muted_speech.clone(),
         ) {
             Ok(stream) => Some(stream),
             Err(e) => {
@@ -193,7 +403,8 @@ impl Audio {
                 _input: input,
                 _output: output,
                 voice,
-                microphone_open,
+                capture_control,
+                muted_speech,
                 speaker_open,
                 failed,
             },
@@ -206,14 +417,32 @@ impl Audio {
     /// Closing it also drops what was already queued: audio captured a moment
     /// before the click is not something the user meant to say.
     pub(crate) fn set_microphone_open(&self, open: bool) {
-        let Ok(mut gate) = self.microphone_open.lock() else {
+        let Ok(mut capture) = self.capture_control.lock() else {
             self.voice.clear_capture();
             return;
         };
-        if *gate && !open {
+        if capture.open && !open {
+            self.voice.clear_capture();
+            capture.generation = capture.generation.wrapping_add(1);
+        }
+        capture.open = open;
+    }
+
+    pub(crate) fn set_capture_processing(
+        &self,
+        volume_gate: Option<i32>,
+        noise_suppression: bool,
+        skip_music: bool,
+    ) {
+        self.voice.set_volume_gate(volume_gate);
+        self.voice.set_skip_music_gate(skip_music);
+        if let Ok(mut capture) = self.capture_control.lock()
+            && capture.noise_suppression != noise_suppression
+        {
+            capture.noise_suppression = noise_suppression;
+            capture.generation = capture.generation.wrapping_add(1);
             self.voice.clear_capture();
         }
-        *gate = open;
     }
 
     /// Whether other people are heard.
@@ -223,6 +452,17 @@ impl Audio {
     /// the speaker was off.
     pub(crate) fn set_speaker_open(&self, open: bool) {
         self.speaker_open.store(open, Ordering::Relaxed);
+    }
+
+    pub(crate) fn monitor_muted_speech(&self, enabled: bool) {
+        self.muted_speech.enabled.store(enabled, Ordering::Relaxed);
+        if !enabled {
+            self.muted_speech.pending.store(false, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn take_muted_speech(&self) -> bool {
+        self.muted_speech.pending.swap(false, Ordering::Relaxed)
     }
 
     pub(crate) fn take_failures(&self) -> Vec<AudioFailure> {
@@ -249,9 +489,10 @@ fn selected_device(host: &cpal::Host, wanted: Option<&str>) -> Option<cpal::Devi
 fn open_input(
     host: &cpal::Host,
     voice: Voice,
-    open: Arc<Mutex<bool>>,
+    control: Arc<Mutex<CaptureControl>>,
     name: Option<&str>,
     failed: Arc<AtomicU8>,
+    muted_speech: Arc<MutedSpeech>,
 ) -> Result<Stream, String> {
     let device = selected_device(host, name)
         .or_else(|| host.default_input_device())
@@ -272,8 +513,9 @@ fn open_input(
         &config,
         cpal::BufferSize::Fixed(CAPTURE_FRAMES),
         voice.clone(),
-        open.clone(),
+        control.clone(),
         failed.clone(),
+        muted_speech.clone(),
     ) {
         Ok(stream) => stream,
         Err(e) => {
@@ -283,8 +525,9 @@ fn open_input(
                 &config,
                 cpal::BufferSize::Default,
                 voice,
-                open,
+                control,
                 failed,
+                muted_speech,
             )?
         }
     };
@@ -335,21 +578,124 @@ fn open_output(
     Ok(stream)
 }
 
+/// Play one local cue on the output device independently of the voice session.
+/// Runs on the notification worker, never on the UI or the capture callback.
+pub(crate) fn play_notification(pcm: &[u8], output_name: Option<&str>) -> Result<(), String> {
+    let mono: Vec<f32> = pcm
+        .chunks_exact(2)
+        .map(|sample| f32::from(i16::from_le_bytes([sample[0], sample[1]])) * (0.4 / 32768.))
+        .collect();
+    play_local_audio(
+        &mono,
+        24_000,
+        output_name,
+        std::time::Duration::from_secs(8),
+        None,
+    )
+}
+
+fn play_local_audio(
+    mono: &[f32],
+    rate: u32,
+    output_name: Option<&str>,
+    timeout: std::time::Duration,
+    cancelled: Option<&AtomicBool>,
+) -> Result<(), String> {
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Ok(());
+    }
+    let host = cpal::default_host();
+    let device = selected_device(&host, output_name)
+        .or_else(|| host.default_output_device())
+        .ok_or_else(|| "no output device".to_owned())?;
+    let supported = device
+        .default_output_config()
+        .map_err(|error| error.to_string())?;
+    let config = supported.config();
+    let mut samples = Vec::new();
+    Resampler::new(rate, config.sample_rate).push(mono, &mut samples);
+    // A tail of silence lets the device drain the last audible frame before close.
+    samples.resize(samples.len() + config.sample_rate as usize / 10, 0.);
+    let (done, finished) = std::sync::mpsc::sync_channel(1);
+    let stream = match supported.sample_format() {
+        SampleFormat::F32 => build_notification_output::<f32>(&device, config, samples, done),
+        SampleFormat::I16 => build_notification_output::<i16>(&device, config, samples, done),
+        SampleFormat::U16 => build_notification_output::<u16>(&device, config, samples, done),
+        other => return Err(format!("unsupported notification playback format {other}")),
+    }?;
+    if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Ok(());
+    }
+    stream.play().map_err(|error| error.to_string())?;
+    let Some(cancelled) = cancelled else {
+        return finished
+            .recv_timeout(timeout)
+            .map_err(|error| error.to_string());
+    };
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        match finished.recv_timeout(remaining.min(std::time::Duration::from_millis(50))) {
+            Ok(()) => return Ok(()),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !remaining.is_zero() => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
+fn build_notification_output<T>(
+    device: &cpal::Device,
+    config: StreamConfig,
+    samples: Vec<f32>,
+    done: std::sync::mpsc::SyncSender<()>,
+) -> Result<Stream, String>
+where
+    T: SizedSample + Send + 'static + FromSample<f32>,
+{
+    let channels = usize::from(config.channels).max(1);
+    let mut samples = samples.into_iter();
+    device
+        .build_output_stream(
+            config,
+            move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+                if samples.len() == 0 {
+                    let _ = done.try_send(());
+                }
+                for frame in data.chunks_mut(channels) {
+                    frame.fill(T::from_sample(samples.next().unwrap_or_default()));
+                }
+            },
+            |error| log::warn!("Notification output: {error}"),
+            None,
+        )
+        .map_err(|error| error.to_string())
+}
+
 /// Builds an input stream for the negotiated config and sample format.
 fn build_input_device(
     device: &cpal::Device,
     config: &cpal::SupportedStreamConfig,
     buffer_size: cpal::BufferSize,
     voice: Voice,
-    open: Arc<Mutex<bool>>,
+    control: Arc<Mutex<CaptureControl>>,
     failed: Arc<AtomicU8>,
+    muted_speech: Arc<MutedSpeech>,
 ) -> Result<Stream, String> {
     let mut stream_config = config.config();
     stream_config.buffer_size = buffer_size;
     match config.sample_format() {
-        SampleFormat::F32 => build_input::<f32>(device, stream_config, voice, open, failed),
-        SampleFormat::I16 => build_input::<i16>(device, stream_config, voice, open, failed),
-        SampleFormat::U16 => build_input::<u16>(device, stream_config, voice, open, failed),
+        SampleFormat::F32 => {
+            build_input::<f32>(device, stream_config, voice, control, failed, muted_speech)
+        }
+        SampleFormat::I16 => {
+            build_input::<i16>(device, stream_config, voice, control, failed, muted_speech)
+        }
+        SampleFormat::U16 => {
+            build_input::<u16>(device, stream_config, voice, control, failed, muted_speech)
+        }
         other => Err(format!("unsupported capture format {other}")),
     }
 }
@@ -401,6 +747,7 @@ struct Capture {
     mono: Vec<f32>,
     resampled: Vec<f32>,
     pcm: Vec<i16>,
+    noise_filter: Option<NoiseFilter>,
 }
 
 impl Capture {
@@ -411,11 +758,12 @@ impl Capture {
             mono: Vec::new(),
             resampled: Vec::new(),
             pcm: Vec::new(),
+            noise_filter: None,
         }
     }
 
     /// One device buffer, downmixed and brought to 48 kHz.
-    fn frame<T>(&mut self, data: &[T]) -> &[i16]
+    fn frame<T>(&mut self, data: &[T], suppress_noise: bool) -> &[i16]
     where
         T: Sample,
         f32: FromSample<T>,
@@ -433,8 +781,56 @@ impl Capture {
         self.resampler.push(&self.mono, &mut self.resampled);
 
         self.pcm.clear();
-        self.pcm.extend(self.resampled.iter().copied().map(to_pcm));
+        if suppress_noise {
+            self.noise_filter
+                .get_or_insert_with(NoiseFilter::new)
+                .process(&self.resampled, &mut self.pcm);
+        } else {
+            self.pcm.extend(self.resampled.iter().copied().map(to_pcm));
+        }
         &self.pcm
+    }
+}
+
+/// Adapts arbitrary device buffers to the denoiser's 10 ms PCM frames.
+struct NoiseFilter {
+    state: Box<nnnoiseless::DenoiseState<'static>>,
+    input: [f32; nnnoiseless::DenoiseState::FRAME_SIZE],
+    filled: usize,
+}
+
+impl NoiseFilter {
+    fn new() -> Self {
+        Self {
+            state: nnnoiseless::DenoiseState::new(),
+            input: [0.; nnnoiseless::DenoiseState::FRAME_SIZE],
+            filled: 0,
+        }
+    }
+
+    fn process(&mut self, mut samples: &[f32], pcm: &mut Vec<i16>) {
+        let mut output = [0.; nnnoiseless::DenoiseState::FRAME_SIZE];
+        while !samples.is_empty() {
+            let count = samples.len().min(self.input.len() - self.filled);
+            let end = self.filled + count;
+            for (slot, sample) in self.input[self.filled..end]
+                .iter_mut()
+                .zip(&samples[..count])
+            {
+                *slot = *sample * 32768.;
+            }
+            self.filled = end;
+            samples = &samples[count..];
+            if self.filled == self.input.len() {
+                self.state.process_frame(&mut output, &self.input);
+                pcm.extend(
+                    output
+                        .iter()
+                        .map(|&sample| sample.round().clamp(-32768., 32767.) as i16),
+                );
+                self.filled = 0;
+            }
+        }
     }
 }
 
@@ -543,14 +939,17 @@ fn build_input<T>(
     device: &cpal::Device,
     config: StreamConfig,
     voice: Voice,
-    open: Arc<Mutex<bool>>,
+    control: Arc<Mutex<CaptureControl>>,
     failed: Arc<AtomicU8>,
+    muted_speech: Arc<MutedSpeech>,
 ) -> Result<Stream, String>
 where
     T: SizedSample + Send + 'static,
     f32: FromSample<T>,
 {
     let mut capture = Capture::new(usize::from(config.channels), config.sample_rate);
+    let mut generation = 0;
+    let mut detector = MutedSpeechDetector::new(config.sample_rate, usize::from(config.channels));
     device
         .build_input_stream(
             config,
@@ -558,9 +957,22 @@ where
                 // The device callback never waits for the UI. Holding the gate
                 // through the write makes closing it and flushing the queue atomic
                 // with respect to capture.
-                let Ok(gate) = open.try_lock() else { return };
-                if *gate {
-                    voice.write(capture.frame(data));
+                let Ok(control) = control.try_lock() else {
+                    return;
+                };
+                if generation != control.generation {
+                    capture.noise_filter = None;
+                    generation = control.generation;
+                }
+                if control.open {
+                    voice.write(capture.frame(data, control.noise_suppression));
+                    detector.reset();
+                } else if muted_speech.enabled.load(Ordering::Relaxed) {
+                    if detector.observe(data) {
+                        muted_speech.pending.store(true, Ordering::Relaxed);
+                    }
+                } else {
+                    detector.reset();
                 }
             },
             move |error| {
@@ -570,6 +982,58 @@ where
             None,
         )
         .map_err(|e| e.to_string())
+}
+
+struct MutedSpeechDetector {
+    samples_per_second: usize,
+    voiced: usize,
+    quiet: usize,
+    warned: bool,
+}
+
+impl MutedSpeechDetector {
+    fn new(rate: u32, channels: usize) -> Self {
+        Self {
+            samples_per_second: rate as usize * channels.max(1),
+            voiced: 0,
+            quiet: 0,
+            warned: false,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.voiced = 0;
+        self.quiet = 0;
+        self.warned = false;
+    }
+
+    fn observe<T: Sample>(&mut self, data: &[T]) -> bool
+    where
+        f32: FromSample<T>,
+    {
+        let mean_square = data
+            .iter()
+            .map(|sample| {
+                let sample = f32::from_sample(*sample);
+                sample * sample
+            })
+            .sum::<f32>()
+            / data.len().max(1) as f32;
+        if mean_square < 0.035_f32.powi(2) {
+            self.quiet += data.len();
+            if self.quiet >= self.samples_per_second / 2 {
+                self.reset();
+            }
+            return false;
+        }
+        self.quiet = 0;
+        if self.warned {
+            return false;
+        }
+        self.voiced += data.len();
+        self.warned = self.voiced >= self.samples_per_second / 7;
+        self.warned
+    }
 }
 
 fn build_output<T>(
@@ -711,6 +1175,57 @@ impl Resampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_same_microphone_recording_can_be_replayed_with_different_settings() {
+        let raw = vec![120; 7_213];
+        assert_eq!(process_test_recording(&raw, None, false), raw);
+        let gated = process_test_recording(&raw, Some(-30), false);
+        assert_eq!(gated, vec![0; raw.len()]);
+
+        let denoised = process_test_recording(&raw, None, true);
+        assert_eq!(denoised.len(), raw.len());
+        assert_ne!(denoised, raw);
+        assert_eq!(process_test_recording(&raw, None, false), raw);
+    }
+
+    #[test]
+    fn noise_filter_accepts_partial_frames_and_attenuates_steady_noise() {
+        let mut seed = 1_u32;
+        let mut rumble = 0.;
+        let input: Vec<f32> = (0..96_000)
+            .map(|index| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = f32::from((seed >> 16) as i16) / 32768.;
+                rumble = 0.98 * rumble + 0.02 * noise;
+                let hum = (std::f32::consts::TAU * index as f32 * 60. / RATE as f32).sin();
+                rumble * 0.12 + hum * 0.02
+            })
+            .collect();
+        let mut capture = Capture::new(1, RATE);
+        let mut filtered = Vec::new();
+        for block in input.chunks(173) {
+            filtered.extend_from_slice(capture.frame(block, true));
+        }
+        assert_eq!(filtered.len(), input.len());
+        let energy = |samples: &[i16]| samples.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>();
+        let unfiltered: Vec<_> = input.iter().copied().map(to_pcm).collect();
+        let ratio = energy(&filtered[24_000..]) / energy(&unfiltered[24_000..]);
+        assert!(ratio < 0.5, "filtered-to-input energy ratio: {ratio}");
+        assert_eq!(capture.frame(&input[..173], false), &unfiltered[..173]);
+    }
+
+    #[test]
+    fn muted_speech_waits_for_sustained_audio_and_rearms_after_quiet() {
+        let mut detector = MutedSpeechDetector::new(1000, 1);
+        let speech = [0.10_f32; 100];
+        assert!(!detector.observe(&speech));
+        assert!(detector.observe(&speech));
+        assert!(!detector.observe(&speech));
+        assert!(!detector.observe(&[0.0_f32; 500]));
+        assert!(!detector.observe(&speech));
+        assert!(detector.observe(&speech));
+    }
 
     #[test]
     fn the_same_rate_passes_samples_through() {
@@ -977,7 +1492,7 @@ mod tests {
                             (2.0 * std::f32::consts::PI * hz * t).sin() * amp
                         })
                         .collect();
-                    pcm.extend_from_slice(capture.frame(&data));
+                    pcm.extend_from_slice(capture.frame(&data, false));
                     produced += count;
                 }
 

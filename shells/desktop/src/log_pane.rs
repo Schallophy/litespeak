@@ -1,134 +1,122 @@
-//! The right-column connection log: connection lifecycle and failures.
+//! Rows for connection events inside the server conversation.
 
-use gpui::{Context, Div, Window, div, prelude::*, px, rgb, rgba};
-use gpui_kit::component::scroll::Scrollbar;
+use gpui::{App, Div, SharedString, StyledText, Window, div, prelude::*, px, rgb, rgba};
+use gpui_kit::component::Theme;
 
-use crate::app::Desktop;
-use crate::session::LogLevel;
+use crate::i18n::Language;
+use crate::session::{LogEntry, LogKind, LogLevel};
 use crate::theme::*;
 
-impl Desktop {
-    pub(crate) fn render_connection_log(
-        &mut self,
-        window: &Window,
-        _cx: &mut Context<Self>,
-    ) -> Div {
-        let (entries, revision) = match &self.connection {
-            Some(connection) => (
-                connection
-                    .log
-                    .iter()
-                    .map(|entry| (entry.at, entry.kind.text(self.language), entry.kind.level()))
-                    .collect::<Vec<_>>(),
-                connection.log_revision,
-            ),
-            None => {
-                return div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .h_full()
-                    .bg(rgb(BG))
-                    .debug_selector(|| "right-column".to_string());
-            }
-        };
-
-        if revision != self.seen_log_revision {
-            self.seen_log_revision = revision;
-            self.log_scroll.scroll_to_bottom();
-        }
-
-        // Measured once for the whole pane: the shift depends on the two font
-        // sizes and the font, not on the line.
-        let stamp_shift = stamp_shift(window);
-        let debug = self.show_alignment_debug;
-        let mut rows = div()
-            .flex()
-            .flex_col()
-            .py(px(6.))
-            .debug_selector(|| "log-rows".to_string());
-        for (index, (at, text, level)) in entries.iter().enumerate() {
-            // A connection can stay up past midnight; the clock alone does not
-            // say which day a line belongs to then.
-            if index == 0 || entries[index - 1].0.date() != at.date() {
-                rows = rows.child(crate::day_line::day_line("log-day", *at));
-            }
-            let color = match level {
-                LogLevel::Info => MUTED,
-                LogLevel::Success => SUCCESS,
-                LogLevel::Error => DANGER,
-            };
-            let stamp_text = stamp(*at);
-            // Only measured when the overlay is on: a shaped line per half of
-            // a row is not worth paying for in a live log.
-            let stamp_ink = debug
-                .then(|| ink_of(window, &stamp_text, STAMP_FONT))
-                .flatten();
-            let message_ink = debug.then(|| ink_of(window, text, MESSAGE_FONT)).flatten();
-            rows = rows.child(log_row(
-                stamp_text,
-                text.clone(),
-                color,
-                stamp_shift,
-                stamp_ink,
-                message_ink,
-            ));
-        }
-
-        div()
-            // The panel group owns the column's width; this fills it. The
-            // column already clears the window header above the tab row, so
-            // this pane starts where the tabs end — the header padding used
-            // to be here as well, when the log was the window's own child, and
-            // leaving it in pushed the log a whole header-height down.
-            .size_full()
-            .bg(rgb(BG))
-            .debug_selector(|| "right-column".to_string())
-            .flex()
-            .flex_col()
-            .relative()
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(
-                        div()
-                            .id("connection-log")
-                            .size_full()
-                            .track_scroll(&self.log_scroll)
-                            .overflow_y_scroll()
-                            .child(rows),
-                    )
-                    .child(Scrollbar::vertical(&self.log_scroll)),
-            )
-            .children(debug.then(|| {
-                // The stamp's left, middle and right, down the whole log.
-                // Whether every stamp shares the column is easier to see
-                // against lines than by comparing rows by eye; they sit on the
-                // text, not on the column, because the text is narrower than
-                // the column it is aligned in.
-                let right = STAMP_LEFT + STAMP_WIDTH;
-                let width = stamp_advance(window).unwrap_or(STAMP_WIDTH);
-                let left = right - width;
-                let mut lines = div().absolute().top_0().left_0().size_full();
-                for (x, colour) in [
-                    (left, STAMP_LEFT_LINE),
-                    (left + width / 2., STAMP_MIDDLE_LINE),
-                    (right, STAMP_RIGHT_LINE),
-                ] {
-                    lines = lines.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left(px(x))
-                            .w(px(1.))
-                            .h_full()
-                            .bg(rgba(colour)),
-                    );
-                }
-                lines
-            }))
+pub(crate) fn render_entry(
+    entry: &LogEntry,
+    language: Language,
+    window: &Window,
+    shift: f32,
+    debug: bool,
+    cx: &App,
+) -> Div {
+    let time = stamp(entry.at);
+    let stamp_ink = debug.then(|| ink_of(window, &time, STAMP_FONT)).flatten();
+    if let LogKind::ServerGreeting(source) = &entry.kind {
+        return render_greeting(
+            time,
+            source,
+            shift,
+            stamp_ink,
+            Theme::global(cx).mono_font_family.clone(),
+        )
+        .debug_selector(|| "server-log-entry".to_string());
     }
+    let text = entry.kind.text(language);
+    let color = match entry.kind.level() {
+        LogLevel::Info => MUTED,
+        LogLevel::Success => SUCCESS,
+        LogLevel::Error => DANGER,
+    };
+    let message_ink = debug.then(|| ink_of(window, &text, MESSAGE_FONT)).flatten();
+    log_row(time, text, color, shift, stamp_ink, message_ink)
+        .debug_selector(|| "server-log-entry".to_string())
+}
+
+fn render_greeting(
+    time: String,
+    source: &str,
+    shift: f32,
+    stamp_ink: Option<Ink>,
+    mono_font: SharedString,
+) -> Div {
+    const LINE_HEIGHT: f32 = 16.;
+    let (message, highlights) = crate::greeting::parse(source);
+    let body = |text: StyledText| {
+        div()
+            .line_height(px(LINE_HEIGHT))
+            .font_family(mono_font.clone())
+            .child(text)
+    };
+    let first_end = message.find('\n').unwrap_or(message.len());
+    let first_highlights = highlights.iter().filter_map(|(range, style)| {
+        (range.start < first_end).then(|| (range.start..range.end.min(first_end), *style))
+    });
+    let first = StyledText::new(message[..first_end].to_owned()).with_highlights(first_highlights);
+    let continuation = message.get(first_end + 1..).map(|rest| {
+        let offset = first_end + 1;
+        let highlights = highlights.iter().filter_map(|(range, style)| {
+            (range.end > offset).then(|| {
+                (
+                    range.start.saturating_sub(offset)..range.end - offset,
+                    *style,
+                )
+            })
+        });
+        body(StyledText::new(rest.to_owned()).with_highlights(highlights))
+            .min_h(px(LINE_HEIGHT))
+            .debug_selector(|| "server-greeting-continuation".to_string())
+    });
+
+    div()
+        .flex()
+        .flex_col()
+        .pl(px(STAMP_LEFT))
+        .pr(px(24.))
+        .py(px(ROW_PAD_Y))
+        .text_sm()
+        .text_color(rgb(0x11de4d))
+        .child(
+            div()
+                .relative()
+                .min_h(px(LINE_HEIGHT))
+                .child(
+                    render_stamp(time, shift, stamp_ink)
+                        .absolute()
+                        .left_0()
+                        .debug_selector(|| "server-greeting-stamp".to_string()),
+                )
+                .child(body(first).pl(px(STAMP_WIDTH)).ml_2()),
+        )
+        .children(continuation)
+}
+
+pub(crate) fn alignment_guides(window: &Window) -> Div {
+    let right = STAMP_LEFT + STAMP_WIDTH;
+    let width = stamp_advance(window).unwrap_or(STAMP_WIDTH);
+    let left = right - width;
+    let mut lines = div().absolute().top_0().left_0().size_full();
+    for (x, colour) in [
+        (left, STAMP_LEFT_LINE),
+        (left + width / 2., STAMP_MIDDLE_LINE),
+        (right, STAMP_RIGHT_LINE),
+    ] {
+        lines = lines.child(
+            div()
+                .absolute()
+                .top_0()
+                .left(px(x))
+                .w(px(1.))
+                .h_full()
+                .bg(rgba(colour)),
+        );
+    }
+    lines
 }
 
 /// The alignment overlay's boxes: the stamp's ink in cyan, the message's in
@@ -222,42 +210,8 @@ fn log_row(
         // to be the box they are placed in.
         .relative()
         .child(
-            // The timestamp keeps its width so the messages stay aligned in a
-            // column; it is the one thing in the row that must not reflow.
-            //
-            // It is right-aligned inside that width. Left-aligned, a short
-            // stamp like `0.0s` left twenty points of its box empty and the
-            // gap before the message read as twice the one the row asks for.
-            div()
-                .w(px(STAMP_WIDTH))
-                .flex_none()
-                .flex()
-                .justify_end()
-                .text_xs()
-                .text_color(rgb(MUTED))
-                // Tabular figures: the eight characters of a clock make the
-                // same advance every time, so the column's left edge is as
-                // straight as its right one.
-                .font_features(tabular())
-                // The ink centre of a smaller stamp sits lower above the
-                // baseline than a larger message's, so it is moved down by the
-                // difference. Baselines alone line up the wrong part of the two
-                // sizes.
-                .relative()
-                .top(px(stamp_shift))
-                .child(stamp)
-                .children(stamp_ink.map(|ink| {
-                    // Right-aligned like the stamp itself, so the box lands on
-                    // the ink rather than on the empty part of the width.
-                    div()
-                        .absolute()
-                        .top(px(ink.top))
-                        .right(px(0.))
-                        .w(px(ink.width))
-                        .h(px(ink.height))
-                        .border_1()
-                        .border_color(rgba(STAMP_INK_BOX))
-                })),
+            render_stamp(stamp, stamp_shift, stamp_ink)
+                .debug_selector(|| "server-log-stamp".to_string()),
         )
         .child(
             div()
@@ -290,6 +244,31 @@ fn log_row(
                 .map(|ink| ink.centre_from_top() + stamp_shift + ROW_PAD_Y)
                 .map(|top| stamp_line(top, STAMP_INK_LINE)),
         )
+}
+
+fn render_stamp(stamp: String, shift: f32, stamp_ink: Option<Ink>) -> Div {
+    div()
+        .w(px(STAMP_WIDTH))
+        .flex_none()
+        .flex()
+        .justify_end()
+        .text_xs()
+        .text_color(rgb(MUTED))
+        .font_features(tabular())
+        // Align the smaller timestamp's ink centre with the message.
+        .relative()
+        .top(px(shift))
+        .child(stamp)
+        .children(stamp_ink.map(|ink| {
+            div()
+                .absolute()
+                .top(px(ink.top))
+                .right(px(0.))
+                .w(px(ink.width))
+                .h(px(ink.height))
+                .border_1()
+                .border_color(rgba(STAMP_INK_BOX))
+        }))
 }
 
 /// A horizontal line across the whole row, at `top`.

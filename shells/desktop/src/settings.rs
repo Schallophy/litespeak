@@ -13,6 +13,7 @@ use gpui::{AnyElement, Context, Div, FontWeight, MouseButton, div, prelude::*, p
 use gpui_kit::assets::IconName;
 #[cfg(not(target_os = "macos"))]
 use gpui_kit::base::Popover;
+use gpui_kit::base::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
 #[cfg(not(target_os = "macos"))]
@@ -22,6 +23,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 #[cfg(target_os = "macos")]
 use gpui_kit::component::native_menu::NativeMenu;
+use litespeak_client::Voice;
 
 use crate::app::Desktop;
 use crate::i18n::{self, Language};
@@ -40,7 +42,7 @@ const LABEL_W: f32 = 80.;
 const GROUP_RADIUS: f32 = 10.;
 
 impl Desktop {
-    pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_settings(&mut self, cx: &mut Context<Self>) -> Div {
         let language = self.language;
         div()
             // The panel group owns the column's width; this fills it.
@@ -113,8 +115,9 @@ impl Desktop {
             )]))
     }
 
-    fn render_voice_group(&self, cx: &mut Context<Self>) -> Div {
-        let label = |zh, en| match self.language {
+    fn render_voice_group(&mut self, cx: &mut Context<Self>) -> Div {
+        let language = self.language;
+        let label = |zh, en| match language {
             Language::ZhHans => zh,
             Language::En => en,
         };
@@ -139,45 +142,8 @@ impl Desktop {
             unavailable,
             cx,
         );
-        let testing = self.microphone_test.is_some();
-        let level = self
-            .microphone_test
-            .as_ref()
-            .map_or(0.0, |test| test.level());
-        let desktop_for_test = cx.entity().downgrade();
-        let test_button = div()
-            .id("voice-mic-test")
-            .cursor_pointer()
-            .text_size(px(13.))
-            .text_color(rgb(TEXT))
-            .child(if testing {
-                label("停止测试", "Stop microphone test")
-            } else {
-                label("开始测试", "Test microphone")
-            })
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                if let Some(entity) = desktop_for_test.upgrade() {
-                    entity.update(cx, |this, cx| {
-                        if this.microphone_test.is_some() {
-                            this.microphone_test = None;
-                            this.voice_error = None;
-                        } else {
-                            match crate::audio::MicrophoneTest::start(
-                                this.voice_preferences.input_device.as_deref(),
-                            ) {
-                                Ok(test) => {
-                                    this.microphone_test = Some(test);
-                                    this.voice_error = None;
-                                }
-                                Err(error) => this.voice_error = Some(error),
-                            }
-                        }
-                        this.apply_audio_state();
-                        cx.notify();
-                    });
-                }
-            })
-            .into_any_element();
+        let level = self.microphone_test.level();
+        let test_buttons = self.render_microphone_test(cx);
         let ptt = self.voice_preferences.push_to_talk;
         let desktop = cx.entity().downgrade();
         let ptt_button = div()
@@ -194,6 +160,7 @@ impl Desktop {
                 if let Some(entity) = desktop.upgrade() {
                     entity.update(cx, |this, cx| {
                         this.voice_preferences.push_to_talk = !this.voice_preferences.push_to_talk;
+                        this.disarm_background_talk();
                         this.push_to_talk_active = false;
                         this.apply_audio_state();
                         this.voice_preferences.save();
@@ -202,6 +169,26 @@ impl Desktop {
                 }
             })
             .into_any_element();
+        let gate_toggle = self.render_processing_toggle(
+            "voice-volume-gate",
+            self.voice_preferences.volume_gate,
+            |preferences| &mut preferences.volume_gate,
+            cx,
+        );
+        let denoise_toggle = self.render_processing_toggle(
+            "voice-noise-suppression",
+            self.voice_preferences.noise_suppression,
+            |preferences| &mut preferences.noise_suppression,
+            cx,
+        );
+        let threshold_label = label("开启门限", "Threshold");
+        let threshold = self.render_gate_threshold(threshold_label, cx);
+        let music_bypass = self.render_processing_toggle(
+            "voice-music-bypass",
+            self.voice_preferences.skip_opus_music_processing,
+            |preferences| &mut preferences.skip_opus_music_processing,
+            cx,
+        );
         div()
             .w_full()
             .flex()
@@ -211,10 +198,30 @@ impl Desktop {
                 form_row(label("输入设备", "Input"), input_button),
                 form_row(label("输出设备", "Output"), output_button),
                 form_row(label("按键说话", "Push to talk"), ptt_button),
+                form_row(label("音量门限", "Volume gate"), gate_toggle),
+                form_row(threshold_label, threshold),
+                form_row(label("降噪", "Denoise"), denoise_toggle),
+                div()
+                    .min_h(px(ROW_H))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        form_label(label(
+                            "Opus Music 频道跳过门限和降噪",
+                            "Skip volume gating and noise suppression in Opus Music channels",
+                        ))
+                        .flex_1()
+                        .min_w_0(),
+                    )
+                    .child(div().flex_none().child(music_bypass)),
             ]))
+            .children(self.background_talk_hint(cx))
             .child(group_card(vec![form_row(
                 label("麦克风测试", "Mic test"),
-                test_button,
+                test_buttons,
             )]))
             .child(
                 div()
@@ -246,6 +253,12 @@ impl Desktop {
                 {
                     let key = binding.display(cx);
                     match self.language {
+                        Language::ZhHans if self.background_talk_available() => {
+                            format!("切换到其他应用后，仍可按住 {key} 说话。")
+                        }
+                        Language::En if self.background_talk_available() => {
+                            format!("Hold {key} to talk while using other apps.")
+                        }
                         Language::ZhHans => format!("窗口激活时，按住 {key} 说话。"),
                         Language::En => format!("Hold {key} to talk while this window is active."),
                     }
@@ -258,6 +271,218 @@ impl Desktop {
                 };
                 this.child(div().mt_2().text_xs().text_color(rgb(MUTED)).child(hint))
             })
+    }
+
+    fn render_microphone_test(&self, cx: &mut Context<Self>) -> AnyElement {
+        let recording = self.microphone_test.is_recording();
+        let playing = self.microphone_test.is_playing();
+        let can_play = self.microphone_test.has_recording() && !recording;
+        let language = self.language;
+        let label = |zh, en| match language {
+            Language::ZhHans => zh,
+            Language::En => en,
+        };
+        let action = |id: &'static str, text: &'static str, enabled: bool| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .text_size(px(13.))
+                .text_color(rgb(TEXT))
+                .when(enabled, |button| button.cursor_pointer())
+                .when(!enabled, |button| button.opacity(0.45))
+                .child(text)
+        };
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .child(
+                action(
+                    "voice-mic-test",
+                    if recording {
+                        label("停止录音", "Stop recording")
+                    } else {
+                        label("录音（最多 10 秒）", "Record (up to 10s)")
+                    },
+                    !playing,
+                )
+                .when(!playing, |button| {
+                    button.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            if this.microphone_test.is_recording() {
+                                this.microphone_test.stop_recording();
+                                this.voice_error = None;
+                            } else {
+                                if let Some(audio) = &this.audio {
+                                    audio.set_microphone_open(false);
+                                }
+                                let device = this
+                                    .voice_preferences
+                                    .input_device
+                                    .as_deref()
+                                    .filter(|_| !this.voice_input_fallback);
+                                this.voice_error =
+                                    this.microphone_test.start_recording(device).err();
+                            }
+                            this.apply_audio_state();
+                            cx.notify();
+                        }),
+                    )
+                }),
+            )
+            .child(
+                action(
+                    "voice-mic-playback",
+                    if playing {
+                        label("停止回放", "Stop playback")
+                    } else {
+                        label("回放录音", "Play recording")
+                    },
+                    can_play,
+                )
+                .when(can_play, |button| {
+                    button.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            if this.microphone_test.is_playing() {
+                                this.microphone_test.stop_playback();
+                                this.voice_error = None;
+                            } else {
+                                if let Some(audio) = &this.audio {
+                                    audio.set_microphone_open(false);
+                                }
+                                let bypass = this.skip_current_channel_processing();
+                                let preferences = &this.voice_preferences;
+                                this.voice_error = this
+                                    .microphone_test
+                                    .start_playback(
+                                        preferences
+                                            .output_device
+                                            .clone()
+                                            .filter(|_| !this.voice_output_fallback),
+                                        if bypass { None } else { preferences.gate() },
+                                        preferences.noise_suppression && !bypass,
+                                    )
+                                    .err();
+                            }
+                            this.apply_audio_state();
+                            cx.notify();
+                        }),
+                    )
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn render_processing_toggle(
+        &self,
+        id: &'static str,
+        enabled: bool,
+        preference: fn(&mut crate::voice::Preferences) -> &mut bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = match (self.language, enabled) {
+            (Language::ZhHans, true) => "开",
+            (Language::ZhHans, false) => "关",
+            (Language::En, true) => "On",
+            (Language::En, false) => "Off",
+        };
+        div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .cursor_pointer()
+            .text_size(px(13.))
+            .text_color(rgb(TEXT))
+            .child(label)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    let setting = preference(&mut this.voice_preferences);
+                    *setting = !*setting;
+                    this.apply_audio_state();
+                    this.voice_preferences.save();
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn render_gate_threshold(&mut self, label: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let enabled = self.voice_preferences.volume_gate;
+        let threshold = self.voice_preferences.gate_threshold();
+        let (slider, focus) = self.volume_gate_slider.get_or_insert_with(|| {
+            let slider = cx.new(|_| {
+                SliderState::new()
+                    .min(Voice::MIN_VOLUME_GATE_DB as f32)
+                    .max(Voice::MAX_VOLUME_GATE_DB as f32)
+                    .step(1.)
+                    .default_value(threshold as f32)
+            });
+            cx.subscribe(&slider, |this, _, event, cx| match event {
+                SliderEvent::Change(SliderValue::Single(value)) => {
+                    this.voice_preferences.volume_gate_db = value.round() as i32;
+                    this.apply_audio_state();
+                    cx.notify();
+                }
+                SliderEvent::Release(_) => this.voice_preferences.save(),
+                _ => {}
+            })
+            .detach();
+            (slider, cx.focus_handle())
+        });
+        div()
+            .debug_selector(|| "voice-gate-threshold".to_string())
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                div().flex_1().max_w(px(210.)).child(
+                    Slider::new(slider)
+                        .w_full()
+                        .disabled(!enabled)
+                        .accessibility_label(label)
+                        .track_focus(focus),
+                ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_sm()
+                    .text_color(rgb(MUTED))
+                    .child(format!("{threshold} dBFS")),
+            )
+            .into_any_element()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn background_talk_hint(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.voice_preferences.push_to_talk || self.background_talk_available() {
+            return None;
+        }
+        let label = |zh, en| shortcuts::local(self.language, zh, en);
+        let hint = div().mt_2().text_xs().text_color(rgb(MUTED));
+        if !self.can_use_background_talk() {
+            return Some(hint.child(label(
+                "后台按键说话需要 F1–F20 快捷键。",
+                "Background push to talk requires an F1–F20 shortcut.",
+            )));
+        }
+        Some(hint.child(label(
+            "请在 macOS「系统设置 → 隐私与安全性 → 输入监控」中允许 LiteSpeak。授权后如未生效，请重启应用。",
+            "Allow LiteSpeak in macOS System Settings → Privacy & Security → Input Monitoring. Restart the app if needed.",
+        )).child(
+            div().id("request-input-monitoring").mt_1().cursor_pointer().text_color(rgb(TEXT))
+                .child(label("请求输入监控权限", "Request Input Monitoring access"))
+                .on_click(cx.listener(|this, _, _, cx| this.request_background_input_access(cx))),
+        ))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn background_talk_hint(&self, _: &mut Context<Self>) -> Option<Div> {
+        None
     }
 
     fn render_shortcut_group(&self, cx: &mut Context<Self>) -> Div {
@@ -303,6 +528,7 @@ impl Desktop {
                             .child(value)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.focus_handle.focus(window, cx);
+                                this.disarm_background_talk();
                                 this.stop_shortcut_talk(cx);
                                 this.shortcut_editor.recording = Some(command);
                                 this.shortcut_editor.error = None;
@@ -795,7 +1021,7 @@ impl Desktop {
             self.voice_output_fallback = false;
         }
         self.push_to_talk_active = false;
-        self.microphone_test = None;
+        self.microphone_test.stop();
         self.voice_preferences.save();
         self.start_audio();
         cx.notify();
@@ -957,16 +1183,7 @@ fn form_row(label: &'static str, content: AnyElement) -> Div {
         .flex()
         .items_center()
         .gap(px(12.))
-        .child(
-            div()
-                .w(px(LABEL_W))
-                .flex_none()
-                // The input's own text is 14, and a one-pixel mismatch reads as
-                // a mistake; the label follows it rather than the body size.
-                .text_size(px(14.))
-                .text_color(rgb(MUTED))
-                .child(label),
-        )
+        .child(form_label(label).w(px(LABEL_W)).flex_none())
         .child(
             div()
                 .flex_1()
@@ -976,6 +1193,10 @@ fn form_row(label: &'static str, content: AnyElement) -> Div {
                 .items_center()
                 .child(content),
         )
+}
+
+fn form_label(label: &'static str) -> Div {
+    div().text_size(px(14.)).text_color(rgb(MUTED)).child(label)
 }
 
 /// One language in the menu.

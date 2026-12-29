@@ -177,6 +177,20 @@ pub fn language_label(language: Language) -> &'static str {
     }
 }
 
+pub fn bookmarks_title(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "书签",
+        Language::En => "Bookmarks",
+    }
+}
+
+pub fn open_bookmarks_menu(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "编辑书签…",
+        Language::En => "Edit Bookmarks…",
+    }
+}
+
 pub fn connections_menu(language: Language) -> &'static str {
     match language {
         Language::ZhHans => "连接",
@@ -308,22 +322,6 @@ pub fn chat_copy(language: Language) -> &'static str {
     match language {
         Language::ZhHans => "复制",
         Language::En => "Copy",
-    }
-}
-
-/// The tab that shows the chat.
-pub fn tab_chat(language: Language) -> &'static str {
-    match language {
-        Language::ZhHans => "聊天",
-        Language::En => "Chat",
-    }
-}
-
-/// The tab that shows the connection log.
-pub fn tab_log(language: Language) -> &'static str {
-    match language {
-        Language::ZhHans => "日志",
-        Language::En => "Log",
     }
 }
 
@@ -465,6 +463,8 @@ pub fn log_error(language: Language, kind: &str, message: &str) -> String {
         (Language::ZhHans, "identity") => Some("身份错误"),
         (Language::ZhHans, "panic") => Some("内部错误"),
         (Language::ZhHans, "poll" | "stream") => Some("连接中断"),
+        (Language::ZhHans, "kicked") => Some("你已被踢出服务器"),
+        (Language::ZhHans, "banned") => Some("你已被服务器封禁"),
         (Language::ZhHans, "server_password" | "client_password" | "channel_password") => None,
         (Language::ZhHans, "client_version") => None,
         (Language::ZhHans, "audio_microphone") => Some("麦克风不可用"),
@@ -474,6 +474,8 @@ pub fn log_error(language: Language, kind: &str, message: &str) -> String {
         (Language::En, "identity") => Some("Identity error"),
         (Language::En, "panic") => Some("Internal error"),
         (Language::En, "poll" | "stream") => Some("Connection lost"),
+        (Language::En, "kicked") => Some("You were kicked from the server"),
+        (Language::En, "banned") => Some("You were banned from the server"),
         (Language::En, "server_password" | "client_password" | "channel_password") => None,
         (Language::En, "client_version") => None,
         (Language::En, "audio_microphone") => Some("Microphone unavailable"),
@@ -553,8 +555,24 @@ mod tests {
 
 pub fn storage_error(language: Language) -> &'static str {
     match language {
-        Language::ZhHans => "存储失败，请解锁凭据库并检查配置权限。",
-        Language::En => "Check credential store and config access.",
+        Language::ZhHans => "无法读取已保存的连接凭据。",
+        Language::En => "Could not read saved connection credentials.",
+    }
+}
+
+pub fn identity_unavailable(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "找不到可用于此服务器的同步 TeamSpeak 身份。",
+        Language::En => "No synced TeamSpeak identity is available for this server.",
+    }
+}
+
+pub fn connection_save_failed(language: Language) -> &'static str {
+    match language {
+        Language::ZhHans => "已使用原身份发起连接，但无法保存连接资料或密码。",
+        Language::En => {
+            "The connection is using your identity, but the connection details or password could not be saved."
+        }
     }
 }
 
@@ -569,13 +587,6 @@ pub fn retry(language: Language) -> &'static str {
     match language {
         Language::ZhHans => "重试",
         Language::En => "Retry",
-    }
-}
-
-pub fn temporary_connect(language: Language) -> &'static str {
-    match language {
-        Language::ZhHans => "使用临时身份连接（不保存）",
-        Language::En => "Connect without saving",
     }
 }
 

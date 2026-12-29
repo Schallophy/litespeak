@@ -44,15 +44,19 @@ fn desktop(
         language_dropdown_open: false,
         status_cache: String::new(),
         connection: None,
+        inactive_tabs: Vec::new(),
+        blank_server_tab: Some(crate::server_tabs::next_server_tab_id()),
+        server_tab_scroll: gpui::ScrollHandle::new(),
+        connection_menu_error: None,
         poll_task: None,
         connect_dialog_open: false,
-        log_scroll: gpui::ScrollHandle::new(),
         seen_log_revision: 0,
         folded_channels: std::collections::HashSet::new(),
         fold_animations: std::collections::HashMap::new(),
         password_prompt: None,
         channel_name_prompt: None,
-        chat_scope: crate::chat::ChatScope::Channel,
+        management_prompt: None,
+        chat_scope: crate::chat::ChatScope::Server,
         chat_peer: 0,
         chat_peer_uid: String::new(),
         private_chats: Vec::new(),
@@ -60,13 +64,13 @@ fn desktop(
         chat_input: cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx)),
         chat_scroll: gpui::ScrollHandle::new(),
         seen_chat_sequence: None,
-        right_tab: crate::app::RightTab::Chat,
         demo_status: None,
         audio: None,
         voice_preferences: crate::voice::Preferences::default(),
+        volume_gate_slider: None,
         push_to_talk_active: false,
         shortcut_editor: Default::default(),
-        microphone_test: None,
+        microphone_test: Default::default(),
         voice_error: None,
         voice_input_fallback: false,
         voice_output_fallback: false,
@@ -193,8 +197,21 @@ fn the_settings_button_opens_the_page(cx: &mut TestAppContext) {
         .expect("the settings button was not drawn");
     cx.simulate_click(button.center(), Default::default());
 
-    let open = cx.update(|_, cx| desktop.read(cx).show_settings);
+    let open = cx.update(|window, cx| {
+        _ = window.draw(cx);
+        desktop.read(cx).show_settings
+    });
     assert!(open, "the settings button did not open the page");
+    for id in [
+        "voice-volume-gate",
+        "voice-gate-threshold",
+        "voice-noise-suppression",
+        "voice-music-bypass",
+        "voice-mic-test",
+        "voice-mic-playback",
+    ] {
+        assert!(cx.debug_bounds(id).is_some(), "missing voice control {id}");
+    }
 }
 
 /// The close button must receive the press even though the title bar's drag
@@ -267,7 +284,7 @@ fn resetting_a_session_clears_chat_state(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         let desktop = desktop.read(cx);
         assert_eq!(desktop.chat_peer, 0);
-        assert_eq!(desktop.chat_scope, crate::chat::ChatScope::Channel);
+        assert_eq!(desktop.chat_scope, crate::chat::ChatScope::Server);
         assert_eq!(desktop.seen_chat_sequence, None);
         assert_eq!(desktop.seen_log_revision, 0);
         assert!(desktop.demo_status.is_none());
@@ -299,12 +316,75 @@ fn disconnected_chat_send_preserves_the_draft(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn disconnected_chat_offers_a_connection(cx: &mut TestAppContext) {
-    let (_desktop, mut cx) = two_columns(cx, 1000.);
+fn disconnected_chat_without_history_shows_only_the_status(cx: &mut TestAppContext) {
+    let (desktop, mut cx) = two_columns(cx, 1000.);
     cx.update(|window, cx| {
+        assert_eq!(desktop.read(cx).status_text(), "Not connected");
         let _ = window.draw(cx);
     });
-    assert!(cx.debug_bounds("chat-connect").is_some());
+    assert!(cx.debug_bounds("chat-status").is_some());
+    assert!(cx.debug_bounds("chat-connect").is_none());
+    assert!(cx.debug_bounds("chat-scope-row").is_none());
+    assert!(cx.debug_bounds("chat-composer").is_none());
+}
+
+#[gpui::test]
+fn disconnect_keeps_channel_chat_and_server_logs_in_the_tab(cx: &mut TestAppContext) {
+    use crate::chat::{ChatScope, message_from_event};
+    use crate::session::{Connection, LogKind};
+    use litespeak_client::QueuedEvent;
+
+    let (desktop, mut cx) = two_columns(cx, 1000.);
+    cx.update(|window, cx| {
+        desktop.update(cx, |desktop, cx| {
+            let mut connection = Connection::for_test(1, Default::default());
+            connection.snapshot.connected = true;
+            let event = QueuedEvent::new("text_message")
+                .str("target", "channel")
+                .int("from_id", 2)
+                .str("from_name", "Bob")
+                .str("message", "Hello");
+            connection.chat.push(message_from_event(&event).unwrap());
+            desktop.connection = Some(connection);
+            desktop.select_chat_scope(ChatScope::Channel, window, cx);
+            desktop.disconnect_server_tab(1, window, cx);
+            let connection = desktop.connection.as_ref().unwrap();
+            assert!(connection.ended);
+            assert!(!connection.is_connected());
+            assert!(matches!(
+                connection.log.last().unwrap().kind,
+                LogKind::Disconnected
+            ));
+            assert_eq!(desktop.chat_scope, ChatScope::Channel);
+        });
+        let _ = window.draw(cx);
+    });
+    assert!(cx.debug_bounds("server-tab-bar").is_some());
+    assert!(cx.debug_bounds("chat-bubble").is_some());
+    assert!(cx.debug_bounds("chat-status").is_none());
+    assert!(cx.debug_bounds("chat-connect").is_none());
+
+    cx.update(|window, cx| {
+        desktop.update(cx, |desktop, cx| {
+            desktop.select_chat_scope(ChatScope::Server, window, cx);
+            cx.notify();
+        });
+        let _ = window.draw(cx);
+    });
+    assert!(cx.debug_bounds("server-log-entry").is_some());
+    assert!(cx.debug_bounds("chat-status").is_none());
+
+    let close = cx.debug_bounds("server-tab-close-1").unwrap();
+    cx.simulate_click(close.center(), Default::default());
+    cx.update(|window, cx| {
+        let desktop = desktop.read(cx);
+        assert!(desktop.connection.is_none());
+        assert_eq!(desktop.blank_server_tab, Some(1));
+        let _ = window.draw(cx);
+    });
+    assert!(cx.debug_bounds("chat-status").is_some());
+    assert!(cx.debug_bounds("server-log-entry").is_none());
+    assert!(cx.debug_bounds("server-tab-close-1").is_none());
 }
 
 #[gpui::test]
@@ -322,6 +402,11 @@ fn switching_conversations_preserves_each_draft(cx: &mut TestAppContext) {
                 id: 3,
                 uid: "uid-3".into(),
             };
+            assert_eq!(this.chat_scope, ChatScope::Server);
+            this.chat_input
+                .update(cx, |input, cx| input.set_value("server draft", window, cx));
+            this.select_chat_scope(ChatScope::Channel, window, cx);
+            assert!(this.chat_input.read(cx).value().is_empty());
             this.chat_input
                 .update(cx, |input, cx| input.set_value("channel draft", window, cx));
             this.select_private_chat(bob.clone(), "Bob".into(), window, cx);
@@ -334,6 +419,8 @@ fn switching_conversations_preserves_each_draft(cx: &mut TestAppContext) {
             assert_eq!(this.chat_input.read(cx).value(), "Bob draft");
             this.select_chat_scope(ChatScope::Channel, window, cx);
             assert_eq!(this.chat_input.read(cx).value(), "channel draft");
+            this.select_chat_scope(ChatScope::Server, window, cx);
+            assert_eq!(this.chat_input.read(cx).value(), "server draft");
         });
     });
 }
@@ -364,4 +451,309 @@ fn private_unread_survives_chat_history_eviction(cx: &mut TestAppContext) {
             assert_eq!(this.private_chats[0].unread, MAX_MESSAGES + 1);
         });
     });
+}
+
+#[gpui::test]
+fn bookmarks_open_in_one_separate_window(cx: &mut TestAppContext) {
+    let (desktop, mut main) = two_columns(cx, 1000.);
+    let parent = main.update(|window, _| window.window_handle());
+    cx.update(|cx| {
+        cx.set_global(crate::LanguagePreference(Language::En));
+        cx.set_global(crate::connect::BookmarksWindow::new(
+            parent,
+            desktop.downgrade(),
+        ));
+        crate::connect::open_bookmarks_window(cx);
+    });
+    cx.run_until_parked();
+    let bookmark = cx
+        .update(|cx| cx.windows().into_iter().find(|handle| *handle != parent))
+        .expect("bookmarks have their own window");
+    cx.update(crate::connect::open_bookmarks_window);
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let windows = cx.windows();
+        assert_eq!(windows.len(), 2);
+        assert!(windows.contains(&parent));
+        assert!(windows.contains(&bookmark));
+    });
+}
+
+#[gpui::test]
+fn bookmark_menu_dispatch_can_update_the_active_window(cx: &mut TestAppContext) {
+    let (desktop, mut main) = two_columns(cx, 1000.);
+    let parent = main.update(|window, _| window.window_handle());
+    cx.update(|cx| {
+        cx.set_global(crate::connect::BookmarksWindow::new(
+            parent,
+            desktop.downgrade(),
+        ));
+        cx.on_action(crate::connect::connect_from_bookmark_menu);
+    });
+
+    main.dispatch_action(crate::ConnectBookmark {
+        account_uuid: "account-1".into(),
+        uuid: "bookmark-1".into(),
+        new_tab: false,
+    });
+
+    cx.update(|cx| {
+        assert_eq!(
+            desktop.read(cx).connection_menu_error.as_deref(),
+            Some("This bookmark is unavailable. Reopen the Bookmarks menu.")
+        );
+    });
+}
+
+#[gpui::test]
+fn switching_server_tabs_preserves_the_session_and_composer(cx: &mut TestAppContext) {
+    let (desktop, mut view) = two_columns(cx, 1000.);
+    view.update(|window, cx| {
+        desktop.update(cx, |desktop, cx| {
+            desktop.connection = Some(crate::session::Connection::for_test(1, Default::default()));
+            desktop
+                .chat_input
+                .update(cx, |input, cx| input.set_value("Alice draft", window, cx));
+            desktop.folded_channels.insert(5);
+            desktop.park_current_tab(cx);
+            desktop.reset_session(window, cx);
+            desktop.connection = Some(crate::session::Connection::for_test(2, Default::default()));
+            desktop
+                .chat_input
+                .update(cx, |input, cx| input.set_value("Bob draft", window, cx));
+
+            desktop.switch_server_tab(1, window, cx);
+            assert_eq!(
+                desktop.connection.as_ref().map(|connection| connection.id),
+                Some(1)
+            );
+            assert_eq!(desktop.chat_input.read(cx).value(), "Alice draft");
+            assert!(desktop.folded_channels.contains(&5));
+            assert_eq!(desktop.inactive_tabs[0].id, 2);
+
+            desktop.close_server_tab(1, window, cx);
+            assert_eq!(
+                desktop.connection.as_ref().map(|connection| connection.id),
+                Some(2)
+            );
+            assert_eq!(desktop.chat_input.read(cx).value(), "Bob draft");
+            assert!(desktop.inactive_tabs.is_empty());
+        });
+    });
+}
+
+#[gpui::test]
+fn server_tabs_fit_in_the_title_bar_and_remain_clickable(cx: &mut TestAppContext) {
+    let (desktop, mut view) = two_columns(cx, 1000.);
+    view.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+    let original_tree = view.debug_bounds("channel-tree").unwrap();
+    assert!(view.debug_bounds("server-tab-bar").is_some());
+
+    view.update(|window, cx| {
+        desktop.update(cx, |desktop, cx| {
+            let mut first = crate::session::Connection::for_test(1, Default::default());
+            first.snapshot.server.name = "Example Server".into();
+            first.snapshot.connected = true;
+            first.push_error("Synthetic log entry");
+            desktop.blank_server_tab = None;
+            desktop.connection = Some(first);
+            cx.notify();
+        });
+        _ = window.draw(cx);
+    });
+    let one_tab = view.debug_bounds("server-tab-1").unwrap();
+    assert!(view.debug_bounds("server-tab-close-1").is_some());
+
+    view.update(|window, cx| {
+        desktop.update(cx, |desktop, cx| {
+            desktop.park_current_tab(cx);
+            let mut second = crate::session::Connection::for_test(2, Default::default());
+            second.snapshot.connected = true;
+            desktop.connection = Some(second);
+            cx.notify();
+        });
+        _ = window.draw(cx);
+    });
+
+    let tabs = view.debug_bounds("server-tab-bar").unwrap();
+    let settings = view.debug_bounds("open-settings").unwrap();
+    assert!(tabs.origin.y + tabs.size.height < px(crate::theme::HEADER_HEIGHT));
+    assert!(tabs.origin.x + tabs.size.width < settings.origin.x);
+    assert_eq!(view.debug_bounds("channel-tree").unwrap(), original_tree);
+
+    let first = view.debug_bounds("server-tab-1").unwrap();
+    assert_eq!(first.origin, one_tab.origin);
+    assert!(view.debug_bounds("server-tab-close-1").is_some());
+    view.simulate_click(first.center(), Default::default());
+    view.update(|window, cx| {
+        assert_eq!(desktop.read(cx).connection.as_ref().unwrap().id, 1);
+        _ = window.draw(cx);
+    });
+
+    let close = view.debug_bounds("server-tab-close-2").unwrap();
+    view.simulate_click(close.center(), Default::default());
+    view.update(|window, cx| {
+        let desktop = desktop.read(cx);
+        assert_eq!(desktop.connection.as_ref().unwrap().id, 1);
+        let parked = desktop.inactive_tabs[0].connection.as_ref().unwrap();
+        assert_eq!(parked.id, 2);
+        assert!(parked.ended);
+        assert!(!parked.is_connected());
+        _ = window.draw(cx);
+    });
+    let close = view.debug_bounds("server-tab-close-2").unwrap();
+    view.simulate_click(close.center(), Default::default());
+    view.update(|window, cx| {
+        let desktop = desktop.read(cx);
+        assert_eq!(desktop.connection.as_ref().unwrap().id, 1);
+        assert!(desktop.inactive_tabs.is_empty());
+        _ = window.draw(cx);
+    });
+    assert_eq!(view.debug_bounds("server-tab-1"), Some(one_tab));
+    let close = view.debug_bounds("server-tab-close-1").unwrap();
+    view.simulate_click(close.center(), Default::default());
+    view.update(|window, cx| {
+        let desktop = desktop.read(cx);
+        let connection = desktop.connection.as_ref().unwrap();
+        assert_eq!(connection.id, 1);
+        assert!(connection.ended);
+        assert!(!connection.is_connected());
+        assert_eq!(connection.log.len(), 2);
+        assert!(desktop.blank_server_tab.is_none());
+        _ = window.draw(cx);
+    });
+    assert!(view.debug_bounds("server-log-entry").is_some());
+    let close = view.debug_bounds("server-tab-close-1").unwrap();
+    view.simulate_click(close.center(), Default::default());
+    view.update(|window, cx| {
+        let desktop = desktop.read(cx);
+        assert!(desktop.connection.is_none());
+        assert_eq!(desktop.blank_server_tab, Some(1));
+        _ = window.draw(cx);
+    });
+    assert!(view.debug_bounds("server-tab-bar").is_some());
+    assert!(view.debug_bounds("server-tab-close-1").is_none());
+}
+
+#[gpui::test]
+fn add_button_creates_and_switches_between_blank_server_tabs(cx: &mut TestAppContext) {
+    let (desktop, mut view) = two_columns(cx, 1000.);
+    let first = view.update(|window, cx| {
+        let desktop = desktop.read(cx);
+        assert!(desktop.connection.is_none());
+        let id = desktop.blank_server_tab.unwrap();
+        _ = window.draw(cx);
+        id
+    });
+    let first_tab = view
+        .debug_bounds(format!("server-tab-{first}").leak())
+        .unwrap();
+    let first_close = format!("server-tab-close-{first}").leak();
+    assert!(view.debug_bounds(first_close).is_none());
+    let add = view.debug_bounds("server-tab-add").unwrap();
+    assert!(first_tab.origin.x + first_tab.size.width <= add.origin.x);
+    assert!(view.debug_bounds("chat-status").is_some());
+    view.simulate_click(add.center(), Default::default());
+
+    view.update(|window, cx| {
+        let desktop = desktop.read(cx);
+        assert_ne!(desktop.blank_server_tab, Some(first));
+        assert!(desktop.connection.is_none());
+        assert_eq!(desktop.inactive_tabs[0].id, first);
+        _ = window.draw(cx);
+    });
+    let first_tab = view
+        .debug_bounds(format!("server-tab-{first}").leak())
+        .unwrap();
+    view.simulate_click(first_tab.center(), Default::default());
+    view.update(|window, cx| {
+        assert_eq!(desktop.read(cx).blank_server_tab, Some(first));
+        _ = window.draw(cx);
+    });
+
+    let close = view.debug_bounds(first_close).unwrap();
+    view.simulate_click(close.center(), Default::default());
+    view.update(|window, cx| {
+        desktop.update(cx, |desktop, cx| {
+            let remaining = desktop.blank_server_tab.unwrap();
+            assert_ne!(remaining, first);
+            assert!(desktop.inactive_tabs.is_empty());
+            desktop.close_server_tab(remaining, window, cx);
+            assert_eq!(desktop.blank_server_tab, Some(remaining));
+        });
+    });
+}
+
+#[test]
+fn native_bookmark_blueprint_pairs_both_actions_with_each_bookmark() {
+    use gpui::MenuItem;
+    let bookmarks = [
+        crate::BookmarkMenuEntry {
+            account_uuid: "account-1".into(),
+            uuid: "bookmark-1".into(),
+            name: "Alice".into(),
+        },
+        crate::BookmarkMenuEntry {
+            account_uuid: "account-1".into(),
+            uuid: "bookmark-2".into(),
+            name: "Bob".into(),
+        },
+    ];
+    let menus = crate::app_menus(Language::ZhHans, &[], &bookmarks);
+    assert_eq!(menus[1].name.as_ref(), "连接");
+    assert_eq!(menus[2].name.as_ref(), "书签");
+    let [
+        items @ ..,
+        MenuItem::Separator,
+        MenuItem::Action { name: edit, .. },
+    ] = menus[2].items.as_slice()
+    else {
+        panic!("expected bookmark rows, a divider and an edit action")
+    };
+    assert_eq!(edit.as_ref(), "编辑书签…");
+    #[cfg(target_os = "macos")]
+    let (rows, labels) = {
+        assert_eq!(items.len(), bookmarks.len() * 2);
+        (
+            items.chunks_exact(2).collect::<Vec<_>>(),
+            bookmarks
+                .iter()
+                .map(|bookmark| [bookmark.name.as_str(); 2])
+                .collect::<Vec<_>>(),
+        )
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (rows, labels) = {
+        assert_eq!(items.len(), bookmarks.len());
+        let rows = items
+            .iter()
+            .zip(&bookmarks)
+            .map(|(item, bookmark)| {
+                let MenuItem::Submenu(row) = item else {
+                    panic!("expected a bookmark submenu")
+                };
+                assert_eq!(row.name.as_ref(), bookmark.name);
+                assert_eq!(row.items.len(), 2);
+                row.items.as_slice()
+            })
+            .collect::<Vec<_>>();
+        (rows, vec![["连接", "在新标签页连接"]; bookmarks.len()])
+    };
+    for ((row, labels), bookmark) in rows.into_iter().zip(labels).zip(&bookmarks) {
+        for ((item, label), opens_new_tab) in row.iter().zip(labels).zip([false, true]) {
+            let MenuItem::Action { name, action, .. } = item else {
+                panic!("expected a connection action")
+            };
+            assert_eq!(name.as_ref(), label);
+            let action = action
+                .as_any()
+                .downcast_ref::<crate::ConnectBookmark>()
+                .unwrap();
+            assert_eq!(action.uuid, bookmark.uuid);
+            assert_eq!(action.account_uuid, bookmark.account_uuid);
+            assert_eq!(action.new_tab, opens_new_tab);
+        }
+    }
 }

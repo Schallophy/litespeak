@@ -61,6 +61,11 @@ impl Account {
         }
         self.revision = revision;
         self.report = self.session.snapshot().account;
+        if self.report.logged_in && !self.report.busy && self.report.command == "account_resume" {
+            // Resume restores only credentials. Read the current bookmarks
+            // immediately, as a fresh login already does in the engine.
+            self.session.exec("sync_list", "{}");
+        }
         true
     }
 

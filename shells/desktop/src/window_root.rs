@@ -19,6 +19,9 @@ impl<V: Render> Render for WindowRoot<V> {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
+            .when_some(crate::typography::desktop_font_family(), |root, family| {
+                root.font_family(family)
+            })
             .on_action(|_: &crate::CloseWindow, window, _| window.remove_window())
             .child(self.content.clone())
     }

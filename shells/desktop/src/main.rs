@@ -8,28 +8,38 @@ mod audio;
 mod avatar;
 mod avatars;
 mod badges;
+#[cfg(target_os = "macos")]
+mod bookmark_menu_macos;
+mod channel_files;
 mod channels;
 mod chat;
 mod chat_pane;
 #[cfg(test)]
 mod chat_test;
+mod cloud_bookmarks;
 mod connect;
 mod day_line;
 mod debug;
 mod demo;
 mod divider;
+mod greeting;
 mod group_icons;
 mod i18n;
 #[cfg(test)]
 mod layout_test;
+#[cfg(target_os = "linux")]
+mod linux_font;
 #[cfg(test)]
 mod listener_test;
 mod log_pane;
 #[cfg(test)]
 mod log_test;
+mod management;
+mod notifications;
 mod password_prompt;
 mod persist;
 mod right_column;
+mod server_tabs;
 mod session;
 mod settings;
 mod shortcuts;
@@ -64,6 +74,7 @@ actions!(
         SetLanguageZh,
         SetLanguageEn,
         Connect,
+        OpenBookmarks,
         UsePrivilegeKey,
         CopySelection
     ]
@@ -81,6 +92,25 @@ pub(crate) struct ConnectionSummary {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Connections(pub Vec<ConnectionSummary>);
 impl gpui::Global for Connections {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BookmarkMenuEntry {
+    pub account_uuid: String,
+    pub uuid: String,
+    pub name: String,
+}
+
+#[derive(Default)]
+pub(crate) struct BookmarkMenu(pub Vec<BookmarkMenuEntry>);
+impl gpui::Global for BookmarkMenu {}
+
+#[derive(Clone, PartialEq, Debug, gpui::Action)]
+#[action(namespace = desktop, no_json)]
+pub(crate) struct ConnectBookmark {
+    pub account_uuid: String,
+    pub uuid: String,
+    pub new_tab: bool,
+}
 
 /// The menu action that disconnects one specific server.
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
@@ -177,7 +207,11 @@ impl AssetSource for Assets {
     }
 }
 
-pub(crate) fn app_menus(language: Language, connections: &[ConnectionSummary]) -> Vec<Menu> {
+pub(crate) fn app_menus(
+    language: Language,
+    connections: &[ConnectionSummary],
+    bookmarks: &[BookmarkMenuEntry],
+) -> Vec<Menu> {
     let disconnect_items = if connections.is_empty() {
         vec![MenuItem::action(i18n::no_connected_servers(language), gpui::NoAction).disabled(true)]
     } else {
@@ -191,6 +225,38 @@ pub(crate) fn app_menus(language: Language, connections: &[ConnectionSummary]) -
             })
             .collect()
     };
+
+    let mut bookmark_items: Vec<_> = bookmarks
+        .iter()
+        .flat_map(|bookmark| {
+            let action = |new_tab| ConnectBookmark {
+                account_uuid: bookmark.account_uuid.clone(),
+                uuid: bookmark.uuid.clone(),
+                new_tab,
+            };
+            #[cfg(target_os = "macos")]
+            let items = [
+                MenuItem::action(bookmark.name.clone(), action(false)),
+                MenuItem::action(bookmark.name.clone(), action(true)),
+            ];
+            #[cfg(not(target_os = "macos"))]
+            let items = [MenuItem::submenu(Menu::new(bookmark.name.clone()).items([
+                MenuItem::action(shortcuts::local(language, "连接", "Connect"), action(false)),
+                MenuItem::action(
+                    shortcuts::local(language, "在新标签页连接", "Connect in New Tab"),
+                    action(true),
+                ),
+            ]))];
+            items
+        })
+        .collect();
+    if !bookmark_items.is_empty() {
+        bookmark_items.push(MenuItem::separator());
+    }
+    bookmark_items.push(MenuItem::action(
+        i18n::open_bookmarks_menu(language),
+        OpenBookmarks,
+    ));
 
     vec![
         Menu::new("LiteSpeak").items(vec![
@@ -218,10 +284,26 @@ pub(crate) fn app_menus(language: Language, connections: &[ConnectionSummary]) -
                 .disabled(connections.is_empty()),
             MenuItem::submenu(Menu::new(i18n::disconnect_menu(language)).items(disconnect_items)),
         ]),
+        Menu::new(i18n::bookmarks_title(language)).items(bookmark_items),
     ]
 }
 
+pub(crate) fn install_app_menus(
+    cx: &App,
+    language: Language,
+    connections: &[ConnectionSummary],
+    bookmarks: &[BookmarkMenuEntry],
+) {
+    cx.set_menus(app_menus(language, connections, bookmarks));
+    #[cfg(target_os = "macos")]
+    bookmark_menu_macos::install_alternates(i18n::bookmarks_title(language), bookmarks.len());
+}
+
 fn main() {
+    if let Err(error) = persist::disable_credential_prompts() {
+        log::warn!("Credential storage will be unavailable: {error}");
+    }
+
     let application = gpui_platform::application().with_assets(Assets);
     application.on_reopen(|cx| {
         if cx.windows().is_empty() {
@@ -231,6 +313,15 @@ fn main() {
     application.run(|cx: &mut App| {
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
+        #[cfg(target_os = "linux")]
+        Theme::update(cx, |theme| {
+            if let Some(family) = linux_font::family() {
+                theme.font_family = family.into();
+            }
+            if let Some(family) = linux_font::mono_family() {
+                theme.mono_font_family = family.into();
+            }
+        });
         {
             let theme = Theme::global_mut(cx);
             theme.radius = gpui::px(theme::CONTROL_RADIUS);
@@ -238,6 +329,7 @@ fn main() {
         }
         cx.set_global(LanguagePreference(Language::from_env()));
         cx.set_global(Connections::default());
+        cx.set_global(BookmarkMenu::default());
         #[cfg(target_os = "macos")]
         {
             if !demo::enabled() {
@@ -248,8 +340,10 @@ fn main() {
         shortcuts::bind_app_keys(cx);
         let language = cx.global::<LanguagePreference>().0;
         let connections = cx.global::<Connections>().0.clone();
-        cx.set_menus(app_menus(language, &connections));
+        install_app_menus(cx, language, &connections, &[]);
         cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &OpenBookmarks, cx| connect::open_bookmarks_window(cx));
+        cx.on_action(connect::connect_from_bookmark_menu);
         cx.on_action(|_: &SetLanguageZh, cx| {
             cx.update_global::<LanguagePreference, _>(|preference, _| {
                 preference.0 = Language::ZhHans;

@@ -8,6 +8,28 @@ fn main() {
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     build_badges(&output);
     build_group_icons(&output);
+    build_notification_audio(&output);
+}
+
+fn build_notification_audio(output: &Path) {
+    let source = "assets/notifications";
+    println!("cargo:rerun-if-changed={source}");
+    let mut clips = BTreeMap::new();
+    for entry in fs::read_dir(source).expect("read notification audio directory") {
+        let path = entry.expect("read notification audio entry").path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("pcm") {
+            clips.insert(path.file_stem().unwrap().to_str().unwrap().to_owned(), path);
+        }
+    }
+    let mut table = String::from("static CLIPS: &[(&str, &[u8])] = &[\n");
+    for (name, path) in clips {
+        let source = format!("/{}", path.display()).replace('\\', "/");
+        table.push_str(&format!(
+            "    ({name:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), {source:?}))),\n",
+        ));
+    }
+    table.push_str("];\n");
+    fs::write(output.join("notification_audio.rs"), table).expect("write notification audio table");
 }
 
 fn build_badges(output: &Path) {

@@ -1,5 +1,24 @@
 # Desktop changelog
 
+## desktop-v0.3.0 — 2026-12-29
+
+Development preview for macOS on Apple Silicon. Features are still incomplete.
+
+- Play event notifications offline with 30 English voice clips and three
+  short sounds.
+- Use separate microphone gate and noise suppression controls, compare the
+  results in microphone test playback, and bypass processing in Opus Music
+  channels by default.
+- Open myTeamSpeak cloud bookmarks from the menu bar and edit them in a
+  separate window. Option-click a bookmark to connect in a new tab.
+- Keep a connection tab open after disconnecting so its messages and logs
+  stay visible. Show the server message and connection log in server chat.
+- Preserve spacing, line breaks and colors in the server message of the day.
+- Use the myTeamSpeak-synced identity. Sign in to myTeamSpeak to connect
+  after upgrading from a locally stored identity.
+- Install this preview manually from the DMG.
+- The macOS app uses ad-hoc signing and has no notarization.
+
 ## desktop-v0.2.0 — 2026-12-17
 
 - Create top-level channels and subchannels from the channel tree and rename

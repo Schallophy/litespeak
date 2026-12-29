@@ -1,6 +1,6 @@
 [package]
 name = "litespeak-desktop"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 publish = false
 
@@ -29,6 +29,7 @@ litespeak-client = { path = "../../crates/client" }
 # leaves the devices to the shell, which is where echo cancellation, noise
 # suppression and routing live on every platform.
 cpal = "0.18"
+nnnoiseless = { version = "0.5.2", default-features = false }
 # Device failures and stream errors. The connection log carries what the user
 # needs to see; this is for the diagnostic trail.
 log = "0.4"
@@ -39,6 +40,8 @@ time = { version = "0.3", features = ["local-offset"] }
 serde_json = "1"
 directories = "6"
 tempfile = "3"
+md5 = "0.8"
+svgtypes = "0.16.2"
 
 [build-dependencies]
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }

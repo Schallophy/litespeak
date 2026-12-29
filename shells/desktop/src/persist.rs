@@ -1,5 +1,5 @@
 //! Only the last address and nickname belong in the connection file.
-//! Passwords are scoped to the server. The local TS identity survives logout.
+//! Passwords are scoped to the server.
 use keyring::{Entry, Error};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -15,20 +15,56 @@ pub(crate) struct SavedConnection {
     pub(crate) password: String,
 }
 
-fn entry(name: &str) -> keyring::Result<Entry> {
-    Entry::new("io.github.Schallophy.LiteSpeak", name)
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::sync::OnceLock;
+
+    #[link(name = "Security", kind = "framework")]
+    unsafe extern "C" {
+        fn SecKeychainSetUserInteractionAllowed(state: u8) -> i32;
+
+        #[cfg(test)]
+        fn SecKeychainGetUserInteractionAllowed(state: *mut u8) -> i32;
+    }
+
+    pub(super) fn disable_prompts() -> keyring::Result<()> {
+        static STATUS: OnceLock<i32> = OnceLock::new();
+        // keyring's macOS backend uses the legacy Keychain Services APIs.
+        // Leave interaction off for the whole process, including future reads
+        // and writes, rather than opening a prompt window between operations.
+        let status = *STATUS.get_or_init(|| unsafe { SecKeychainSetUserInteractionAllowed(0) });
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(keyring::Error::NoStorageAccess(Box::new(
+                std::io::Error::other(format!("could not disable Keychain prompts ({status})")),
+            )))
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn keychain_interaction_stays_disabled_for_this_process() {
+        disable_prompts().unwrap();
+        let mut allowed = 1;
+        assert_eq!(
+            unsafe { SecKeychainGetUserInteractionAllowed(&mut allowed) },
+            0
+        );
+        assert_eq!(allowed, 0);
+    }
 }
 
-fn identity(key: &Entry) -> keyring::Result<String> {
-    match key.get_password() {
-        Err(Error::NoEntry) => {
-            let value = litespeak_client::identity_to_ts_str(&litespeak_client::Identity::create());
-            key.set_password(&value)?;
-            Ok(value)
-        }
-        Ok(value) if value.is_empty() => Err(Error::Invalid("identity".into(), "empty".into())),
-        other => other,
-    }
+pub(crate) fn disable_credential_prompts() -> keyring::Result<()> {
+    #[cfg(target_os = "macos")]
+    macos::disable_prompts()?;
+    Ok(())
+}
+
+fn entry(name: &str) -> keyring::Result<Entry> {
+    // Fail closed even when an entry is requested outside the app startup path.
+    disable_credential_prompts()?;
+    Entry::new("io.github.Schallophy.LiteSpeak", name)
 }
 
 fn password(address: &str) -> keyring::Result<Entry> {
@@ -41,6 +77,24 @@ pub(crate) fn load() -> anyhow::Result<SavedConnection> {
         return Ok(SavedConnection::default());
     }
     load_from(&path, password)
+}
+
+/// Keeps the last endpoint usable when macOS denies a credential read.
+pub(crate) fn load_metadata() -> anyhow::Result<SavedConnection> {
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Metadata {
+        address: String,
+        nickname: String,
+    }
+
+    let bytes = fs::read(config_path()?)?;
+    let metadata: Metadata = serde_json::from_slice(&bytes)?;
+    Ok(SavedConnection {
+        address: metadata.address,
+        nickname: metadata.nickname,
+        ..Default::default()
+    })
 }
 
 fn load_from(
@@ -69,27 +123,42 @@ fn load_from(
     Ok(saved)
 }
 
-pub(crate) fn prepare(saved: &SavedConnection, retry: bool) -> anyhow::Result<String> {
-    // Never overwrite a legacy file after an unsuccessful migration.
-    if retry {
-        load()?;
+pub(crate) fn save_connection(
+    saved: &SavedConnection,
+    retry: bool,
+    password_edited: bool,
+) -> anyhow::Result<()> {
+    let path = config_path()?;
+    // Do not replace a legacy configuration until its password migrated.
+    if retry && path.try_exists()? {
+        let old: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+        if old["password"]
+            .as_str()
+            .is_some_and(|password| !password.is_empty())
+        {
+            load_from(&path, password)?;
+        }
     }
-    let id = identity(&entry("identity")?)?;
-    save(saved)?;
-    Ok(id)
+    save_to(&path, saved, password_edited, password)
 }
 
-fn save(saved: &SavedConnection) -> anyhow::Result<()> {
-    let path = config_path()?;
-    let temp = stage(&path, saved)?;
-    let key = password(&saved.address)?;
-    if saved.password.is_empty() {
-        match key.delete_credential() {
-            Ok(()) | Err(Error::NoEntry) => (),
-            Err(e) => return Err(e.into()),
+fn save_to(
+    path: &Path,
+    saved: &SavedConnection,
+    password_edited: bool,
+    lookup: impl FnOnce(&str) -> keyring::Result<Entry>,
+) -> anyhow::Result<()> {
+    let temp = stage(path, saved)?;
+    if password_edited {
+        let key = lookup(&saved.address)?;
+        if saved.password.is_empty() {
+            match key.delete_credential() {
+                Ok(()) | Err(Error::NoEntry) => (),
+                Err(e) => return Err(e.into()),
+            }
+        } else {
+            key.set_password(&saved.password)?;
         }
-    } else {
-        key.set_password(&saved.password)?;
     }
     temp.persist(path)?;
     Ok(())
@@ -110,7 +179,7 @@ fn stage(path: &Path, saved: &SavedConnection) -> anyhow::Result<NamedTempFile> 
     Ok(temp)
 }
 
-fn config_path() -> anyhow::Result<PathBuf> {
+pub(crate) fn config_path() -> anyhow::Result<PathBuf> {
     directories::ProjectDirs::from("io.github", "Schallophy", "LiteSpeak")
         .map(|dirs| dirs.config_dir().join("connection.json"))
         .ok_or_else(|| anyhow::anyhow!("missing config directory"))
@@ -154,11 +223,22 @@ mod tests {
         assert_eq!(value["nickname"], "Alice");
     }
     #[test]
-    fn generated_identity_round_trips() {
-        let key = Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
-        let id = identity(&key).unwrap();
-        assert!(id == identity(&key).unwrap());
-        let restored = litespeak_client::Identity::new_from_ts_str(&id).unwrap();
-        assert!(id == litespeak_client::identity_to_ts_str(&restored));
+    fn unchanged_password_never_opens_the_keychain_for_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connection.json");
+        let mut saved = SavedConnection {
+            address: "example.com".into(),
+            nickname: "Alice".into(),
+            ..Default::default()
+        };
+        save_to(&path, &saved, false, |_| {
+            panic!("an empty form touched its keychain entry")
+        })
+        .unwrap();
+        saved.password = "fixture".into();
+        save_to(&path, &saved, false, |_| {
+            panic!("an unchanged password was rewritten")
+        })
+        .unwrap();
     }
 }

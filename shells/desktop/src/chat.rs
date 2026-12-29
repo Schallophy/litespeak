@@ -140,36 +140,30 @@ pub(crate) fn poke_from_event(event: &QueuedEvent) -> Option<ChatMessage> {
 /// A chat groups what one person says in a row: only the first line of a run
 /// carries the name, and the run ends when somebody else speaks or when a
 /// poke — which is drawn as a line of its own — interrupts it.
-pub(crate) fn starts_a_run(messages: &[ChatMessage], index: usize) -> bool {
-    let Some(message) = messages.get(index) else {
-        return true;
-    };
-    if index == 0 {
-        return true;
-    }
-    // A new day starts a new run: the date line between them already breaks
-    // the visual flow, and a run that continued across it would leave the
-    // first line of the day without its name.
-    if starts_a_day(messages, index) {
-        return true;
-    }
-    let previous = &messages[index - 1];
-    previous.poke || previous.from_id != message.from_id || previous.mine != message.mine
+pub(crate) fn starts_a_run_after(previous: Option<&ChatMessage>, message: &ChatMessage) -> bool {
+    previous.is_none_or(|previous| {
+        previous.at.date() != message.at.date()
+            || previous.poke
+            || previous.from_id != message.from_id
+            || previous.mine != message.mine
+    })
 }
 
-/// Whether a message is the first of its local day.
-///
-/// A conversation can outlast a day — the shell stays connected, and the log
-/// keeps what was said. Hours and minutes alone then say nothing about which
-/// day a line belongs to, so the day is marked where it changes.
+#[cfg(test)]
+pub(crate) fn starts_a_run(messages: &[ChatMessage], index: usize) -> bool {
+    messages.get(index).is_none_or(|message| {
+        starts_a_run_after(
+            index.checked_sub(1).and_then(|index| messages.get(index)),
+            message,
+        )
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn starts_a_day(messages: &[ChatMessage], index: usize) -> bool {
-    let Some(message) = messages.get(index) else {
-        return false;
-    };
-    if index == 0 {
-        return true;
-    }
-    messages[index - 1].at.date() != message.at.date()
+    messages
+        .get(index)
+        .is_some_and(|message| index == 0 || messages[index - 1].at.date() != message.at.date())
 }
 
 /// Adds a message, keeping the log to its size.

@@ -15,11 +15,11 @@ use gpui_kit::component::{ResizableState, h_resizable, resizable_panel};
 
 use crate::Connections;
 use crate::LanguagePreference;
-use crate::app_menus;
 use crate::debug::{show_alignment_debug, show_drag_region};
 use crate::demo;
 use crate::divider;
 use crate::i18n::{self, Language};
+use crate::install_app_menus;
 use crate::theme::*;
 use crate::typography;
 use crate::window::{self, DebugRect};
@@ -51,9 +51,12 @@ pub struct Desktop {
     pub(crate) language_dropdown_open: bool,
     pub(crate) status_cache: String,
     pub(crate) connection: Option<crate::session::Connection>,
+    pub(crate) blank_server_tab: Option<u64>,
+    pub(crate) inactive_tabs: Vec<crate::server_tabs::ParkedTab>,
+    pub(crate) server_tab_scroll: gpui::ScrollHandle,
+    pub(crate) connection_menu_error: Option<String>,
     pub(crate) poll_task: Option<gpui::Task<()>>,
     pub(crate) connect_dialog_open: bool,
-    pub(crate) log_scroll: ScrollHandle,
     pub(crate) seen_log_revision: u64,
     /// The channels whose member list the user has folded away.
     ///
@@ -77,6 +80,7 @@ pub struct Desktop {
     pub(crate) password_prompt: Option<ChannelPrompt>,
     /// The name form for creating or renaming a channel.
     pub(crate) channel_name_prompt: Option<ChannelNamePrompt>,
+    pub(crate) management_prompt: Option<crate::management::Prompt>,
     /// Which conversation the chat is showing.
     pub(crate) chat_scope: crate::chat::ChatScope,
     /// The client the private conversation is with, or `0` for none.
@@ -95,8 +99,6 @@ pub struct Desktop {
     pub(crate) chat_scroll: ScrollHandle,
     /// The newest visible message from the previous frame, even at the history limit.
     pub(crate) seen_chat_sequence: Option<u64>,
-    /// Which pane the right column is showing.
-    pub(crate) right_tab: RightTab,
     /// What the demo carousel is showing, when there is one.
     pub(crate) demo_status: Option<DemoStatus>,
     /// The microphone and the speaker, while a session is open.
@@ -105,9 +107,13 @@ pub struct Desktop {
     pub(crate) audio: Option<crate::audio::Audio>,
     /// Persisted local voice routing and talk mode.
     pub(crate) voice_preferences: crate::voice::Preferences,
+    pub(crate) volume_gate_slider: Option<(
+        Entity<gpui_kit::base::slider::SliderState>,
+        gpui::FocusHandle,
+    )>,
     pub(crate) push_to_talk_active: bool,
     pub(crate) shortcut_editor: crate::shortcuts::Editor,
-    pub(crate) microphone_test: Option<crate::audio::MicrophoneTest>,
+    pub(crate) microphone_test: crate::audio::MicrophoneTest,
     pub(crate) voice_error: Option<String>,
     /// Runtime-only fallback flags; keep the user's selected IDs persisted.
     pub(crate) voice_input_fallback: bool,
@@ -149,17 +155,6 @@ pub(crate) enum SelfControl {
     Speaker,
     /// Away from the keyboard.
     Away,
-}
-
-/// Which pane the right column is showing.
-///
-/// The chat is what the user is there for; the log is what they read when
-/// something went wrong. Both are worth having on screen at once, so they
-/// are tabs rather than one replacing the other.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RightTab {
-    Chat,
-    Log,
 }
 
 /// The part of the status dot the demo carousel drives.
@@ -239,8 +234,15 @@ impl Render for Desktop {
             None
         };
         let centre_line = traffic_light_rect.map(|rect| rect.top + rect.height / 2.);
+        let traffic_center = self
+            .traffic_light_rect
+            .map_or(HEADER_HEIGHT / 2., |rect| rect.top + rect.height / 2.);
+        let has_server_tabs =
+            self.active_server_tab_id().is_some() || !self.inactive_tabs.is_empty();
         let right_pane = if self.show_settings {
-            self.render_settings(cx).into_any_element()
+            self.render_settings(cx)
+                .when(has_server_tabs, |pane| pane.pt(px(HEADER_HEIGHT)))
+                .into_any_element()
         } else {
             self.render_right_column(window, cx).into_any_element()
         };
@@ -248,6 +250,7 @@ impl Render for Desktop {
 
         div()
             .flex()
+            .flex_col()
             .size_full()
             .bg(rgb(BG))
             .track_focus(&self.focus_handle)
@@ -326,18 +329,14 @@ impl Render for Desktop {
                             this.open_channel_name(action.clone(), window, cx);
                         }),
                     )
+                    .on_action(cx.listener(Self::manage))
+                    .on_action(cx.listener(Self::open_channel_files))
                     .on_action(cx.listener(|this, _: &crate::Connect, window, cx| {
                         this.open_connect(window, cx);
                     }))
                     .on_action(
                         cx.listener(|this, action: &crate::DisconnectServer, window, cx| {
-                            if this
-                                .connection
-                                .as_ref()
-                                .is_some_and(|connection| connection.id == action.id)
-                            {
-                                this.disconnect_active(window, cx);
-                            }
+                            this.disconnect_server_tab(action.id, window, cx);
                         }),
                     )
                     // Paint the selection and expose its clipboard action.
@@ -359,17 +358,19 @@ impl Render for Desktop {
                 // gave it, the column takes what is left, and a divider the
                 // user drags moves them both. The tree is fixed, so it keeps
                 // its width when the window changes size.
-                h_resizable("columns")
-                    .with_state(&self.columns)
-                    .with_handle_appearance(divider::divider_appearance())
-                    .child(
-                        resizable_panel()
-                            .size(px(SIDEBAR_DEFAULT))
-                            .size_range(px(SIDEBAR_MIN)..px(SIDEBAR_MAX))
-                            .fixed()
-                            .child(self.render_channels(cx)),
-                    )
-                    .child(resizable_panel().child(right_pane)),
+                div().flex_1().min_h_0().w_full().child(
+                    h_resizable("columns")
+                        .with_state(&self.columns)
+                        .with_handle_appearance(divider::divider_appearance())
+                        .child(
+                            resizable_panel()
+                                .size(px(SIDEBAR_DEFAULT))
+                                .size_range(px(SIDEBAR_MIN)..px(SIDEBAR_MAX))
+                                .fixed()
+                                .child(self.render_channels(cx)),
+                        )
+                        .child(resizable_panel().child(right_pane)),
+                ),
             )
             .child(
                 canvas(
@@ -410,6 +411,19 @@ impl Render for Desktop {
                 .left_0()
                 .size_full(),
             )
+            .when(has_server_tabs, |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(HEADER_HEIGHT))
+                        .bg(rgb(BG))
+                        .border_b_1()
+                        .border_color(rgb(HAIRLINE)),
+                )
+            })
             .child(
                 // Invisible drag region at the top; only the env-gated tint
                 // gives it a color. The divider between the columns has its
@@ -422,15 +436,31 @@ impl Render for Desktop {
                     .w(px((tree_width - DIVIDER_HIT).max(0.)))
                     .h(px(HEADER_HEIGHT))
                     .bg(header_bg)
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(96.))
-                            .top(px(self.status_top))
-                            .text_sm()
-                            .text_color(rgb(MUTED))
-                            .child(status),
-                    )
+                    .when(!has_server_tabs, |header| {
+                        header.child(
+                            div()
+                                .absolute()
+                                .left(px(96.))
+                                .right(px(8.))
+                                .top(px(traffic_center - 14.))
+                                .h(px(28.))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .self_start()
+                                        .relative()
+                                        .top(px(self.status_top - (traffic_center - 14.)))
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_sm()
+                                        .text_color(rgb(MUTED))
+                                        .child(status),
+                                )
+                                .child(self.render_add_server_tab(cx)),
+                        )
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -513,7 +543,7 @@ impl Render for Desktop {
                                         this.show_settings = false;
                                         this.shortcut_editor.recording = None;
                                         this.shortcut_editor.error = None;
-                                        this.microphone_test = None;
+                                        this.microphone_test.clear();
                                         this.apply_audio_state();
                                         this.language_dropdown_open = false;
                                         cx.notify();
@@ -568,8 +598,13 @@ impl Render for Desktop {
                     .h(px(1.))
                     .bg(rgba(0xFF4444CC))
             }))
+            .when(has_server_tabs, |root| {
+                root.child(self.render_server_tabs(cx))
+            })
             .children(self.render_password_prompt(cx))
             .children(self.render_channel_name_prompt(cx))
+            .children(self.render_management(cx))
+            .children(self.render_channel_files(cx))
     }
 }
 
@@ -673,6 +708,10 @@ pub fn open_window(cx: &mut App) {
                     )
                     .detach();
                 }
+                let connection = demo::enabled().then(demo::connection);
+                let blank_server_tab = connection
+                    .is_none()
+                    .then(crate::server_tabs::next_server_tab_id);
                 let mut desktop = Desktop {
                     focus_handle,
                     columns: cx.new(|_| ResizableState::default()),
@@ -687,16 +726,20 @@ pub fn open_window(cx: &mut App) {
                     show_settings: false,
                     language_dropdown_open: false,
                     status_cache: i18n::not_connected(language).to_string(),
-                    connection: demo::enabled().then(demo::connection),
+                    connection,
+                    inactive_tabs: Vec::new(),
+                    blank_server_tab,
+                    server_tab_scroll: gpui::ScrollHandle::new(),
+                    connection_menu_error: None,
                     poll_task: None,
                     connect_dialog_open: false,
-                    log_scroll: ScrollHandle::new(),
                     seen_log_revision: 0,
                     folded_channels: HashSet::new(),
                     fold_animations: std::collections::HashMap::new(),
                     password_prompt: None,
+                    management_prompt: None,
                     channel_name_prompt: None,
-                    chat_scope: crate::chat::ChatScope::Channel,
+                    chat_scope: crate::chat::ChatScope::Server,
                     chat_peer: 0,
                     chat_peer_uid: String::new(),
                     private_chats: Vec::new(),
@@ -705,13 +748,13 @@ pub fn open_window(cx: &mut App) {
                         .new(|cx| gpui_kit::component::input::InputState::new(window, cx)),
                     chat_scroll: ScrollHandle::new(),
                     seen_chat_sequence: None,
-                    right_tab: crate::app::RightTab::Chat,
                     demo_status: None,
                     audio: None,
                     voice_preferences: crate::voice::Preferences::load(),
+                    volume_gate_slider: None,
                     push_to_talk_active: false,
                     shortcut_editor: Default::default(),
-                    microphone_test: None,
+                    microphone_test: Default::default(),
                     voice_error: None,
                     voice_input_fallback: false,
                     voice_output_fallback: false,
@@ -730,6 +773,8 @@ pub fn open_window(cx: &mut App) {
                 cx.subscribe_in(&desktop.chat_input, window, Desktop::on_chat_input)
                     .detach();
                 desktop.start_poll(cx);
+                #[cfg(target_os = "macos")]
+                desktop.start_background_talk(cx);
                 cx.observe_global_in::<LanguagePreference>(
                     window,
                     |this: &mut Desktop, window, cx| {
@@ -757,7 +802,8 @@ pub fn open_window(cx: &mut App) {
                         });
                         this.set_chat_placeholder(window, cx);
                         let connections = cx.global::<Connections>().0.clone();
-                        cx.set_menus(app_menus(this.language, &connections));
+                        let bookmarks = cx.global::<crate::BookmarkMenu>().0.clone();
+                        install_app_menus(cx, this.language, &connections, &bookmarks);
                         this.recompute_status(window);
                         cx.notify();
                     },
@@ -788,9 +834,9 @@ pub fn open_window(cx: &mut App) {
                 .on_focus_out(&focus_handle, cx, move |_, _, cx| {
                     if let Some(desktop) = desktop_on_blur.upgrade() {
                         desktop.update(cx, |this, cx| {
-                            this.push_to_talk_active = false;
-                            this.apply_audio_state();
-                            cx.notify();
+                            if !this.background_talk_available() {
+                                this.stop_shortcut_talk(cx);
+                            }
                         });
                     }
                 })
@@ -799,8 +845,10 @@ pub fn open_window(cx: &mut App) {
                 cx.observe_window_activation(window, |this, window, cx| {
                     if !window.is_window_active() {
                         this.shortcut_editor.recording = None;
-                        this.push_to_talk_active = false;
-                        this.microphone_test = None;
+                        if !this.background_talk_available() {
+                            this.stop_shortcut_talk(cx);
+                        }
+                        this.microphone_test.stop();
                         this.apply_audio_state();
                         cx.notify();
                     }
@@ -814,8 +862,8 @@ pub fn open_window(cx: &mut App) {
             window.on_next_frame({
                 let update = update.clone();
                 move |window, cx| {
-                    // The composer's hint belongs to the scope on screen, and
-                    // the scope starts as the channel's — so the first hint is
+                    // The composer's hint belongs to the scope on screen, so
+                    // the first hint is
                     // set here rather than waiting for a scope to be clicked.
                     update.update(cx, |this, cx| this.set_chat_placeholder(window, cx));
                 }
@@ -832,6 +880,10 @@ pub fn open_window(cx: &mut App) {
                     });
                 }
             });
+            cx.set_global(crate::connect::BookmarksWindow::new(
+                window.window_handle(),
+                desktop.downgrade(),
+            ));
             cx.new(|_cx| WindowRoot::new(desktop))
         },
     )

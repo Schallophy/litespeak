@@ -13,7 +13,7 @@
 use gpui::DismissEvent;
 #[cfg(target_os = "macos")]
 use gpui::MouseDownEvent;
-use gpui::{Context, Div, MouseButton, div, prelude::*, px, rgb};
+use gpui::{Context, Div, MouseButton, Window, div, prelude::*, px, rgb};
 use gpui_kit::component::input::Input;
 #[cfg(not(target_os = "macos"))]
 use gpui_kit::component::menu::ContextMenuExt as _;
@@ -22,14 +22,29 @@ use gpui_kit::component::scroll::{ScrollableElement, Scrollbar};
 use crate::app::Desktop;
 use crate::chat::{ChatMessage, ChatScope};
 use crate::i18n::{self, Language};
+use crate::session::LogEntry;
 use crate::theme::*;
 
 /// How tall the scope row is.
 const SCOPE_HEIGHT: f32 = 36.;
 
+enum ConversationEntry<'a> {
+    Message(&'a ChatMessage),
+    Log(&'a LogEntry),
+}
+
+impl ConversationEntry<'_> {
+    fn at(&self) -> time::OffsetDateTime {
+        match self {
+            Self::Message(message) => message.at,
+            Self::Log(entry) => entry.at,
+        }
+    }
+}
+
 impl Desktop {
     /// The chat panel.
-    pub(crate) fn render_chat(&mut self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_chat(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         self.refresh_private_chats();
         let language = self.language;
         let scope = self.chat_scope;
@@ -54,23 +69,66 @@ impl Desktop {
         let connecting = self.connection.as_ref().is_some_and(|connection| {
             !connection.is_connected() && !connection.failed && !connection.ended
         });
+        let empty_disconnected = disconnected
+            && self
+                .connection
+                .as_ref()
+                .is_none_or(|connection| connection.chat.is_empty() && connection.log.is_empty());
 
+        let server_log = self
+            .connection
+            .as_ref()
+            .filter(|_| scope == ChatScope::Server);
+        let log_revision = server_log.map_or(0, |connection| connection.log_revision);
         let at_bottom = self.chat_scroll.offset().y <= -self.chat_scroll.max_offset().y + px(48.);
         let newest = messages.last().map(|message| message.sequence);
-        if newest != self.seen_chat_sequence && at_bottom {
+        if at_bottom
+            && (newest != self.seen_chat_sequence || log_revision != self.seen_log_revision)
+        {
             self.chat_scroll.scroll_to_bottom();
         }
         self.seen_chat_sequence = newest;
+        self.seen_log_revision = log_revision;
 
+        let mut timeline: Vec<_> = messages.iter().map(ConversationEntry::Message).collect();
+        let has_log = server_log.is_some_and(|connection| !connection.log.is_empty());
+        if let Some(connection) = server_log {
+            timeline.extend(connection.log.iter().map(ConversationEntry::Log));
+            timeline.sort_by_key(ConversationEntry::at);
+        }
+        let shift = if has_log {
+            crate::log_pane::stamp_shift(window)
+        } else {
+            0.
+        };
+        let has_history = !timeline.is_empty();
         let mut rows = div().flex().flex_col().py(px(6.));
-        for (index, message) in messages.iter().enumerate() {
-            // The day is marked where it changes: a conversation that outlasts
-            // midnight would otherwise show every line as the same clock time.
-            if crate::chat::starts_a_day(&messages, index) {
-                rows = rows.child(crate::day_line::day_line("chat-day", message.at));
+        let mut previous_day = None;
+        let mut previous_chat = None;
+        for entry in timeline {
+            let at = entry.at();
+            if previous_day != Some(at.date()) {
+                rows = rows.child(crate::day_line::day_line("chat-day", at));
+                previous_day = Some(at.date());
             }
-            let starts_run = crate::chat::starts_a_run(&messages, index);
-            rows = rows.child(self.render_message(cx, message, starts_run, language));
+            match entry {
+                ConversationEntry::Message(message) => {
+                    let starts_run = crate::chat::starts_a_run_after(previous_chat, message);
+                    rows = rows.child(self.render_message(cx, message, starts_run, language));
+                    previous_chat = Some(message);
+                }
+                ConversationEntry::Log(entry) => {
+                    rows = rows.child(crate::log_pane::render_entry(
+                        entry,
+                        language,
+                        window,
+                        shift,
+                        self.show_alignment_debug,
+                        cx,
+                    ));
+                    previous_chat = None;
+                }
+            }
         }
 
         let message_area = div()
@@ -88,41 +146,21 @@ impl Desktop {
                     // right-click leaves, and it paints itself.
                     .child(rows),
             )
-            .child(Scrollbar::vertical(&self.chat_scroll));
-        let message_area = if disconnected || (connecting && messages.is_empty()) {
+            .child(Scrollbar::vertical(&self.chat_scroll))
+            .children(
+                (has_log && self.show_alignment_debug)
+                    .then(|| crate::log_pane::alignment_guides(window)),
+            );
+        let message_area = if empty_disconnected || (connecting && !has_history) {
             let label = self.status_text();
             div()
                 .flex_1()
                 .min_h(px(0.))
                 .flex()
-                .flex_col()
                 .items_center()
                 .justify_center()
-                .gap_3()
+                .debug_selector(|| "chat-status".to_string())
                 .child(div().text_sm().text_color(rgb(MUTED)).child(label))
-                .when(disconnected, |this| {
-                    this.child(
-                        div()
-                            .id("chat-connect")
-                            .debug_selector(|| "chat-connect".to_string())
-                            .h(px(CONTROL_HEIGHT))
-                            .px(px(14.))
-                            .rounded_md()
-                            .bg(rgb(SELECTED))
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_sm()
-                            .text_color(rgb(TEXT))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.open_connect(window, cx);
-                                }),
-                            )
-                            .child(i18n::connect_button(language)),
-                    )
-                })
         } else {
             message_area
         };
@@ -133,9 +171,14 @@ impl Desktop {
             .flex()
             .flex_col()
             .debug_selector(|| "chat-panel".to_string())
-            .child(self.render_scope_row(cx, scope, peer_id, language))
+            .when(!empty_disconnected, |pane| {
+                pane.child(self.render_scope_row(cx, scope, peer_id, language))
+                    .children(self.delivery_notice(cx))
+            })
             .child(message_area)
-            .child(self.render_composer(cx, language))
+            .when(!disconnected, |pane| {
+                pane.child(self.render_composer(cx, language))
+            })
     }
 
     /// The row that picks which conversation is on screen.
@@ -147,6 +190,7 @@ impl Desktop {
         language: Language,
     ) -> Div {
         let mut row = div()
+            .debug_selector(|| "chat-scope-row".to_string())
             .flex()
             .items_center()
             .gap_4()
@@ -157,14 +201,14 @@ impl Desktop {
 
         for (candidate, label, id) in [
             (
-                ChatScope::Channel,
-                i18n::chat_scope_channel(language),
-                "channel",
-            ),
-            (
                 ChatScope::Server,
                 i18n::chat_scope_server(language),
                 "server",
+            ),
+            (
+                ChatScope::Channel,
+                i18n::chat_scope_channel(language),
+                "channel",
             ),
         ] {
             row = row.child(self.render_scope_button(cx, candidate, scope, label, id));
@@ -220,14 +264,13 @@ impl Desktop {
         let selected = candidate == current;
         div()
             .id(format!("chat-scope-{id}"))
+            .debug_selector(move || format!("chat-scope-{id}"))
             .px(px(2.))
             .flex_none()
             .whitespace_nowrap()
             .cursor_pointer()
             .text_xs()
             .text_color(if selected { rgb(TEXT) } else { rgb(MUTED) })
-            // The scopes sit under the tabs, so they are quieter than them:
-            // a filled pill on both rows would read as two equal levels.
             .when(selected, |this| this.border_b_1().border_color(rgb(TEXT)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -445,6 +488,7 @@ impl Desktop {
             .is_none_or(|c| !c.is_connected() || c.ended);
 
         div()
+            .debug_selector(|| "chat-composer".to_string())
             .border_t_1()
             .border_color(rgb(HAIRLINE))
             .p(px(12.))
@@ -505,7 +549,6 @@ impl Desktop {
             .filter(|m| m.scope == ChatScope::Private && m.peer_id != 0)
         {
             let read_here = !self.show_settings
-                && self.right_tab == crate::app::RightTab::Chat
                 && self.chat_scope == ChatScope::Private
                 && self.chat_peer == message.peer_id
                 && self.chat_peer_uid == message.peer_uid;

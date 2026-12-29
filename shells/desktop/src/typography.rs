@@ -2,6 +2,17 @@
 
 use gpui::{TextRun, Window, px};
 
+pub(crate) fn desktop_font_family() -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    return crate::linux_font::family();
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+fn ui_font() -> gpui::Font {
+    gpui::font(desktop_font_family().unwrap_or(".SystemUIFont"))
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Metrics {
     pub width: f32,
@@ -36,7 +47,7 @@ pub fn measure_with_features(
     font_size: f32,
     features: gpui::FontFeatures,
 ) -> Option<Metrics> {
-    let family = gpui::font(".SystemUIFont");
+    let family = ui_font();
     let run = TextRun {
         len: text.len(),
         font: gpui::Font {
@@ -54,9 +65,7 @@ pub fn measure_with_features(
             .shape_line(text.to_string().into(), px(font_size), &[run], None);
     let width: f32 = line.width().into();
 
-    let font_id = window
-        .text_system()
-        .resolve_font(&gpui::font(".SystemUIFont"));
+    let font_id = window.text_system().resolve_font(&family);
     let font_box = window.text_system().bounding_box(font_id, px(font_size));
     let origin_y: f32 = font_box.origin.y.into();
     let height: f32 = font_box.size.height.into();
@@ -76,7 +85,7 @@ pub fn measure_with_features(
 pub fn line_baseline_offset(window: &Window, text: &str, font_size: f32) -> f32 {
     let run = TextRun {
         len: text.len(),
-        font: gpui::font(".SystemUIFont"),
+        font: ui_font(),
         color: gpui::black(),
         background_color: None,
         underline: None,

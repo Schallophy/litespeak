@@ -1,0 +1,30 @@
+connected	Connected.
+disconnected	Disconnected.
+connection_lost	Connection lost.
+channel_switched	Channel switched.
+you_were_moved	You were moved.
+you_kicked_channel	You were kicked from the channel.
+you_kicked_server	You were kicked from the server.
+you_were_banned	You were banned from the server.
+you_were_poked	Hey, wake up!
+neutral_connection_connected_currentchannel	User entered your channel.
+neutral_connection_disconnected_currentchannel	User disconnected from your channel.
+neutral_connection_connectionlost_currentchannel	User in your channel timed out.
+neutral_switched_tocurrentchannel	User joined your channel.
+neutral_switched_awayfromcurrentchannel	User left your channel.
+neutral_moved_tocurrentchannel	User was moved to your channel.
+neutral_moved_awayfromcurrentchannel	User was moved out of your channel.
+neutral_kicked_channel_tocurrentchannel	User was kicked to your channel.
+neutral_kicked_channel_awayfromcurrentchannel	User was kicked out of your channel.
+neutral_kicked_server_currentchannel	User in your channel was kicked from the server.
+neutral_banned_server_currentchannel	User in your channel was banned from the server.
+mic_muted	Microphone muted.
+mic_activated	Microphone activated.
+sound_muted	Sound muted.
+sound_resumed	Sound resumed.
+away_activated	See you soon.
+away_deactivated	Welcome back.
+insufficient_permissions	Insufficient permissions.
+filetransfer_complete	File transfer complete.
+filetransfer_failed	File transfer failed.
+error	Error.

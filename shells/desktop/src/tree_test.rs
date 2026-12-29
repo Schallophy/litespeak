@@ -72,15 +72,19 @@ fn tree_with_a_member(cx: &mut TestAppContext) -> (Entity<Desktop>, VisualTestCo
             language_dropdown_open: false,
             status_cache: String::new(),
             connection: Some(connection),
+            inactive_tabs: Vec::new(),
+            blank_server_tab: None,
+            server_tab_scroll: gpui::ScrollHandle::new(),
+            connection_menu_error: None,
             poll_task: None,
             connect_dialog_open: false,
-            log_scroll: gpui::ScrollHandle::new(),
             seen_log_revision: 0,
             folded_channels: std::collections::HashSet::new(),
             fold_animations: std::collections::HashMap::new(),
             password_prompt: None,
             channel_name_prompt: None,
-            chat_scope: crate::chat::ChatScope::Channel,
+            management_prompt: None,
+            chat_scope: crate::chat::ChatScope::Server,
             chat_peer: 0,
             chat_peer_uid: String::new(),
             private_chats: Vec::new(),
@@ -88,13 +92,13 @@ fn tree_with_a_member(cx: &mut TestAppContext) -> (Entity<Desktop>, VisualTestCo
             chat_input: cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx)),
             chat_scroll: gpui::ScrollHandle::new(),
             seen_chat_sequence: None,
-            right_tab: crate::app::RightTab::Chat,
             demo_status: None,
             audio: None,
             voice_preferences: crate::voice::Preferences::default(),
+            volume_gate_slider: None,
             push_to_talk_active: false,
             shortcut_editor: Default::default(),
-            microphone_test: None,
+            microphone_test: Default::default(),
             voice_error: None,
             voice_input_fallback: false,
             voice_output_fallback: false,
@@ -275,37 +279,70 @@ fn the_fold_arrow_leaves_room_before_the_name(cx: &mut TestAppContext) {
     );
 }
 
-/// The log starts where the tabs end.
-///
-/// The window header is cleared once, by the right column, above the tab row.
-/// The log pane used to clear it a second time — it had been the window's own
-/// child before the tabs existed — which pushed the log a whole header-height
-/// down and left a blank band under the tabs.
 #[gpui::test]
-fn the_log_starts_below_the_tabs(cx: &mut TestAppContext) {
+fn server_chat_shows_logs_in_the_timeline(cx: &mut TestAppContext) {
+    use crate::chat::{ChatMessage, ChatScope};
+    use crate::session::{LogEntry, LogKind};
+
     let (desktop, mut cx) = tree_with_a_member(cx);
-    cx.update(|_, cx| {
+    cx.update(|window, cx| {
         desktop.update(cx, |this, cx| {
-            this.right_tab = crate::app::RightTab::Log;
+            assert_eq!(this.chat_scope, ChatScope::Server);
+            let connection = this.connection.as_mut().unwrap();
+            let greeting_at = time::OffsetDateTime::now_utc();
+            connection.log.push(LogEntry {
+                at: greeting_at,
+                kind: LogKind::ServerGreeting(
+                    "  [color=#ff0000]欢迎  Alice\n[color=blue][b]Bob[/b][/color][/color]  ".into(),
+                ),
+            });
+            let at = greeting_at + time::Duration::seconds(1);
+            connection.log.push(LogEntry {
+                at,
+                kind: LogKind::Disconnected,
+            });
+            connection.chat.push(ChatMessage {
+                sequence: 1,
+                scope: ChatScope::Server,
+                peer_id: 0,
+                peer_uid: String::new(),
+                from_id: 2,
+                from_name: "Bob".into(),
+                text: "hello".into(),
+                mine: false,
+                poke: false,
+                at: at + time::Duration::seconds(1),
+            });
             cx.notify();
         });
-    });
-    cx.update(|window, cx| {
         _ = window.draw(cx);
     });
 
-    let tabs = cx
-        .debug_bounds("right-tabs")
-        .expect("the tab row was not drawn");
-    let log = cx
-        .debug_bounds("log-rows")
-        .expect("the log rows were not drawn");
+    let scopes = cx.debug_bounds("chat-scope-row").unwrap();
+    let server = cx.debug_bounds("chat-scope-server").unwrap();
+    let channel = cx.debug_bounds("chat-scope-channel").unwrap();
+    assert!(server.origin.x + server.size.width <= channel.origin.x);
+    let log = cx.debug_bounds("server-log-entry").unwrap();
+    let greeting_stamp = cx.debug_bounds("server-greeting-stamp").unwrap();
+    let log_stamp = cx.debug_bounds("server-log-stamp").unwrap();
+    let continuation = cx.debug_bounds("server-greeting-continuation").unwrap();
+    assert_eq!(greeting_stamp.size, log_stamp.size);
+    assert_eq!(greeting_stamp.origin.x, log_stamp.origin.x);
+    assert_eq!(continuation.origin.x, greeting_stamp.origin.x);
+    assert!(continuation.origin.y > greeting_stamp.origin.y);
+    let message = cx.debug_bounds("chat-bubble").unwrap();
+    assert!(log.origin.y >= scopes.origin.y + scopes.size.height);
+    assert!(log.origin.y + log.size.height <= message.origin.y);
+    assert!(cx.debug_bounds("right-tabs").is_none());
 
-    let gap = f32::from(log.origin.y) - f32::from(tabs.origin.y + tabs.size.height);
-    assert!(
-        gap <= 8.,
-        "{gap} points of blank space between the tabs and the log"
-    );
+    cx.update(|window, cx| {
+        desktop.update(cx, |this, cx| {
+            this.select_chat_scope(ChatScope::Channel, window, cx);
+            cx.notify();
+        });
+        _ = window.draw(cx);
+    });
+    assert!(cx.debug_bounds("server-log-entry").is_none());
 }
 
 /// A name belongs to the conversation, not to the thing that person said: it
@@ -334,7 +371,7 @@ fn a_name_sits_outside_the_bubble(cx: &mut TestAppContext) {
                 .expect("a connection")
                 .chat
                 .push(message);
-            this.right_tab = crate::app::RightTab::Chat;
+            this.chat_scope = ChatScope::Channel;
             cx.notify();
         });
     });

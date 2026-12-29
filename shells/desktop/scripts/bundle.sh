@@ -37,6 +37,7 @@ plutil -replace CFBundleShortVersionString -string "$VERSION" "$PLIST"
 cp "$ROOT/shells/icons/litespeak/LiteSpeak.icns" "$APP/Contents/Resources/LiteSpeak.icns"
 cp "$BIN" "$APP/Contents/MacOS/LiteSpeak"
 cp "$ROOT/shells/icons/teamspeak-dark/LICENSE-TEAMSPEAK-ICONS" "$APP/Contents/Resources/"
+cp LICENSE-NNNOISELESS "$APP/Contents/Resources/"
 printf '"CFBundleName" = "LiteSpeak";\n"NSMicrophoneUsageDescription" = "语音聊天需要使用麦克风。";\n' > "$APP/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"
 printf '"CFBundleName" = "LiteSpeak";\n"NSMicrophoneUsageDescription" = "Voice chat needs the microphone.";\n' > "$APP/Contents/Resources/en.lproj/InfoPlist.strings"
 

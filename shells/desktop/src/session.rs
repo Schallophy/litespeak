@@ -19,6 +19,7 @@ pub(crate) enum LogKind {
         name: String,
         version: String,
     },
+    ServerGreeting(String),
     PrivilegeKeyUsed,
     Disconnected,
     Reconnecting,
@@ -46,6 +47,7 @@ impl LogKind {
         match self {
             LogKind::Connecting(address) => i18n::log_connecting(language, address),
             LogKind::Connected { name, version } => i18n::log_connected(language, name, version),
+            LogKind::ServerGreeting(text) => text.clone(),
             LogKind::PrivilegeKeyUsed => i18n::privilege_key_used(language).to_string(),
             LogKind::Disconnected => i18n::log_disconnected(language).to_string(),
             LogKind::Reconnecting => i18n::log_reconnecting(language).to_string(),
@@ -99,8 +101,12 @@ pub(crate) struct Outgoing {
 
 pub(crate) struct Connection {
     pub(crate) outgoing: Option<Outgoing>,
+    pub(crate) member_volumes:
+        std::collections::HashMap<crate::chat::PeerKey, crate::management::Volume>,
+    pub(crate) open_error_log: bool,
     pub(crate) id: u64,
     pub(crate) address: String,
+    pub(crate) file_browser: Option<crate::channel_files::Browser>,
     /// The live session, when there is one.
     ///
     /// The tree draws the snapshot, not the session, so a connection that
@@ -115,8 +121,11 @@ pub(crate) struct Connection {
     pub(crate) ended: bool,
     pub(crate) failed: bool,
     pub(crate) was_connected: bool,
+    pub(crate) notification_cues: Vec<crate::notifications::Cue>,
     /// The member pictures this connection has, and the ones it is fetching.
     pub(crate) avatars: crate::avatars::Avatars,
+    avatar_upload: crate::avatars::AvatarUpload,
+    avatar_upload_account: Option<String>,
     /// The myTeamSpeak account side, when one is signed in.
     ///
     /// Held here rather than passed per poll because the avatar fetcher only
@@ -135,25 +144,36 @@ impl Connection {
         config: SessionConfig,
         address: String,
         account: Option<&Session>,
+        announce_myts: bool,
     ) -> Result<Self, String> {
-        let session = match account {
-            Some(account) => Session::connect_with_account(config, account)?,
-            None => Session::connect(config)?,
+        let session = match (account, announce_myts) {
+            (Some(account), true) => Session::connect_with_account(config, account)?,
+            _ => Session::connect(config)?,
         };
         let avatar_source = account.and_then(|account| account.avatar_source());
+        let avatar_upload_account = avatar_source
+            .as_ref()
+            .filter(|_| announce_myts)
+            .and_then(litespeak_client::AvatarSource::account_uuid);
         let mut connection = Self {
             id,
             address,
+            file_browser: None,
             session: Some(session),
             snapshot: Snapshot::default(),
             log: Vec::new(),
             chat: Vec::new(),
             log_revision: 0,
             outgoing: None,
+            member_volumes: Default::default(),
+            open_error_log: false,
             ended: false,
             failed: false,
             was_connected: false,
-            avatars: crate::avatars::Avatars::new(),
+            notification_cues: Vec::new(),
+            avatars: crate::avatars::Avatars::new(avatar_source.as_ref()),
+            avatar_upload: crate::avatars::AvatarUpload::new(avatar_upload_account.is_some()),
+            avatar_upload_account,
             avatar_source,
         };
         let address = connection.address.clone();
@@ -170,16 +190,22 @@ impl Connection {
         Self {
             id,
             address: "127.0.0.1:9987".to_string(),
+            file_browser: None,
             session: None,
             snapshot,
             log: Vec::new(),
             chat: Vec::new(),
             log_revision: 0,
             outgoing: None,
+            member_volumes: Default::default(),
+            open_error_log: false,
             ended: false,
             failed: false,
             was_connected: false,
+            notification_cues: Vec::new(),
             avatars: crate::avatars::Avatars::default(),
+            avatar_upload: crate::avatars::AvatarUpload::Disabled,
+            avatar_upload_account: None,
             avatar_source: None,
         }
     }
@@ -194,16 +220,22 @@ impl Connection {
         Self {
             id: 0,
             address: "demo.example.com".to_string(),
+            file_browser: None,
             session: None,
             snapshot,
             log,
             chat,
             log_revision: revision,
             outgoing: None,
+            member_volumes: Default::default(),
+            open_error_log: false,
             ended: false,
             failed: false,
             was_connected: true,
+            notification_cues: Vec::new(),
             avatars: crate::avatars::Avatars::default(),
+            avatar_upload: crate::avatars::AvatarUpload::Disabled,
+            avatar_upload_account: None,
             avatar_source: None,
         }
     }
@@ -223,11 +255,34 @@ impl Connection {
         // The clone is taken before the events are recorded, so the borrow of
         // the session ends here rather than overlapping the mutable half.
         let snapshot = (revision != self.snapshot.rev).then(|| session.snapshot());
+        let joining = events.iter().any(|event| event.kind == "connected");
         let mut changed = !events.is_empty();
         for event in events {
+            self.queue_notification(&event, joining);
             self.record_event(event);
         }
         if let Some(snapshot) = snapshot {
+            if !joining && !self.ended && self.snapshot.connected && snapshot.connected {
+                self.notification_cues
+                    .extend(crate::notifications::self_status_cues(
+                        &self.snapshot,
+                        &snapshot,
+                    ));
+            }
+            self.member_volumes.retain(|peer, _| {
+                if snapshot
+                    .users
+                    .iter()
+                    .any(|user| user.id == peer.id && user.uid == peer.uid)
+                {
+                    return true;
+                }
+                let args = serde_json::json!({"clientId": peer.id, "volume": 1.0});
+                if let Some(session) = &self.session {
+                    session.exec("set_user_volume", &args.to_string());
+                }
+                false
+            });
             self.snapshot = snapshot;
             changed = true;
         }
@@ -246,6 +301,16 @@ impl Connection {
                 None => String::new(),
             },
         );
+        if let Some(session) = session
+            && session.is_connected()
+            && let Some(owner) = self.avatar_upload_account.as_deref()
+            && source
+                .and_then(litespeak_client::AvatarSource::account_uuid)
+                .as_deref()
+                == Some(owner)
+        {
+            self.avatar_upload.poll(&self.snapshot, avatars, session);
+        }
         changed
     }
 
@@ -278,6 +343,28 @@ impl Connection {
         if let Some(session) = self.session.take() {
             session.close();
         }
+    }
+
+    pub(crate) fn disconnect(&mut self) {
+        self.poll();
+        self.close();
+        if !self.ended {
+            let event = QueuedEvent::new("disconnected");
+            self.queue_notification(&event, false);
+            self.record_event(event);
+        }
+        self.snapshot.connected = false;
+    }
+
+    fn queue_notification(&mut self, event: &QueuedEvent, joining: bool) {
+        self.notification_cues
+            .extend(crate::notifications::event_cue(
+                event,
+                &self.snapshot,
+                self.was_connected,
+                self.ended,
+                joining,
+            ));
     }
 
     /// Sends one command to the server.
@@ -355,6 +442,15 @@ impl Connection {
     }
 
     fn record_event(&mut self, event: QueuedEvent) {
+        if matches!(event.kind.as_str(), "disconnected" | "reconnecting") {
+            self.file_browser = None;
+        } else if let Some(browser) = &mut self.file_browser
+            && let Some(success) = browser.record(&event)
+        {
+            self.notification_cues
+                .push(crate::notifications::transfer_cue(success));
+        }
+
         if text_field(&event, "command") == "send_text" {
             match event.kind.as_str() {
                 "command_ok" => self.outgoing = None,
@@ -362,15 +458,41 @@ impl Connection {
                 _ => {}
             }
         }
+        if event.kind == "command_error"
+            && matches!(
+                text_field(&event, "command").as_str(),
+                "channeledit"
+                    | "channeldelete"
+                    | "clientpoke"
+                    | "clientkick"
+                    | "clientmove"
+                    | "channel_edit"
+                    | "channel_delete"
+                    | "poke"
+                    | "kick_client"
+                    | "move_client"
+            )
+        {
+            self.open_error_log = true;
+        }
         let kind = match event.kind.as_str() {
             "connected" => {
                 self.ended = false;
                 self.failed = false;
                 self.was_connected = true;
-                LogKind::Connected {
+                let welcome = text_field(&event, "welcome_message");
+                let host = text_field(&event, "host_message");
+                if !welcome.trim().is_empty() {
+                    self.push(LogKind::ServerGreeting(welcome.to_owned()));
+                }
+                self.push(LogKind::Connected {
                     name: text_field(&event, "server_name"),
                     version: text_field(&event, "server_version"),
+                });
+                if !host.trim().is_empty() && host.trim() != welcome.trim() {
+                    self.push(LogKind::ServerGreeting(host.to_owned()));
                 }
+                return;
             }
             "disconnected" => {
                 self.fail_outgoing();
@@ -389,6 +511,9 @@ impl Connection {
                     self.failed = true;
                 }
                 let kind = text_field(&event, "kind");
+                if matches!(kind.as_str(), "kicked" | "banned") {
+                    self.open_error_log = true;
+                }
                 // A stream failure is a connect failure before the handshake
                 // finished, and a lost connection afterwards.
                 let kind = match kind.as_str() {
@@ -416,13 +541,30 @@ impl Connection {
             // picture; one that failed stays a placeholder, and the reason is
             // kept so the shell does not ask for it on every poll. Other
             // transfers belong to the file UI that will read them here.
+            "client_info" => {
+                self.avatar_upload.checked(
+                    int_field(&event, "client_id"),
+                    &text_field(&event, "avatar_hash"),
+                    &text_field(&event, "base64_hash_client_uid"),
+                );
+                return;
+            }
             "transfer_done" => {
-                self.avatars.finished(&text_field(&event, "local"));
+                if text_field(&event, "direction") == "upload" {
+                    let name = text_field(&event, "name");
+                    if let Some(hash) = self.avatar_upload.finished(&name) {
+                        let args = serde_json::json!({ "avatarHash": hash });
+                        self.exec("client_update", &args.to_string());
+                    }
+                } else {
+                    self.avatars.finished(&text_field(&event, "local"));
+                }
                 return;
             }
             "transfer_error" => {
                 let name = text_field(&event, "name");
                 let message = text_field(&event, "message");
+                self.avatar_upload.failed(&name);
                 self.avatars.failed(&name, &message);
                 return;
             }
@@ -480,9 +622,7 @@ impl Connection {
 impl Drop for Connection {
     /// Says goodbye on every way out of the shell.
     ///
-    /// A connection is dropped by the Disconnect menu, by closing the window,
-    /// and by quitting — and each of those is a client leaving. Doing it here
-    /// rather than at each call site means a future path out cannot forget.
+    /// Closing a tab, closing the window or quitting also leaves the server.
     fn drop(&mut self) {
         self.close();
     }
@@ -544,6 +684,23 @@ mod delivery_tests {
         });
         c
     }
+    #[test]
+    fn joining_records_the_welcome_once_before_the_connection_line() {
+        let mut connection = Connection::for_test(1, Snapshot::default());
+        connection.record_event(
+            QueuedEvent::new("connected")
+                .str("server_name", "Example")
+                .str("welcome_message", " Welcome, everyone ")
+                .str("host_message", "Welcome, everyone"),
+        );
+        assert_eq!(connection.log.len(), 2);
+        assert!(matches!(connection.log[1].kind, LogKind::Connected { .. }));
+        assert_eq!(
+            connection.log[0].kind.text(Language::En),
+            " Welcome, everyone "
+        );
+    }
+
     #[test]
     fn only_text_receipts_settle_the_pending_message() {
         let mut c = pending();

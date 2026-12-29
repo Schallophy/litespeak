@@ -1,18 +1,47 @@
 //! Voice preferences, kept separately from server connection details.
 
+use litespeak_client::Voice;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Preferences {
     pub input_device: Option<String>,
     pub output_device: Option<String>,
     pub push_to_talk: bool,
+    pub volume_gate: bool,
+    pub volume_gate_db: i32,
+    pub noise_suppression: bool,
+    pub skip_opus_music_processing: bool,
     pub shortcuts: crate::shortcuts::Bindings,
 }
 
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            input_device: None,
+            output_device: None,
+            push_to_talk: false,
+            volume_gate: true,
+            volume_gate_db: Voice::DEFAULT_VOLUME_GATE_DB,
+            noise_suppression: false,
+            skip_opus_music_processing: true,
+            shortcuts: Default::default(),
+        }
+    }
+}
+
 impl Preferences {
+    pub(crate) fn gate(&self) -> Option<i32> {
+        self.volume_gate.then(|| self.gate_threshold())
+    }
+
+    pub(crate) fn gate_threshold(&self) -> i32 {
+        self.volume_gate_db
+            .clamp(Voice::MIN_VOLUME_GATE_DB, Voice::MAX_VOLUME_GATE_DB)
+    }
+
     pub(crate) fn load() -> Self {
         path()
             .and_then(|p| fs::read(p).ok())
@@ -69,17 +98,48 @@ pub(crate) fn device_choices(input: bool) -> Vec<(String, String)> {
 mod tests {
     use super::*;
     #[test]
+    fn old_background_toggle_does_not_change_push_to_talk() {
+        let restored: Preferences =
+            serde_json::from_str(r#"{"push_to_talk":true,"background_push_to_talk":false}"#)
+                .unwrap();
+        assert!(restored.push_to_talk);
+        assert!(
+            serde_json::to_value(restored)
+                .unwrap()
+                .get("background_push_to_talk")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn preference_defaults_and_round_trips_without_secrets() {
         let pref = Preferences {
             input_device: Some("Fixture microphone".into()),
             output_device: None,
             push_to_talk: true,
+            volume_gate: false,
+            volume_gate_db: -56,
+            noise_suppression: true,
+            skip_opus_music_processing: false,
             ..Default::default()
         };
         let json = serde_json::to_string(&pref).unwrap();
         let restored: Preferences = serde_json::from_str(&json).unwrap();
         assert_eq!(restored.input_device.as_deref(), Some("Fixture microphone"));
         assert!(restored.push_to_talk);
+        assert!(!restored.volume_gate);
+        assert_eq!(restored.gate_threshold(), -56);
+        assert!(restored.noise_suppression);
+        assert!(!restored.skip_opus_music_processing);
         assert!(Preferences::default().input_device.is_none());
+    }
+
+    #[test]
+    fn an_old_preferences_file_keeps_the_existing_gate_behavior() {
+        let old: Preferences = serde_json::from_str(r#"{"push_to_talk":false}"#).unwrap();
+        assert!(old.volume_gate);
+        assert_eq!(old.gate_threshold(), Voice::DEFAULT_VOLUME_GATE_DB);
+        assert!(!old.noise_suppression);
+        assert!(old.skip_opus_music_processing);
     }
 }

@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use gpui::{
-    App, Context, Entity, KeyDownEvent, MouseButton, MouseDownEvent, Render, WeakEntity, Window,
-    WindowBounds, WindowOptions, div, point, prelude::*, px, rgb, rgba, size,
+    AnyWindowHandle, App, Context, Entity, KeyDownEvent, MouseButton, MouseDownEvent, Render,
+    WeakEntity, Window, WindowBounds, WindowOptions, div, point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use litespeak_client::SessionConfig;
@@ -12,16 +12,18 @@ use litespeak_client::SessionConfig;
 use crate::Connections;
 use crate::LanguagePreference;
 use crate::app::Desktop;
-use crate::app_menus;
+use crate::cloud_bookmarks::{self, BookmarkRow};
 use crate::i18n::{self, Language};
+use crate::install_app_menus;
 use crate::session::Connection;
+use crate::shortcuts::local;
 use crate::theme::*;
 use crate::window_root::WindowRoot;
 
 const FORM_TOP_PAD: f32 = 8.;
 const FORM_ROW_GAP: f32 = 12.;
 const FOOTER_HEIGHT: f32 = 36.;
-// Three fields and a footer that also fits the storage error and fallback link.
+// Three fields and a footer with room for inline connection errors.
 // An AppKit sheet starts animating as soon as it opens, so use its final size.
 const CONNECT_WINDOW_HEIGHT: f32 = HEADER_HEIGHT
     + FORM_TOP_PAD
@@ -30,10 +32,114 @@ const CONNECT_WINDOW_HEIGHT: f32 = HEADER_HEIGHT
     + FOOTER_HEIGHT
     + 3. * FORM_ROW_GAP;
 
+pub(crate) struct BookmarksWindow {
+    parent: AnyWindowHandle,
+    desktop: WeakEntity<Desktop>,
+    handle: Option<AnyWindowHandle>,
+    opening: bool,
+}
+
+impl gpui::Global for BookmarksWindow {}
+
+impl BookmarksWindow {
+    pub(crate) fn new(parent: AnyWindowHandle, desktop: WeakEntity<Desktop>) -> Self {
+        Self {
+            parent,
+            desktop,
+            handle: None,
+            opening: false,
+        }
+    }
+}
+
+pub(crate) fn open_bookmarks_window(cx: &mut App) {
+    let Some(owner) = cx.try_global::<BookmarksWindow>() else {
+        return;
+    };
+    if owner.opening {
+        return;
+    }
+    let parent = owner.parent;
+    let desktop = owner.desktop.clone();
+    let existing = owner.handle;
+    if existing.is_some_and(|handle| {
+        handle
+            .update(cx, |_, window, _| window.activate_window())
+            .is_ok()
+    }) {
+        return;
+    }
+    if desktop.upgrade().is_none() {
+        return;
+    }
+    cx.global_mut::<BookmarksWindow>().opening = true;
+    let language = cx.global::<LanguagePreference>().0;
+    let options = WindowOptions {
+        kind: gpui::WindowKind::Normal,
+        window_bounds: Some(WindowBounds::centered(None, size(px(540.), px(410.)), cx)),
+        window_min_size: Some(size(px(510.), px(295.))),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some(i18n::bookmarks_title(language).into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(18.), px(20.))),
+        }),
+        ..Default::default()
+    };
+    let task = cx.open_window(options, move |window, cx| {
+        crate::window::pin_layer_contents(window);
+        let handle = window.window_handle();
+        let owner = cx.global_mut::<BookmarksWindow>();
+        owner.handle = Some(handle);
+        owner.opening = false;
+        let content = cx.new(|cx| {
+            if let Some(desktop) = desktop.upgrade() {
+                cx.observe_release(&desktop, move |_: &mut ConnectWindow, _, cx| {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                })
+                .detach();
+            }
+            ConnectWindow::new(
+                window,
+                cx,
+                parent,
+                desktop,
+                language,
+                ConnectWindowKind::Bookmarks,
+            )
+        });
+        cx.new(|_| WindowRoot::new(content))
+    });
+    cx.spawn(async move |cx| {
+        if task.await.is_err() {
+            let _ = cx.update(|cx| {
+                if let Some(owner) = cx.try_global::<BookmarksWindow>()
+                    && owner.parent == parent
+                {
+                    cx.global_mut::<BookmarksWindow>().opening = false;
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnectWindowKind {
+    Connection,
+    Bookmarks,
+}
+
+struct CloudSelection {
+    account_uuid: String,
+    bookmark: BookmarkRow,
+}
+
 pub(crate) struct ConnectWindow {
     parent: gpui::AnyWindowHandle,
     desktop: WeakEntity<Desktop>,
+    kind: ConnectWindowKind,
     password_address: Option<String>,
+    password_edited: bool,
     storage_failed: bool,
     language: Language,
     title_baseline: f32,
@@ -44,23 +150,34 @@ pub(crate) struct ConnectWindow {
     nickname: Entity<InputState>,
     password: Entity<InputState>,
     error: Option<String>,
+    server_picker_open: bool,
+    server_picker_focus: gpui::FocusHandle,
+    updating_inputs: bool,
+    cloud_selection: Option<CloudSelection>,
+    cloud_error: Option<String>,
+    creating_bookmark: bool,
+    bookmark_save_pending: Option<&'static str>,
 }
 
 impl ConnectWindow {
-    pub(crate) fn new(
+    fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
         parent: gpui::AnyWindowHandle,
         desktop: WeakEntity<Desktop>,
         language: Language,
+        kind: ConnectWindowKind,
     ) -> Self {
         let debug_alignment = crate::debug::show_alignment_debug();
-        let (saved, error) = match crate::persist::load() {
-            Ok(saved) => (saved, None),
-            Err(_) => (
-                Default::default(),
-                Some(i18n::storage_error(language).to_owned()),
-            ),
+        let (saved, error) = match kind {
+            ConnectWindowKind::Bookmarks => (Default::default(), None),
+            ConnectWindowKind::Connection => match crate::persist::load() {
+                Ok(saved) => (saved, None),
+                Err(_) => (
+                    crate::persist::load_metadata().unwrap_or_default(),
+                    Some(i18n::storage_error(language).to_owned()),
+                ),
+            },
         };
         let address = cx.new(|cx| InputState::new(window, cx));
         let nickname = cx.new(|cx| InputState::new(window, cx));
@@ -88,13 +205,49 @@ impl ConnectWindow {
             .detach();
         cx.subscribe_in(&password, window, Self::on_input_event)
             .detach();
-        cx.on_release(|this, cx| {
-            let _ = this.desktop.update(cx, |desktop, cx| {
-                desktop.connect_dialog_open = false;
-                cx.notify();
-            });
-        })
-        .detach();
+        if let Some(desktop) = desktop.upgrade() {
+            cx.observe_in(&desktop, window, |this, _, window, cx| {
+                if this.cloud_selection.as_ref().is_some_and(|selected| {
+                    this.cloud_account(cx)
+                        .is_none_or(|account| account.report().uuid != selected.account_uuid)
+                }) {
+                    if let Some(selected) = this.cloud_selection.take()
+                        && this.password_address.as_deref()
+                            == Some(selected.bookmark.address.as_str())
+                    {
+                        this.updating_inputs = true;
+                        this.password_address = None;
+                        this.password_edited = false;
+                        this.password
+                            .update(cx, |state, cx| state.set_value("", window, cx));
+                        this.updating_inputs = false;
+                    }
+                    this.cloud_error = None;
+                    cx.notify();
+                }
+                if let Some(command) = this.bookmark_save_pending
+                    && this.cloud_account(cx).is_some_and(|account| {
+                        !account.report().busy && account.report().command == command
+                    })
+                {
+                    this.bookmark_save_pending = None;
+                    this.open_server_picker(window, cx);
+                }
+                if this.kind == ConnectWindowKind::Bookmarks {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
+        if kind == ConnectWindowKind::Connection {
+            cx.on_release(|this, cx| {
+                let _ = this.desktop.update(cx, |desktop, cx| {
+                    desktop.connect_dialog_open = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
 
         let mut this = Self {
             title_baseline: 0.,
@@ -103,15 +256,27 @@ impl ConnectWindow {
             debug_alignment,
             parent,
             desktop,
+            kind,
             password_address: (!saved.password.is_empty()).then(|| saved.address.trim().to_owned()),
+            password_edited: false,
             storage_failed: error.is_some(),
             language,
             address,
             nickname,
             password,
             error,
+            server_picker_open: false,
+            server_picker_focus: cx.focus_handle(),
+            updating_inputs: false,
+            cloud_selection: None,
+            cloud_error: None,
+            creating_bookmark: false,
+            bookmark_save_pending: None,
         };
         this.refresh_text_metrics(window);
+        if kind == ConnectWindowKind::Bookmarks {
+            this.open_server_picker(window, cx);
+        }
 
         // The traffic-light position is applied after the window exists. Poll
         // it for a few frames, update only when the frame actually changes,
@@ -122,12 +287,11 @@ impl ConnectWindow {
     }
 
     fn refresh_text_metrics(&mut self, window: &Window) {
-        let layout = crate::typography::center_on(
-            window,
-            i18n::connections_menu(self.language),
-            14.,
-            HEADER_HEIGHT / 2.,
-        );
+        let title = match self.kind {
+            ConnectWindowKind::Connection => i18n::connections_menu(self.language),
+            ConnectWindowKind::Bookmarks => i18n::bookmarks_title(self.language),
+        };
+        let layout = crate::typography::center_on(window, title, 14., HEADER_HEIGHT / 2.);
         self.title_baseline = layout.baseline;
         self.title_metrics = layout.metrics;
     }
@@ -149,27 +313,489 @@ impl ConnectWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.updating_inputs {
+            return;
+        }
         if matches!(event, InputEvent::Change) {
             if source == &self.address
                 && self.password_address.as_deref() != Some(self.address.read(cx).value().trim())
             {
                 self.password_address = None;
+                self.password_edited = false;
                 self.password
                     .update(cx, |state, cx| state.set_value("", window, cx));
             } else if source == &self.password {
+                self.password_edited = true;
                 self.password_address = Some(self.address.read(cx).value().trim().to_string());
             }
         }
         if matches!(event, InputEvent::PressEnter { .. }) {
-            self.submit(window, cx);
+            if self.creating_bookmark {
+                self.save_cloud_bookmark(window, cx);
+            } else {
+                self.submit(window, cx);
+            }
         }
     }
 
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.connect(false, window, cx);
+    fn open_server_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.server_picker_open = true;
+        self.server_picker_focus.focus(window, cx);
+        self.cloud_error = None;
+
+        cx.notify();
     }
 
-    fn connect(&mut self, temporary: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn cloud_account<'a>(&self, cx: &'a App) -> Option<&'a crate::account::Account> {
+        self.desktop
+            .upgrade()?
+            .read(cx)
+            .account
+            .as_ref()
+            .filter(|account| account.logged_in())
+    }
+
+    fn run_bookmark_command(
+        &mut self,
+        command: &str,
+        args: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(account) = self.cloud_account(cx) else {
+            return;
+        };
+        let error = account.session().exec(command, &args.to_string());
+        self.cloud_error = (!error.is_empty()).then_some(error);
+        cx.notify();
+    }
+
+    fn select_cloud_bookmark(
+        &mut self,
+        bookmark: &BookmarkRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(account) = self.cloud_account(cx) else {
+            return;
+        };
+        let account_uuid = account.report().uuid.clone();
+        let password = match account.session().account_bookmark(&bookmark.uuid) {
+            Ok(Some(saved))
+                if cloud_bookmarks::bookmark_address(&saved).as_deref()
+                    == Some(bookmark.address.as_str()) =>
+            {
+                saved.server_password
+            }
+            Ok(_) => {
+                self.cloud_error = Some(
+                    local(
+                        self.language,
+                        "书签已变化，请刷新后重试。",
+                        "This bookmark changed. Refresh and try again.",
+                    )
+                    .into(),
+                );
+                cx.notify();
+                return;
+            }
+            Err(error) => {
+                self.cloud_error = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        self.updating_inputs = true;
+        self.password_address = Some(bookmark.address.clone());
+        self.password_edited = false;
+        self.address.update(cx, |state, cx| {
+            state.set_value(bookmark.address.clone(), window, cx)
+        });
+        self.nickname.update(cx, |state, cx| {
+            state.set_value(bookmark.nickname.clone(), window, cx)
+        });
+        self.password
+            .update(cx, |state, cx| state.set_value(password, window, cx));
+        self.updating_inputs = false;
+        self.cloud_selection = Some(CloudSelection {
+            account_uuid,
+            bookmark: bookmark.clone(),
+        });
+        self.cloud_error = None;
+        self.error = None;
+        self.creating_bookmark = false;
+        self.close_server_picker(window, cx);
+    }
+
+    fn save_cloud_bookmark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = self.cloud_account(cx) else {
+            return;
+        };
+        let selected = self
+            .cloud_selection
+            .as_ref()
+            .filter(|selected| {
+                selected.account_uuid == account.report().uuid && selected.bookmark.writable
+            })
+            .map(|selected| selected.bookmark.clone());
+        let address = self.address.read(cx).value().to_string();
+        let Some((host, port)) = cloud_bookmarks::split_endpoint(&address) else {
+            self.cloud_error = Some(
+                local(
+                    self.language,
+                    "请输入有效的服务器地址和端口。",
+                    "Enter a valid server address and port.",
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        };
+        let nickname = self.nickname.read(cx).value().trim().to_owned();
+        let mut args = serde_json::json!({
+            "address": host, "port": port, "nickname": nickname,
+            "name": selected.as_ref().map(|row| row.name.as_str()).unwrap_or(host),
+        });
+        let Some(selected) = selected else {
+            self.save_bookmark_command("sync_bookmark_create", args, cx);
+            return;
+        };
+        if cloud_bookmarks::split_endpoint(&selected.address).is_none_or(|(old_host, old_port)| {
+            !old_host.eq_ignore_ascii_case(host) || old_port != port
+        }) {
+            let original = account.session().account_bookmark(&selected.uuid);
+            match original {
+                Ok(Some(original))
+                    if original.server_password.is_empty()
+                        && original.default_channel_password.is_empty() => {}
+                Ok(Some(_)) => {
+                    self.cloud_error = Some(local(
+                        self.language,
+                        "该书签含有密码。请为新的服务器地址添加一个书签。",
+                        "This bookmark has a password. Add a bookmark for the new server address.",
+                    ).into());
+                    cx.notify();
+                    return;
+                }
+                _ => {
+                    self.cloud_error = Some(
+                        local(
+                            self.language,
+                            "无法读取原书签，请刷新后重试。",
+                            "Could not read the original bookmark. Refresh and try again.",
+                        )
+                        .into(),
+                    );
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        args["uuid"] = selected.uuid.into();
+        let account_uuid = account.report().uuid.clone();
+        let language = self.language;
+        let response = window.prompt(
+            gpui::PromptLevel::Info,
+            local(language, "更新云端书签？", "Update cloud bookmark?"),
+            Some(&selected.name),
+            &[local(language, "更新", "Update"), i18n::cancel(language)],
+            cx,
+        );
+        cx.spawn(async move |dialog, cx| {
+            if response.await == Ok(0) {
+                let _ = dialog.update(cx, |dialog, cx| {
+                    if dialog
+                        .cloud_account(cx)
+                        .is_some_and(|account| account.report().uuid == account_uuid)
+                    {
+                        dialog.save_bookmark_command("sync_bookmark_edit", args, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn delete_cloud_bookmark(
+        &mut self,
+        bookmark: &BookmarkRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(account) = self.cloud_account(cx) else {
+            return;
+        };
+        let account_uuid = account.report().uuid.clone();
+        let uuid = bookmark.uuid.clone();
+        let language = self.language;
+        let response = window.prompt(
+            gpui::PromptLevel::Warning,
+            local(language, "移除云端书签？", "Remove cloud bookmark?"),
+            Some(&bookmark.name),
+            &[
+                i18n::cancel(language),
+                local(language, "移除书签", "Remove bookmark"),
+            ],
+            cx,
+        );
+        cx.spawn(async move |dialog, cx| {
+            if response.await == Ok(1) {
+                let _ = dialog.update(cx, |dialog, cx| {
+                    if dialog
+                        .cloud_account(cx)
+                        .is_some_and(|account| account.report().uuid == account_uuid)
+                    {
+                        dialog.run_bookmark_command(
+                            "sync_delete",
+                            serde_json::json!({"uuid":uuid,"class":"BOOKMARK"}),
+                            cx,
+                        );
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn render_bookmarks(
+        &self,
+        cloud_rows: Vec<cloud_bookmarks::Row>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let label = |zh, en| local(self.language, zh, en);
+        let account = self.cloud_account(cx);
+        let busy = account.is_some_and(|account| account.report().busy);
+        let mut pane = div().flex().flex_col().gap_1();
+        if account.is_none() {
+            return pane
+                .child(div().text_sm().text_color(rgb(MUTED)).child(label(
+                    "登录 myTeamSpeak 后即可查看和管理书签。",
+                    "Sign in to myTeamSpeak to view and manage bookmarks.",
+                )))
+                .child(
+                    div()
+                        .id("open-bookmark-account-settings")
+                        .text_sm()
+                        .text_color(rgb(TEXT))
+                        .cursor_pointer()
+                        .child(label("打开账号设置", "Open account settings"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let _ = this.parent.update(cx, |_, window, cx| {
+                                let _ = this.desktop.update(cx, |desktop, cx| {
+                                    desktop.show_settings = true;
+                                    cx.notify();
+                                });
+                                window.activate_window();
+                            });
+                        })),
+                );
+        }
+        if busy {
+            pane = pane.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child(label("正在同步…", "Syncing…")),
+            );
+        } else if cloud_rows.is_empty() {
+            pane = pane.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(MUTED))
+                    .child(label("暂无书签", "No bookmarks yet")),
+            );
+        }
+        let reported_error = account
+            .map(|account| account.report())
+            .filter(|report| {
+                matches!(
+                    report.command.as_str(),
+                    "sync_list" | "sync_bookmark_create" | "sync_bookmark_edit" | "sync_delete"
+                )
+            })
+            .map(|report| report.last_error.as_str())
+            .filter(|error| !error.is_empty());
+        let error = self.cloud_error.as_deref().or(reported_error);
+        pane = pane.children(error.map(|error| {
+            div()
+                .text_xs()
+                .text_color(rgb(DANGER))
+                .child(error.to_owned())
+        }));
+        for row in cloud_rows {
+            match row {
+                cloud_bookmarks::Row::Folder { name, depth } => {
+                    pane = pane.child(
+                        div()
+                            .pl(px((depth * 12) as f32))
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child(name),
+                    );
+                }
+                cloud_bookmarks::Row::Bookmark { bookmark, depth } => {
+                    let chosen = bookmark.clone();
+                    pane = pane.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .pl(px((depth * 12) as f32))
+                            .child(
+                                div()
+                                    .id(gpui::SharedString::from(format!(
+                                        "cloud-bookmark-{}",
+                                        bookmark.uuid
+                                    )))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .text_sm()
+                                    .text_color(rgb(TEXT))
+                                    .truncate()
+                                    .cursor_pointer()
+                                    .hover(|row| row.bg(rgb(HOVER)))
+                                    .child(format!("{} · {}", bookmark.name, bookmark.address))
+                                    .when(!busy, |row| {
+                                        row.on_click(cx.listener(move |this, _, window, cx| {
+                                            this.select_cloud_bookmark(&chosen, window, cx)
+                                        }))
+                                    }),
+                            )
+                            .when(!busy && bookmark.writable, |row| {
+                                row.child(
+                                    div()
+                                        .id(gpui::SharedString::from(format!(
+                                            "remove-cloud-bookmark-{}",
+                                            bookmark.uuid
+                                        )))
+                                        .px_2()
+                                        .text_xs()
+                                        .text_color(rgb(MUTED))
+                                        .cursor_pointer()
+                                        .child(label("移除书签", "Remove bookmark"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.delete_cloud_bookmark(&bookmark, window, cx)
+                                        })),
+                                )
+                            }),
+                    );
+                }
+            }
+        }
+        pane
+    }
+
+    fn new_bookmark_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.updating_inputs = true;
+        self.address
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.nickname
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.password
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.updating_inputs = false;
+        self.password_address = None;
+        self.password_edited = false;
+        self.cloud_selection = None;
+        self.cloud_error = None;
+        self.error = None;
+        self.creating_bookmark = true;
+        self.close_server_picker(window, cx);
+    }
+
+    fn save_bookmark_command(
+        &mut self,
+        command: &'static str,
+        args: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        if self.bookmark_save_pending.is_some()
+            || self
+                .cloud_account(cx)
+                .is_none_or(|account| account.report().busy)
+        {
+            return;
+        }
+        self.run_bookmark_command(command, args, cx);
+        if self.cloud_error.is_none() {
+            self.bookmark_save_pending = Some(command);
+        }
+    }
+
+    fn close_server_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.server_picker_open = false;
+        let address = self.address.clone();
+        window.on_next_frame(move |window, cx| {
+            address.update(cx, |state, cx| state.focus(window, cx));
+        });
+        cx.notify();
+    }
+
+    fn render_server_picker(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let label = |zh, en| local(self.language, zh, en);
+        let account = self.cloud_account(cx);
+        let rows = account
+            .map(|account| cloud_bookmarks::rows(account.report()))
+            .unwrap_or_default();
+        let can_add = account.is_some_and(|account| !account.report().busy);
+        let bookmarks = self.render_bookmarks(rows, cx);
+        div()
+            .size_full()
+            .bg(rgb(BG))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p(px(SETTINGS_PAD))
+            .pt(px(HEADER_HEIGHT))
+            .track_focus(&self.server_picker_focus)
+            .on_action(|_: &crate::OpenBookmarks, window, cx| {
+                window.activate_window();
+                cx.stop_propagation();
+            })
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    window.remove_window();
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_sm()
+                    .text_color(rgb(TEXT))
+                    .child(i18n::bookmarks_title(self.language))
+                    .when(can_add, |header| {
+                        header.child(
+                            div()
+                                .id("add-bookmark")
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .bg(rgb(SELECTED))
+                                .cursor_pointer()
+                                .child(label("添加书签", "Add bookmark"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.new_bookmark_form(window, cx)
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .id("cloud-bookmarks-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(bookmarks),
+            )
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let address = self.address.read(cx).value().trim().to_string();
         if address.is_empty() {
             self.error = Some(i18n::address_required(self.language).to_string());
@@ -187,37 +813,121 @@ impl ConnectWindow {
             Some(owner) if owner == address => self.password.read(cx).value().to_string(),
             _ => String::new(),
         };
-        let identity = if temporary {
-            String::new()
+        let cloud = if let Some(selection) = self
+            .cloud_selection
+            .as_ref()
+            .filter(|selection| selection.bookmark.address == address)
+        {
+            let Some(account) = self
+                .cloud_account(cx)
+                .filter(|account| account.report().uuid == selection.account_uuid)
+            else {
+                self.error = Some(
+                    local(
+                        self.language,
+                        "请重新登录并选择云端书签。",
+                        "Sign in again and select the cloud bookmark.",
+                    )
+                    .into(),
+                );
+                cx.notify();
+                return;
+            };
+            match account.session().account_bookmark(&selection.bookmark.uuid) {
+                Ok(Some(bookmark))
+                    if cloud_bookmarks::bookmark_address(&bookmark).as_deref()
+                        == Some(address.as_str()) =>
+                {
+                    let identity = bookmark_identity(account.report(), &bookmark.identity_name);
+                    Some((bookmark, identity))
+                }
+                Ok(_) => {
+                    self.error = Some(
+                        local(
+                            self.language,
+                            "书签已变化，请刷新后重新选择。",
+                            "This bookmark changed. Refresh and select it again.",
+                        )
+                        .into(),
+                    );
+                    cx.notify();
+                    return;
+                }
+                Err(error) => {
+                    self.error = Some(error.to_string());
+                    cx.notify();
+                    return;
+                }
+            }
         } else {
+            None
+        };
+        let account = self
+            .desktop
+            .upgrade()
+            .and_then(|desktop| desktop.read(cx).account.as_ref());
+        let preferred = cloud.as_ref().and_then(|(_, identity)| identity.clone());
+        let identity = match connection_identity(account, preferred, &address, self.language) {
+            Ok(identity) => identity,
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let save_failed = if cloud.is_none() {
             let saved = crate::persist::SavedConnection {
                 address: address.clone(),
                 nickname: nickname.clone(),
                 password: password.clone(),
             };
-            let Ok(identity) = crate::persist::prepare(&saved, self.storage_failed) else {
-                self.storage_failed = true;
-                self.error = Some(i18n::storage_error(self.language).to_owned());
-                cx.notify();
-                return;
-            };
-            self.storage_failed = false;
-            identity
+            crate::persist::save_connection(
+                &saved,
+                self.storage_failed,
+                self.password_edited && self.password_address.as_deref() == Some(address.as_str()),
+            )
+            .is_err()
+        } else {
+            false
+        };
+        let (channel, channel_password, announce_myts) = match cloud {
+            Some((bookmark, _)) => (
+                (!bookmark.default_channel.is_empty()).then_some(bookmark.default_channel),
+                (!bookmark.default_channel_password.is_empty())
+                    .then_some(bookmark.default_channel_password),
+                bookmark.send_mytsid,
+            ),
+            None => (None, None, true),
         };
         let config = SessionConfig {
             identity,
             address,
             nickname,
             server_password: (!password.is_empty()).then_some(password),
+            channel,
+            channel_password,
             ..SessionConfig::default()
         };
 
         let result = self.parent.update(cx, |_, parent, cx| {
             self.desktop.update(cx, |desktop, cx| {
-                desktop.start_connection(config, parent, cx)
+                desktop.start_connection(config, announce_myts, false, parent, cx)?;
+                if save_failed {
+                    if let Some(connection) = &mut desktop.connection {
+                        connection.push_error(i18n::connection_save_failed(desktop.language));
+                    }
+                    cx.notify();
+                }
+                Ok(())
             })
         });
         match result {
+            Ok(Ok(Ok(()))) if self.kind == ConnectWindowKind::Bookmarks => {
+                self.open_server_picker(window, cx);
+                let _ = self
+                    .parent
+                    .update(cx, |_, window, _| window.activate_window());
+            }
             Ok(Ok(Ok(()))) => window.remove_window(),
             Ok(Ok(Err(error))) => {
                 self.error = Some(error);
@@ -256,14 +966,30 @@ impl Render for ConnectWindow {
         };
         let centre_y = close.map(|rect| rect.top + rect.height / 2.);
 
-        let error = self.error.as_deref().unwrap_or("");
+        if self.server_picker_open {
+            return self.render_server_picker(cx).into_any_element();
+        }
+        let can_save_bookmark = self.kind == ConnectWindowKind::Bookmarks
+            && self.bookmark_save_pending.is_none()
+            && self
+                .cloud_account(cx)
+                .is_some_and(|account| !account.report().busy)
+            && self
+                .cloud_selection
+                .as_ref()
+                .is_none_or(|selected| selected.bookmark.writable);
+        let error = self
+            .cloud_error
+            .as_deref()
+            .or(self.error.as_deref())
+            .unwrap_or("");
         let window_height: f32 = window.viewport_size().height.into();
         let window_width: f32 = window.viewport_size().width.into();
         let row_top =
             window_height - SETTINGS_PAD - FOOTER_HEIGHT + (FOOTER_HEIGHT - CONTROL_HEIGHT) / 2.;
         let row_center = row_top + CONTROL_HEIGHT / 2.;
         let error_ink = if self.debug_alignment && !error.is_empty() {
-            let error_center = row_center - if self.storage_failed { 8. } else { 0. };
+            let error_center = row_center;
             let layout = crate::typography::center_on(window, error, 14., error_center);
             layout.metrics.map(|metrics| crate::window::DebugRect {
                 left: SETTINGS_PAD,
@@ -288,9 +1014,19 @@ impl Render for ConnectWindow {
             .bg(rgb(BG))
             .flex()
             .flex_col()
-            .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
+            .when(self.kind == ConnectWindowKind::Bookmarks, |root| {
+                root.on_action(|_: &crate::OpenBookmarks, window, cx| {
+                    window.activate_window();
+                    cx.stop_propagation();
+                })
+            })
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    window.remove_window();
+                    if this.kind == ConnectWindowKind::Bookmarks {
+                        this.open_server_picker(window, cx);
+                    } else {
+                        window.remove_window();
+                    }
                     cx.stop_propagation();
                     return;
                 }
@@ -322,7 +1058,11 @@ impl Render for ConnectWindow {
                             .text_center()
                             .text_sm()
                             .text_color(rgb(MUTED))
-                            .child(i18n::connections_menu(language)),
+                            .child(if self.kind == ConnectWindowKind::Bookmarks {
+                                i18n::bookmarks_title(language)
+                            } else {
+                                i18n::connections_menu(language)
+                            }),
                     ),
             )
             .child(
@@ -359,21 +1099,27 @@ impl Render for ConnectWindow {
                                             .truncate()
                                             .text_color(rgba(0xE06C6CFF))
                                             .child(error.to_owned()),
-                                    )
-                                    .when(self.storage_failed, |footer| {
-                                        footer.child(
-                                            div()
-                                                .id("temporary-connect")
-                                                .text_color(rgb(TEXT))
-                                                .cursor_pointer()
-                                                .underline()
-                                                .child(i18n::temporary_connect(language))
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.connect(true, window, cx)
-                                                })),
-                                        )
-                                    }),
+                                    ),
                             )
+                            .when(can_save_bookmark, |footer| {
+                                footer.child(
+                                    div()
+                                        .id("save-current-bookmark")
+                                        .px_3()
+                                        .h(px(CONTROL_HEIGHT))
+                                        .flex()
+                                        .items_center()
+                                        .rounded_md()
+                                        .bg(rgb(SELECTED))
+                                        .cursor_pointer()
+                                        .text_sm()
+                                        .text_color(rgb(TEXT))
+                                        .child(local(language, "保存书签", "Save bookmark"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.save_cloud_bookmark(window, cx)
+                                        })),
+                                )
+                            })
                             .child(
                                 div()
                                     .id("connect-cancel")
@@ -386,30 +1132,42 @@ impl Render for ConnectWindow {
                                     .text_color(rgb(TEXT))
                                     .cursor_pointer()
                                     .hover(|this| this.bg(rgb(HOVER)))
-                                    .on_click(|_, window, _| window.remove_window())
-                                    .child(i18n::cancel(language)),
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if this.kind == ConnectWindowKind::Bookmarks {
+                                            this.open_server_picker(window, cx);
+                                        } else {
+                                            window.remove_window();
+                                        }
+                                    }))
+                                    .child(if self.kind == ConnectWindowKind::Bookmarks {
+                                        local(language, "返回书签", "Back to bookmarks")
+                                    } else {
+                                        i18n::cancel(language)
+                                    }),
                             )
-                            .child(
-                                div()
-                                    .id("connect-submit")
-                                    .w(px(120.))
-                                    .h(px(CONTROL_HEIGHT))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded_md()
-                                    .bg(rgb(SELECTED))
-                                    .border_1()
-                                    .border_color(rgb(HAIRLINE))
-                                    .cursor_pointer()
-                                    .text_sm()
-                                    .text_color(rgb(TEXT))
-                                    .hover(|this| this.bg(rgb(HOVER)))
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.submit(window, cx)),
-                                    )
-                                    .child(i18n::connect_button(language)),
-                            ),
+                            .when(!self.creating_bookmark, |footer| {
+                                footer.child(
+                                    div()
+                                        .id("connect-submit")
+                                        .w(px(120.))
+                                        .h(px(CONTROL_HEIGHT))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_md()
+                                        .bg(rgb(SELECTED))
+                                        .border_1()
+                                        .border_color(rgb(HAIRLINE))
+                                        .cursor_pointer()
+                                        .text_sm()
+                                        .text_color(rgb(TEXT))
+                                        .hover(|this| this.bg(rgb(HOVER)))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.submit(window, cx)
+                                        }))
+                                        .child(i18n::connect_button(language)),
+                                )
+                            }),
                     ),
             )
             .children(close.map(|rect| {
@@ -470,6 +1228,7 @@ impl Render for ConnectWindow {
                     .h(px(1.))
                     .bg(rgba(0x44FF88CC))
             }))
+            .into_any_element()
     }
 }
 
@@ -552,7 +1311,6 @@ impl Desktop {
         self.chat_peer = peer.id;
         self.chat_peer_uid = peer.uid.clone();
         self.chat_scope = crate::chat::ChatScope::Private;
-        self.right_tab = crate::app::RightTab::Chat;
         if let Some(conversation) = self.private_chats.iter_mut().find(|c| c.peer == peer) {
             conversation.unread = 0;
         } else {
@@ -770,8 +1528,16 @@ impl Desktop {
         let window_task = cx.open_window(options, move |window, cx| {
             crate::window::pin_layer_contents(window);
             crate::window::hide_minimize_and_zoom(window);
-            let content =
-                cx.new(|cx| ConnectWindow::new(window, cx, parent, desktop.clone(), language));
+            let content = cx.new(|cx| {
+                ConnectWindow::new(
+                    window,
+                    cx,
+                    parent,
+                    desktop.clone(),
+                    language,
+                    ConnectWindowKind::Connection,
+                )
+            });
             cx.new(|_cx| WindowRoot::new(content))
         });
         cx.spawn(async move |_this, cx| {
@@ -788,6 +1554,8 @@ impl Desktop {
     pub(crate) fn start_connection(
         &mut self,
         config: SessionConfig,
+        announce_myts: bool,
+        new_tab: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
@@ -795,14 +1563,30 @@ impl Desktop {
         // A signed-in account is announced on the join, which is what tells
         // other clients this one has a myTeamSpeak identity at all.
         let account = self.account.as_ref().filter(|account| account.logged_in());
-        let connection =
-            Connection::connect(1, config, address, account.map(|account| account.session()))?;
+        let id = self
+            .blank_server_tab
+            .filter(|_| !new_tab)
+            .unwrap_or_else(crate::server_tabs::next_server_tab_id);
+        let connection = Connection::connect(
+            id,
+            config,
+            address,
+            account.map(|account| account.session()),
+            announce_myts,
+        )?;
+        if new_tab {
+            self.park_current_tab(cx);
+        }
         self.reset_session(window, cx);
-        self.channel_name_prompt = None;
         self.connection = Some(connection);
+        if new_tab {
+            self.server_tab_scroll
+                .scroll_to_item(self.inactive_tabs.len());
+        }
         self.voice_input_fallback = false;
         self.voice_output_fallback = false;
         self.start_audio();
+        self.recompute_status(window);
         self.sync_connections(cx);
 
         cx.notify();
@@ -865,13 +1649,33 @@ impl Desktop {
         // permission prompt comes when the user clicks connect, but capture
         // begins when there is a channel to speak in.
         let joined = connection.is_connected() && connection.snapshot.own_channel_id.is_some();
+        let preferences = &self.voice_preferences;
+        audio.set_capture_processing(
+            preferences.gate(),
+            preferences.noise_suppression && !self.skip_current_channel_processing(),
+            preferences.skip_opus_music_processing,
+        );
+        audio.monitor_muted_speech(
+            joined && connection.snapshot.input_muted && !self.microphone_test.is_active(),
+        );
         audio.set_microphone_open(
             joined
                 && !connection.snapshot.input_muted
-                && self.microphone_test.is_none()
+                && !self.microphone_test.is_active()
                 && (!self.voice_preferences.push_to_talk || self.push_to_talk_active),
         );
         audio.set_speaker_open(!connection.snapshot.output_muted);
+    }
+
+    pub(crate) fn skip_current_channel_processing(&self) -> bool {
+        self.voice_preferences.skip_opus_music_processing
+            && self.connection.as_ref().is_some_and(|connection| {
+                connection.is_connected()
+                    && connection.snapshot.channels.iter().any(|channel| {
+                        Some(channel.id) == connection.snapshot.own_channel_id
+                            && channel.codec == "opus_music"
+                    })
+            })
     }
 
     /// Flips one of this client's own states on the server.
@@ -929,19 +1733,26 @@ impl Desktop {
     /// queued. Closing here is what makes quitting a clean leave.
     pub(crate) fn close_everything(&mut self) {
         self.poll_task.take();
+        self.microphone_test = Default::default();
         // The devices go first: a stream still pushing into a session that is
         // being closed is a callback on a queue nobody will read.
         self.audio = None;
         self.connection.take();
+        self.blank_server_tab = None;
+        self.inactive_tabs.clear();
     }
 
     pub(crate) fn reset_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.push_to_talk_active = false;
-        self.microphone_test = None;
+        self.microphone_test.stop();
         self.audio = None;
         self.connection = None;
+        self.blank_server_tab = None;
+        self.connection_menu_error = None;
         self.password_prompt = None;
         self.channel_name_prompt = None;
+        self.management_prompt = None;
+        self.disarm_background_talk();
         self.folded_channels.clear();
         self.fold_animations.clear();
         self.chat_selected = None;
@@ -949,26 +1760,20 @@ impl Desktop {
         self.chat_peer_uid.clear();
         self.private_chats.clear();
         self.chat_drafts.clear();
-        self.chat_scope = crate::chat::ChatScope::Channel;
-        self.right_tab = crate::app::RightTab::Chat;
+        self.chat_scope = crate::chat::ChatScope::Server;
         self.seen_chat_sequence = None;
         self.seen_log_revision = 0;
         self.chat_scroll = gpui::ScrollHandle::new();
-        self.log_scroll = gpui::ScrollHandle::new();
         self.demo_status = None;
         self.chat_input
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.set_chat_placeholder(window, cx);
     }
 
-    pub(crate) fn disconnect_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reset_session(window, cx);
-        self.recompute_status(window);
-        self.sync_connections(cx);
-        cx.notify();
-    }
-
     pub(crate) fn status_text(&self) -> String {
+        if let Some(error) = &self.connection_menu_error {
+            return error.clone();
+        }
         let Some(connection) = &self.connection else {
             return i18n::not_connected(self.language).to_string();
         };
@@ -991,25 +1796,75 @@ impl Desktop {
         }
     }
 
-    fn sync_connections(&self, cx: &mut App) {
-        let entries: Vec<_> = self
+    pub(crate) fn sync_connections(&self, cx: &mut App) {
+        let mut entries: Vec<_> = self
             .connection
             .iter()
+            .chain(
+                self.inactive_tabs
+                    .iter()
+                    .filter_map(|tab| tab.connection.as_ref()),
+            )
+            .filter(|connection| !connection.ended && !connection.failed)
             .map(|connection| crate::ConnectionSummary {
                 id: connection.id,
                 label: connection.label(),
             })
             .collect();
-        // A snapshot changes many times per second. Re-setting the native
-        // menus for each of them closes one the user just opened, so only
-        // rebuild them when the connection list (and therefore the Disconnect
-        // submenu) actually changed.
-        if cx.global::<Connections>().0 == entries {
+        entries.sort_by_key(|entry| entry.id);
+        if cx
+            .try_global::<Connections>()
+            .is_some_and(|current| current.0 == entries)
+        {
             return;
         }
-        cx.set_global(Connections(entries.clone()));
-        let language = cx.global::<LanguagePreference>().0;
-        cx.set_menus(app_menus(language, &entries));
+        cx.set_global(Connections(entries));
+        self.refresh_native_menus(cx);
+    }
+
+    fn sync_bookmark_menu(&self, cx: &mut App) {
+        let entries: Vec<_> = self
+            .account
+            .as_ref()
+            .filter(|account| account.logged_in())
+            .into_iter()
+            .flat_map(|account| {
+                let report = account.report();
+                cloud_bookmarks::rows(report)
+                    .into_iter()
+                    .filter_map(|row| {
+                        let cloud_bookmarks::Row::Bookmark { bookmark, .. } = row else {
+                            return None;
+                        };
+                        Some(crate::BookmarkMenuEntry {
+                            account_uuid: report.uuid.clone(),
+                            uuid: bookmark.uuid,
+                            name: bookmark.name,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        if cx
+            .try_global::<crate::BookmarkMenu>()
+            .is_some_and(|current| current.0 == entries)
+        {
+            return;
+        }
+        cx.set_global(crate::BookmarkMenu(entries));
+        self.refresh_native_menus(cx);
+    }
+
+    fn refresh_native_menus(&self, cx: &mut App) {
+        let connections = cx
+            .try_global::<Connections>()
+            .map(|current| current.0.as_slice())
+            .unwrap_or(&[]);
+        let bookmarks = cx
+            .try_global::<crate::BookmarkMenu>()
+            .map(|current| current.0.as_slice())
+            .unwrap_or(&[]);
+        install_app_menus(cx, self.language, connections, bookmarks);
     }
 
     pub(crate) fn start_poll(&mut self, cx: &mut Context<Self>) {
@@ -1023,17 +1878,24 @@ impl Desktop {
                     // can be fetched at all, and the connection's fetcher is
                     // told before it polls.
                     let mut changed = false;
-                    if let Some(test) = this.microphone_test.as_ref() {
-                        if test.failed() {
-                            this.microphone_test = None;
-                            this.voice_error =
-                                Some(i18n::microphone_test_lost(this.language).into());
+                    if this.microphone_test.is_active() {
+                        if let Some(result) = this.microphone_test.poll() {
+                            this.voice_error = match result {
+                                crate::audio::MicTestEnd::Finished => None,
+                                crate::audio::MicTestEnd::CaptureFailed => {
+                                    Some(i18n::microphone_test_lost(this.language).into())
+                                }
+                                crate::audio::MicTestEnd::PlaybackFailed(error) => Some(error),
+                            };
                             this.apply_audio_state();
                         }
                         cx.notify();
                     }
-                    if let Some(account) = &mut this.account {
-                        changed |= account.poll();
+                    let account_changed =
+                        this.account.as_mut().is_some_and(|account| account.poll());
+                    if account_changed {
+                        this.sync_bookmark_menu(cx);
+                        changed = true;
                     }
                     let signed_in = this
                         .account
@@ -1055,24 +1917,64 @@ impl Desktop {
                             .then(|| account.avatar_source())
                             .flatten();
                         if let Some(connection) = &mut this.connection {
-                            connection.avatar_source = source;
+                            connection.avatar_source = source.clone();
                         }
+                        for connection in this
+                            .inactive_tabs
+                            .iter_mut()
+                            .filter_map(|tab| tab.connection.as_mut())
+                        {
+                            connection.avatar_source = source.clone();
+                        }
+                    }
+                    for connection in this
+                        .inactive_tabs
+                        .iter_mut()
+                        .filter_map(|tab| tab.connection.as_mut())
+                    {
+                        changed |= connection.poll();
+                        for cue in connection.notification_cues.drain(..) {
+                            cue.play(false, this.voice_preferences.output_device.as_deref());
+                        }
+                        connection.avatars.invalidate_refreshed_pictures(cx);
                     }
                     let Some(connection) = &mut this.connection else {
                         if changed {
+                            this.sync_connections(cx);
                             cx.notify();
                         }
                         return;
                     };
                     changed |= connection.poll();
+                    for cue in connection.notification_cues.drain(..) {
+                        cue.play(true, this.voice_preferences.output_device.as_deref());
+                    }
+                    connection.avatars.invalidate_refreshed_pictures(cx);
+                    if std::mem::take(&mut connection.open_error_log) {
+                        reveal_server_chat(cx);
+                    }
                     let audio_failures = this
                         .audio
                         .as_ref()
                         .map(crate::audio::Audio::take_failures)
                         .unwrap_or_default();
+                    if this
+                        .audio
+                        .as_ref()
+                        .is_some_and(crate::audio::Audio::take_muted_speech)
+                    {
+                        crate::notifications::play(
+                            "stop_talking",
+                            this.voice_preferences.output_device.as_deref(),
+                        );
+                    }
                     let mut restart_audio = false;
                     for failure in audio_failures {
                         connection.push_device_error(failure.key());
+                        #[cfg(target_os = "macos")]
+                        {
+                            this.shortcut_editor.background_armed = false;
+                        }
                         this.push_to_talk_active = false;
                         let fallback = match failure {
                             crate::audio::AudioFailure::Microphone => {
@@ -1085,6 +1987,11 @@ impl Desktop {
                         changed = true;
                     }
                     if !connection.is_connected() {
+                        this.management_prompt = None;
+                        #[cfg(target_os = "macos")]
+                        {
+                            this.shortcut_editor.background_armed = false;
+                        }
                         this.push_to_talk_active = false;
                         if let Some(audio) = this.audio.as_ref() {
                             audio.set_microphone_open(false);
@@ -1099,6 +2006,7 @@ impl Desktop {
                         this.sync_connections(cx);
                         cx.notify();
                     }
+                    this.refresh_uploaded_files(cx);
                     this.apply_audio_state();
                     if restart_audio {
                         this.start_audio();
@@ -1110,6 +2018,163 @@ impl Desktop {
             }
         }));
     }
+}
+
+pub(crate) fn reveal_server_chat(cx: &mut App) {
+    let Some(owner) = cx.try_global::<BookmarksWindow>() else {
+        return;
+    };
+    let parent = owner.parent;
+    let desktop = owner.desktop.clone();
+    cx.defer(move |cx| {
+        let _ = parent.update(cx, |_, window, cx| {
+            let _ = desktop.update(cx, |desktop, cx| {
+                if desktop.chat_scope != crate::chat::ChatScope::Server {
+                    desktop.select_chat_scope(crate::chat::ChatScope::Server, window, cx);
+                    cx.notify();
+                } else {
+                    desktop.chat_scroll.scroll_to_bottom();
+                    cx.notify();
+                }
+            });
+        });
+    });
+}
+
+pub(crate) fn connect_from_bookmark_menu(action: &crate::ConnectBookmark, cx: &mut App) {
+    let Some(owner) = cx.try_global::<BookmarksWindow>() else {
+        return;
+    };
+    let parent = owner.parent;
+    let desktop = owner.desktop.clone();
+    let action = action.clone();
+    // GPUI can dispatch the menu action from inside the parent window's update.
+    // Wait until that window is back in the app before updating it again.
+    cx.defer(move |cx| {
+        let _ = parent.update(cx, |_, window, cx| {
+            let _ = desktop.update(cx, |desktop, cx| {
+                let result = desktop.connect_menu_bookmark(&action, window, cx);
+                if let Err(error) = result {
+                    if let Some(connection) = &mut desktop.connection {
+                        connection.push_error(&error);
+                        desktop.select_chat_scope(crate::chat::ChatScope::Server, window, cx);
+                    }
+                    desktop.connection_menu_error = Some(error);
+                    desktop.recompute_status(window);
+                    cx.notify();
+                }
+            });
+            window.activate_window();
+        });
+    });
+}
+
+impl Desktop {
+    fn connect_menu_bookmark(
+        &mut self,
+        action: &crate::ConnectBookmark,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let language = self.language;
+        let status = || {
+            local(
+                language,
+                "书签已失效，请重新打开书签菜单。",
+                "This bookmark is unavailable. Reopen the Bookmarks menu.",
+            )
+            .to_owned()
+        };
+        let account = self
+            .account
+            .as_ref()
+            .filter(|account| account.logged_in() && account.report().uuid == action.account_uuid)
+            .ok_or_else(status)?;
+        let bookmark = account
+            .session()
+            .account_bookmark(&action.uuid)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(status)?;
+        let address = cloud_bookmarks::bookmark_address(&bookmark)
+            .filter(|address| !address.trim().is_empty())
+            .ok_or_else(status)?;
+        let nickname = if bookmark.nickname.trim().is_empty() {
+            "LiteSpeak".into()
+        } else {
+            bookmark.nickname
+        };
+        let preferred = bookmark_identity(account.report(), &bookmark.identity_name);
+        let identity = connection_identity(Some(account), preferred, &address, language)?;
+        let config = SessionConfig {
+            identity,
+            address,
+            nickname,
+            server_password: (!bookmark.server_password.is_empty())
+                .then_some(bookmark.server_password),
+            channel: (!bookmark.default_channel.is_empty()).then_some(bookmark.default_channel),
+            channel_password: (!bookmark.default_channel_password.is_empty())
+                .then_some(bookmark.default_channel_password),
+            ..SessionConfig::default()
+        };
+        self.start_connection(config, bookmark.send_mytsid, action.new_tab, window, cx)?;
+        Ok(())
+    }
+}
+
+fn connection_identity(
+    account: Option<&crate::account::Account>,
+    preferred: Option<String>,
+    address: &str,
+    language: Language,
+) -> Result<String, String> {
+    if let Some(identity) = preferred.or_else(|| {
+        account
+            .filter(|account| account.logged_in())
+            .and_then(|account| account.session().account_identity_for_server(address))
+    }) {
+        return Ok(identity);
+    }
+    if account.is_some_and(|account| {
+        account.report().busy
+            && (account.logged_in()
+                || matches!(
+                    account.report().command.as_str(),
+                    "account_login" | "account_resume"
+                ))
+    }) {
+        return Err(local(
+            language,
+            "正在同步账号身份，请稍后连接。",
+            "Account identities are syncing. Try connecting again shortly.",
+        )
+        .into());
+    }
+    let message = if account.is_some_and(crate::account::Account::logged_in) {
+        i18n::identity_unavailable(language)
+    } else {
+        local(
+            language,
+            "请先登录 myTeamSpeak，以使用同步的 TeamSpeak 身份连接。",
+            "Sign in to myTeamSpeak to connect with a synced TeamSpeak identity.",
+        )
+    };
+    Err(message.into())
+}
+
+fn bookmark_identity(
+    report: &litespeak_client::account::AccountReport,
+    name: &str,
+) -> Option<String> {
+    if name.is_empty() {
+        return None;
+    }
+    let mut candidates = report
+        .identities
+        .iter()
+        .filter(|identity| identity["name"].as_str() == Some(name))
+        .filter_map(|identity| identity["value"].as_str().filter(|value| !value.is_empty()));
+    let first = candidates.next()?;
+    candidates.next().is_none().then(|| first.to_owned())
 }
 
 fn field(label: &'static str, state: &Entity<InputState>) -> impl IntoElement {

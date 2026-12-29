@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, Context, Div, MouseButton, MouseDownEvent, Window, div, img,
+    Animation, AnimationExt, Context, Div, MouseButton, MouseDownEvent, Render, Window, div, img,
     prelude::*, px, radians, relative, rgb,
 };
 use gpui_kit::component::Icon;
@@ -31,6 +31,8 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::tooltip::Tooltip;
 
 use crate::app::{ChannelNamePrompt, Desktop, SelfControl};
+use crate::management::{Manage, Operation};
+use crate::shortcuts::local;
 use crate::theme::*;
 use crate::{ChannelNameOperation, NameChannel, i18n};
 
@@ -399,7 +401,11 @@ impl Desktop {
 
     /// The channel tree.
     pub(crate) fn render_channels(&mut self, cx: &mut Context<Self>) -> Div {
-        let Some(connection) = &self.connection else {
+        let Some(connection) = self
+            .connection
+            .as_ref()
+            .filter(|connection| !connection.ended)
+        else {
             return div()
                 .size_full()
                 .bg(rgb(SIDEBAR))
@@ -408,6 +414,7 @@ impl Desktop {
 
         let can_create =
             connection.session.is_some() && connection.is_connected() && !connection.ended;
+        let connection_id = connection.id;
         let snapshot = &connection.snapshot;
         // The demo's carousel moves the ball without touching the snapshot, and
         // this client's member row is the same ball: the tree and the status bar
@@ -441,6 +448,7 @@ impl Desktop {
                     name: channel.name.clone(),
                     depth: node.depth,
                     is_current: own_channel_id == Some(channel.id),
+                    is_default: channel.is_default,
                     user_count: counts.get(&channel.id).copied().unwrap_or(0),
                     folded: self.folded_channels.contains(&channel.id),
                     members: snapshot
@@ -452,6 +460,7 @@ impl Desktop {
                             nickname: user.nickname.clone(),
                             avatar_hash: user.avatar_hash.clone(),
                             my_teamspeak_avatar: user.my_teamspeak_avatar.clone(),
+                            my_teamspeak_id: user.my_teamspeak_id.clone(),
                             is_own: Some(user.id) == snapshot.own_client_id,
                             // The library already keeps this client's own row
                             // in step with its voice; the demo carousel is the
@@ -568,7 +577,22 @@ impl Desktop {
                             .text_color(rgb(MUTED))
                             .child(format!("{}", row.user_count)),
                     )
-                });
+                })
+                .can_drop(move |value, _, _| {
+                    value
+                        .downcast_ref::<MemberDrag>()
+                        .is_some_and(|drag| drag.accepts(connection_id, channel_id))
+                })
+                .drag_over::<MemberDrag>(move |style, drag, _, _| {
+                    if drag.accepts(connection_id, channel_id) {
+                        style.bg(rgb(SELECTED))
+                    } else {
+                        style
+                    }
+                })
+                .on_drop(cx.listener(move |this, drag: &MemberDrag, window, cx| {
+                    this.drop_member(drag, connection_id, channel_id, window, cx);
+                }));
             let create = NameChannel {
                 operation: ChannelNameOperation::Create {
                     parent_id: Some(channel_id),
@@ -577,24 +601,61 @@ impl Desktop {
             let rename = NameChannel {
                 operation: ChannelNameOperation::Rename { channel_id },
             };
+            let management = [
+                (
+                    local(language, "编辑频道…", "Edit channel…"),
+                    Operation::Edit,
+                ),
+                (
+                    local(language, "删除频道…", "Delete channel…"),
+                    Operation::Delete,
+                ),
+            ]
+            .into_iter()
+            .filter(|(_, operation)| *operation != Operation::Delete || !row.is_default)
+            .map(|(label, operation)| {
+                (
+                    label,
+                    Manage {
+                        connection: connection_id,
+                        channel: Some(channel_id),
+                        peer: None,
+                        operation,
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+            let files = crate::channel_files::OpenChannelFiles { channel_id };
+            let files_label = local(language, "频道文件…", "Channel files…");
             #[cfg(not(target_os = "macos"))]
             let channel_header = channel_header.context_menu(move |menu, _, _| {
-                menu.menu(i18n::create_subchannel(language), Box::new(create.clone()))
+                let menu = menu
+                    .menu(i18n::create_subchannel(language), Box::new(create.clone()))
                     .menu(
                         i18n::rename_channel_menu(language),
                         Box::new(rename.clone()),
                     )
+                    .menu(files_label, Box::new(files.clone()));
+                management.iter().fold(menu, |menu, (label, action)| {
+                    menu.menu(*label, Box::new(action.clone()))
+                })
             });
             #[cfg(target_os = "macos")]
             let channel_header = channel_header.on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |_, event: &MouseDownEvent, window, cx| {
-                    NativeMenu::new()
+                    let menu = NativeMenu::new()
                         .menu(i18n::create_subchannel(language), Box::new(create.clone()))
                         .menu(
                             i18n::rename_channel_menu(language),
                             Box::new(rename.clone()),
                         )
+                        .menu(files_label, Box::new(files.clone()));
+                    management
+                        .iter()
+                        .fold(menu, |menu, (label, action)| {
+                            menu.menu(*label, Box::new(action.clone()))
+                        })
                         .show(event.position, window, cx);
                 }),
             );
@@ -892,7 +953,7 @@ impl Desktop {
     /// A double click on a member opens the private conversation with them:
     /// the name is the only handle a member has, so it is also the way to
     /// talk to them.
-    fn render_member(&self, cx: &mut Context<Self>, member: &Member) -> impl IntoElement {
+    fn render_member(&self, cx: &mut Context<Self>, member: &Member) -> gpui::AnyElement {
         let id = member.id;
         let nickname = member.nickname.clone();
         // The same mark as the status bar's, at the size this row can carry: a
@@ -905,7 +966,7 @@ impl Desktop {
             member.talking,
         );
 
-        div()
+        let row = div()
             // A member is a target too — a double click opens the private
             // conversation — so it answers the pointer the way the channel
             // rows above it do.
@@ -948,7 +1009,11 @@ impl Desktop {
                 self.connection.as_ref().and_then(|connection| {
                     connection
                         .avatars
-                        .picture(&member.avatar_hash, &member.my_teamspeak_avatar)
+                        .member_picture(
+                            &member.avatar_hash,
+                            &member.my_teamspeak_avatar,
+                            &member.my_teamspeak_id,
+                        )
                         .or_else(|| {
                             if member.is_own {
                                 connection.avatars.own_picture()
@@ -992,11 +1057,193 @@ impl Desktop {
                             ),
                     )
                 },
-            )
+            );
+        let Some(connection) = self.connection.as_ref().filter(|connection| {
+            connection.session.is_some() && connection.is_connected() && !connection.ended
+        }) else {
+            return row.into_any_element();
+        };
+        let Some(user) = connection
+            .snapshot
+            .users
+            .iter()
+            .find(|user| user.id == id && user.client_type == 0)
+        else {
+            return row.into_any_element();
+        };
+        let peer = crate::chat::PeerKey {
+            id,
+            uid: user.uid.clone(),
+        };
+        let connection_id = connection.id;
+        let row = row.on_drag(
+            MemberDrag {
+                connection_id,
+                source_channel: user.channel_id,
+                peer: peer.clone(),
+                nickname: member.nickname.clone(),
+            },
+            |drag, _, _, cx| cx.new(|_| drag.clone()),
+        );
+        if member.is_own {
+            return row.into_any_element();
+        }
+        let desktop = cx.entity().downgrade();
+        #[cfg(target_os = "macos")]
+        let row = row.on_mouse_down(
+            MouseButton::Right,
+            move |event: &MouseDownEvent, window, cx| {
+                let Some(actions) = desktop
+                    .upgrade()
+                    .and_then(|desktop| desktop.read(cx).member_menu_actions(connection_id, &peer))
+                else {
+                    return;
+                };
+                cx.stop_propagation();
+                actions
+                    .into_iter()
+                    .fold(NativeMenu::new(), |menu, (label, action)| {
+                        menu.menu(label, Box::new(action))
+                    })
+                    .show(event.position, window, cx);
+            },
+        );
+        #[cfg(not(target_os = "macos"))]
+        let row = {
+            row.context_menu(move |menu, _, cx| {
+                let Some(actions) = desktop
+                    .upgrade()
+                    .and_then(|desktop| desktop.read(cx).member_menu_actions(connection_id, &peer))
+                else {
+                    return menu;
+                };
+                actions.into_iter().fold(menu, |menu, (label, action)| {
+                    menu.menu(label, Box::new(action))
+                })
+            })
+        };
+        row.into_any_element()
+    }
+
+    fn member_menu_actions(
+        &self,
+        connection_id: u64,
+        peer: &crate::chat::PeerKey,
+    ) -> Option<[(&'static str, Manage); 4]> {
+        let connection = self.connection.as_ref().filter(|connection| {
+            connection.id == connection_id
+                && connection.session.is_some()
+                && connection.is_connected()
+                && !connection.ended
+                && connection
+                    .snapshot
+                    .users
+                    .iter()
+                    .any(|user| user.id == peer.id && user.uid == peer.uid)
+        })?;
+        let muted = connection
+            .member_volumes
+            .get(peer)
+            .is_some_and(|volume| volume.muted);
+        let label = |zh, en| local(self.language, zh, en);
+        let mute_label = if muted {
+            label("取消静音", "Unmute")
+        } else {
+            label("本地静音", "Mute locally")
+        };
+        Some(
+            [
+                (mute_label, Operation::Mute),
+                (label("调整音量…", "Set volume…"), Operation::Volume),
+                (label("戳一戳…", "Poke…"), Operation::Poke),
+                (label("踢出服务器…", "Kick from server…"), Operation::Kick),
+            ]
+            .map(|(label, operation)| {
+                (
+                    label,
+                    Manage {
+                        connection: connection_id,
+                        channel: None,
+                        peer: Some(peer.clone()),
+                        operation,
+                    },
+                )
+            }),
+        )
+    }
+
+    fn drop_member(
+        &mut self,
+        drag: &MemberDrag,
+        connection_id: u64,
+        target: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !drag.accepts(connection_id, target) {
+            return;
+        }
+        let Some(connection) = self.connection.as_ref().filter(|connection| {
+            connection.id == connection_id
+                && connection.session.is_some()
+                && connection.is_connected()
+                && !connection.ended
+                && connection.snapshot.users.iter().any(|user| {
+                    user.id == drag.peer.id
+                        && user.uid == drag.peer.uid
+                        && user.channel_id == drag.source_channel
+                })
+        }) else {
+            return;
+        };
+        cx.stop_propagation();
+        if connection.snapshot.own_client_id == Some(drag.peer.id) {
+            self.request_channel(target, window, cx);
+        } else {
+            self.manage(
+                &Manage {
+                    connection: connection_id,
+                    channel: Some(target),
+                    peer: Some(drag.peer.clone()),
+                    operation: Operation::Move,
+                },
+                window,
+                cx,
+            );
+        }
     }
 }
 
-/// Index the groups Android would display, leaving membership order to the row.
+#[derive(Clone)]
+struct MemberDrag {
+    connection_id: u64,
+    source_channel: i64,
+    peer: crate::chat::PeerKey,
+    nickname: String,
+}
+
+impl MemberDrag {
+    fn accepts(&self, connection_id: u64, target: i64) -> bool {
+        self.connection_id == connection_id && self.source_channel != target
+    }
+}
+
+impl Render for MemberDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(220.))
+            .truncate()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(rgb(SELECTED))
+            .text_color(rgb(TEXT))
+            .text_sm()
+            .child(self.nickname.clone())
+    }
+}
+
+/// Index visible group marks, leaving membership order to the row.
 fn visible_groups(
     groups: &[litespeak_client::state::GroupEntry],
 ) -> HashMap<i64, &litespeak_client::state::GroupEntry> {
@@ -1007,7 +1254,9 @@ fn visible_groups(
             (group.id != 0
                 && group.group_type != "template"
                 && !name.is_empty()
-                && !name.eq_ignore_ascii_case("Guest"))
+                && !["Normal", "Bot", "Guest"]
+                    .iter()
+                    .any(|hidden| name.eq_ignore_ascii_case(hidden)))
             .then_some((group.id, group))
         })
         .collect()
@@ -1019,6 +1268,7 @@ struct ChannelRow {
     name: String,
     depth: i32,
     is_current: bool,
+    is_default: bool,
     user_count: usize,
     folded: bool,
     members: Vec<Member>,
@@ -1032,6 +1282,7 @@ struct Member {
     avatar_hash: String,
     /// The account picture's file name, empty when the member has none.
     my_teamspeak_avatar: String,
+    my_teamspeak_id: String,
     /// Whether this row is this client.
     is_own: bool,
     talking: bool,
@@ -1078,5 +1329,26 @@ impl GroupMark {
                 .text_size(px(10.))
                 .child(initial)
         }
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+
+    #[test]
+    fn member_drop_rejects_the_source_channel_and_previous_connection() {
+        let drag = MemberDrag {
+            connection_id: 2,
+            source_channel: 10,
+            peer: crate::chat::PeerKey {
+                id: 1,
+                uid: "uid-1".into(),
+            },
+            nickname: "Alice".into(),
+        };
+        assert!(!drag.accepts(2, 10));
+        assert!(!drag.accepts(3, 11));
+        assert!(drag.accepts(2, 11));
     }
 }

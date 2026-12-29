@@ -11,9 +11,9 @@
 //! name into a URL, so those are fetched on a worker thread and stored beside
 //! the server pictures.
 //!
-//! Both caches are addressed by what the server announced: a picture that
-//! changes arrives under a new name, so an old one is never shown in place of
-//! the new one, and two members using the same picture share one file.
+//! Server hashes and cloud file names key the immutable pictures. When a
+//! member only announces their account ID, we keep the last known picture on
+//! disk and refresh it in the background after it ages out.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -34,16 +34,29 @@ const REQUESTS_PER_POLL: usize = 4;
 /// Each one is a signed-URL exchange plus a download on its own thread. Two is
 /// enough to keep the list filling while leaving the network to voice.
 const MYTS_INFLIGHT: usize = 2;
-
-/// The cache key for this client's own account picture.
-///
-/// The server never relays this client's own account avatar back to it, so
-/// the picture comes from the account itself rather than from a member's
-/// `client_myteamspeak_avatar`.
-const OWN: &str = "own";
+const ACCOUNT_CACHE_AGE: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// One finished account-avatar fetch: the cache key, and a path or a reason.
-type MytsResult = (String, Result<PathBuf, String>);
+type MytsResult = (String, Result<Option<PathBuf>, String>);
+
+enum AccountAvatar<'a> {
+    File(&'a str),
+    Peer(&'a str),
+}
+
+impl AccountAvatar<'_> {
+    fn key(&self) -> String {
+        match self {
+            Self::File(name) => myts_key(name),
+            Self::Peer(id) => format!("account-{}", key(id)),
+        }
+    }
+}
+
+struct PendingServerAvatar {
+    hash: String,
+    temp: tempfile::TempPath,
+}
 
 /// The avatars of the members on one connection.
 #[derive(Default)]
@@ -62,10 +75,13 @@ pub(crate) struct Avatars {
     /// every poll.
     checked: HashSet<String>,
     myts_checked: HashSet<String>,
+    /// Account-ID lookups whose cached image can be displayed while it refreshes.
+    peer_refresh: HashSet<String>,
+    refreshed_pictures: Vec<PathBuf>,
     /// The client ids whose `clientinfo` has been asked for.
     details_asked: HashSet<i32>,
-    /// Downloads that are out: avatar file name → hash.
-    pending: HashMap<String, String>,
+    /// In-flight avatars have private files until the full download completes.
+    pending: HashMap<String, PendingServerAvatar>,
     /// Hashes that cannot be fetched, with the reason. Kept for the life of
     /// the connection so a refusal does not become one request per poll.
     failed: HashMap<String, String>,
@@ -75,23 +91,191 @@ pub(crate) struct Avatars {
     myts_requested: HashSet<String>,
     /// Account-avatar fetches running right now.
     myts_inflight: usize,
-    /// Whether this client's own account picture has been asked for.
-    own_requested: bool,
+    /// The cache key of the currently signed-in account's own picture.
+    own_key: Option<String>,
+    /// Last on-disk photo for that account, usable while a fresh one is fetched.
+    cached_own: Option<PathBuf>,
     /// Workers reporting back: created with the cache so a task never outlives
     /// the receiver it would report to.
     results: Option<(Sender<MytsResult>, Receiver<MytsResult>)>,
 }
 
+/// A single automatic upload attempt scoped to a voice connection.
+pub(crate) enum AvatarUpload {
+    Disabled,
+    Waiting,
+    Checking(i32),
+    Ready(String),
+    Sending {
+        name: String,
+        hash: String,
+        _file: tempfile::NamedTempFile,
+    },
+}
+
+impl AvatarUpload {
+    pub(crate) fn new(enabled: bool) -> Self {
+        if enabled {
+            Self::Waiting
+        } else {
+            Self::Disabled
+        }
+    }
+
+    pub(crate) fn poll(
+        &mut self,
+        snapshot: &Snapshot,
+        avatars: &Avatars,
+        session: &litespeak_client::Session,
+    ) {
+        if !matches!(self, Self::Waiting | Self::Ready(_)) {
+            return;
+        }
+        let Some(own) = snapshot
+            .users
+            .iter()
+            .find(|user| Some(user.id) == snapshot.own_client_id)
+        else {
+            return;
+        };
+        if !own.avatar_hash.is_empty() {
+            *self = Self::Disabled;
+            return;
+        }
+        let Some(picture) = avatars
+            .picture("", &own.my_teamspeak_avatar)
+            .or_else(|| avatars.fresh_own_picture())
+        else {
+            return;
+        };
+        if matches!(self, Self::Waiting) {
+            let args = serde_json::json!({ "clientId": own.id });
+            if session.exec("client_info", &args.to_string()).is_empty() {
+                *self = Self::Checking(own.id);
+            } else {
+                *self = Self::Disabled;
+            }
+            return;
+        }
+        let Self::Ready(name) = std::mem::replace(self, Self::Disabled) else {
+            return;
+        };
+        let Some((file, hash)) = prepare_avatar_upload(picture) else {
+            return;
+        };
+        let args = serde_json::json!({
+            "channelId": 0,
+            "path": format!("/{name}"),
+            "local": file.path(),
+            "overwrite": false,
+        });
+        if session.exec("upload", &args.to_string()).is_empty() {
+            *self = Self::Sending {
+                name,
+                hash,
+                _file: file,
+            };
+        }
+    }
+
+    pub(crate) fn checked(&mut self, id: i32, hash: &str, encoded_uid: &str) {
+        if matches!(self, Self::Checking(own_id) if *own_id == id) {
+            *self = if hash.is_empty() {
+                upload_avatar_name(encoded_uid).map_or(Self::Disabled, Self::Ready)
+            } else {
+                Self::Disabled
+            };
+        }
+    }
+
+    /// Publishes the server avatar hash only for our completed upload.
+    pub(crate) fn finished(&mut self, name: &str) -> Option<String> {
+        if let Self::Sending { name: expected, .. } = self
+            && expected == name
+            && let Self::Sending { hash, .. } = std::mem::replace(self, Self::Disabled)
+        {
+            return Some(hash);
+        }
+        None
+    }
+
+    pub(crate) fn failed(&mut self, name: &str) {
+        if matches!(self, Self::Sending { name: expected, .. } if expected == name) {
+            *self = Self::Disabled;
+        }
+    }
+}
+
+fn upload_avatar_name(encoded_uid: &str) -> Option<String> {
+    (matches!(encoded_uid.len(), 40 | 64)
+        && encoded_uid
+            .bytes()
+            .all(|byte| (b'a'..=b'p').contains(&byte)))
+    .then(|| format!("avatar_{encoded_uid}"))
+}
+
+fn prepare_avatar_upload(picture: &Path) -> Option<(tempfile::NamedTempFile, String)> {
+    use std::io::Read as _;
+
+    // Use the stock file-size ceiling and the common TeamSpeak image formats.
+    const MAX: u64 = 200_000;
+    let mut bytes = Vec::new();
+    std::fs::File::open(picture)
+        .ok()?
+        .take(MAX + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX
+        || !(bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+            || bytes.starts_with(b"\xff\xd8\xff")
+            || bytes.starts_with(b"GIF87a")
+            || bytes.starts_with(b"GIF89a"))
+    {
+        return None;
+    }
+    let mut file = tempfile::NamedTempFile::new().ok()?;
+    file.write_all(&bytes).ok()?;
+    // This is the TeamSpeak wire fingerprint, not an integrity decision.
+    let hash = format!("{:x}", md5::compute(&bytes));
+    Some((file, hash))
+}
+
 impl Avatars {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(source: Option<&AvatarSource>) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         let base = cache_dir();
-        Self {
+        let mut avatars = Self {
             myts_dir: base.join("myts"),
             dir: base,
             results: Some((tx, rx)),
             ..Self::default()
+        };
+        if !avatars.dir.as_os_str().is_empty() {
+            avatars.prepare_own_picture(source);
         }
+        avatars
+    }
+
+    fn select_owner(&mut self, owner: Option<&str>) -> bool {
+        let own_key = owner.map(|id| format!("own-{}", key(id)));
+        if self.own_key == own_key {
+            return false;
+        }
+        self.cached_own = own_key
+            .as_ref()
+            .map(|key| self.myts_dir.join(format!("{key}.img")))
+            .filter(|path| path.is_file());
+        self.own_key = own_key;
+        true
+    }
+
+    fn prepare_own_picture(&mut self, source: Option<&AvatarSource>) -> bool {
+        let owner = source.and_then(AvatarSource::account_uuid);
+        let changed = self.select_owner(owner.as_deref());
+        if let (Some(source), Some(owner)) = (source, owner.as_deref()) {
+            self.request_own(source, owner);
+        }
+        changed
     }
 
     /// The picture for a member: server file first, then myTeamSpeak.
@@ -112,6 +296,22 @@ impl Avatars {
         None
     }
 
+    pub(crate) fn member_picture(
+        &self,
+        hash: &str,
+        my_teamspeak: &str,
+        account_id: &str,
+    ) -> Option<&Path> {
+        self.picture(hash, my_teamspeak).or_else(|| {
+            if account_id.is_empty() {
+                return None;
+            }
+            self.myts_ready
+                .get(&AccountAvatar::Peer(account_id).key())
+                .map(PathBuf::as_path)
+        })
+    }
+
     /// Asks for whatever the snapshot is missing, within this poll's budget.
     ///
     /// `source` is the signed-in account side, absent when nobody is signed
@@ -126,31 +326,35 @@ impl Avatars {
         mut exec: impl FnMut(&str, &str) -> String,
     ) -> bool {
         let completed = self.collect_results();
-        let cached = self.ready.len() + self.myts_ready.len();
         if self.dir.as_os_str().is_empty() {
             return completed;
         }
+        let cached = self.ready.len() + self.myts_ready.len();
+        let owner_changed = self.prepare_own_picture(source);
 
         let mut budget = REQUESTS_PER_POLL;
         for user in &snapshot.users {
             // The server picture is the one the official client shows, so a
             // member who has one never asks the account service.
             if !user.avatar_hash.is_empty() {
-                if budget == 0 {
-                    break;
-                }
                 self.request_server(user, &mut budget, &mut exec);
                 continue;
             }
 
             self.request_account(user, source, own_id == Some(user.id));
         }
-        completed || cached != self.ready.len() + self.myts_ready.len()
+        completed || owner_changed || cached != self.ready.len() + self.myts_ready.len()
     }
 
     /// This client's own account picture, when it is on disk.
     pub(crate) fn own_picture(&self) -> Option<&Path> {
-        self.myts_ready.get(OWN).map(PathBuf::as_path)
+        self.fresh_own_picture().or(self.cached_own.as_deref())
+    }
+
+    fn fresh_own_picture(&self) -> Option<&Path> {
+        self.myts_ready
+            .get(self.own_key.as_ref()?)
+            .map(PathBuf::as_path)
     }
 
     /// Starts the account pictures over for a sign-in.
@@ -159,14 +363,12 @@ impl Avatars {
     /// the previous one, and a refusal recorded while signed out must not
     /// outlive the sign-in that could fix it.
     pub(crate) fn on_signed_in(&mut self) {
-        self.myts_ready.remove(OWN);
-        self.myts_failed.remove(OWN);
-        self.myts_checked.remove(OWN);
-        self.own_requested = false;
+        if let Some(key) = self.own_key.as_ref() {
+            self.myts_ready.remove(key);
+            self.myts_checked.remove(key);
+        }
         self.myts_failed.clear();
         self.myts_requested.clear();
-        let path = self.myts_dir.join(format!("{OWN}.img"));
-        let _ = std::fs::remove_file(path);
     }
 
     fn request_server(
@@ -177,6 +379,16 @@ impl Avatars {
     ) {
         let hash = key(&user.avatar_hash);
         if self.ready.contains_key(&hash) || self.failed.contains_key(&hash) {
+            return;
+        }
+
+        let path = self.path_for(&hash);
+        if self.checked.insert(hash.clone()) && path.is_file() {
+            self.ready.insert(hash, path);
+            return;
+        }
+
+        if *budget == 0 {
             return;
         }
 
@@ -194,26 +406,30 @@ impl Avatars {
             return;
         }
 
-        let path = self.path_for(&hash);
-        if self.checked.insert(hash.clone()) && path.is_file() {
-            self.ready.insert(hash, path);
-            return;
-        }
-
         let name = format!("avatar_{}", user.avatar_encoded_uid);
         if self.pending.contains_key(&name) {
             return;
         }
+        let temp = match std::fs::create_dir_all(&self.dir)
+            .and_then(|()| tempfile::NamedTempFile::new_in(&self.dir))
+        {
+            Ok(file) => file.into_temp_path(),
+            Err(error) => {
+                self.failed.insert(hash, error.to_string());
+                return;
+            }
+        };
         *budget -= 1;
         let args = serde_json::json!({
             "channelId": 0,
             "path": format!("/{name}"),
-            "local": path.to_string_lossy(),
+            "local": temp.to_string_lossy(),
         })
         .to_string();
         let error = exec("download", &args);
         if error.is_empty() {
-            self.pending.insert(name, hash);
+            self.pending
+                .insert(name, PendingServerAvatar { hash, temp });
         } else {
             self.failed.insert(hash, error);
         }
@@ -225,25 +441,24 @@ impl Avatars {
         source: Option<&AvatarSource>,
         own: bool,
     ) {
-        // The own row has no relayed file name: the server does not send this
-        // client its own account avatar. The account itself knows it.
-        if own && user.my_teamspeak_avatar.is_empty() {
-            self.request_own(source);
+        let file = AccountAvatar::File(&user.my_teamspeak_avatar);
+        let request = if !user.my_teamspeak_avatar.is_empty()
+            && !self.myts_failed.contains_key(&file.key())
+        {
+            file
+        } else if own {
             return;
-        }
-        if user.my_teamspeak_avatar.is_empty() {
+        } else if !user.my_teamspeak_id.is_empty() {
+            AccountAvatar::Peer(&user.my_teamspeak_id)
+        } else {
             return;
-        }
-        let key = myts_key(&user.my_teamspeak_avatar);
-        if self.myts_ready.contains_key(&key) || self.myts_failed.contains_key(&key) {
-            return;
-        }
-
-        // A file already on disk needs no login at all: a member's picture
-        // that was fetched once is still their picture after signing out.
-        let path = self.myts_dir.join(format!("{key}.img"));
-        if self.myts_checked.insert(key.clone()) && path.is_file() {
-            self.myts_ready.insert(key, path);
+        };
+        let key = request.key();
+        let by_account = matches!(request, AccountAvatar::Peer(_));
+        self.load_member_cache(&key, by_account);
+        if self.myts_failed.contains_key(&key)
+            || (self.myts_ready.contains_key(&key) && !self.peer_refresh.contains(&key))
+        {
             return;
         }
 
@@ -258,36 +473,75 @@ impl Avatars {
         };
         self.myts_inflight += 1;
         let sender = sender.clone();
-        let file_name = user.my_teamspeak_avatar.clone();
+        let file = user.my_teamspeak_avatar.clone();
+        let account = user.my_teamspeak_id.clone();
         let dir = self.myts_dir.clone();
         let source = source.clone();
-        std::thread::spawn(move || fetch_account(source, file_name, key, dir, sender));
+        std::thread::spawn(move || {
+            let result = if by_account {
+                source.by_myts_id(&account)
+            } else {
+                source.by_file(&file)
+            };
+            let outcome = match result {
+                Ok(Some(avatar)) => cache_account_picture(&dir, &key, &avatar.bytes).map(Some),
+                Ok(None) => Ok(None),
+                Err(e) => Err(e.message),
+            };
+            let _ = sender.send((key, outcome));
+        });
     }
 
-    fn request_own(&mut self, source: Option<&AvatarSource>) {
-        if self.myts_ready.contains_key(OWN) || self.myts_failed.contains_key(OWN) {
+    fn load_member_cache(&mut self, key: &str, by_account: bool) {
+        if !self.myts_checked.insert(key.to_owned()) {
             return;
         }
-        let path = self.myts_dir.join(format!("{OWN}.img"));
-        if self.myts_checked.insert(OWN.to_string()) && path.is_file() {
-            self.myts_ready.insert(OWN.to_string(), path);
-            return;
+        let path = self.myts_dir.join(format!("{key}.img"));
+        if path.is_file() {
+            if by_account && !account_cache_is_fresh(&path) {
+                self.peer_refresh.insert(key.to_owned());
+            }
+            self.myts_ready.insert(key.to_owned(), path);
         }
-        let Some(source) = source else {
+    }
+
+    fn load_own_cache(&mut self, key: &str) -> bool {
+        let path = self.myts_dir.join(format!("{key}.img"));
+        if self.myts_checked.insert(key.to_owned()) && account_cache_is_fresh(&path) {
+            self.myts_ready.insert(key.to_owned(), path);
+            return true;
+        }
+        false
+    }
+
+    fn request_own(&mut self, source: &AvatarSource, owner: &str) {
+        let Some(key) = self.own_key.clone() else {
             return;
         };
-        if self.own_requested || self.myts_inflight >= MYTS_INFLIGHT {
+        if self.myts_ready.contains_key(&key)
+            || self.myts_failed.contains_key(&key)
+            || self.load_own_cache(&key)
+            || self.myts_inflight >= MYTS_INFLIGHT
+            || !self.myts_requested.insert(key.clone())
+        {
             return;
         }
         let Some((sender, _)) = &self.results else {
             return;
         };
-        self.own_requested = true;
         self.myts_inflight += 1;
         let sender = sender.clone();
         let dir = self.myts_dir.clone();
         let source = source.clone();
-        std::thread::spawn(move || fetch_own(source, dir, sender));
+        let owner = owner.to_owned();
+        std::thread::spawn(move || {
+            let outcome = match source.own_for_account(&owner) {
+                Ok(Some(avatar)) => cache_account_picture(&dir, &key, &avatar.bytes).map(Some),
+                Ok(None) => Ok(None),
+                Err(e) => Err(e.message),
+            };
+            let _ = sender.send((key, outcome));
+        });
     }
 
     /// Picks up what the workers finished since the last poll.
@@ -299,9 +553,25 @@ impl Avatars {
         while let Ok((key, outcome)) = receiver.try_recv() {
             self.myts_inflight = self.myts_inflight.saturating_sub(1);
             match outcome {
-                Ok(path) => {
+                Ok(Some(path)) => {
+                    if self.peer_refresh.remove(&key) || self.cached_own.as_ref() == Some(&path) {
+                        self.refreshed_pictures.push(path.clone());
+                    }
                     self.myts_ready.insert(key, path);
                     changed = true;
+                }
+                Ok(None) => {
+                    self.peer_refresh.remove(&key);
+                    changed |= self.myts_ready.remove(&key).is_some();
+                    if self.own_key.as_deref() == Some(key.as_str()) {
+                        changed |= self.cached_own.take().is_some();
+                    }
+                    let path = self.myts_dir.join(format!("{key}.img"));
+                    if !account_cache_is_fresh(&path) {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    self.myts_failed
+                        .insert(key, "the account service has no picture for it".into());
                 }
                 Err(reason) => {
                     self.myts_failed.insert(key, reason);
@@ -311,33 +581,54 @@ impl Avatars {
         changed
     }
 
+    pub(crate) fn invalidate_refreshed_pictures(&mut self, cx: &mut gpui::App) {
+        for path in self.refreshed_pictures.drain(..) {
+            gpui::ImageSource::from(path).remove_asset(cx);
+        }
+    }
+
     /// A transfer finished. If the file is one of ours, the picture is ready.
     pub(crate) fn finished(&mut self, local: &str) {
-        let path = Path::new(local);
-        if path.parent() != Some(self.dir.as_path()) || !path.is_file() {
-            return;
-        }
-        let Some(hash) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        let Some(name) = self
+            .pending
+            .iter()
+            .find_map(|(name, item)| (&*item.temp == Path::new(local)).then(|| name.clone()))
+        else {
             return;
         };
-        let hash = hash.to_string();
-        self.ready.insert(hash.clone(), path.to_path_buf());
-        self.pending.retain(|_, value| value != &hash);
+        let Some(PendingServerAvatar { hash, temp }) = self.pending.remove(&name) else {
+            return;
+        };
+        let path = self.path_for(&hash);
+        match temp.persist(&path) {
+            Ok(()) => {
+                self.ready.insert(hash, path);
+            }
+            Err(error) => {
+                self.failed.insert(hash, error.to_string());
+            }
+        }
     }
 
     /// A transfer failed. Returns whether it was an avatar this cache asked
     /// for, so the caller can keep other transfers for their own handler.
     pub(crate) fn failed(&mut self, name: &str, message: &str) -> bool {
-        let Some(hash) = self.pending.remove(name) else {
+        let Some(pending) = self.pending.remove(name) else {
             return false;
         };
-        self.failed.insert(hash, message.to_string());
+        self.failed.insert(pending.hash, message.to_string());
         true
     }
 
     fn path_for(&self, key: &str) -> PathBuf {
         self.dir.join(format!("{key}.img"))
     }
+}
+
+fn account_cache_is_fresh(path: &Path) -> bool {
+    path.metadata()
+        .and_then(|metadata| metadata.modified())
+        .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age < ACCOUNT_CACHE_AGE))
 }
 
 /// Writes through a unique temporary file so two tabs can cache the same image.
@@ -353,32 +644,6 @@ fn cache_account_picture(dir: &Path, key: &str, bytes: &[u8]) -> Result<PathBuf,
     written
         .map(|()| path)
         .map_err(|error| format!("cannot store the avatar: {error}"))
-}
-
-/// Fetches one account avatar and stores its bytes, on the calling thread.
-fn fetch_account(
-    source: AvatarSource,
-    file_name: String,
-    key: String,
-    dir: PathBuf,
-    sender: Sender<MytsResult>,
-) {
-    let outcome = match source.by_file(&file_name) {
-        Ok(Some(avatar)) => cache_account_picture(&dir, &key, &avatar.bytes),
-        Ok(None) => Err("the account service has no picture for it".to_string()),
-        Err(e) => Err(e.message),
-    };
-    let _ = sender.send((key, outcome));
-}
-
-/// Fetches this client's own account avatar, on the calling thread.
-fn fetch_own(source: AvatarSource, dir: PathBuf, sender: Sender<MytsResult>) {
-    let outcome = match source.own() {
-        Ok(Some(avatar)) => cache_account_picture(&dir, OWN, &avatar.bytes),
-        Ok(None) => Err("the account has no picture".to_string()),
-        Err(e) => Err(e.message),
-    };
-    let _ = sender.send((OWN.to_string(), outcome));
 }
 
 /// A hash as a file name.
@@ -444,6 +709,24 @@ mod tests {
     }
 
     #[test]
+    fn auto_upload_requires_the_own_reply_and_an_empty_server_avatar() {
+        let uid = "a".repeat(40);
+        let mut disabled = AvatarUpload::new(false);
+        disabled.checked(1, "", &uid);
+        assert!(matches!(disabled, AvatarUpload::Disabled));
+
+        let mut upload = AvatarUpload::Checking(1);
+        upload.checked(2, "", &uid);
+        assert!(matches!(upload, AvatarUpload::Checking(1)));
+        upload.checked(1, "existing", &uid);
+        assert!(matches!(upload, AvatarUpload::Disabled));
+
+        let mut upload = AvatarUpload::Checking(1);
+        upload.checked(1, "", &uid);
+        assert!(matches!(upload, AvatarUpload::Ready(name) if name == format!("avatar_{uid}")));
+    }
+
+    #[test]
     fn a_hash_is_only_ever_a_file_name() {
         let (avatars, dir) = cache();
         let path = avatars.path_for(&key("ab/cd="));
@@ -459,8 +742,16 @@ mod tests {
     fn a_downloaded_file_becomes_the_picture() {
         let (mut avatars, dir) = cache();
         let file = dir.join("abc123.img");
-        fs::write(&file, b"picture").expect("write");
-        avatars.finished(&file.to_string_lossy());
+        let mut local = String::new();
+        avatars.request(&snapshot(1, "abc123", "a..p"), None, None, |name, args| {
+            assert_eq!(name, "download");
+            let args: serde_json::Value = serde_json::from_str(args).unwrap();
+            local = args["local"].as_str().unwrap().to_owned();
+            String::new()
+        });
+        fs::write(&local, b"picture").unwrap();
+        assert!(!file.exists(), "a partial transfer must not be cached");
+        avatars.finished(&local);
         assert_eq!(avatars.picture("abc123", ""), Some(file.as_path()));
         let _ = fs::remove_dir_all(dir);
     }
@@ -519,9 +810,9 @@ mod tests {
     #[test]
     fn a_refused_avatar_is_not_asked_for_again() {
         let (mut avatars, dir) = cache();
-        avatars
-            .pending
-            .insert("avatar_a..p".to_string(), key("abc123"));
+        avatars.request(&snapshot(1, "abc123", "a..p"), None, None, |_, _| {
+            String::new()
+        });
         assert!(avatars.failed("avatar_a..p", "no download power"));
 
         let mut calls = 0;
@@ -540,7 +831,7 @@ mod tests {
         fs::write(dir.join("abc123.img"), b"picture").expect("write");
 
         let mut calls = 0;
-        avatars.request(&snapshot(1, "abc123", "a..p"), None, None, |_, _| {
+        avatars.request(&snapshot(1, "abc123", ""), None, None, |_, _| {
             calls += 1;
             String::new()
         });
@@ -576,12 +867,82 @@ mod tests {
         let reference = "avatar-alice";
         let key = myts_key(reference);
         let path = cache_account_picture(&avatars.myts_dir, &key, b"picture").unwrap();
-        tx.send((key, Ok(path.clone()))).unwrap();
+        tx.send((key, Ok(Some(path.clone())))).unwrap();
 
         let snapshot = snapshot_with(1, "", "", reference);
         assert!(avatars.request(&snapshot, None, None, |_, _| unreachable!()));
         assert_eq!(avatars.picture("", "avatar-alice"), Some(path.as_path()));
         assert!(!avatars.request(&snapshot, None, None, |_, _| unreachable!()));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_peer_without_a_file_reference_displays_its_own_account_picture() {
+        let (mut avatars, dir) = cache();
+        let (tx, rx) = std::sync::mpsc::channel();
+        avatars.results = Some((tx.clone(), rx));
+        let mut snapshot = snapshot(2, "", "");
+        snapshot.users[0].my_teamspeak_id = "peer-account".into();
+        let account = &snapshot.users[0].my_teamspeak_id;
+        let key = AccountAvatar::Peer(account).key();
+        let image = cache_account_picture(&avatars.myts_dir, &key, b"peer-picture").unwrap();
+        tx.send((key, Ok(Some(image.clone())))).unwrap();
+
+        assert!(avatars.request(&snapshot, None, Some(1), |_, _| unreachable!()));
+        assert_eq!(
+            avatars.member_picture("", "", account),
+            Some(image.as_path())
+        );
+        assert_eq!(avatars.member_picture("", "", "another-account"), None);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cached_peer_pictures_are_visible_on_the_first_poll_even_if_stale() {
+        let (mut avatars, dir) = cache();
+        let mut snapshot = snapshot(2, "", "");
+        snapshot.users[0].my_teamspeak_id = "peer-account".into();
+        let key = AccountAvatar::Peer("peer-account").key();
+        let path = cache_account_picture(&avatars.myts_dir, &key, b"cached picture").unwrap();
+        let old = std::time::SystemTime::now() - ACCOUNT_CACHE_AGE * 2;
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(old))
+            .unwrap();
+
+        assert!(avatars.request(&snapshot, None, None, |_, _| unreachable!()));
+        assert_eq!(
+            avatars.member_picture("", "", "peer-account"),
+            Some(path.as_path())
+        );
+        assert!(avatars.peer_refresh.contains(&key));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cache_hits_after_the_network_budget_are_visible_on_the_first_poll() {
+        let (mut avatars, dir) = cache();
+        let mut snapshot = Snapshot::default();
+        for id in 1..=REQUESTS_PER_POLL as i32 {
+            snapshot
+                .users
+                .extend(self::snapshot(id, &format!("uncached{id}"), "").users);
+        }
+        snapshot
+            .users
+            .extend(self::snapshot(10, "cached", "").users);
+        let path = dir.join("cached.img");
+        fs::write(&path, b"cached picture").unwrap();
+
+        let mut requests = 0;
+        assert!(avatars.request(&snapshot, None, None, |_, _| {
+            requests += 1;
+            String::new()
+        }));
+        assert_eq!(requests, REQUESTS_PER_POLL);
+        assert_eq!(avatars.picture("cached", ""), Some(path.as_path()));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -591,13 +952,19 @@ mod tests {
     fn the_own_picture_is_found_on_disk() {
         let (mut avatars, dir) = cache();
         fs::create_dir_all(&avatars.myts_dir).expect("a cache directory");
-        let file = avatars.myts_dir.join(format!("{OWN}.img"));
+        let key = "own-account_1";
+        let file = avatars.myts_dir.join(format!("{key}.img"));
         fs::write(&file, b"picture").expect("write");
-
-        avatars.request(&snapshot_with(1, "", "", ""), None, Some(1), |_, _| {
-            String::new()
-        });
+        assert!(avatars.select_owner(Some("account-1")));
+        // Display can use the cache immediately, before the background path
+        // has verified freshness for an automatic upload.
         assert_eq!(avatars.own_picture(), Some(file.as_path()));
+        assert!(avatars.fresh_own_picture().is_none());
+        assert!(avatars.load_own_cache(key));
+        assert_eq!(avatars.fresh_own_picture(), Some(file.as_path()));
+
+        assert!(avatars.select_owner(Some("account-2")));
+        assert!(avatars.own_picture().is_none());
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -608,7 +975,6 @@ mod tests {
         let (mut avatars, dir) = cache();
         let server = dir.join("abc123.img");
         fs::write(&server, b"server").expect("write");
-        avatars.finished(&server.to_string_lossy());
 
         fs::create_dir_all(&avatars.myts_dir).expect("a cache directory");
         fs::write(
