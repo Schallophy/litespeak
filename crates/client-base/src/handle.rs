@@ -6,7 +6,7 @@
 //! what lets this live below it.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
@@ -957,6 +957,8 @@ pub struct Inner {
     pub commands: mpsc::UnboundedSender<Command>,
     /// Captured PCM16 waiting for the encoder (written by the host thread).
     capture: Mutex<VecDeque<i16>>,
+    volume_gate_db: AtomicI32,
+    skip_music_gate: AtomicBool,
     /// Decoded PCM16 waiting for playback (written by the connection thread).
     playback: Mutex<VecDeque<i16>>,
     /// Client ids currently transmitting, for the speaking indicator.
@@ -977,6 +979,11 @@ pub struct Inner {
 
 /// 20 ms at 48 kHz mono — one Opus frame, and one AudioTrack buffer.
 pub const FRAME_SAMPLES: usize = 960;
+
+pub const DEFAULT_VOLUME_GATE_DB: i32 = -45;
+pub const MIN_VOLUME_GATE_DB: i32 = -80;
+pub const MAX_VOLUME_GATE_DB: i32 = 0;
+const VOLUME_GATE_OFF: i32 = i32::MIN;
 
 /// Half a second of audio. Beyond that the UI is not draining, and buffering
 /// more would only add latency when it starts again.
@@ -1001,6 +1008,8 @@ impl Inner {
             cached_json: Mutex::new((u64::MAX, String::new())),
             commands,
             capture: Mutex::new(VecDeque::new()),
+            volume_gate_db: AtomicI32::new(DEFAULT_VOLUME_GATE_DB),
+            skip_music_gate: AtomicBool::new(true),
             playback: Mutex::new(VecDeque::new()),
             talking: Mutex::new(Vec::new()),
             identity: Mutex::new(None),
@@ -1311,6 +1320,26 @@ impl Inner {
     }
 
     // ── audio ───────────────────────────────────────────────────────────────
+
+    pub fn set_volume_gate(&self, threshold: Option<i32>) {
+        let value = threshold
+            .map(|db| db.clamp(MIN_VOLUME_GATE_DB, MAX_VOLUME_GATE_DB))
+            .unwrap_or(VOLUME_GATE_OFF);
+        self.volume_gate_db.store(value, Ordering::Relaxed);
+    }
+
+    pub fn volume_gate(&self) -> Option<i32> {
+        let value = self.volume_gate_db.load(Ordering::Relaxed);
+        (value != VOLUME_GATE_OFF).then_some(value)
+    }
+
+    pub fn set_skip_music_gate(&self, skip: bool) {
+        self.skip_music_gate.store(skip, Ordering::Relaxed);
+    }
+
+    pub fn skip_music_gate(&self) -> bool {
+        self.skip_music_gate.load(Ordering::Relaxed)
+    }
 
     pub fn push_capture(&self, samples: &[i16]) {
         let mut queue = self.capture.lock().unwrap_or_else(|e| e.into_inner());

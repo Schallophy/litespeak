@@ -40,7 +40,8 @@ use super::{AccountError, AccountResult, kind};
 ///
 /// The request is `google.protobuf.Any`, so the type URL has to be the exact
 /// full message name the official client packs.
-const MYTS_KEY_TYPE: &str = "type.googleapis.com/com.teamspeak.myteamspeak.proto.user.AvatarRequestID.MYTSKey";
+const MYTS_KEY_TYPE: &str =
+    "type.googleapis.com/com.teamspeak.myteamspeak.proto.user.AvatarRequestID.MYTSKey";
 
 /// The state whose avatar the account page shows. `AVATAR_STATE_ONLINE` is 2 in
 /// the official `AvatarState` enum; every other state is a fallback.
@@ -204,6 +205,23 @@ pub async fn fetch_self(
         }
         None => Ok(None),
     }
+}
+
+/// Looks up a peer through the signed-in viewer's avatar service session.
+pub(super) async fn fetch_peer(
+    http: &Http,
+    session: &str,
+    myts_id: &str,
+) -> AccountResult<Option<Avatar>> {
+    use base64::prelude::*;
+
+    let Ok(id) = BASE64_STANDARD.decode(myts_id) else {
+        return Ok(None);
+    };
+    if id.len() != 33 {
+        return Ok(None);
+    }
+    fetch_self(http, session, Some(&id)).await
 }
 
 /// Resolves the opaque file name that can be shared with a voice server.
@@ -422,7 +440,10 @@ fn decode_self_avatar(bytes: &[u8]) -> AccountResult<Option<String>> {
 }
 
 fn avatar_parse_error(error: String) -> AccountError {
-    AccountError::new(kind::ACCOUNT, format!("the avatar reply is malformed: {error}"))
+    AccountError::new(
+        kind::ACCOUNT,
+        format!("the avatar reply is malformed: {error}"),
+    )
 }
 
 /// The protobuf payload of one `AvatarSignedUrlRequest`.
@@ -786,6 +807,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_viewer_can_request_a_different_accounts_avatar_by_id() {
+        use base64::prelude::*;
+
+        let server = MockServer::start_with_contacts_name("avatar-bob.svg");
+        let target = [2; 33];
+        let avatar = fetch_peer(&server.http(), SESSION, &BASE64_STANDARD.encode(target))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(avatar.bytes, IMAGE);
+
+        let requests = server.requests();
+        let (method, payload) = envelope(&requests[0].body);
+        assert_eq!(method, "requestContactsAvatar");
+        let request = proto::Message::parse(&payload).unwrap();
+        assert_eq!(request.string(1), Some(SESSION));
+        let id = proto::Message::parse(request.get(2).unwrap().as_bytes().unwrap()).unwrap();
+        let key = proto::Message::parse(id.get(1).unwrap().as_bytes().unwrap()).unwrap();
+        let peer = proto::Message::parse(key.get(2).unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(peer.get(1).unwrap().as_bytes(), Some(target.as_slice()));
+        assert_eq!(requests.last().unwrap().path, "/avatar/avatar-bob.svg");
+    }
+
+    #[tokio::test]
     async fn an_absolute_self_avatar_url_is_downloaded_without_signing() {
         let server = MockServer::start();
         let http = server.http();
@@ -856,10 +901,7 @@ mod tests {
         );
 
         let empty = proto::field_varint(2, 0);
-        assert_eq!(
-            decode_self_avatar(&empty).expect("an empty success"),
-            None
-        );
+        assert_eq!(decode_self_avatar(&empty).expect("an empty success"), None);
     }
 
     #[tokio::test]
@@ -982,10 +1024,7 @@ mod tests {
         }
 
         fn set_contacts_name(&self, name: &str) {
-            *self
-                .contacts_name
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = name.to_string();
+            *self.contacts_name.lock().unwrap_or_else(|e| e.into_inner()) = name.to_string();
         }
 
         fn base(&self) -> String {

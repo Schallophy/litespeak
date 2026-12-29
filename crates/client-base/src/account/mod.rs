@@ -630,6 +630,45 @@ impl AccountEngine {
             .clone()
     }
 
+    /// Reads one bookmark from the last account sync. Passwords stay outside
+    /// the shared snapshot and are returned only for the requested bookmark.
+    pub fn cached_bookmark(&self, uuid: &str) -> AccountResult<Option<sync::Bookmark>> {
+        if self.busy.load(Ordering::Acquire) {
+            return fail("the account is busy");
+        }
+        let cipher = self.require_cipher()?;
+        let item = self
+            .known
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .state
+            .of_class(ItemClass::Bookmark)
+            .find(|item| item.uuid == uuid && !item.deleted)
+            .cloned();
+        let Some(item) = item else { return Ok(None) };
+        let plain = sync::read_plain(&item, Some(&cipher))?;
+        Ok(sync::Bookmark::parse(&plain)?)
+    }
+
+    /// Resolves an existing account identity from the last sync without
+    /// submitting another request or choosing between ambiguous identities.
+    pub fn cached_identity_for_server(&self, address: &str) -> Option<String> {
+        if self.busy.load(Ordering::Acquire) {
+            return None;
+        }
+        let account = self.account()?;
+        let cipher = account.key.map(ItemCipher::new);
+        let state = self.known_state();
+        preferred_identity(
+            &state,
+            cipher.as_ref(),
+            address,
+            None,
+            Some(&account.username),
+        )
+        .map(|identity| identity.identity)
+    }
+
     /// Folds a delta read into the accumulated state and stores the cursors.
     fn remember(&self, delta: &sync::SyncState) -> sync::SyncState {
         let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
@@ -795,6 +834,9 @@ impl AccountEngine {
         // settled reports, so it is cleared here and set explicitly by restore.
         report.progress.clear();
         if let Some(account) = &account {
+            if report.logged_in && (report.uuid != account.uuid || report.email != account.email) {
+                report.forget_session();
+            }
             report.logged_in = true;
             report.email = account.email.clone();
             report.username = account.username.clone();
@@ -2494,7 +2536,26 @@ impl AccountEngine {
     /// means the account is not signed in or the service/URL could not be
     /// reached.
     pub fn avatar(&self) -> AccountResult<Option<Avatar>> {
+        self.fetch_own_avatar(self.require_account()?)
+    }
+
+    pub fn avatar_account_uuid(&self) -> Option<String> {
+        let account = self.account.lock().unwrap_or_else(|e| e.into_inner());
+        account
+            .as_ref()
+            .filter(|account| !account.session.is_empty() && !account.uuid.is_empty())
+            .map(|account| account.uuid.clone())
+    }
+
+    pub fn avatar_for_account(&self, uuid: &str) -> AccountResult<Option<Avatar>> {
         let account = self.require_account()?;
+        if account.uuid != uuid {
+            return Ok(None);
+        }
+        self.fetch_own_avatar(account)
+    }
+
+    fn fetch_own_avatar(&self, account: Account) -> AccountResult<Option<Avatar>> {
         let Some(runtime) = self.runtime.as_ref() else {
             return Err(AccountError::new(
                 kind::ACCOUNT,
@@ -2510,7 +2571,12 @@ impl AccountEngine {
         }
         let profile = self
             .handle()
-            .map(|inner| inner.with_state(|snapshot| snapshot.account.profile.clone()))
+            .and_then(|inner| {
+                inner.with_state(|snapshot| {
+                    (snapshot.account.uuid == account.uuid)
+                        .then(|| snapshot.account.profile.clone())
+                })
+            })
             .unwrap_or_default();
         // `requestContactsAvatar` identifies the account by the 33-byte myTS ID
         // recovered from the login, not by a REST profile field. An account
@@ -2568,6 +2634,25 @@ impl AccountEngine {
                 .await
                 .map(Some)
         })
+    }
+
+    /// Fetches a visible peer's avatar using their relayed myTeamSpeak ID.
+    /// This blocks and belongs on an avatar worker, like `avatar_by_file`.
+    pub fn avatar_by_myts_id(&self, myts_id: &str) -> AccountResult<Option<Avatar>> {
+        let account = self.require_account()?;
+        let Some(runtime) = self.runtime.as_ref() else {
+            return Err(AccountError::new(
+                kind::ACCOUNT,
+                "the account side is shutting down",
+            ));
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            return Err(AccountError::new(
+                kind::ACCOUNT,
+                "avatar_by_myts_id must be called from an avatar worker thread",
+            ));
+        }
+        runtime.block_on(avatar::fetch_peer(&self.http, &account.session, myts_id))
     }
 
     fn require_account(&self) -> AccountResult<Account> {

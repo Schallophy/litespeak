@@ -228,15 +228,15 @@ has no case for, and silently discarding it is how a shipped feature goes quiet.
 
 | `type` | fields |
 |---|---|
-| `connected` | `client_id` int, `server_name` str, `server_version` str |
+| `connected` | `client_id` int, `server_name` str, `server_version` str, `welcome_message` str, `host_message` str (empty unless host-message mode is log) |
 | `disconnected` | — |
 | `reconnecting` | — |
 | `error` | `message` str, `kind` str (`connect` · `identity` · `panic` · `poll`…), `terminal` bool (true when this session is over and no further command will be handled) |
 | `command_error` | `command` str (when known, including `send_text`), `code` int (0 when detected locally), `message` str (the server's wording), `missing_permission` str (empty when it is not a permission problem), `command_id` int (absent for errors detected locally) |
 | `command_ok` | `command` str (empty when unknown, `send_text` for chat), `command_id` int |
-| `user_joined` | `client_id` int, `nickname` str, `uid` str, `channel_id` int64 |
-| `user_left` | `client_id` int, `nickname` str |
-| `user_moved` | `client_id` int, `nickname` str, `channel_id` int64, `old_channel_id` int64 |
+| `user_joined` | `client_id` int, `nickname` str, `uid` str, `channel_id` int64, `reason` str (absent without protocol reason) |
+| `user_left` | `client_id` int, `nickname` str, `old_channel_id` int64 (absent without protocol reason), `reason` str (absent without protocol reason) |
+| `user_moved` | `client_id` int, `nickname` str, `channel_id` int64, `old_channel_id` int64, `reason` str (absent without protocol reason) |
 | `user_renamed` | `client_id` int, `nickname` str, `old_nickname` str |
 | `user_mute_changed` | `client_id` int, `nickname` str, `input_muted` bool, `output_muted` bool, `input_hardware_enabled` bool, `output_hardware_enabled` bool, `scope` str (`input` · `output`) |
 | `user_priority_speaker_changed` | `client_id` int, `nickname` str, `priority_speaker` bool |
@@ -351,6 +351,10 @@ has no case for, and silently discarding it is how a shipped feature goes quiet.
 | `chat_closed` | `client_id` int, `uid` str |
 | `filetransfer` | `client_id` int, `path` str, `name` str, `size` int64, `size_done` int64, `server_id` int, `client_id_transfer` int, `sender` str, `status` int, `speed` int, `runtime` int64 |
 | `filetransfer_list_done` | — |
+
+For roster transitions, the optional protocol-derived `reason` is one of
+`join`, `leave`, `switch`, `moved`, `kick_channel`, `kick_server`, `ban`,
+or `lost`. Roster changes caused by channel subscriptions omit the reason.
 
 The account side is independent of the connection, so `account_status` arrives
 whether or not the session is joined to a server. It fires exactly once per

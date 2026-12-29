@@ -444,7 +444,12 @@ pub async fn run(
                     // taking one at a time catches up after a stall instead of
                     // sending a burst of old audio at once.
                     if let Some(frame) = inner.take_capture_frame() {
-                        if session.audio.transmit(&mut connection, &frame) {
+                        if session.audio.transmit(
+                            &mut connection,
+                            &frame,
+                            inner.volume_gate(),
+                            inner.skip_music_gate(),
+                        ) {
                             session.last_voice = Some(Instant::now());
                         }
                     }
@@ -476,7 +481,12 @@ pub async fn run(
                     }
 
                     let spoke = match inner.take_capture_frame() {
-                        Some(frame) => session.audio.transmit(&mut connection, &frame),
+                        Some(frame) => session.audio.transmit(
+                            &mut connection,
+                            &frame,
+                            inner.volume_gate(),
+                            inner.skip_music_gate(),
+                        ),
                         None => false,
                     };
                     let now = Instant::now();
@@ -644,6 +654,12 @@ pub async fn run(
         return;
     }
     inner.set_connected(false);
+    inner.with_state(|snapshot| {
+        if snapshot.connected {
+            snapshot.connected = false;
+            snapshot.rev = snapshot.rev.wrapping_add(1);
+        }
+    });
     inner.set_talking(Vec::new());
     inner.clear_audio();
     inner.push_event(QueuedEvent::new("disconnected"));
@@ -741,11 +757,12 @@ fn handle_stream_item(
                     None
                 }
             };
-            if let Some((events, connected)) = outcome {
+            if let Some((mut updates, connected)) = outcome {
+                add_presence_reasons(&events, &mut updates);
                 // Connected-ness is owned by the snapshot (it knows whether the
                 // server entries arrived); mirror it for the JNI query.
                 inner.set_connected(connected);
-                for event in events {
+                for event in updates {
                     inner.push_event(event);
                 }
                 // Every client event carries a channel id, but the server only
@@ -778,7 +795,29 @@ fn handle_stream_item(
         }
 
         StreamItem::MessageEvent(message) => {
-            handle_message(inner, session, message, ClientId(own_id(connection)));
+            let own_client = ClientId(own_id(connection));
+            if let InMessage::ClientLeftView(left) = &message
+                && let Some((kind, reason)) = left.iter().find_map(|entry| {
+                    if entry.client_id != own_client {
+                        return None;
+                    }
+                    let kind = match entry.reason {
+                        Some(Reason::KickServer) => "kicked",
+                        Some(Reason::KickServerBan) => "banned",
+                        _ => return None,
+                    };
+                    Some((kind, entry.reason_message.as_deref().unwrap_or_default()))
+                })
+            {
+                inner.push_event(
+                    QueuedEvent::new("error")
+                        .str("kind", kind)
+                        .str("message", reason)
+                        .bool("terminal", true),
+                );
+                return false;
+            }
+            handle_message(inner, session, message, own_client);
             true
         }
 
@@ -920,10 +959,14 @@ fn transfer_failed(inner: &Arc<Inner>, session: &mut Session, handle: u16, error
         .or_else(|| session.uploads.remove(&handle))
         .map(|pending| pending.name)
         .unwrap_or_else(|| format!("transfer {handle}"));
+    report_transfer_error(inner, &name, error);
+}
+
+fn report_transfer_error(inner: &Arc<Inner>, name: &str, error: &str) {
     log::warn!("{name} failed: {error}");
     inner.push_event(
         QueuedEvent::new("transfer_error")
-            .str("name", &name)
+            .str("name", name)
             .str("message", error),
     );
 }
@@ -991,6 +1034,71 @@ fn push_book_message(
             .long("timestamp", 0)
             .long("timestamp_ms", 0),
     );
+}
+
+/// Keep the protocol reason when a roster update becomes a shell event.
+fn add_presence_reasons(
+    book_events: &[crate::session::events::Event],
+    updates: &mut [QueuedEvent],
+) {
+    use crate::events::Value;
+    use crate::session::events::{Event, PropertyId, PropertyValue};
+
+    let reasons: std::collections::HashMap<_, _> = book_events
+        .iter()
+        .filter_map(|event| {
+            let (kind, id, reason, old_channel) = match event {
+                Event::PropertyAdded {
+                    id: PropertyId::Client(id),
+                    extra,
+                    ..
+                } => ("user_joined", *id, extra.reason, None),
+                Event::PropertyRemoved {
+                    id: PropertyId::Client(id),
+                    old: PropertyValue::Client(old),
+                    extra,
+                    ..
+                } => ("user_left", *id, extra.reason, Some(old.channel.0 as i64)),
+                Event::PropertyChanged {
+                    id: PropertyId::ClientChannel(id),
+                    extra,
+                    ..
+                } => ("user_moved", *id, extra.reason, None),
+                _ => return None,
+            };
+            let reason = match (kind, reason) {
+                ("user_joined", Some(Reason::None)) => "join",
+                ("user_left", None | Some(Reason::None | Reason::Clientdisconnect)) => "leave",
+                (_, Some(Reason::None)) => "switch",
+                (_, Some(Reason::Moved)) => "moved",
+                (_, Some(Reason::KickChannel)) => "kick_channel",
+                (_, Some(Reason::KickServer)) => "kick_server",
+                (_, Some(Reason::KickServerBan)) => "ban",
+                (_, Some(Reason::LostConnection)) => "lost",
+                _ => return None,
+            };
+            Some(((kind, id.0 as i32), (reason, old_channel)))
+        })
+        .collect();
+
+    for event in updates {
+        let id = event.data.iter().find_map(|(key, value)| match value {
+            Value::Int(id) if key == "client_id" => Some(*id),
+            _ => None,
+        });
+        if let Some((reason, old_channel)) =
+            id.and_then(|id| reasons.get(&(event.kind.as_str(), id)))
+        {
+            event
+                .data
+                .push(("reason".into(), Value::Str((*reason).into())));
+            if let Some(channel) = old_channel {
+                event
+                    .data
+                    .push(("old_channel_id".into(), Value::Long(*channel)));
+            }
+        }
+    }
 }
 
 fn handle_message(
@@ -2450,20 +2558,20 @@ fn handle_command(
             }
         }
 
-        Command::Poke { client_id, message } => {
-            let command = match connection.get_state() {
-                Ok(book) => {
-                    book.send_message(MessageTarget::Poke(ClientId(client_id as u16)), &message)
-                }
-                Err(e) => {
-                    push_command_error(inner, &e.to_string());
-                    return true;
-                }
-            };
-            if let Err(e) = command.send(connection) {
-                push_command_error(inner, &e.to_string());
+        Command::Poke { client_id, message } => match connection.get_state() {
+            Ok(book) => {
+                let packet =
+                    book.send_message(MessageTarget::Poke(ClientId(client_id as u16)), &message);
+                send_packet(inner, connection, packet, "clientpoke");
             }
-        }
+            Err(error) => inner.push_event(
+                QueuedEvent::new("command_error")
+                    .str("command", "clientpoke")
+                    .int("code", 0)
+                    .str("message", error.to_string())
+                    .str("missing_permission", ""),
+            ),
+        },
 
         Command::JoinChannel {
             channel_id,
@@ -2541,7 +2649,11 @@ fn handle_command(
             // `command_error` and the file pane never finishes loading.
             match command.send_with_result(connection) {
                 Ok(handle) => inner.record_command_name(handle.0, "ftgetfilelist"),
-                Err(e) => push_command_error(inner, &e.to_string()),
+                Err(e) => inner.push_event(
+                    QueuedEvent::new("command_error")
+                        .str("command", "ftgetfilelist")
+                        .str("message", e.to_string()),
+                ),
             }
             // The answer decides which write buttons should exist, and it is
             // per client, so it is requested next to the listing rather than
@@ -2570,7 +2682,7 @@ fn handle_command(
                         },
                     );
                 }
-                Err(e) => push_command_error(inner, &e.to_string()),
+                Err(e) => report_transfer_error(inner, &file_name(&path), &e.to_string()),
             }
         }
 
@@ -2585,7 +2697,11 @@ fn handle_command(
             let size = match std::fs::metadata(&local_path) {
                 Ok(meta) => meta.len(),
                 Err(e) => {
-                    push_command_error(inner, &format!("cannot read {local}: {e}"));
+                    report_transfer_error(
+                        inner,
+                        &file_name(&path),
+                        &format!("cannot read {local}: {e}"),
+                    );
                     return true;
                 }
             };
@@ -2606,7 +2722,7 @@ fn handle_command(
                         },
                     );
                 }
-                Err(e) => push_command_error(inner, &e.to_string()),
+                Err(e) => report_transfer_error(inner, &file_name(&path), &e.to_string()),
             }
         }
 

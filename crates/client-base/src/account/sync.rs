@@ -1445,6 +1445,14 @@ pub fn build_bookmark(template: &[u8], draft: &BookmarkDraft) -> Result<Vec<u8>,
         bookmark.upsert_string(2, &draft.address);
         bookmark.upsert_varint(3, u64::from(draft.port));
         bookmark.upsert_string(4, &draft.nickname);
+        // A new bookmark can point to a different server. Keep the
+        // template's profile settings, but discard its server-specific
+        // credentials, channel, autoconnect flag and server UID.
+        for field in [7, 8, 9, 14, 15] {
+            while bookmark.get(field).is_some() {
+                bookmark.set_raw_field(field, None)?;
+            }
+        }
         Ok(())
     })?;
 

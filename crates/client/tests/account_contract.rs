@@ -1196,7 +1196,18 @@ fn capability_follows_the_key_not_the_disk() {
 /// does not understand, and is readable again as a bookmark.
 #[test]
 fn a_bookmark_is_built_from_a_template_and_reads_back() {
-    let template = plain_item("c0000000-0000-0000-0000-000000000001", b"");
+    let mut template =
+        Message::parse(&plain_item("c0000000-0000-0000-0000-000000000001", b"")).unwrap();
+    template
+        .edit_nested(16, |bookmark| {
+            bookmark.upsert_string(7, "fixture-server-password");
+            bookmark.upsert_string(8, "Lobby");
+            bookmark.upsert_string(9, "fixture-channel-password");
+            bookmark.upsert_varint(14, 1);
+            bookmark.upsert_string(15, "uid-1");
+            Ok(())
+        })
+        .unwrap();
     let draft = sync::BookmarkDraft {
         uuid: "c0000000-0000-0000-0000-000000000002".to_string(),
         item_version: "c0000000-0000-0000-0000-000000000003".to_string(),
@@ -1205,7 +1216,7 @@ fn a_bookmark_is_built_from_a_template_and_reads_back() {
         port: 9987,
         nickname: "me".to_string(),
     };
-    let built = sync::build_bookmark(&template, &draft).unwrap();
+    let built = sync::build_bookmark(&template.encode(), &draft).unwrap();
     let parsed = Message::parse(&built).unwrap();
     assert_eq!(parsed.string(2), Some(draft.uuid.as_str()));
     assert_eq!(parsed.string(3), Some(draft.item_version.as_str()));
@@ -1216,11 +1227,14 @@ fn a_bookmark_is_built_from_a_template_and_reads_back() {
     assert_eq!(bookmark.address, "ts.example.com");
     assert_eq!(bookmark.port, 9987);
     assert_eq!(bookmark.nickname, "me");
-    // Every field the caller did not name is inherited from the template — that
-    // is the entire reason a template is used instead of a hand-built message. A
-    // bookmark that lost `send_mytsid` would silently change what the client
-    // sends when it joins.
+    // Profile flags can be inherited, while destination-specific values
+    // belong only to the original bookmark.
     assert!(bookmark.send_mytsid);
+    assert!(bookmark.server_password.is_empty());
+    assert!(bookmark.default_channel.is_empty());
+    assert!(bookmark.default_channel_password.is_empty());
+    assert!(bookmark.server_uid.is_empty());
+    assert!(!bookmark.autoconnect);
 
     // …but the identity of the item is *not* inherited. A new bookmark that
     // claimed "unmodified" and carried the template's `last_known_version`

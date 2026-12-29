@@ -306,6 +306,30 @@ impl Session {
         }
     }
 
+    /// Returns the synced identity associated with an address if it can be
+    /// resolved from the current account state.
+    pub fn account_identity_for_server(&self, address: &str) -> Option<String> {
+        self.handle
+            .inner()
+            .account_engine()?
+            .cached_identity_for_server(address)
+    }
+
+    /// Returns the requested bookmark from the last account sync, including
+    /// its passwords, without putting them in the account snapshot.
+    pub fn account_bookmark(
+        &self,
+        uuid: &str,
+    ) -> account::AccountResult<Option<account::sync::Bookmark>> {
+        let engine = self.handle.inner().account_engine().ok_or_else(|| {
+            account::AccountError::new(
+                account::kind::NOT_LOGGED_IN,
+                "this session has no account side",
+            )
+        })?;
+        engine.cached_bookmark(uuid)
+    }
+
     /// Fetches the signed-in account's myTeamSpeak avatar.
     ///
     /// `Ok(None)` means this account has no avatar. A failure means the session
@@ -484,10 +508,25 @@ impl AvatarSource {
         self.engine.avatar()
     }
 
+    /// The account whose image can be read from this source.
+    pub fn account_uuid(&self) -> Option<String> {
+        self.engine.avatar_account_uuid()
+    }
+
+    /// Fetches the own picture only if this is still the specified account.
+    pub fn own_for_account(&self, uuid: &str) -> account::AccountResult<Option<account::Avatar>> {
+        self.engine.avatar_for_account(uuid)
+    }
+
     /// Another client's avatar, from the file name it relays in
     /// `client_myteamspeak_avatar`.
     pub fn by_file(&self, file_name: &str) -> account::AccountResult<Option<account::Avatar>> {
         self.engine.avatar_by_file(file_name)
+    }
+
+    /// Another client's avatar, looked up by their relayed myTeamSpeak ID.
+    pub fn by_myts_id(&self, myts_id: &str) -> account::AccountResult<Option<account::Avatar>> {
+        self.engine.avatar_by_myts_id(myts_id)
     }
 }
 
@@ -502,6 +541,29 @@ pub struct Voice {
 }
 
 impl Voice {
+    pub const DEFAULT_VOLUME_GATE_DB: i32 = litespeak_client_base::handle::DEFAULT_VOLUME_GATE_DB;
+    pub const MIN_VOLUME_GATE_DB: i32 = litespeak_client_base::handle::MIN_VOLUME_GATE_DB;
+    pub const MAX_VOLUME_GATE_DB: i32 = litespeak_client_base::handle::MAX_VOLUME_GATE_DB;
+
+    /// Sets the RMS level required to open the capture gate, in dBFS.
+    /// `None` bypasses the gate. Music codecs bypass it by default.
+    pub fn set_volume_gate(&self, threshold: Option<i32>) {
+        self.inner.set_volume_gate(threshold);
+    }
+
+    /// Controls whether Opus Music bypasses the volume gate. Default: `true`.
+    pub fn set_skip_music_gate(&self, skip: bool) {
+        self.inner.set_skip_music_gate(skip);
+    }
+
+    /// Apply the transmit gate to a local 48 kHz mono recording, keeping its timeline.
+    pub fn preview_volume_gate(samples: &mut [i16], threshold_db: i32) {
+        audio::preview_volume_gate(
+            samples,
+            threshold_db.clamp(Self::MIN_VOLUME_GATE_DB, Self::MAX_VOLUME_GATE_DB),
+        );
+    }
+
     /// Queues captured PCM16 (48 kHz mono) for transmission.
     pub fn write(&self, samples: &[i16]) -> usize {
         self.inner.push_capture(samples);
@@ -569,5 +631,18 @@ mod voice_tests {
         voice.write(&vec![7i16; 960]);
         voice.clear_capture();
         assert_eq!(inner.take_capture_frame(), None);
+    }
+
+    #[test]
+    fn volume_gate_preferences_are_local_and_bounded() {
+        let (voice, inner) = voice();
+        assert_eq!(inner.volume_gate(), Some(Voice::DEFAULT_VOLUME_GATE_DB));
+        voice.set_volume_gate(Some(-100));
+        assert_eq!(inner.volume_gate(), Some(Voice::MIN_VOLUME_GATE_DB));
+        voice.set_volume_gate(None);
+        assert_eq!(inner.volume_gate(), None);
+        assert!(inner.skip_music_gate());
+        voice.set_skip_music_gate(false);
+        assert!(!inner.skip_music_gate());
     }
 }

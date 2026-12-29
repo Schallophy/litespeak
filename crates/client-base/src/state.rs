@@ -942,7 +942,16 @@ impl Snapshot {
                 QueuedEvent::new("connected")
                     .int("client_id", own_id)
                     .str("server_name", &server.name)
-                    .str("server_version", &server.version),
+                    .str("server_version", &server.version)
+                    .str("welcome_message", &server.welcome_message)
+                    .str(
+                        "host_message",
+                        if book.server.hostmessage_mode == tsproto_types::HostMessageMode::Log {
+                            book.server.hostmessage.as_str()
+                        } else {
+                            ""
+                        },
+                    ),
             );
         }
 

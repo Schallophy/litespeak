@@ -63,6 +63,10 @@ pub async fn download(
         match stream.read(&mut buffer).await {
             Ok(0) => break,
             Ok(read) => {
+                if read as u64 > total.saturating_sub(done) {
+                    fail(&inner, &name, "download exceeded its advertised size");
+                    return;
+                }
                 if let Err(e) = file.write_all(&buffer[..read]).await {
                     fail(&inner, &name, &format!("write failed: {e}"));
                     return;
@@ -78,6 +82,15 @@ pub async fn download(
                 return;
             }
         }
+    }
+
+    if done != total {
+        fail(
+            &inner,
+            &name,
+            &format!("download ended after {done} of {total} bytes"),
+        );
+        return;
     }
 
     if let Err(e) = file.flush().await {
@@ -168,6 +181,17 @@ pub async fn upload(
     if let Err(e) = stream.shutdown().await {
         fail(&inner, &name, &format!("finish failed: {e}"));
         return;
+    }
+
+    if let Some(uid) = name.strip_prefix("avatar_")
+        && matches!(uid.len(), 40 | 64)
+        && uid.bytes().all(|byte| (b'a'..=b'p').contains(&byte))
+    {
+        // Let the receiver close its side after storing the file before the
+        // shell publishes the new avatar hash on the separate voice socket.
+        let mut reply = [0; 1];
+        let _ =
+            tokio::time::timeout(std::time::Duration::from_secs(2), stream.read(&mut reply)).await;
     }
 
     inner.push_event(

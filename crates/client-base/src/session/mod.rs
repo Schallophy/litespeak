@@ -1823,6 +1823,18 @@ impl ConnectedConnection {
                 }
             }
         } else if let InMessage::ClientLeftView(msg) = &msg {
+            // Forward our own kick even when the bookkeeping handled the
+            // member removal. The application needs the reason to end the
+            // session without waiting for a transport timeout.
+            if msg.iter().any(|entry| {
+                entry.client_id == book.own_client
+                    && matches!(
+                        entry.reason,
+                        Some(Reason::KickServer | Reason::KickServerBan)
+                    )
+            }) {
+                handled = false;
+            }
             // Handle server restarts
             for msg in msg.iter() {
                 if msg.client_id == book.own_client

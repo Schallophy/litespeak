@@ -213,10 +213,11 @@ impl EncoderSlot {
 ///
 /// A hard "peak above N" check clips word tails: the last 50 ms of a sentence
 /// fall below the line and vanish. This mirrors the desktop/Android gate:
-/// open above -45 dBFS, stay open 3 dB lower, keep sending for 400 ms after
+/// open above the configured level, stay open 3 dB lower, keep sending for 400 ms after
 /// the level drops, and keep 300 ms of pre-speech frames so the onset is not
 /// clipped when it opens.
 struct VoiceGate {
+    threshold_db: Option<i32>,
     active: bool,
     /// Frames below the close line while active, counted in 20 ms frames.
     below_frames: u32,
@@ -224,24 +225,39 @@ struct VoiceGate {
 }
 
 impl VoiceGate {
-    const THRESHOLD_DB: f32 = -45.0;
     const HYSTERESIS_DB: f32 = 3.0;
     const HANGOVER_FRAMES: u32 = 20;
     const PRE_ROLL_FRAMES: usize = 15;
 
     fn new() -> Self {
         Self {
+            threshold_db: Some(litespeak_client_base::handle::DEFAULT_VOLUME_GATE_DB),
             active: false,
             below_frames: 0,
             pre_roll: VecDeque::with_capacity(Self::PRE_ROLL_FRAMES),
         }
     }
 
+    fn set_threshold(&mut self, threshold_db: Option<i32>) {
+        if self.threshold_db != threshold_db {
+            self.reset();
+            self.threshold_db = threshold_db;
+        }
+    }
+
+    fn configure(&mut self, threshold_db: Option<i32>, music: bool, skip_music: bool) {
+        self.set_threshold(threshold_db.filter(|_| !(music && skip_music)));
+    }
+
     /// Returns the frames to encode, in order; empty means stay silent.
     fn process(&mut self, frame: &[i16]) -> Vec<Vec<i16>> {
+        let Some(threshold) = self.threshold_db else {
+            return vec![frame.to_vec()];
+        };
+        let threshold = threshold as f32;
         let db = rms_db(frame);
         if !self.active {
-            if db < Self::THRESHOLD_DB {
+            if db < threshold {
                 self.push_pre_roll(frame);
                 return Vec::new();
             }
@@ -250,7 +266,7 @@ impl VoiceGate {
             self.push_pre_roll(frame);
             return self.pre_roll.drain(..).collect();
         }
-        if db >= Self::THRESHOLD_DB - Self::HYSTERESIS_DB {
+        if db >= threshold - Self::HYSTERESIS_DB {
             self.below_frames = 0;
             return vec![frame.to_vec()];
         }
@@ -296,6 +312,28 @@ fn rms_db(frame: &[i16]) -> f32 {
         -120.0
     } else {
         (20.0 * (rms / 32768.0).log10()) as f32
+    }
+}
+
+/// Use the live gate on a local recording, rendering skipped frames as silence.
+pub(crate) fn preview_volume_gate(samples: &mut [i16], threshold_db: i32) {
+    use crate::handle::FRAME_SAMPLES;
+
+    let mut gate = VoiceGate::new();
+    gate.set_threshold(Some(threshold_db));
+    for start in (0..samples.len()).step_by(FRAME_SAMPLES) {
+        let end = (start + FRAME_SAMPLES).min(samples.len());
+        let mut frame = [0; FRAME_SAMPLES];
+        frame[..end - start].copy_from_slice(&samples[start..end]);
+        let frames = gate.process(&frame);
+        if frames.is_empty() {
+            samples[start..end].fill(0);
+        } else {
+            let first = start - (frames.len() - 1) * FRAME_SAMPLES;
+            for (output, input) in samples[first..end].chunks_mut(FRAME_SAMPLES).zip(frames) {
+                output.copy_from_slice(&input[..output.len()]);
+            }
+        }
     }
 }
 
@@ -660,12 +698,17 @@ impl AudioEngine {
             .unwrap_or_default()
     }
 
-    /// Encodes one 20 ms frame and sends it. Silent frames are skipped: they cost
-    /// bandwidth and would keep the speaking indicator lit.
+    /// Encodes one 20 ms frame and sends it. With the gate on, silence is skipped.
     ///
-    /// Returns whether a non-silent frame was sent, which is also the core's
+    /// Returns whether a frame was sent, which is also the core's
     /// own "speaking" signal — the server never echoes our own voice back.
-    pub fn transmit(&mut self, connection: &mut Connection, frame: &[i16]) -> bool {
+    pub fn transmit(
+        &mut self,
+        connection: &mut Connection,
+        frame: &[i16],
+        volume_gate: Option<i32>,
+        skip_music_gate: bool,
+    ) -> bool {
         if !self.enabled {
             return false;
         }
@@ -679,13 +722,11 @@ impl AudioEngine {
         // kbps from a 79 kbps setting — the encoder was not misconfigured, it
         // was being restarted 44 times a second.
         //
-        // A music channel therefore sends every frame. The official client
-        // does the same and says so: "Opus Music is not intended for general
-        // voice chat and no preprocessing is done when opus music is used".
+        // Opus Music bypasses the gate by default to preserve the signal.
         let is_music = self.codec.is_some_and(|c| c.stereo);
+        self.gate.configure(volume_gate, is_music, skip_music_gate);
         let gated: Vec<Vec<i16>>;
-        let frames: Vec<&[i16]> = if is_music {
-            // A music channel sends every frame; see above.
+        let frames: Vec<&[i16]> = if self.gate.threshold_db.is_none() {
             vec![scaled.as_ref()]
         } else {
             gated = self.gate.process(scaled.as_ref());
@@ -1158,6 +1199,52 @@ mod tests {
     }
     fn level(amplitude: i16) -> Vec<i16> {
         vec![amplitude; 16]
+    }
+
+    #[test]
+    fn volume_gate_threshold_and_bypass_reset_buffered_frames() {
+        let mut gate = VoiceGate::new();
+        let quiet = level(150);
+        assert!(gate.process(&quiet).is_empty());
+        gate.set_threshold(Some(-55));
+        assert_eq!(gate.process(&quiet), vec![quiet.clone()]);
+        gate.set_threshold(Some(-30));
+        assert!(gate.process(&quiet).is_empty());
+        gate.set_threshold(None);
+        assert_eq!(gate.process(&quiet), vec![quiet.clone()]);
+        gate.set_threshold(Some(-45));
+        assert!(gate.process(&quiet).is_empty());
+        assert_eq!(gate.pre_roll.len(), 1);
+    }
+
+    #[test]
+    fn volume_gate_in_music_uses_the_bypass_setting() {
+        let mut gate = VoiceGate::new();
+        let quiet = level(150);
+        gate.configure(Some(-45), true, true);
+        assert_eq!(gate.process(&quiet), vec![quiet.clone()]);
+        gate.configure(Some(-45), true, false);
+        assert!(gate.process(&quiet).is_empty());
+        gate.configure(None, true, false);
+        assert_eq!(gate.process(&quiet), vec![quiet.clone()]);
+        gate.configure(Some(-45), false, true);
+        assert!(gate.process(&quiet).is_empty());
+    }
+
+    #[test]
+    fn preview_gate_preserves_timing_and_restores_the_live_pre_roll() {
+        use crate::handle::FRAME_SAMPLES;
+
+        let mut samples = vec![120; 20 * FRAME_SAMPLES];
+        samples.extend(std::iter::repeat_n(4000, FRAME_SAMPLES));
+        samples.extend(std::iter::repeat_n(120, 123));
+        let original = samples.clone();
+        preview_volume_gate(&mut samples, -45);
+
+        let restored_from = (21 - VoiceGate::PRE_ROLL_FRAMES) * FRAME_SAMPLES;
+        assert_eq!(samples.len(), original.len());
+        assert!(samples[..restored_from].iter().all(|&sample| sample == 0));
+        assert_eq!(samples[restored_from..], original[restored_from..]);
     }
 
     #[test]
