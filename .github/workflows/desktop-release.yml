@@ -59,7 +59,8 @@ jobs:
       - name: Test and compile
         run: |
           set -euo pipefail
-          cargo test --locked --release --bin LiteSpeak
+          # GPUI exposes layout bounds to the tests with debug assertions.
+          CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked --bin LiteSpeak
           cargo build --locked --release --bin LiteSpeak
 
       - name: Fetch Sparkle
