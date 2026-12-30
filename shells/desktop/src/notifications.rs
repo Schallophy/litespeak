@@ -4,7 +4,20 @@ use std::sync::{OnceLock, mpsc};
 
 use litespeak_client::{QueuedEvent, Snapshot, Value};
 
+use crate::i18n::Language;
+
 include!(concat!(env!("OUT_DIR"), "/notification_audio.rs"));
+
+impl crate::app::Desktop {
+    pub(crate) fn notification_language(&self, cx: &gpui::App) -> Language {
+        let interface = cx
+            .try_global::<crate::LanguagePreference>()
+            .map_or(self.language, |preference| preference.0);
+        self.voice_preferences
+            .notification_language
+            .resolve(interface)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Cue {
@@ -27,9 +40,9 @@ impl Cue {
         }
     }
 
-    pub(crate) fn play(self, active: bool, device: Option<&str>) {
+    pub(crate) fn play(self, language: Language, active: bool, device: Option<&str>) {
         if active || self.background {
-            play(self.name, device);
+            play(self.name, language, device);
         }
     }
 }
@@ -39,8 +52,23 @@ struct PlaybackRequest {
     device: Option<String>,
 }
 
-pub(crate) fn play(name: &str, device: Option<&str>) {
-    let Ok(index) = CLIPS.binary_search_by_key(&name, |&(name, _)| name) else {
+fn lookup(clips: &'static [(&'static str, &'static [u8])], name: &str) -> Option<&'static [u8]> {
+    clips
+        .binary_search_by_key(&name, |&(key, _)| key)
+        .ok()
+        .map(|index| clips[index].1)
+}
+
+pub(crate) fn clip(language: Language, name: &str) -> Option<&'static [u8]> {
+    let speech = match language {
+        Language::ZhHans => ZH_HANS_SPEECH,
+        Language::En => EN_SPEECH,
+    };
+    lookup(SHORT_CUES, name).or_else(|| lookup(speech, name))
+}
+
+pub(crate) fn play(name: &str, language: Language, device: Option<&str>) {
+    let Some(pcm) = clip(language, name) else {
         return;
     };
     static PLAYER: OnceLock<Option<mpsc::SyncSender<PlaybackRequest>>> = OnceLock::new();
@@ -62,7 +90,7 @@ pub(crate) fn play(name: &str, device: Option<&str>) {
     });
     if let Some(player) = player {
         let _ = player.try_send(PlaybackRequest {
-            pcm: CLIPS[index].1,
+            pcm,
             device: device.map(str::to_owned),
         });
     }
@@ -279,35 +307,103 @@ mod tests {
     }
 
     #[test]
-    fn short_cues_are_embedded_as_distinct_pcm_clips() {
-        let clip = |key| CLIPS.iter().find(|(name, _)| *name == key).unwrap().1;
+    fn short_cues_are_shared_and_embedded() {
         for key in [
             "chat_message_inbound",
             "chat_message_outbound",
             "stop_talking",
         ] {
-            let bytes = clip(key);
-            assert_eq!(bytes.len() % 2, 0);
-            assert!(bytes.iter().any(|&byte| byte != 0));
+            let chinese = clip(Language::ZhHans, key).expect("shared cue is embedded");
+            let english = clip(Language::En, key).expect("shared cue is embedded");
+            assert_eq!(chinese, english);
+            assert_eq!(chinese.as_ptr(), english.as_ptr());
+            assert_eq!(chinese.len() % 2, 0);
+            assert!(chinese.iter().any(|&byte| byte != 0));
         }
-        assert!(clip("chat_message_inbound").len() > clip("chat_message_outbound").len());
+        assert!(
+            clip(Language::En, "chat_message_inbound").unwrap().len()
+                > clip(Language::En, "chat_message_outbound").unwrap().len()
+        );
+    }
+
+    fn manifest_rows(manifest: &'static str) -> Vec<(&'static str, &'static str)> {
+        manifest
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| line.split_once('\t').expect("speech line has a tab"))
+            .collect()
     }
 
     #[test]
-    fn every_speech_line_is_embedded_as_pcm() {
-        let manifest = include_str!("../assets/notifications/speech.tsv");
-        let mut rows = 0;
-        for line in manifest.lines().filter(|line| !line.trim().is_empty()) {
-            let (name, text) = line.split_once('\t').expect("speech line has a tab");
-            assert!(!text.trim().is_empty(), "{name}: missing speech text");
-            let (_, bytes) = CLIPS
-                .iter()
-                .find(|(key, _)| *key == name)
-                .unwrap_or_else(|| panic!("{name}: clip is not embedded"));
-            assert!(!bytes.is_empty() && bytes.len() % 2 == 0, "{name}: invalid PCM");
-            rows += 1;
+    fn every_speech_line_is_embedded_in_both_languages() {
+        let english_rows = manifest_rows(include_str!("../assets/notifications/speech.tsv"));
+        let chinese_rows =
+            manifest_rows(include_str!("../assets/notifications/speech.zh-Hans.tsv"));
+        let english_keys: Vec<_> = english_rows.iter().map(|&(key, _)| key).collect();
+        let chinese_keys: Vec<_> = chinese_rows.iter().map(|&(key, _)| key).collect();
+        assert_eq!(english_keys.len(), 30);
+        assert_eq!(english_keys, chinese_keys);
+
+        for (language, rows) in [
+            (Language::En, english_rows.as_slice()),
+            (Language::ZhHans, chinese_rows.as_slice()),
+        ] {
+            for &(name, text) in rows {
+                assert!(!text.trim().is_empty(), "{name}: missing speech text");
+                let bytes = clip(language, name)
+                    .unwrap_or_else(|| panic!("{name}: {language:?} speech clip is not embedded"));
+                assert!(
+                    !bytes.is_empty() && bytes.len() % 2 == 0,
+                    "{name}: invalid PCM"
+                );
+                // 1,200 frames is 50 ms at 24 kHz. Check activity above about -60 dBFS.
+                let starts_promptly = bytes
+                    .chunks_exact(2)
+                    .take(1_200)
+                    .any(|sample| i16::from_le_bytes([sample[0], sample[1]]).unsigned_abs() >= 32);
+                assert!(starts_promptly, "{name}: excessive leading silence");
+            }
         }
-        assert_eq!(rows, 30);
-        assert!(CLIPS.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        for key in english_keys {
+            assert_ne!(
+                clip(Language::ZhHans, key).unwrap(),
+                clip(Language::En, key).unwrap(),
+                "{key}: language packs must not share the same speech clip"
+            );
+        }
+        assert!(SHORT_CUES.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert!(EN_SPEECH.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert!(ZH_HANS_SPEECH.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    }
+
+    #[gpui::test]
+    fn next_notification_uses_the_language_selected_in_the_ui(cx: &mut gpui::TestAppContext) {
+        use crate::voice::NotificationLanguage;
+        use gpui::BorrowAppContext;
+
+        cx.update(|cx| {
+            cx.set_global(crate::LanguagePreference(Language::ZhHans));
+            let next_clip = |cx: &gpui::App, preference: NotificationLanguage| {
+                let language = preference.resolve(cx.global::<crate::LanguagePreference>().0);
+                clip(language, "you_were_poked").unwrap()
+            };
+            let follow = NotificationLanguage::FollowInterface;
+            let chinese = next_clip(cx, follow);
+            assert_eq!(chinese, clip(Language::ZhHans, "you_were_poked").unwrap());
+
+            cx.update_global::<crate::LanguagePreference, _>(|preference, _| {
+                preference.0 = Language::En;
+            });
+            let english = next_clip(cx, follow);
+            assert_eq!(english, clip(Language::En, "you_were_poked").unwrap());
+            assert_ne!(english, chinese);
+            assert_eq!(next_clip(cx, NotificationLanguage::ZhHans), chinese);
+
+            cx.update_global::<crate::LanguagePreference, _>(|preference, _| {
+                preference.0 = Language::ZhHans;
+            });
+            assert_eq!(next_clip(cx, follow), chinese);
+            assert_eq!(next_clip(cx, NotificationLanguage::En), english);
+        });
     }
 }

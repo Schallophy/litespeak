@@ -124,11 +124,16 @@ impl Desktop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let language = self.notification_language(cx);
         if let Some(connection) = self.connection.as_mut().filter(|c| c.id == id) {
             self.audio = None;
             connection.disconnect();
             for cue in connection.notification_cues.drain(..) {
-                cue.play(true, self.voice_preferences.output_device.as_deref());
+                cue.play(
+                    language,
+                    true,
+                    self.voice_preferences.output_device.as_deref(),
+                );
             }
             self.push_to_talk_active = false;
             self.microphone_test.stop();
@@ -144,7 +149,11 @@ impl Desktop {
         }) {
             tab.disconnect();
             for cue in tab.notification_cues.drain(..) {
-                cue.play(false, self.voice_preferences.output_device.as_deref());
+                cue.play(
+                    language,
+                    false,
+                    self.voice_preferences.output_device.as_deref(),
+                );
             }
         }
         self.sync_connections(cx);

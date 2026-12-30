@@ -11,25 +11,59 @@ fn main() {
     build_notification_audio(&output);
 }
 
-fn build_notification_audio(output: &Path) {
-    let source = "assets/notifications";
-    println!("cargo:rerun-if-changed={source}");
+const SHORT_CUES: [&str; 3] = [
+    "chat_message_inbound",
+    "chat_message_outbound",
+    "stop_talking",
+];
+
+fn pcm_clips(directory: &Path) -> BTreeMap<String, PathBuf> {
     let mut clips = BTreeMap::new();
-    for entry in fs::read_dir(source).expect("read notification audio directory") {
+    for entry in fs::read_dir(directory).expect("read notification audio directory") {
         let path = entry.expect("read notification audio entry").path();
         if path.extension().and_then(|ext| ext.to_str()) == Some("pcm") {
             clips.insert(path.file_stem().unwrap().to_str().unwrap().to_owned(), path);
         }
     }
-    let mut table = String::from("static CLIPS: &[(&str, &[u8])] = &[\n");
-    for (name, path) in clips {
+    clips
+}
+
+fn notification_table(name: &str, clips: &BTreeMap<String, PathBuf>) -> String {
+    let mut table = format!("static {name}: &[(&str, &[u8])] = &[\n");
+    for (clip, path) in clips {
         let source = format!("/{}", path.display()).replace('\\', "/");
         table.push_str(&format!(
-            "    ({name:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), {source:?}))),\n",
+            "    ({clip:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), {source:?}))),\n",
         ));
     }
     table.push_str("];\n");
-    fs::write(output.join("notification_audio.rs"), table).expect("write notification audio table");
+    table
+}
+
+fn build_notification_audio(output: &Path) {
+    let source = "assets/notifications";
+    let chinese = "assets/notifications/zh-Hans";
+    println!("cargo:rerun-if-changed={source}");
+    println!("cargo:rerun-if-changed={chinese}");
+    let mut clips = pcm_clips(Path::new(source));
+    let mut short_cues = BTreeMap::new();
+    for name in SHORT_CUES {
+        let path = clips
+            .remove(name)
+            .unwrap_or_else(|| panic!("missing shared notification clip {name}"));
+        short_cues.insert(name.to_owned(), path);
+    }
+    let chinese_clips = pcm_clips(Path::new(chinese));
+    assert_eq!(
+        clips.keys().collect::<Vec<_>>(),
+        chinese_clips.keys().collect::<Vec<_>>(),
+        "English and Chinese notification speech clips must use the same event keys"
+    );
+    let tables = notification_table("SHORT_CUES", &short_cues)
+        + &notification_table("EN_SPEECH", &clips)
+        + &notification_table("ZH_HANS_SPEECH", &chinese_clips);
+    fs::write(output.join("notification_audio.rs"), tables)
+        .expect("write notification audio table");
 }
 
 fn build_badges(output: &Path) {

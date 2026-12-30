@@ -321,6 +321,11 @@ impl Render for Desktop {
                             this.select_audio_device(action, cx);
                         },
                     ))
+                    .on_action(cx.listener(
+                        |this, action: &crate::settings::SelectNotificationLanguage, _, cx| {
+                            this.select_notification_language(action, cx);
+                        },
+                    ))
                     .on_action(cx.listener(|this, _: &crate::UsePrivilegeKey, window, cx| {
                         this.open_privilege_key(window, cx);
                     }))
@@ -544,6 +549,9 @@ impl Render for Desktop {
                                         this.shortcut_editor.recording = None;
                                         this.shortcut_editor.error = None;
                                         this.microphone_test.clear();
+                                        if let Some(audio) = &this.audio {
+                                            audio.set_input_monitoring(false);
+                                        }
                                         this.apply_audio_state();
                                         this.language_dropdown_open = false;
                                         cx.notify();
@@ -772,7 +780,7 @@ pub fn open_window(cx: &mut App) {
                 };
                 cx.subscribe_in(&desktop.chat_input, window, Desktop::on_chat_input)
                     .detach();
-                desktop.start_poll(cx);
+                desktop.start_poll(window.window_handle(), cx);
                 #[cfg(target_os = "macos")]
                 desktop.start_background_talk(cx);
                 cx.observe_global_in::<LanguagePreference>(
@@ -849,6 +857,9 @@ pub fn open_window(cx: &mut App) {
                             this.stop_shortcut_talk(cx);
                         }
                         this.microphone_test.stop();
+                        if let Some(audio) = &this.audio {
+                            audio.set_input_monitoring(false);
+                        }
                         this.apply_audio_state();
                         cx.notify();
                     }

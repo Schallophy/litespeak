@@ -4,11 +4,34 @@ use litespeak_client::Voice;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
+use crate::i18n::Language;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum NotificationLanguage {
+    ZhHans,
+    En,
+    #[default]
+    #[serde(other)]
+    FollowInterface,
+}
+
+impl NotificationLanguage {
+    pub(crate) fn resolve(self, interface: Language) -> Language {
+        match self {
+            Self::FollowInterface => interface,
+            Self::ZhHans => Language::ZhHans,
+            Self::En => Language::En,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Preferences {
     pub input_device: Option<String>,
     pub output_device: Option<String>,
+    pub notification_language: NotificationLanguage,
     pub push_to_talk: bool,
     pub volume_gate: bool,
     pub volume_gate_db: i32,
@@ -22,6 +45,7 @@ impl Default for Preferences {
         Self {
             input_device: None,
             output_device: None,
+            notification_language: NotificationLanguage::default(),
             push_to_talk: false,
             volume_gate: true,
             volume_gate_db: Voice::DEFAULT_VOLUME_GATE_DB,
@@ -116,6 +140,7 @@ mod tests {
         let pref = Preferences {
             input_device: Some("Fixture microphone".into()),
             output_device: None,
+            notification_language: NotificationLanguage::En,
             push_to_talk: true,
             volume_gate: false,
             volume_gate_db: -56,
@@ -126,6 +151,7 @@ mod tests {
         let json = serde_json::to_string(&pref).unwrap();
         let restored: Preferences = serde_json::from_str(&json).unwrap();
         assert_eq!(restored.input_device.as_deref(), Some("Fixture microphone"));
+        assert_eq!(restored.notification_language, NotificationLanguage::En);
         assert!(restored.push_to_talk);
         assert!(!restored.volume_gate);
         assert_eq!(restored.gate_threshold(), -56);
@@ -141,5 +167,9 @@ mod tests {
         assert_eq!(old.gate_threshold(), Voice::DEFAULT_VOLUME_GATE_DB);
         assert!(!old.noise_suppression);
         assert!(old.skip_opus_music_processing);
+        assert_eq!(
+            old.notification_language,
+            NotificationLanguage::FollowInterface
+        );
     }
 }

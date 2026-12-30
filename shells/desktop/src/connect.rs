@@ -1600,6 +1600,7 @@ impl Desktop {
     /// on: a client without a microphone is a listener, which is still a
     /// perfectly good way to be on a server.
     pub(crate) fn start_audio(&mut self) {
+        self.microphone_test.stop_monitor();
         if let Some(audio) = self.audio.take() {
             audio.set_microphone_open(false);
         }
@@ -1867,13 +1868,14 @@ impl Desktop {
         install_app_menus(cx, self.language, connections, bookmarks);
     }
 
-    pub(crate) fn start_poll(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn start_poll(&mut self, window: gpui::AnyWindowHandle, cx: &mut Context<Self>) {
         self.poll_task = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(100))
                     .await;
                 let poll = this.update(cx, |this, cx| {
+                    let notification_language = this.notification_language(cx);
                     // The account first: a login decides whether account avatars
                     // can be fetched at all, and the connection's fetcher is
                     // told before it polls.
@@ -1891,11 +1893,32 @@ impl Desktop {
                         }
                         cx.notify();
                     }
+                    let monitor = this.show_settings
+                        && cx.active_window() == Some(window)
+                        && !this.microphone_test.is_active();
+                    let using_call_input = this
+                        .audio
+                        .as_ref()
+                        .is_some_and(|audio| audio.set_input_monitoring(monitor));
+                    let input_device = this
+                        .voice_preferences
+                        .input_device
+                        .as_deref()
+                        .filter(|_| !this.voice_input_fallback);
+                    let local_monitor = this
+                        .microphone_test
+                        .poll_monitor(monitor && !using_call_input, input_device);
+                    if using_call_input || local_monitor {
+                        cx.notify();
+                    }
                     let account_changed =
                         this.account.as_mut().is_some_and(|account| account.poll());
                     if account_changed {
                         this.sync_bookmark_menu(cx);
                         changed = true;
+                    }
+                    if let Some(account) = &mut this.account {
+                        changed |= account.poll_avatar(cx);
                     }
                     let signed_in = this
                         .account
@@ -1934,7 +1957,11 @@ impl Desktop {
                     {
                         changed |= connection.poll();
                         for cue in connection.notification_cues.drain(..) {
-                            cue.play(false, this.voice_preferences.output_device.as_deref());
+                            cue.play(
+                                notification_language,
+                                false,
+                                this.voice_preferences.output_device.as_deref(),
+                            );
                         }
                         connection.avatars.invalidate_refreshed_pictures(cx);
                     }
@@ -1947,7 +1974,11 @@ impl Desktop {
                     };
                     changed |= connection.poll();
                     for cue in connection.notification_cues.drain(..) {
-                        cue.play(true, this.voice_preferences.output_device.as_deref());
+                        cue.play(
+                            notification_language,
+                            true,
+                            this.voice_preferences.output_device.as_deref(),
+                        );
                     }
                     connection.avatars.invalidate_refreshed_pictures(cx);
                     if std::mem::take(&mut connection.open_error_log) {
@@ -1965,6 +1996,7 @@ impl Desktop {
                     {
                         crate::notifications::play(
                             "stop_talking",
+                            notification_language,
                             this.voice_preferences.output_device.as_deref(),
                         );
                     }
@@ -2006,7 +2038,7 @@ impl Desktop {
                         this.sync_connections(cx);
                         cx.notify();
                     }
-                    this.refresh_uploaded_files(cx);
+                    this.refresh_changed_files(cx);
                     this.apply_audio_state();
                     if restart_audio {
                         this.start_audio();

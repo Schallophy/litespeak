@@ -25,6 +25,15 @@ pub(crate) struct MicrophoneTest {
     capture: Option<TestCapture>,
     recording: Option<Arc<[i16]>>,
     playback: Option<TestPlayback>,
+    monitor: InputMonitor,
+}
+
+#[derive(Default)]
+enum InputMonitor {
+    #[default]
+    Off,
+    Running(TestCapture),
+    Failed(String),
 }
 
 const MIC_TEST_SECONDS: usize = 10;
@@ -47,17 +56,57 @@ impl MicrophoneTest {
         self.recording.is_some()
     }
 
-    pub(crate) fn level(&self) -> f32 {
-        self.capture.as_ref().map_or(0., |capture| {
-            f32::from_bits(capture.shared.peak.load(Ordering::Relaxed))
-        })
+    pub(crate) fn input_level_db(&self) -> Option<f32> {
+        self.capture
+            .as_ref()
+            .or(match &self.monitor {
+                InputMonitor::Running(capture) => Some(capture),
+                _ => None,
+            })
+            .map(|capture| f32::from_bits(capture.shared.level_db.load(Ordering::Relaxed)))
+    }
+
+    pub(crate) fn poll_monitor(&mut self, enabled: bool, device_id: Option<&str>) -> bool {
+        if !enabled || self.is_active() {
+            let changed = !matches!(self.monitor, InputMonitor::Off);
+            self.stop_monitor();
+            return changed;
+        }
+        match &self.monitor {
+            InputMonitor::Off => {
+                self.monitor = match TestCapture::start(device_id, false) {
+                    Ok(capture) => InputMonitor::Running(capture),
+                    Err(error) => InputMonitor::Failed(error),
+                };
+                true
+            }
+            InputMonitor::Running(capture) => {
+                if capture.shared.failed.load(Ordering::Relaxed) {
+                    self.monitor = InputMonitor::Failed("Microphone input stopped".into());
+                }
+                true
+            }
+            InputMonitor::Failed(_) => false,
+        }
+    }
+
+    pub(crate) fn monitor_error(&self) -> Option<&str> {
+        match &self.monitor {
+            InputMonitor::Failed(error) => Some(error),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn stop_monitor(&mut self) {
+        self.monitor = InputMonitor::Off;
     }
 
     pub(crate) fn start_recording(&mut self, device_id: Option<&str>) -> Result<(), String> {
         if self.is_active() {
             return Ok(());
         }
-        self.capture = Some(TestCapture::start(device_id)?);
+        self.stop_monitor();
+        self.capture = Some(TestCapture::start(device_id, true)?);
         self.recording = None;
         Ok(())
     }
@@ -83,6 +132,7 @@ impl MicrophoneTest {
         let Some(recording) = self.recording.clone() else {
             return Ok(());
         };
+        self.stop_monitor();
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_cancelled = cancelled.clone();
         let (done, result) = std::sync::mpsc::sync_channel(1);
@@ -115,6 +165,7 @@ impl MicrophoneTest {
     }
 
     pub(crate) fn stop(&mut self) {
+        self.stop_monitor();
         self.stop_recording();
         self.stop_playback();
     }
@@ -176,14 +227,14 @@ struct TestCapture {
 }
 
 struct TestCaptureBuffer {
-    peak: AtomicU32,
+    level_db: AtomicU32,
     failed: AtomicBool,
     full: AtomicBool,
-    samples: Mutex<Vec<i16>>,
+    samples: Option<Mutex<Vec<i16>>>,
 }
 
 impl TestCapture {
-    fn start(device_id: Option<&str>) -> Result<Self, String> {
+    fn start(device_id: Option<&str>, record: bool) -> Result<Self, String> {
         let host = cpal::default_host();
         let device = selected_device(&host, device_id)
             .or_else(|| host.default_input_device())
@@ -193,10 +244,10 @@ impl TestCapture {
             .map_err(|error| error.to_string())?;
         let config = supported.config();
         let shared = Arc::new(TestCaptureBuffer {
-            peak: AtomicU32::new(0.0f32.to_bits()),
+            level_db: AtomicU32::new(InputMeter::FLOOR.to_bits()),
             failed: AtomicBool::new(false),
             full: AtomicBool::new(false),
-            samples: Mutex::new(Vec::with_capacity(MIC_TEST_SAMPLES)),
+            samples: record.then(|| Mutex::new(Vec::with_capacity(MIC_TEST_SAMPLES))),
         });
         let stream = match supported.sample_format() {
             SampleFormat::F32 => build_test_capture::<f32>(&device, config, shared.clone()),
@@ -214,6 +265,8 @@ impl TestCapture {
             &mut *self
                 .shared
                 .samples
+                .as_ref()
+                .expect("recording buffer")
                 .lock()
                 .unwrap_or_else(|error| error.into_inner()),
         )
@@ -229,6 +282,7 @@ where
     f32: FromSample<T>,
 {
     let mut capture = Capture::new(usize::from(config.channels), config.sample_rate);
+    let mut meter = InputMeter::default();
     let failed = shared.clone();
     device
         .build_input_stream(
@@ -237,13 +291,12 @@ where
                 if shared.full.load(Ordering::Relaxed) {
                     return;
                 }
-                let level = data
-                    .iter()
-                    .map(|sample| f32::from_sample(*sample).abs())
-                    .fold(0.0f32, f32::max);
-                shared.peak.store(level.to_bits(), Ordering::Relaxed);
                 let pcm = capture.frame(data, false);
-                if let Ok(mut samples) = shared.samples.try_lock() {
+                meter.update(pcm);
+                shared.level_db.store(meter.db.to_bits(), Ordering::Relaxed);
+                if let Some(samples) = &shared.samples
+                    && let Ok(mut samples) = samples.try_lock()
+                {
                     let remaining = MIC_TEST_SAMPLES - samples.len();
                     samples.extend_from_slice(&pcm[..remaining.min(pcm.len())]);
                     if samples.len() == MIC_TEST_SAMPLES {
@@ -307,10 +360,8 @@ const PLAYBACK_FRAMES: u32 = 256;
 /// them — the window's. The callbacks themselves run on the device's own
 /// threads and hold their own [`Voice`] handles.
 pub(crate) struct Audio {
-    /// Held so the streams stay open; dropping one stops its device. The
-    /// underscore is the point: the field is never read, its lifetime is the
-    /// whole reason it exists.
-    _input: Option<Stream>,
+    /// Held so the streams stay open; dropping one stops its device.
+    input: Option<Stream>,
     _output: Option<Stream>,
     voice: Voice,
     capture_control: Arc<Mutex<CaptureControl>>,
@@ -319,11 +370,67 @@ pub(crate) struct Audio {
     failed: Arc<AtomicU8>,
 }
 
-#[derive(Default)]
 struct CaptureControl {
     open: bool,
+    monitoring: bool,
     noise_suppression: bool,
     generation: u64,
+    level_db: f32,
+}
+
+impl Default for CaptureControl {
+    fn default() -> Self {
+        Self {
+            open: false,
+            monitoring: false,
+            noise_suppression: false,
+            generation: 0,
+            level_db: InputMeter::FLOOR,
+        }
+    }
+}
+
+/// RMS in 20 ms windows, like the volume gate. A slower fall keeps syllables
+/// visible between settings refreshes.
+struct InputMeter {
+    energy: f64,
+    frames: usize,
+    db: f32,
+}
+
+impl Default for InputMeter {
+    fn default() -> Self {
+        Self {
+            energy: 0.,
+            frames: 0,
+            db: Self::FLOOR,
+        }
+    }
+}
+
+impl InputMeter {
+    const FLOOR: f32 = Voice::MIN_VOLUME_GATE_DB as f32;
+    const WINDOW: usize = RATE as usize / 50;
+
+    fn update(&mut self, mut pcm: &[i16]) {
+        while !pcm.is_empty() {
+            let count = (Self::WINDOW - self.frames).min(pcm.len());
+            let (window, rest) = pcm.split_at(count);
+            self.energy += window
+                .iter()
+                .map(|&sample| f64::from(sample).powi(2))
+                .sum::<f64>();
+            self.frames += count;
+            if self.frames == Self::WINDOW {
+                let rms = (self.energy / Self::WINDOW as f64).sqrt() / 32768.;
+                let db = (20. * rms.log10()) as f32;
+                self.db = db.max(self.db - 2.).max(Self::FLOOR);
+                self.energy = 0.;
+                self.frames = 0;
+            }
+            pcm = rest;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -400,7 +507,7 @@ impl Audio {
 
         (
             Self {
-                _input: input,
+                input,
                 _output: output,
                 voice,
                 capture_control,
@@ -424,8 +531,30 @@ impl Audio {
         if capture.open && !open {
             self.voice.clear_capture();
             capture.generation = capture.generation.wrapping_add(1);
+            capture.level_db = InputMeter::FLOOR;
         }
         capture.open = open;
+    }
+
+    pub(crate) fn input_level_db(&self) -> Option<f32> {
+        self.input.as_ref()?;
+        let capture = self.capture_control.lock().ok()?;
+        (capture.open || capture.monitoring).then_some(capture.level_db)
+    }
+
+    /// Keeps the level visible in settings while the transmit path is closed.
+    pub(crate) fn set_input_monitoring(&self, enabled: bool) -> bool {
+        let has_input = self.input.is_some();
+        let Ok(mut capture) = self.capture_control.lock() else {
+            return false;
+        };
+        let enabled = enabled && has_input;
+        if capture.monitoring != enabled && !capture.open {
+            capture.generation = capture.generation.wrapping_add(1);
+            capture.level_db = InputMeter::FLOOR;
+        }
+        capture.monitoring = enabled;
+        enabled
     }
 
     pub(crate) fn set_capture_processing(
@@ -949,6 +1078,7 @@ where
 {
     let mut capture = Capture::new(usize::from(config.channels), config.sample_rate);
     let mut generation = 0;
+    let mut meter = InputMeter::default();
     let mut detector = MutedSpeechDetector::new(config.sample_rate, usize::from(config.channels));
     device
         .build_input_stream(
@@ -957,15 +1087,23 @@ where
                 // The device callback never waits for the UI. Holding the gate
                 // through the write makes closing it and flushing the queue atomic
                 // with respect to capture.
-                let Ok(control) = control.try_lock() else {
+                let Ok(mut control) = control.try_lock() else {
                     return;
                 };
                 if generation != control.generation {
                     capture.noise_filter = None;
+                    meter = InputMeter::default();
                     generation = control.generation;
                 }
+                if control.open || control.monitoring {
+                    let pcm = capture.frame(data, control.noise_suppression);
+                    meter.update(pcm);
+                    control.level_db = meter.db;
+                    if control.open {
+                        voice.write(pcm);
+                    }
+                }
                 if control.open {
-                    voice.write(capture.frame(data, control.noise_suppression));
                     detector.reset();
                 } else if muted_speech.enabled.load(Ordering::Relaxed) {
                     if detector.observe(data) {
@@ -1175,6 +1313,18 @@ impl Resampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_input_meter_measures_rms_across_device_callbacks() {
+        let mut meter = InputMeter::default();
+        let half_window = [16_384; InputMeter::WINDOW / 2];
+        meter.update(&half_window);
+        assert_eq!(meter.db, InputMeter::FLOOR);
+        meter.update(&half_window);
+        assert!((meter.db + 6.02).abs() < 0.01);
+        meter.update(&[0; InputMeter::WINDOW]);
+        assert!((meter.db + 8.02).abs() < 0.01);
+    }
 
     #[test]
     fn the_same_microphone_recording_can_be_replayed_with_different_settings() {

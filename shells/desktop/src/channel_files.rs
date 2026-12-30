@@ -1,11 +1,16 @@
 //! Browse and transfer files in a channel without leaving the desktop window.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use gpui::{
     Context, Div, Entity, MouseButton, PathPromptOptions, Window, div, prelude::*, px, rgb,
 };
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use litespeak_client::state::{
+    HINT_FILE_DELETE, HINT_FILE_DIRECTORY_CREATE, HINT_FILE_DOWNLOAD, HINT_FILE_RENAME,
+    HINT_FILE_UPLOAD,
+};
 use litespeak_client::{FileEntry, QueuedEvent, Value};
 use serde_json::json;
 
@@ -30,6 +35,8 @@ pub(crate) struct Browser {
     listing_ready: bool,
     choosing_path: bool,
     transfer: Option<Transfer>,
+    edit: Option<Edit>,
+    pending_edit: Option<FileAction>,
     refresh_needed: bool,
     status: Option<Status>,
 }
@@ -37,6 +44,39 @@ pub(crate) struct Browser {
 enum Status {
     Error(String),
     Complete,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileAction {
+    CreateDirectory,
+    Rename,
+    Delete,
+}
+
+impl FileAction {
+    fn command(self) -> (&'static str, &'static str) {
+        match self {
+            Self::CreateDirectory => ("create_directory", "ftcreatedir"),
+            Self::Rename => ("rename_file", "ftrenamefile"),
+            Self::Delete => ("delete_file", "ftdeletefile"),
+        }
+    }
+
+    fn permission(self) -> u64 {
+        match self {
+            Self::CreateDirectory => HINT_FILE_DIRECTORY_CREATE,
+            Self::Rename => HINT_FILE_RENAME,
+            Self::Delete => HINT_FILE_DELETE,
+        }
+    }
+}
+
+struct Edit {
+    action: FileAction,
+    name: String,
+    input: Option<Entity<InputState>>,
+    error: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -55,6 +95,8 @@ impl Direction {
 }
 
 struct Transfer {
+    id: i64,
+    cancelling: bool,
     direction: Direction,
     name: String,
     local: String,
@@ -62,6 +104,8 @@ struct Transfer {
     done: i64,
     total: i64,
 }
+
+static NEXT_TRANSFER_ID: AtomicI64 = AtomicI64::new(1);
 
 fn text<'a>(event: &'a QueuedEvent, key: &str) -> &'a str {
     event
@@ -88,7 +132,12 @@ fn number(event: &QueuedEvent, key: &str) -> i64 {
 
 impl Browser {
     fn busy(&self) -> bool {
-        self.loading || self.choosing_path || self.transfer.is_some()
+        self.loading
+            || self.choosing_path
+            || self.transfer.is_some()
+            || self.edit.is_some()
+            || self.pending_edit.is_some()
+            || self.refresh_needed
     }
 
     fn password(&self, cx: &gpui::App) -> Option<String> {
@@ -113,19 +162,42 @@ impl Browser {
                 self.loading = false;
                 self.status = Some(Status::Error(text(event, "message").into()));
             }
-            "transfer_progress" | "transfer_done" | "transfer_error" => {
+            "command_ok" | "command_error"
+                if self.pending_edit.is_some_and(|action| {
+                    let (name, wire) = action.command();
+                    let command = text(event, "command");
+                    command == name || command == wire
+                }) =>
+            {
+                self.pending_edit = None;
+                if event.kind == "command_ok" {
+                    self.refresh_needed = true;
+                } else {
+                    self.status = Some(Status::Error(text(event, "message").into()));
+                }
+            }
+            "transfer_started" | "transfer_progress" | "transfer_done" | "transfer_error"
+            | "transfer_cancelled" => {
                 let Some(transfer) = self
                     .transfer
                     .as_mut()
-                    .filter(|transfer| transfer.name == text(event, "name"))
+                    .filter(|transfer| transfer.id == number(event, "request_id"))
                 else {
                     return None;
                 };
-                if event.kind == "transfer_error" {
+                if event.kind == "transfer_cancelled" {
+                    self.refresh_needed = transfer.direction == Direction::Upload;
+                    self.transfer = None;
+                    self.status = Some(Status::Cancelled);
+                    return None;
+                } else if event.kind == "transfer_error" {
                     self.status = Some(Status::Error(text(event, "message").into()));
                     transfer_finished = true;
                 } else if transfer.direction.name() == text(event, "direction") {
-                    if event.kind == "transfer_progress" {
+                    if matches!(
+                        event.kind.as_str(),
+                        "transfer_started" | "transfer_progress"
+                    ) {
                         transfer.done = number(event, "done");
                         transfer.total = number(event, "total");
                     } else if transfer.direction == Direction::Upload
@@ -194,6 +266,8 @@ impl Desktop {
             loading: false,
             choosing_path: false,
             transfer: None,
+            edit: None,
+            pending_edit: None,
             refresh_needed: false,
             status: None,
         });
@@ -203,7 +277,7 @@ impl Desktop {
         cx.notify();
     }
 
-    pub(crate) fn refresh_uploaded_files(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_changed_files(&mut self, cx: &mut Context<Self>) {
         let Some(browser) = self
             .connection
             .as_mut()
@@ -399,10 +473,13 @@ impl Desktop {
             .and_then(|(temp, _)| temp.path().to_str())
             .unwrap_or(local_path)
             .to_owned();
+        let id = NEXT_TRANSFER_ID.fetch_add(1, Ordering::Relaxed);
         let args = json!({"channelId": browser.channel_id, "path": remote, "local": local_path,
-            "password": browser.password(cx), "overwrite": false});
+            "password": browser.password(cx), "overwrite": false, "requestId": id});
         browser.status = None;
         browser.transfer = Some(Transfer {
+            id,
+            cancelling: false,
             direction,
             name: name.into(),
             local: local_path,
@@ -422,6 +499,166 @@ impl Desktop {
         cx.notify();
     }
 
+    fn edit_channel_file(
+        &mut self,
+        action: FileAction,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(connection) = self.connection.as_mut().filter(live) else {
+            return;
+        };
+        let Some(browser) = connection.file_browser.as_mut().filter(|browser| {
+            browser.listing_ready
+                && !browser.busy()
+                && permits(
+                    &connection.snapshot,
+                    browser.channel_id,
+                    action.permission(),
+                )
+        }) else {
+            return;
+        };
+        if action != FileAction::CreateDirectory && !valid_name(&name) {
+            return;
+        }
+        let input = (action != FileAction::Delete).then(|| {
+            let field = cx.new(|cx| {
+                let mut input = InputState::new(window, cx);
+                input.set_value(name.clone(), window, cx);
+                input
+            });
+            cx.subscribe_in(&field, window, |this, _, event, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_file_edit(cx);
+                }
+            })
+            .detach();
+            field.update(cx, |input, cx| input.focus(window, cx));
+            field
+        });
+        browser.edit = Some(Edit {
+            action,
+            name,
+            input,
+            error: None,
+        });
+        browser.status = None;
+        cx.notify();
+    }
+
+    fn submit_file_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection.as_mut().filter(live) else {
+            return;
+        };
+        let Some(browser) = &mut connection.file_browser else {
+            return;
+        };
+        let password = browser.password(cx);
+        let Some(edit) = &mut browser.edit else {
+            return;
+        };
+        let action = edit.action;
+        if !permits(
+            &connection.snapshot,
+            browser.channel_id,
+            action.permission(),
+        ) {
+            browser.edit = None;
+            cx.notify();
+            return;
+        }
+        let mut args = json!({"channelId": browser.channel_id, "password": password});
+        if let Some(input) = &edit.input {
+            let value = input.read(cx).value();
+            if !valid_name(&value) || value.trim().is_empty() {
+                edit.error = Some(local(
+                    self.language,
+                    "请输入有效的名称。",
+                    "Enter a valid name.",
+                ));
+                cx.notify();
+                return;
+            }
+            if action == FileAction::Rename && value.as_str() == edit.name {
+                browser.edit = None;
+                cx.notify();
+                return;
+            }
+            if connection
+                .snapshot
+                .files
+                .iter()
+                .any(|file| file.channel_id == browser.channel_id && file.name == value.as_str())
+            {
+                edit.error = Some(local(
+                    self.language,
+                    "当前目录已有同名项目。",
+                    "An item with this name already exists in this folder.",
+                ));
+                cx.notify();
+                return;
+            }
+            let path = join(&browser.path, value.as_str());
+            if action == FileAction::CreateDirectory {
+                args["path"] = json!(path);
+            } else {
+                args["newName"] = json!(path);
+            }
+        }
+        if action != FileAction::CreateDirectory {
+            args["path"] = json!(join(&browser.path, &edit.name));
+        }
+        browser.edit = None;
+        browser.pending_edit = Some(action);
+        let error = connection.exec(action.command().0, &args.to_string());
+        if !error.is_empty()
+            && let Some(browser) = &mut connection.file_browser
+        {
+            browser.pending_edit = None;
+            browser.status = Some(Status::Error(error));
+        }
+        cx.notify();
+    }
+
+    fn cancel_channel_transfer(&mut self, cx: &mut Context<Self>) {
+        let Some(connection) = self.connection.as_mut().filter(live) else {
+            return;
+        };
+        let Some(transfer) = connection
+            .file_browser
+            .as_mut()
+            .and_then(|browser| browser.transfer.as_mut())
+            .filter(|transfer| !transfer.cancelling)
+        else {
+            return;
+        };
+        transfer.cancelling = true;
+        let id = transfer.id;
+        let error = connection.exec("cancel_transfer", &json!({"requestId": id}).to_string());
+        if !error.is_empty()
+            && let Some(browser) = &mut connection.file_browser
+        {
+            if let Some(transfer) = &mut browser.transfer {
+                transfer.cancelling = false;
+            }
+            browser.status = Some(Status::Error(error));
+        }
+        cx.notify();
+    }
+
+    fn close_file_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some(browser) = self
+            .connection
+            .as_mut()
+            .and_then(|connection| connection.file_browser.as_mut())
+        {
+            browser.edit = None;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn render_channel_files(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let connection = self.connection.as_ref()?;
         let browser = connection
@@ -429,6 +666,7 @@ impl Desktop {
             .as_ref()
             .filter(|browser| browser.visible)?;
         let label = |zh, en| local(self.language, zh, en);
+        let allowed = |permission| permits(&connection.snapshot, browser.channel_id, permission);
         let mut rows = div().flex().flex_col().gap_1();
         if browser.listing_ready {
             let mut any = false;
@@ -450,23 +688,68 @@ impl Desktop {
                     format!("{}/", file.name)
                 };
                 let folder = join(&browser.path, &file.name);
+                let can_open = !browser.busy() && (!file.is_file || allowed(HINT_FILE_DOWNLOAD));
+                let rename = file.name.clone();
+                let delete = file.name.clone();
                 rows = rows.child(
                     div()
                         .id(("channel-file", index))
-                        .px_2()
-                        .py_1()
-                        .truncate()
-                        .rounded_md()
-                        .hover(|row| row.bg(rgb(HOVER)))
-                        .cursor_pointer()
-                        .child(text)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if file.is_file {
-                                this.choose_transfer_path(Direction::Download, Some(&file), cx);
-                            } else {
-                                this.request_file_list(folder.clone(), cx);
-                            }
-                        })),
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id(("open-channel-file", index))
+                                .flex_1()
+                                .min_w_0()
+                                .px_2()
+                                .py_1()
+                                .truncate()
+                                .rounded_md()
+                                .child(text)
+                                .when(can_open, |entry| {
+                                    entry
+                                        .hover(|entry| entry.bg(rgb(HOVER)))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if file.is_file {
+                                                this.choose_transfer_path(
+                                                    Direction::Download,
+                                                    Some(&file),
+                                                    cx,
+                                                );
+                                            } else {
+                                                this.request_file_list(folder.clone(), cx);
+                                            }
+                                        }))
+                                }),
+                        )
+                        .when(!browser.busy() && allowed(HINT_FILE_RENAME), |row| {
+                            row.child(
+                                button(("rename-channel-file", index), label("重命名…", "Rename…"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.edit_channel_file(
+                                            FileAction::Rename,
+                                            rename.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                        })
+                        .when(!browser.busy() && allowed(HINT_FILE_DELETE), |row| {
+                            row.child(
+                                button(("delete-channel-file", index), label("删除…", "Delete…"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.edit_channel_file(
+                                            FileAction::Delete,
+                                            delete.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            )
+                        }),
                 );
             }
             if !any {
@@ -486,12 +769,16 @@ impl Desktop {
         let path = browser.path.clone();
         let status = if browser.loading {
             Some(label("正在读取文件…", "Loading files…").into())
+        } else if browser.pending_edit.is_some() {
+            Some(label("正在保存更改…", "Saving changes…").into())
         } else if let Some(transfer) = &browser.transfer {
             let verb = match transfer.direction {
                 Direction::Upload => label("上传", "Uploading"),
                 Direction::Download => label("下载", "Downloading"),
             };
-            if transfer.total > 0 {
+            if transfer.cancelling {
+                Some(label("正在取消传输…", "Cancelling transfer…").into())
+            } else if transfer.total > 0 {
                 let percent = (transfer.done as f64 / transfer.total as f64 * 100.).clamp(0., 100.);
                 Some(format!("{verb} {} · {percent:.0}%", transfer.name))
             } else {
@@ -501,6 +788,7 @@ impl Desktop {
             match &browser.status {
                 Some(Status::Error(error)) => Some(error.clone()),
                 Some(Status::Complete) => Some(label("传输完成", "Transfer complete").into()),
+                Some(Status::Cancelled) => Some(label("传输已取消", "Transfer cancelled").into()),
                 None => None,
             }
         };
@@ -548,6 +836,7 @@ impl Desktop {
                                                 })
                                             {
                                                 browser.visible = false;
+                                                browser.edit = None;
                                                 cx.notify();
                                             }
                                         }),
@@ -576,23 +865,44 @@ impl Desktop {
                                         .child(browser.path.clone()),
                                 )
                                 .when(!browser.busy(), |row| {
-                                    row.when(browser.listing_ready, |row| {
-                                        row.child(
-                                            button(
-                                                "upload-channel-file",
-                                                label("上传…", "Upload…"),
+                                    row.when(
+                                        browser.listing_ready
+                                            && allowed(HINT_FILE_DIRECTORY_CREATE),
+                                        |row| {
+                                            row.child(
+                                                button(
+                                                    "create-channel-directory",
+                                                    label("新建目录…", "New folder…"),
+                                                )
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.edit_channel_file(
+                                                        FileAction::CreateDirectory,
+                                                        String::new(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })),
                                             )
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| {
+                                        },
+                                    )
+                                    .when(
+                                        browser.listing_ready && allowed(HINT_FILE_UPLOAD),
+                                        |row| {
+                                            row.child(
+                                                button(
+                                                    "upload-channel-file",
+                                                    label("上传…", "Upload…"),
+                                                )
+                                                .on_click(cx.listener(|this, _, _, cx| {
                                                     this.choose_transfer_path(
                                                         Direction::Upload,
                                                         None,
                                                         cx,
                                                     )
-                                                }),
-                                            ),
-                                        )
-                                    })
+                                                })),
+                                            )
+                                        },
+                                    )
                                     .child(
                                         button(
                                             "refresh-channel-files",
@@ -610,8 +920,55 @@ impl Desktop {
                                     )
                                 }),
                         )
+                        .children(browser.edit.as_ref().map(|edit| {
+                            let confirm = if edit.action == FileAction::Delete {
+                                label("确认删除", "Delete")
+                            } else {
+                                label("保存", "Save")
+                            };
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .p_2()
+                                .rounded_md()
+                                .bg(rgb(SELECTED))
+                                .child(match edit.action {
+                                    FileAction::CreateDirectory => {
+                                        label("目录名称", "Folder name").to_owned()
+                                    }
+                                    FileAction::Rename => label("新名称", "New name").to_owned(),
+                                    FileAction::Delete => format!(
+                                        "{} {}",
+                                        label("确认删除此项目？", "Permanently delete this item?"),
+                                        edit.name
+                                    ),
+                                })
+                                .children(edit.input.as_ref().map(Input::new))
+                                .children(
+                                    edit.error
+                                        .map(|error| div().text_color(rgb(DANGER)).child(error)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_2()
+                                        .child(
+                                            button("cancel-file-edit", label("取消", "Cancel"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.close_file_edit(cx)
+                                                })),
+                                        )
+                                        .child(button("submit-file-edit", confirm).on_click(
+                                            cx.listener(|this, _, _, cx| this.submit_file_edit(cx)),
+                                        )),
+                                )
+                        }))
                         .children(browser.password.as_ref().map(|password| {
                             div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
                                 .flex()
                                 .items_center()
                                 .gap_2()
@@ -629,6 +986,25 @@ impl Desktop {
                                     },
                                 ))
                                 .child(status)
+                                .when(
+                                    browser
+                                        .transfer
+                                        .as_ref()
+                                        .is_some_and(|transfer| !transfer.cancelling),
+                                    |row| {
+                                        row.child(
+                                            button(
+                                                "cancel-channel-transfer",
+                                                label("取消传输", "Cancel transfer"),
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.cancel_channel_transfer(cx)
+                                                }),
+                                            ),
+                                        )
+                                    },
+                                )
                         }))
                         .child(
                             div()
@@ -664,7 +1040,17 @@ fn transfer_browser<'a>(
         .filter(|browser| browser.channel_id == channel_id && browser.path == path)
 }
 
-fn button(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
+fn permits(snapshot: &litespeak_client::Snapshot, channel_id: i64, permission: u64) -> bool {
+    snapshot
+        .channels
+        .iter()
+        .find(|channel| channel.id == channel_id)
+        .is_some_and(|channel| {
+            channel.permission_hints == 0 || channel.permission_hints & permission != 0
+        })
+}
+
+fn button(id: impl Into<gpui::ElementId>, label: &'static str) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .px_2()
@@ -688,11 +1074,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn failed_download_leaves_the_chosen_file_intact() {
+    fn cancelled_or_failed_download_leaves_the_chosen_file_intact() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("notes.txt");
         std::fs::write(&path, "original").unwrap();
-        let temporary = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
         let mut browser = Browser {
             channel_id: 1,
             channel_name: "Lobby".into(),
@@ -704,23 +1089,39 @@ mod tests {
             choosing_path: false,
             refresh_needed: false,
             status: None,
-            transfer: Some(Transfer {
+            edit: None,
+            pending_edit: None,
+            transfer: None,
+        };
+        for kind in ["transfer_error", "transfer_cancelled"] {
+            let temporary = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
+            let staging_path = temporary.path().to_owned();
+            browser.transfer = Some(Transfer {
+                id: 1,
+                cancelling: kind == "transfer_cancelled",
                 direction: Direction::Download,
                 name: "notes.txt".into(),
-                local: temporary.path().to_string_lossy().into_owned(),
+                local: staging_path.to_string_lossy().into_owned(),
                 destination: Some((temporary, path.clone())),
                 done: 4,
                 total: 10,
-            }),
-        };
-        browser.record(
-            &QueuedEvent::new("transfer_error")
-                .str("name", "notes.txt")
-                .str("message", "connection closed"),
-        );
-        assert!(browser.transfer.is_none());
-        assert!(matches!(browser.status, Some(Status::Error(_))));
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "original");
+            });
+            let event = |id| {
+                QueuedEvent::new(kind)
+                    .str("name", "notes.txt")
+                    .long("request_id", id)
+                    .str("message", "connection closed")
+            };
+            assert_eq!(browser.record(&event(2)), None);
+            assert!(browser.transfer.is_some());
+            assert_eq!(
+                browser.record(&event(1)),
+                (kind == "transfer_error").then_some(false)
+            );
+            assert!(browser.transfer.is_none());
+            assert!(!staging_path.exists());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+        }
     }
 
     #[test]

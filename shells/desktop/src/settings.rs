@@ -9,15 +9,21 @@
 use gpui::MouseDownEvent;
 #[cfg(not(target_os = "macos"))]
 use gpui::{Anchor, WeakEntity};
-use gpui::{AnyElement, Context, Div, FontWeight, MouseButton, div, prelude::*, px, rgb};
+use gpui::{
+    AnyElement, Context, Div, FontWeight, MouseButton, PathBuilder, canvas, div, point, prelude::*,
+    px, relative, rgb,
+};
 use gpui_kit::assets::IconName;
 #[cfg(not(target_os = "macos"))]
 use gpui_kit::base::Popover;
-use gpui_kit::base::slider::{Slider, SliderEvent, SliderState, SliderValue};
+use gpui_kit::base::slider::{
+    Slider, SliderEvent, SliderIndicator, SliderState, SliderThumb, SliderTrack, SliderValue,
+};
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
 #[cfg(not(target_os = "macos"))]
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
 #[cfg(not(target_os = "macos"))]
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
@@ -29,6 +35,7 @@ use crate::app::Desktop;
 use crate::i18n::{self, Language};
 use crate::shortcuts::{self, Bindings, Command};
 use crate::theme::*;
+use crate::voice::NotificationLanguage;
 
 /// The header's height.
 const HEADER_H: f32 = 52.;
@@ -73,14 +80,15 @@ impl Desktop {
                                     .min_w(px(0.))
                                     .flex()
                                     .flex_col()
-                                    .child(self.render_general_group(language, cx))
-                                    .child(div().mt(px(28.)).child(self.render_voice_group(cx)))
-                                    .child(div().mt(px(28.)).child(self.render_shortcut_group(cx)))
-                                    .child(
-                                        div()
-                                            .mt(px(28.))
-                                            .child(self.render_account_group(language, cx)),
-                                    ),
+                                    .gap(px(28.))
+                                    .when(self.account.is_some(), |column| {
+                                        column.child(self.render_account_group(language, cx))
+                                    })
+                                    .child(self.render_interface_group(language, cx))
+                                    .child(self.render_audio_devices_group(cx))
+                                    .child(self.render_microphone_group(cx))
+                                    .child(self.render_notification_group(language, cx))
+                                    .child(self.render_shortcut_group(cx)),
                             ),
                     ),
             )
@@ -103,19 +111,112 @@ impl Desktop {
             )
     }
 
-    fn render_general_group(&self, language: Language, cx: &mut Context<Self>) -> Div {
+    fn render_interface_group(&self, language: Language, cx: &mut Context<Self>) -> Div {
         div()
             .w_full()
             .flex()
             .flex_col()
-            .child(group_header(i18n::settings_general(language), None))
+            .child(group_header(
+                shortcuts::local(language, "界面", "Interface"),
+                None,
+            ))
             .child(group_card(vec![form_row(
                 i18n::language_label(language),
                 self.render_language_trigger(language, cx),
             )]))
     }
 
-    fn render_voice_group(&mut self, cx: &mut Context<Self>) -> Div {
+    fn render_notification_group(&self, language: Language, cx: &mut Context<Self>) -> Div {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(group_header(
+                shortcuts::local(language, "声音通知", "Sound notifications"),
+                None,
+            ))
+            .child(group_card(vec![form_row_with_label_width(
+                shortcuts::local(language, "语音通知语言", "Spoken notification language"),
+                self.render_notification_language(cx),
+                match language {
+                    Language::ZhHans => LABEL_W + 8.,
+                    Language::En => 144.,
+                },
+            )]))
+    }
+
+    fn render_notification_language(&self, cx: &mut Context<Self>) -> AnyElement {
+        let follow = shortcuts::local(self.language, "跟随界面", "Follow interface");
+        let choices = [
+            (NotificationLanguage::FollowInterface, follow),
+            (NotificationLanguage::ZhHans, "简体中文"),
+            (NotificationLanguage::En, "English"),
+        ];
+        let selected = self.voice_preferences.notification_language;
+        let current = match selected {
+            NotificationLanguage::FollowInterface => follow,
+            NotificationLanguage::ZhHans => "简体中文",
+            NotificationLanguage::En => "English",
+        };
+        let id = "notification-language";
+
+        #[cfg(target_os = "macos")]
+        {
+            let trigger = dropdown_trigger(id, current).on_mouse_down(
+                MouseButton::Left,
+                move |event: &MouseDownEvent, window, cx| {
+                    let menu = choices
+                        .iter()
+                        .fold(NativeMenu::new(), |menu, &(value, label)| {
+                            menu.menu_with_check(
+                                label,
+                                value == selected,
+                                Box::new(SelectNotificationLanguage(value)),
+                            )
+                        });
+                    menu.show(event.position, window, cx);
+                },
+            );
+            let _ = cx;
+            div()
+                .w_full()
+                .flex()
+                .justify_end()
+                .child(trigger)
+                .into_any_element()
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            let desktop = cx.entity().downgrade();
+            Button::new(id)
+                .ghost()
+                .small()
+                .label(current)
+                .dropdown_menu(move |menu, _, _| {
+                    choices.iter().fold(menu, |menu, &(value, label)| {
+                        let desktop = desktop.clone();
+                        menu.item(
+                            PopupMenuItem::new(label)
+                                .checked(value == selected)
+                                .on_click(move |_, _, cx| {
+                                    if let Some(desktop) = desktop.upgrade() {
+                                        desktop.update(cx, |this, cx| {
+                                            this.select_notification_language(
+                                                &SelectNotificationLanguage(value),
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                }),
+                        )
+                    })
+                })
+                .into_any_element()
+        }
+    }
+
+    fn render_audio_devices_group(&self, cx: &mut Context<Self>) -> Div {
         let language = self.language;
         let label = |zh, en| match language {
             Language::ZhHans => zh,
@@ -142,49 +243,46 @@ impl Desktop {
             unavailable,
             cx,
         );
-        let level = self.microphone_test.level();
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(group_header(label("音频设备", "Audio devices"), None))
+            .child(group_card(vec![
+                form_row(label("输入设备", "Input"), input_button),
+                form_row(label("输出设备", "Output"), output_button),
+            ]))
+    }
+
+    fn render_microphone_group(&mut self, cx: &mut Context<Self>) -> Div {
+        let language = self.language;
+        let label = |zh, en| shortcuts::local(language, zh, en);
         let test_buttons = self.render_microphone_test(cx);
-        let ptt = self.voice_preferences.push_to_talk;
-        let desktop = cx.entity().downgrade();
-        let ptt_button = div()
-            .id("voice-ptt")
-            .cursor_pointer()
-            .text_size(px(13.))
-            .text_color(rgb(TEXT))
-            .child(if ptt {
-                label("开", "On")
-            } else {
-                label("关", "Off")
-            })
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                if let Some(entity) = desktop.upgrade() {
-                    entity.update(cx, |this, cx| {
-                        this.voice_preferences.push_to_talk = !this.voice_preferences.push_to_talk;
-                        this.disarm_background_talk();
-                        this.push_to_talk_active = false;
-                        this.apply_audio_state();
-                        this.voice_preferences.save();
-                        cx.notify();
-                    });
-                }
-            })
-            .into_any_element();
-        let gate_toggle = self.render_processing_toggle(
+        let gate = self.render_processing_checkbox(
             "voice-volume-gate",
+            label("音量门限", "Volume gate"),
             self.voice_preferences.volume_gate,
             |preferences| &mut preferences.volume_gate,
             cx,
         );
-        let denoise_toggle = self.render_processing_toggle(
+        let denoise = self.render_processing_checkbox(
             "voice-noise-suppression",
+            label("降噪", "Denoise"),
             self.voice_preferences.noise_suppression,
             |preferences| &mut preferences.noise_suppression,
             cx,
         );
-        let threshold_label = label("开启门限", "Threshold");
-        let threshold = self.render_gate_threshold(threshold_label, cx);
-        let music_bypass = self.render_processing_toggle(
+        let gate = div()
+            .flex()
+            .flex_col()
+            .child(gate)
+            .child(self.render_gate_threshold(cx));
+        let music_bypass = self.render_processing_checkbox(
             "voice-music-bypass",
+            label(
+                "Opus Music 频道跳过门限和降噪",
+                "Skip volume gating and noise suppression in Opus Music channels",
+            ),
             self.voice_preferences.skip_opus_music_processing,
             |preferences| &mut preferences.skip_opus_music_processing,
             cx,
@@ -193,84 +291,28 @@ impl Desktop {
             .w_full()
             .flex()
             .flex_col()
-            .child(group_header(label("语音", "Voice"), None))
+            .child(group_header(
+                label("麦克风处理与测试", "Microphone processing and test"),
+                None,
+            ))
             .child(group_card(vec![
-                form_row(label("输入设备", "Input"), input_button),
-                form_row(label("输出设备", "Output"), output_button),
-                form_row(label("按键说话", "Push to talk"), ptt_button),
-                form_row(label("音量门限", "Volume gate"), gate_toggle),
-                form_row(threshold_label, threshold),
-                form_row(label("降噪", "Denoise"), denoise_toggle),
-                div()
-                    .min_h(px(ROW_H))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(
-                        form_label(label(
-                            "Opus Music 频道跳过门限和降噪",
-                            "Skip volume gating and noise suppression in Opus Music channels",
-                        ))
-                        .flex_1()
-                        .min_w_0(),
-                    )
-                    .child(div().flex_none().child(music_bypass)),
+                gate,
+                denoise,
+                music_bypass,
+                form_row(label("麦克风测试", "Mic test"), test_buttons),
             ]))
-            .children(self.background_talk_hint(cx))
-            .child(group_card(vec![form_row(
-                label("麦克风测试", "Mic test"),
-                test_buttons,
-            )]))
-            .child(
-                div()
-                    .mt(px(8.))
-                    .h(px(4.))
-                    .w_full()
-                    .rounded(px(2.))
-                    .bg(rgb(HAIRLINE))
-                    .child(
+            .children(
+                self.voice_error
+                    .as_deref()
+                    .or_else(|| self.microphone_test.monitor_error())
+                    .map(|error| {
                         div()
-                            .h(px(4.))
-                            .rounded(px(2.))
-                            .bg(rgb(SUCCESS))
-                            .w(gpui::relative(level.clamp(0.0, 1.0))),
-                    ),
+                            .mt(px(4.))
+                            .text_size(px(12.))
+                            .text_color(rgb(DANGER))
+                            .child(error.to_owned())
+                    }),
             )
-            .when(self.voice_error.is_some(), |this| {
-                this.child(
-                    div()
-                        .mt(px(4.))
-                        .text_size(px(12.))
-                        .text_color(rgb(DANGER))
-                        .child(self.voice_error.clone().unwrap_or_default()),
-                )
-            })
-            .when(ptt, |this| {
-                let hint = if let Some(binding) =
-                    self.voice_preferences.shortcuts.get(Command::Talk)
-                {
-                    let key = binding.display(cx);
-                    match self.language {
-                        Language::ZhHans if self.background_talk_available() => {
-                            format!("切换到其他应用后，仍可按住 {key} 说话。")
-                        }
-                        Language::En if self.background_talk_available() => {
-                            format!("Hold {key} to talk while using other apps.")
-                        }
-                        Language::ZhHans => format!("窗口激活时，按住 {key} 说话。"),
-                        Language::En => format!("Hold {key} to talk while this window is active."),
-                    }
-                } else {
-                    label(
-                        "请在快捷键设置中绑定按键说话。",
-                        "Assign push to talk in Shortcuts.",
-                    )
-                    .to_owned()
-                };
-                this.child(div().mt_2().text_xs().text_color(rgb(MUTED)).child(hint))
-            })
     }
 
     fn render_microphone_test(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -376,42 +418,36 @@ impl Desktop {
             .into_any_element()
     }
 
-    fn render_processing_toggle(
+    fn render_processing_checkbox(
         &self,
         id: &'static str,
+        label: &'static str,
         enabled: bool,
         preference: fn(&mut crate::voice::Preferences) -> &mut bool,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let label = match (self.language, enabled) {
-            (Language::ZhHans, true) => "开",
-            (Language::ZhHans, false) => "关",
-            (Language::En, true) => "On",
-            (Language::En, false) => "Off",
-        };
-        div()
-            .id(id)
-            .debug_selector(move || id.to_string())
-            .cursor_pointer()
-            .text_size(px(13.))
-            .text_color(rgb(TEXT))
-            .child(label)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    let setting = preference(&mut this.voice_preferences);
-                    *setting = !*setting;
-                    this.apply_audio_state();
-                    this.voice_preferences.save();
-                    cx.notify();
-                }),
-            )
-            .into_any_element()
+    ) -> Div {
+        checkbox_row(
+            id,
+            label,
+            enabled,
+            cx.listener(move |this, checked: &bool, _, cx| {
+                *preference(&mut this.voice_preferences) = *checked;
+                this.apply_audio_state();
+                this.voice_preferences.save();
+                cx.notify();
+            }),
+        )
     }
 
-    fn render_gate_threshold(&mut self, label: &'static str, cx: &mut Context<Self>) -> AnyElement {
+    fn render_gate_threshold(&mut self, cx: &mut Context<Self>) -> Div {
         let enabled = self.voice_preferences.volume_gate;
         let threshold = self.voice_preferences.gate_threshold();
+        let level = self.microphone_test.input_level_db().or_else(|| {
+            self.audio
+                .as_ref()
+                .and_then(crate::audio::Audio::input_level_db)
+        });
+        let label = |zh, en| shortcuts::local(self.language, zh, en);
         let (slider, focus) = self.volume_gate_slider.get_or_insert_with(|| {
             let slider = cx.new(|_| {
                 SliderState::new()
@@ -432,29 +468,111 @@ impl Desktop {
             .detach();
             (slider, cx.focus_handle())
         });
+        let position = slider.read(cx).percentage().end;
+        let level_fill = level.map(|db| {
+            let min = Voice::MIN_VOLUME_GATE_DB as f32;
+            let max = Voice::MAX_VOLUME_GATE_DB as f32;
+            let width = ((db - min) / (max - min)).clamp(0., 1.);
+            let color = if enabled && db >= threshold as f32 {
+                SUCCESS
+            } else {
+                STATUS_TALKING
+            };
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .h_full()
+                .w(relative(width))
+                .rounded_full()
+                .bg(rgb(color))
+        });
+        let pointer_color = rgb(if enabled { STATUS_TALKING } else { MUTED });
         div()
-            .debug_selector(|| "voice-gate-threshold".to_string())
             .w_full()
+            .px(px(12.))
+            .pb(px(8.))
             .flex()
-            .items_center()
-            .gap_3()
-            .child(
-                div().flex_1().max_w(px(210.)).child(
-                    Slider::new(slider)
-                        .w_full()
-                        .disabled(!enabled)
-                        .accessibility_label(label)
-                        .track_focus(focus),
-                ),
-            )
+            .flex_col()
             .child(
                 div()
-                    .flex_none()
-                    .text_sm()
+                    .text_xs()
                     .text_color(rgb(MUTED))
                     .child(format!("{threshold} dBFS")),
             )
-            .into_any_element()
+            .child(
+                Slider::new(slider)
+                    .w_full()
+                    .disabled(!enabled)
+                    .accessibility_label(label("音量门限", "Volume gate threshold"))
+                    .track_focus(&focus.clone().tab_stop(enabled))
+                    .child(
+                        SliderTrack::new(slider)
+                            .disabled(!enabled)
+                            .w_full()
+                            .h(px(30.))
+                            .px(px(8.))
+                            .pb(px(4.))
+                            .flex()
+                            .items_end()
+                            .when(enabled, |track| track.cursor_pointer())
+                            .child(
+                                SliderIndicator::new(slider)
+                                    .debug_selector(|| "voice-gate-threshold".to_string())
+                                    .relative()
+                                    .w_full()
+                                    .h(px(8.))
+                                    .rounded_full()
+                                    .bg(rgb(HAIRLINE))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .top_0()
+                                            .h_full()
+                                            .w(relative(position))
+                                            .rounded_full()
+                                            .bg(pointer_color.opacity(0.4)),
+                                    )
+                                    .children(level_fill)
+                                    .child(
+                                        SliderThumb::new(slider)
+                                            .disabled(!enabled)
+                                            .absolute()
+                                            .top(px(-14.))
+                                            .left(relative(position))
+                                            .ml(px(-8.))
+                                            .w(px(16.))
+                                            .h(px(22.))
+                                            .when(enabled, |thumb| thumb.cursor_pointer())
+                                            .child(
+                                                canvas(
+                                                    |_, _, _| {},
+                                                    move |bounds, (), window, _| {
+                                                        let mut path = PathBuilder::fill();
+                                                        path.move_to(bounds.origin);
+                                                        path.line_to(point(
+                                                            bounds.right(),
+                                                            bounds.top(),
+                                                        ));
+                                                        path.line_to(point(
+                                                            bounds.center().x,
+                                                            bounds.bottom(),
+                                                        ));
+                                                        path.close();
+                                                        if let Ok(pointer) = path.build() {
+                                                            window
+                                                                .paint_path(pointer, pointer_color);
+                                                        }
+                                                    },
+                                                )
+                                                .w_full()
+                                                .h(px(14.)),
+                                            ),
+                                    ),
+                            ),
+                    ),
+            )
     }
 
     #[cfg(target_os = "macos")]
@@ -483,6 +601,22 @@ impl Desktop {
     #[cfg(not(target_os = "macos"))]
     fn background_talk_hint(&self, _: &mut Context<Self>) -> Option<Div> {
         None
+    }
+
+    fn render_push_to_talk_row(&self, cx: &mut Context<Self>) -> Div {
+        checkbox_row(
+            "voice-ptt",
+            shortcuts::local(self.language, "启用按键说话", "Enable push to talk"),
+            self.voice_preferences.push_to_talk,
+            cx.listener(|this, checked: &bool, _, cx| {
+                this.voice_preferences.push_to_talk = *checked;
+                this.disarm_background_talk();
+                this.push_to_talk_active = false;
+                this.apply_audio_state();
+                this.voice_preferences.save();
+                cx.notify();
+            }),
+        )
     }
 
     fn render_shortcut_group(&self, cx: &mut Context<Self>) -> Div {
@@ -542,7 +676,7 @@ impl Desktop {
             .cursor_pointer()
             .text_color(rgb(MUTED))
             .hover(|this| this.text_color(rgb(TEXT)))
-            .child(label("恢复默认", "Restore defaults"))
+            .child(label("重置快捷键", "Reset shortcuts"))
             .on_click(cx.listener(|this, _, _, cx| this.save_shortcuts(Bindings::default(), cx)))
             .into_any_element();
         let hint = if self.shortcut_editor.recording.is_some() {
@@ -552,16 +686,45 @@ impl Desktop {
             )
         } else {
             label(
-                "仅在 LiteSpeak 主窗口激活时生效。",
-                "Shortcuts work when the LiteSpeak main window is active.",
+                "静音快捷键在 LiteSpeak 主窗口激活时生效。",
+                "Mute shortcuts work when the LiteSpeak main window is active.",
             )
         };
         div()
             .w_full()
             .flex()
             .flex_col()
-            .child(group_header(label("快捷键", "Shortcuts"), Some(reset)))
-            .child(group_card(rows))
+            .child(group_header(
+                label("按键说话与快捷键", "Push to talk and shortcuts"),
+                Some(reset),
+            ))
+            .child(group_card(vec![self.render_push_to_talk_row(cx)]))
+            .children(self.background_talk_hint(cx))
+            .when(self.voice_preferences.push_to_talk, |this| {
+                let hint = if let Some(binding) =
+                    self.voice_preferences.shortcuts.get(Command::Talk)
+                {
+                    let key = binding.display(cx);
+                    match self.language {
+                        Language::ZhHans if self.background_talk_available() => {
+                            format!("切换到其他应用后，仍可按住 {key} 说话。")
+                        }
+                        Language::En if self.background_talk_available() => {
+                            format!("Hold {key} to talk while using other apps.")
+                        }
+                        Language::ZhHans => format!("窗口激活时，按住 {key} 说话。"),
+                        Language::En => format!("Hold {key} to talk while this window is active."),
+                    }
+                } else {
+                    label(
+                        "请在下方绑定按键说话快捷键。",
+                        "Assign a push-to-talk shortcut below.",
+                    )
+                    .to_owned()
+                };
+                this.child(div().mt_2().text_xs().text_color(rgb(MUTED)).child(hint))
+            })
+            .child(div().mt_2().child(group_card(rows)))
             .child(div().mt_2().text_xs().text_color(rgb(MUTED)).child(hint))
             .children(
                 self.shortcut_editor
@@ -715,11 +878,12 @@ impl Desktop {
         let rows: Vec<Div> = if signed_in {
             vec![
                 div()
-                    .h(px(ROW_H))
+                    .h(px(56.))
                     .px(px(12.))
                     .flex()
                     .items_center()
                     .gap(px(12.))
+                    .child(crate::avatar::avatar(account.avatar_picture(), 32.))
                     .child(
                         div()
                             .flex_1()
@@ -801,15 +965,24 @@ impl Desktop {
             self.account_otp.read(cx).value().to_string()
         };
         let can_submit = !needs_second_factor || !second_factor_value.trim().is_empty();
+        let title = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .when(!signed_in, |title| {
+                title.child(
+                    div()
+                        .debug_selector(|| "account-avatar-placeholder".to_string())
+                        .child(crate::avatar::avatar(None, 32.)),
+                )
+            })
+            .child(i18n::account_group_title(language));
 
         div()
             .w_full()
             .flex()
             .flex_col()
-            .child(group_header(
-                i18n::account_group_title(language),
-                Some(status),
-            ))
+            .child(group_header(title, Some(status)).items_center())
             .child(group_card(rows))
             // The answer and the action share one row: an error never moves
             // the button, and no empty line is reserved above it.
@@ -1007,7 +1180,21 @@ pub(crate) struct SelectAudioDevice {
     pub(crate) device: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = desktop, no_json)]
+pub(crate) struct SelectNotificationLanguage(NotificationLanguage);
+
 impl Desktop {
+    pub(crate) fn select_notification_language(
+        &mut self,
+        action: &SelectNotificationLanguage,
+        cx: &mut Context<Self>,
+    ) {
+        self.voice_preferences.notification_language = action.0;
+        self.voice_preferences.save();
+        cx.notify();
+    }
+
     pub(crate) fn select_audio_device(
         &mut self,
         action: &SelectAudioDevice,
@@ -1148,7 +1335,7 @@ fn dropdown_trigger(id: &'static str, label: impl Into<gpui::SharedString>) -> g
 }
 
 /// A group's title, outside its container, with what sits on its right.
-fn group_header(title: &'static str, right: Option<AnyElement>) -> Div {
+fn group_header(title: impl IntoElement, right: Option<AnyElement>) -> Div {
     div()
         .mb(px(6.))
         .px(px(12.))
@@ -1177,13 +1364,17 @@ fn group_card(rows: Vec<Div>) -> Div {
 
 /// One row: a label, then the control that fills the rest.
 fn form_row(label: &'static str, content: AnyElement) -> Div {
+    form_row_with_label_width(label, content, LABEL_W)
+}
+
+fn form_row_with_label_width(label: &'static str, content: AnyElement, label_width: f32) -> Div {
     div()
         .h(px(ROW_H))
         .px(px(12.))
         .flex()
         .items_center()
         .gap(px(12.))
-        .child(form_label(label).w(px(LABEL_W)).flex_none())
+        .child(form_label(label).w(px(label_width)).flex_none())
         .child(
             div()
                 .flex_1()
@@ -1197,6 +1388,33 @@ fn form_row(label: &'static str, content: AnyElement) -> Div {
 
 fn form_label(label: &'static str) -> Div {
     div().text_size(px(14.)).text_color(rgb(MUTED)).child(label)
+}
+
+fn checkbox_row(
+    id: &'static str,
+    label: &'static str,
+    checked: bool,
+    on_change: impl Fn(&bool, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> Div {
+    div()
+        .min_h(px(ROW_H))
+        .px(px(12.))
+        .py(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(form_label(label).flex_1().min_w_0())
+        .child(
+            div()
+                .flex_none()
+                .debug_selector(move || id.to_string())
+                .child(
+                    Checkbox::new(id)
+                        .accessibility_label(label)
+                        .checked(checked)
+                        .on_change(on_change),
+                ),
+        )
 }
 
 /// One language in the menu.

@@ -9,17 +9,19 @@
 //! shell's copy of the report, the form's error, and the credential file the
 //! login is remembered in.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use litespeak_client::account::{AccountConfig, AccountReport};
 use litespeak_client::{AvatarSource, Session};
 
+use crate::avatars::Avatars;
 use crate::i18n::{self, Language};
 
 pub(crate) struct Account {
     session: Session,
     report: AccountReport,
     revision: u64,
+    avatars: Avatars,
     /// Set when a login could not even be sent — a form the shell itself
     /// refused. What the service answered lands in the report instead.
     local_error: String,
@@ -46,6 +48,7 @@ impl Account {
             session,
             report: AccountReport::default(),
             revision: 0,
+            avatars: Avatars::new(None),
             local_error: String::new(),
         };
         account.poll();
@@ -60,7 +63,11 @@ impl Account {
             return false;
         }
         self.revision = revision;
-        self.report = self.session.snapshot().account;
+        let report = self.session.snapshot().account;
+        if self.report.logged_in && (!report.logged_in || self.report.uuid != report.uuid) {
+            self.avatars = Avatars::new(None);
+        }
+        self.report = report;
         if self.report.logged_in && !self.report.busy && self.report.command == "account_resume" {
             // Resume restores only credentials. Read the current bookmarks
             // immediately, as a fresh login already does in the engine.
@@ -79,6 +86,17 @@ impl Account {
 
     pub(crate) fn logged_in(&self) -> bool {
         self.report.logged_in
+    }
+
+    pub(crate) fn poll_avatar(&mut self, cx: &mut gpui::App) -> bool {
+        let source = self.logged_in().then(|| self.avatar_source()).flatten();
+        let changed = self.avatars.poll_own(source.as_ref());
+        self.avatars.invalidate_refreshed_pictures(cx);
+        changed
+    }
+
+    pub(crate) fn avatar_picture(&self) -> Option<&Path> {
+        self.avatars.own_picture()
     }
 
     pub(crate) fn session(&self) -> &Session {

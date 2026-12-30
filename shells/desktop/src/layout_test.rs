@@ -203,15 +203,35 @@ fn the_settings_button_opens_the_page(cx: &mut TestAppContext) {
     });
     assert!(open, "the settings button did not open the page");
     for id in [
-        "voice-volume-gate",
         "voice-gate-threshold",
-        "voice-noise-suppression",
-        "voice-music-bypass",
         "voice-mic-test",
         "voice-mic-playback",
     ] {
         assert!(cx.debug_bounds(id).is_some(), "missing voice control {id}");
     }
+    let right = cx
+        .debug_bounds("voice-volume-gate")
+        .expect("missing volume gate checkbox")
+        .right();
+    for id in ["voice-noise-suppression", "voice-music-bypass", "voice-ptt"] {
+        let checkbox = cx
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing checkbox {id}"));
+        assert_eq!(checkbox.right(), right, "{id} is not right-aligned");
+    }
+
+    let track = cx.debug_bounds("voice-gate-threshold").unwrap();
+    let position =
+        |fraction| gpui::point(track.left() + track.size.width * fraction, track.center().y);
+    let button = gpui::MouseButton::Left;
+    // Drag without releasing so the test never writes the user's settings.
+    cx.simulate_mouse_down(position(0.25f32), button, Default::default());
+    cx.simulate_mouse_move(position(0.50f32), button, Default::default());
+    cx.simulate_mouse_move(position(0.75f32), button, Default::default());
+    assert_eq!(
+        cx.update(|_, cx| desktop.read(cx).voice_preferences.gate_threshold()),
+        -20
+    );
 }
 
 /// The close button must receive the press even though the title bar's drag
@@ -233,7 +253,7 @@ fn the_settings_page_close_button_is_clickable(cx: &mut TestAppContext) {
     assert!(!open, "the close button did not close the page");
 }
 
-/// The settings page carries the myTeamSpeak form a signed-in account needs.
+/// The myTeamSpeak sign-in form appears before the other settings.
 #[gpui::test]
 fn the_settings_page_carries_the_sign_in_form(cx: &mut TestAppContext) {
     let dir = std::env::temp_dir().join(format!("litespeak-account-layout-{}", std::process::id()));
@@ -246,13 +266,19 @@ fn the_settings_page_carries_the_sign_in_form(cx: &mut TestAppContext) {
         _ = window.draw(cx);
     });
 
-    for id in ["account-sign-in", "account-sign-out"] {
-        // Either one is drawn: sign out once signed in, the form otherwise.
-        let _ = id;
-    }
+    let sign_in = cx
+        .debug_bounds("account-sign-in")
+        .expect("the sign-in button was not drawn");
+    let avatar = cx
+        .debug_bounds("account-avatar-placeholder")
+        .expect("the signed-out avatar placeholder was not drawn");
+    assert!(avatar.bottom() < sign_in.top());
+    let language = cx
+        .debug_bounds("language-combo")
+        .expect("the interface language control was not drawn");
     assert!(
-        cx.debug_bounds("account-sign-in").is_some(),
-        "the sign-in button was not drawn"
+        sign_in.bottom() < language.top(),
+        "sign-in should appear before the interface settings"
     );
 }
 

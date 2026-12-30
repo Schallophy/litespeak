@@ -450,6 +450,11 @@ impl Connection {
             self.notification_cues
                 .push(crate::notifications::transfer_cue(success));
         }
+        if event.kind.starts_with("transfer_")
+            && event.data.iter().any(|(field, _)| field == "request_id")
+        {
+            return;
+        }
 
         if text_field(&event, "command") == "send_text" {
             match event.kind.as_str() {

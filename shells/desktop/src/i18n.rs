@@ -54,14 +54,6 @@ pub fn settings_title(language: Language) -> &'static str {
     }
 }
 
-/// The group that holds the language row.
-pub fn settings_general(language: Language) -> &'static str {
-    match language {
-        Language::ZhHans => "通用",
-        Language::En => "General",
-    }
-}
-
 /// The myTeamSpeak group's title.
 pub fn account_group_title(language: Language) -> &'static str {
     match language {

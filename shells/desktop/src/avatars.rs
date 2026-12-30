@@ -278,6 +278,15 @@ impl Avatars {
         changed
     }
 
+    /// Fetches the account's own picture without a server connection.
+    pub(crate) fn poll_own(&mut self, source: Option<&AvatarSource>) -> bool {
+        let completed = self.collect_results();
+        if self.dir.as_os_str().is_empty() {
+            return completed;
+        }
+        self.prepare_own_picture(source) || completed
+    }
+
     /// The picture for a member: server file first, then myTeamSpeak.
     ///
     /// `hash` is `client_flag_avatar`, `my_teamspeak` the relayed account file
@@ -325,12 +334,11 @@ impl Avatars {
         own_id: Option<i32>,
         mut exec: impl FnMut(&str, &str) -> String,
     ) -> bool {
-        let completed = self.collect_results();
+        let owner_changed = self.poll_own(source);
         if self.dir.as_os_str().is_empty() {
-            return completed;
+            return owner_changed;
         }
         let cached = self.ready.len() + self.myts_ready.len();
-        let owner_changed = self.prepare_own_picture(source);
 
         let mut budget = REQUESTS_PER_POLL;
         for user in &snapshot.users {
@@ -343,7 +351,7 @@ impl Avatars {
 
             self.request_account(user, source, own_id == Some(user.id));
         }
-        completed || owner_changed || cached != self.ready.len() + self.myts_ready.len()
+        owner_changed || cached != self.ready.len() + self.myts_ready.len()
     }
 
     /// This client's own account picture, when it is on disk.
