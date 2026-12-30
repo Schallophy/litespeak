@@ -1,5 +1,24 @@
 # Desktop changelog
 
+## desktop-v0.4.0 — 2026-12-30
+
+Development preview for macOS on Apple Silicon. Features are still incomplete.
+
+- Create folders, rename and delete items, and cancel uploads or downloads
+  from the channel file browser. Cancelled downloads preserve existing
+  files.
+- Choose Simplified Chinese, English, or the interface language for offline
+  spoken notifications. English and Chinese clips have shorter lead-in
+  silence.
+- Find account sign-in at the top of settings. The account section shows
+  the myTeamSpeak avatar or a placeholder.
+- Find preferences in separate settings groups and use right-aligned
+  checkboxes for on/off options.
+- Drag the volume gate threshold on a full-width track and see live
+  microphone levels in settings even while disconnected.
+- Install this preview manually from the DMG. The app uses ad-hoc signing
+  and has no notarization.
+
 ## desktop-v0.3.0 — 2026-12-29
 
 Development preview for macOS on Apple Silicon. Features are still incomplete.
