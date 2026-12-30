@@ -269,6 +269,7 @@ has no case for, and silently discarding it is how a shipped feature goes quiet.
 | `transfer_progress` | `name` str, `direction` str, `done` int64, `total` int64 |
 | `transfer_done` | `name` str, `direction` str, `local` str, `total` int64 |
 | `transfer_error` | `name` str, `message` str |
+| `transfer_cancelled` | `name` str, `request_id` int64 |
 | `account_status` | `command` str, `ok` bool, `message` str, `kind` str |
 | `icon_ready` | `icon_id` int64, `path` str, `format` str, `size` int64 |
 | `icon_failed` | `icon_id` int64, `message` str |
@@ -355,6 +356,11 @@ has no case for, and silently discarding it is how a shipped feature goes quiet.
 For roster transitions, the optional protocol-derived `reason` is one of
 `join`, `leave`, `switch`, `moved`, `kick_channel`, `kick_server`, `ban`,
 or `lost`. Roster changes caused by channel subscriptions omit the reason.
+
+Transfers echo the optional `requestId` from `upload` or `download` as
+`request_id` on each event. Use a unique ID per outstanding transfer and pass
+it to `cancel_transfer`. Tracked downloads write to an existing local staging
+file supplied by the caller.
 
 The account side is independent of the connection, so `account_status` arrives
 whether or not the session is joined to a server. It fires exactly once per

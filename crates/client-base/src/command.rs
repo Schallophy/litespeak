@@ -67,6 +67,7 @@ pub fn parse(name: &str, args: &str) -> Result<Command, String> {
             path: normalize_path(str_field(&json, "path")?),
             local: str_field(&json, "local")?.to_string(),
             password: optional_str(&json, "password"),
+            request_id: json.get("requestId").and_then(Value::as_i64),
         }),
 
         "upload" => Ok(Command::Upload {
@@ -78,7 +79,10 @@ pub fn parse(name: &str, args: &str) -> Result<Command, String> {
                 .get("overwrite")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
+            request_id: json.get("requestId").and_then(Value::as_i64),
         }),
+
+        "cancel_transfer" => Ok(Command::CancelTransfer(long_field(&json, "requestId")?)),
 
         "audio_enabled" => Ok(Command::SetAudioEnabled(bool_field(&json, "enabled")?)),
 

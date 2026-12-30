@@ -21,13 +21,13 @@ const CHUNK: usize = 64 * 1024;
 pub async fn download(
     inner: Arc<Inner>,
     name: String,
+    request_id: Option<i64>,
     total: u64,
     mut stream: TcpStream,
     local: PathBuf,
 ) {
     inner.push_event(
-        QueuedEvent::new("transfer_started")
-            .str("name", &name)
+        transfer_event("transfer_started", &name, request_id)
             .str("direction", "download")
             .long("total", total as i64),
     );
@@ -37,18 +37,28 @@ pub async fn download(
             fail(
                 &inner,
                 &name,
+                request_id,
                 &format!("cannot create {}: {e}", parent.display()),
             );
             return;
         }
     }
 
-    let mut file = match tokio::fs::File::create(&local).await {
+    // Tracked downloads use a temporary file owned by the caller. Never
+    // recreate its path if the caller has already cancelled and removed it.
+    let mut file = match tokio::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .create(request_id.is_none())
+        .open(&local)
+        .await
+    {
         Ok(file) => file,
         Err(e) => {
             fail(
                 &inner,
                 &name,
+                request_id,
                 &format!("cannot create {}: {e}", local.display()),
             );
             return;
@@ -64,21 +74,26 @@ pub async fn download(
             Ok(0) => break,
             Ok(read) => {
                 if read as u64 > total.saturating_sub(done) {
-                    fail(&inner, &name, "download exceeded its advertised size");
+                    fail(
+                        &inner,
+                        &name,
+                        request_id,
+                        "download exceeded its advertised size",
+                    );
                     return;
                 }
                 if let Err(e) = file.write_all(&buffer[..read]).await {
-                    fail(&inner, &name, &format!("write failed: {e}"));
+                    fail(&inner, &name, request_id, &format!("write failed: {e}"));
                     return;
                 }
                 done += read as u64;
                 if progress_due(done, last_report) {
                     last_report = done;
-                    progress(&inner, &name, "download", done, total);
+                    progress(&inner, &name, request_id, "download", done, total);
                 }
             }
             Err(e) => {
-                fail(&inner, &name, &format!("read failed: {e}"));
+                fail(&inner, &name, request_id, &format!("read failed: {e}"));
                 return;
             }
         }
@@ -88,19 +103,19 @@ pub async fn download(
         fail(
             &inner,
             &name,
+            request_id,
             &format!("download ended after {done} of {total} bytes"),
         );
         return;
     }
 
     if let Err(e) = file.flush().await {
-        fail(&inner, &name, &format!("flush failed: {e}"));
+        fail(&inner, &name, request_id, &format!("flush failed: {e}"));
         return;
     }
 
     inner.push_event(
-        QueuedEvent::new("transfer_done")
-            .str("name", &name)
+        transfer_event("transfer_done", &name, request_id)
             .str("direction", "download")
             .str("local", local.to_string_lossy().to_string())
             .long("total", total as i64),
@@ -110,6 +125,7 @@ pub async fn download(
 pub async fn upload(
     inner: Arc<Inner>,
     name: String,
+    request_id: Option<i64>,
     seek: u64,
     mut stream: TcpStream,
     local: PathBuf,
@@ -120,6 +136,7 @@ pub async fn upload(
             fail(
                 &inner,
                 &name,
+                request_id,
                 &format!("cannot read {}: {e}", local.display()),
             );
             return;
@@ -127,8 +144,7 @@ pub async fn upload(
     };
 
     inner.push_event(
-        QueuedEvent::new("transfer_started")
-            .str("name", &name)
+        transfer_event("transfer_started", &name, request_id)
             .str("direction", "upload")
             .long("total", total as i64),
     );
@@ -139,6 +155,7 @@ pub async fn upload(
             fail(
                 &inner,
                 &name,
+                request_id,
                 &format!("cannot open {}: {e}", local.display()),
             );
             return;
@@ -148,7 +165,7 @@ pub async fn upload(
     if seek > 0 {
         use tokio::io::AsyncSeekExt;
         if let Err(e) = file.seek(std::io::SeekFrom::Start(seek)).await {
-            fail(&inner, &name, &format!("seek failed: {e}"));
+            fail(&inner, &name, request_id, &format!("seek failed: {e}"));
             return;
         }
     }
@@ -162,24 +179,24 @@ pub async fn upload(
             Ok(0) => break,
             Ok(read) => {
                 if let Err(e) = stream.write_all(&buffer[..read]).await {
-                    fail(&inner, &name, &format!("send failed: {e}"));
+                    fail(&inner, &name, request_id, &format!("send failed: {e}"));
                     return;
                 }
                 done += read as u64;
                 if progress_due(done, last_report) {
                     last_report = done;
-                    progress(&inner, &name, "upload", done, total);
+                    progress(&inner, &name, request_id, "upload", done, total);
                 }
             }
             Err(e) => {
-                fail(&inner, &name, &format!("read failed: {e}"));
+                fail(&inner, &name, request_id, &format!("read failed: {e}"));
                 return;
             }
         }
     }
 
     if let Err(e) = stream.shutdown().await {
-        fail(&inner, &name, &format!("finish failed: {e}"));
+        fail(&inner, &name, request_id, &format!("finish failed: {e}"));
         return;
     }
 
@@ -195,8 +212,7 @@ pub async fn upload(
     }
 
     inner.push_event(
-        QueuedEvent::new("transfer_done")
-            .str("name", &name)
+        transfer_event("transfer_done", &name, request_id)
             .str("direction", "upload")
             .long("total", total as i64),
     );
@@ -213,23 +229,33 @@ fn progress_due(done: u64, last_report: u64) -> bool {
     done.saturating_sub(last_report) >= PROGRESS_STEP
 }
 
-fn progress(inner: &Arc<Inner>, name: &str, direction: &str, done: u64, total: u64) {
+fn progress(
+    inner: &Arc<Inner>,
+    name: &str,
+    request_id: Option<i64>,
+    direction: &str,
+    done: u64,
+    total: u64,
+) {
     inner.push_event(
-        QueuedEvent::new("transfer_progress")
-            .str("name", name)
+        transfer_event("transfer_progress", name, request_id)
             .str("direction", direction)
             .long("done", done as i64)
             .long("total", total as i64),
     );
 }
 
-fn fail(inner: &Arc<Inner>, name: &str, message: &str) {
+pub fn fail(inner: &Arc<Inner>, name: &str, request_id: Option<i64>, message: &str) {
     log::warn!("Transfer of {name} failed: {message}");
-    inner.push_event(
-        QueuedEvent::new("transfer_error")
-            .str("name", name)
-            .str("message", message),
-    );
+    inner.push_event(transfer_event("transfer_error", name, request_id).str("message", message));
+}
+
+pub fn transfer_event(kind: &str, name: &str, request_id: Option<i64>) -> QueuedEvent {
+    let event = QueuedEvent::new(kind).str("name", name);
+    match request_id {
+        Some(id) => event.long("request_id", id),
+        None => event,
+    }
 }
 
 #[cfg(test)]

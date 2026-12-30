@@ -62,6 +62,7 @@ pub enum Command {
         path: String,
         local: String,
         password: Option<String>,
+        request_id: Option<i64>,
     },
     Upload {
         channel_id: i64,
@@ -69,7 +70,9 @@ pub enum Command {
         local: String,
         password: Option<String>,
         overwrite: bool,
+        request_id: Option<i64>,
     },
+    CancelTransfer(i64),
     /// Gate for the transmit path; capture keeps running either way.
     SetAudioEnabled(bool),
     /// Linear capture gain, applied before the silence gate and encoder.

@@ -141,6 +141,102 @@ fn json_path(path: &std::path::Path) -> String {
     path.to_string_lossy().replace('\\', "\\\\")
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn folder_edits_are_acknowledged_after_the_server_applies_them() {
+    let files = temp_files("folder-edits");
+    let address = spawn_server(files.clone()).await;
+    let handle = connect(address, "Alice");
+    wait_connected(&handle);
+    let channel = files.join("virtualserver_1/channel_1");
+    for (command, wire, args) in [
+        (
+            "create_directory",
+            "ftcreatedir",
+            serde_json::json!({"channelId": 1, "path": "/Notes"}),
+        ),
+        (
+            "rename_file",
+            "ftrenamefile",
+            serde_json::json!({"channelId": 1, "path": "/Notes", "newName": "/Archive"}),
+        ),
+        (
+            "delete_file",
+            "ftdeletefile",
+            serde_json::json!({"channelId": 1, "path": "/Archive"}),
+        ),
+    ] {
+        handle.send(litespeak_client::command::parse(command, &args.to_string()).unwrap());
+        let result = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(event) = handle.drain_events().into_iter().find(|event| {
+                    matches!(event.kind.as_str(), "command_ok" | "command_error")
+                        && event.data.iter().any(|(key, value)| {
+                            key == "command" && matches!(value, litespeak_client::Value::Str(name) if name == wire)
+                        })
+                }) {
+                    break event;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.expect("the server answers the file command");
+        assert_eq!(result.kind, "command_ok", "{result:?}");
+        assert_eq!(
+            channel.join("Notes").is_dir(),
+            command == "create_directory"
+        );
+        assert_eq!(channel.join("Archive").is_dir(), command == "rename_file");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_active_download_can_be_cancelled() {
+    let files = temp_files("cancel");
+    let channel = files.join("virtualserver_1/channel_1");
+    std::fs::create_dir_all(&channel).expect("channel directory");
+    let size = 512 * 1024;
+    std::fs::write(channel.join("paced.bin"), vec![1; size]).expect("server file");
+    let (address, _) = spawn_server_with(files.clone(), |world| {
+        world.with_state(|state| state.settings.max_download_bandwidth_total = 32 * 1024);
+    })
+    .await;
+    let handle = connect(address, "Alice");
+    wait_connected(&handle);
+    let local = files.join("partial.bin");
+    std::fs::write(&local, []).expect("temporary download");
+    let args =
+        serde_json::json!({"channelId": 1, "path": "/paced.bin", "local": local, "requestId": 1});
+    handle.send(litespeak_client::command::parse("download", &args.to_string()).unwrap());
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while std::fs::metadata(&local).unwrap().len() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("download starts");
+    handle.send(litespeak_client::command::parse("cancel_transfer", r#"{"requestId":1}"#).unwrap());
+    let cancelled = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(event) = handle.drain_events().into_iter().find(|event| {
+                matches!(
+                    event.kind.as_str(),
+                    "transfer_cancelled" | "transfer_done" | "transfer_error"
+                )
+            }) {
+                break event;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("transfer terminates");
+    assert_eq!(cancelled.kind, "transfer_cancelled");
+    assert!(cancelled.data.iter().any(|(key, value)| {
+        key == "request_id" && matches!(value, litespeak_client::Value::Long(1))
+    }));
+    assert!(std::fs::metadata(&local).unwrap().len() < size as u64);
+}
+
 /// A file uploaded through the client is on disk and listed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_upload_reaches_the_disk() {

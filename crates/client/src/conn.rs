@@ -55,12 +55,26 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 struct Pending {
     name: String,
     local: PathBuf,
+    request_id: Option<i64>,
+    requested_at: Instant,
+}
+
+struct ActiveTransfer {
+    name: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for ActiveTransfer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 struct Session {
     audio: AudioEngine,
     downloads: HashMap<u16, Pending>,
     uploads: HashMap<u16, Pending>,
+    active_transfers: HashMap<i64, ActiveTransfer>,
     /// File-transfer handles that belong to an icon fetch, by `icon_id`.
     ///
     /// The server answers with the same `FileDownload` item whatever the file
@@ -300,6 +314,7 @@ pub async fn run(
             audio: AudioEngine::new(),
             downloads: HashMap::new(),
             uploads: HashMap::new(),
+            active_transfers: HashMap::new(),
             icon_fetches: HashMap::new(),
             listing_channel: None,
             listing_path: None,
@@ -530,6 +545,25 @@ pub async fn run(
                                 .str("command", name)
                                 .int("command_id", i32::from(id)),
                         );
+                    }
+                    session
+                        .active_transfers
+                        .retain(|_, transfer| !transfer.task.is_finished());
+                    for pending in [&mut session.downloads, &mut session.uploads] {
+                        pending.retain(|_, transfer| {
+                            if transfer.request_id.is_some()
+                                && transfer.requested_at.elapsed() >= COMMAND_TIMEOUT
+                            {
+                                crate::files::fail(
+                                    &inner,
+                                    &transfer.name,
+                                    transfer.request_id,
+                                    "file transfer did not start in time",
+                                );
+                                return false;
+                            }
+                            true
+                        });
                     }
 
                     // The counters move whether or not the server says anything, so
@@ -830,6 +864,14 @@ fn handle_stream_item(
             log::warn!("Temporarily disconnected: {reason:?}; tsclientlib will reconnect");
             // The reestablished connection starts with no subscriptions.
             session.subscribed = false;
+            // The desktop discards its file browser and staging files on reconnect.
+            session.active_transfers.clear();
+            session
+                .downloads
+                .retain(|_, transfer| transfer.request_id.is_none());
+            session
+                .uploads
+                .retain(|_, transfer| transfer.request_id.is_none());
             inner.set_connected(false);
             inner.push_event(QueuedEvent::new("reconnecting"));
             true
@@ -917,28 +959,46 @@ fn handle_stream_item(
                     result.stream,
                 ));
             } else if let Some(pending) = session.downloads.remove(&handle.0) {
-                let inner = inner.clone();
-                tokio::spawn(crate::files::download(
-                    inner,
-                    pending.name,
+                let task = tokio::spawn(crate::files::download(
+                    inner.clone(),
+                    pending.name.clone(),
+                    pending.request_id,
                     result.size,
                     result.stream,
                     pending.local,
                 ));
+                if let Some(id) = pending.request_id {
+                    session.active_transfers.insert(
+                        id,
+                        ActiveTransfer {
+                            name: pending.name,
+                            task,
+                        },
+                    );
+                }
             }
             true
         }
 
         StreamItem::FileUpload(handle, result) => {
             if let Some(pending) = session.uploads.remove(&handle.0) {
-                let inner = inner.clone();
-                tokio::spawn(crate::files::upload(
-                    inner,
-                    pending.name,
+                let task = tokio::spawn(crate::files::upload(
+                    inner.clone(),
+                    pending.name.clone(),
+                    pending.request_id,
                     result.seek_position,
                     result.stream,
                     pending.local,
                 ));
+                if let Some(id) = pending.request_id {
+                    session.active_transfers.insert(
+                        id,
+                        ActiveTransfer {
+                            name: pending.name,
+                            task,
+                        },
+                    );
+                }
             }
             true
         }
@@ -953,22 +1013,15 @@ fn handle_stream_item(
 }
 
 fn transfer_failed(inner: &Arc<Inner>, session: &mut Session, handle: u16, error: &str) {
-    let name = session
+    let pending = session
         .downloads
         .remove(&handle)
-        .or_else(|| session.uploads.remove(&handle))
-        .map(|pending| pending.name)
-        .unwrap_or_else(|| format!("transfer {handle}"));
-    report_transfer_error(inner, &name, error);
-}
-
-fn report_transfer_error(inner: &Arc<Inner>, name: &str, error: &str) {
-    log::warn!("{name} failed: {error}");
-    inner.push_event(
-        QueuedEvent::new("transfer_error")
-            .str("name", name)
-            .str("message", error),
-    );
+        .or_else(|| session.uploads.remove(&handle));
+    if let Some(transfer) = pending {
+        crate::files::fail(inner, &transfer.name, transfer.request_id, error);
+    } else {
+        crate::files::fail(inner, &format!("transfer {handle}"), None, error);
+    }
 }
 
 /// Turns a bookkeeping `Event::Message` into the event a shell renders.
@@ -2666,6 +2719,7 @@ fn handle_command(
             path,
             local,
             password,
+            request_id,
         } => {
             match connection.download_file(
                 ChannelId(channel_id as u64),
@@ -2679,10 +2733,12 @@ fn handle_command(
                         Pending {
                             name: file_name(&path),
                             local: PathBuf::from(local),
+                            request_id,
+                            requested_at: Instant::now(),
                         },
                     );
                 }
-                Err(e) => report_transfer_error(inner, &file_name(&path), &e.to_string()),
+                Err(e) => crate::files::fail(inner, &file_name(&path), request_id, &e.to_string()),
             }
         }
 
@@ -2692,14 +2748,16 @@ fn handle_command(
             local,
             password,
             overwrite,
+            request_id,
         } => {
             let local_path = PathBuf::from(&local);
             let size = match std::fs::metadata(&local_path) {
                 Ok(meta) => meta.len(),
                 Err(e) => {
-                    report_transfer_error(
+                    crate::files::fail(
                         inner,
                         &file_name(&path),
+                        request_id,
                         &format!("cannot read {local}: {e}"),
                     );
                     return true;
@@ -2719,10 +2777,38 @@ fn handle_command(
                         Pending {
                             name: file_name(&path),
                             local: local_path,
+                            request_id,
+                            requested_at: Instant::now(),
                         },
                     );
                 }
-                Err(e) => report_transfer_error(inner, &file_name(&path), &e.to_string()),
+                Err(e) => crate::files::fail(inner, &file_name(&path), request_id, &e.to_string()),
+            }
+        }
+
+        Command::CancelTransfer(id) => {
+            for pending in [&mut session.downloads, &mut session.uploads] {
+                let key = pending
+                    .iter()
+                    .find_map(|(key, transfer)| (transfer.request_id == Some(id)).then_some(*key));
+                if let Some(transfer) = key.and_then(|key| pending.remove(&key)) {
+                    inner.push_event(crate::files::transfer_event(
+                        "transfer_cancelled",
+                        &transfer.name,
+                        Some(id),
+                    ));
+                    return true;
+                }
+            }
+            if let Some(transfer) = session.active_transfers.remove(&id)
+                && !transfer.task.is_finished()
+            {
+                transfer.task.abort();
+                inner.push_event(crate::files::transfer_event(
+                    "transfer_cancelled",
+                    &transfer.name,
+                    Some(id),
+                ));
             }
         }
 
@@ -5274,7 +5360,13 @@ fn send_packet(inner: &Arc<Inner>, connection: &mut Connection, packet: OutComma
     // `command_error` carrying the same `command_id`.
     match packet.send_with_result(connection) {
         Ok(handle) => inner.record_command_name(handle.0, name),
-        Err(e) => push_command_error(inner, &format!("{name} failed: {e}")),
+        Err(e) => inner.push_event(
+            QueuedEvent::new("command_error")
+                .str("command", name)
+                .int("code", 0)
+                .str("message", e.to_string())
+                .str("missing_permission", ""),
+        ),
     }
 }
 

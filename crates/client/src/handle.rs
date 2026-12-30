@@ -321,6 +321,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::ListFiles { .. } => "list_files",
         Command::Download { .. } => "download",
         Command::Upload { .. } => "upload",
+        Command::CancelTransfer(_) => "cancel_transfer",
         Command::KickClient { .. } => "kick_client",
         Command::MoveClient { .. } => "move_client",
         Command::BanAdd { .. } => "ban_add",
